@@ -1,10 +1,13 @@
-//! What a device control asks for: a typed [`Setting`] and a [`Val`], and the one CLI write it stands for.
+//! What a device control asks for: a typed [`Setting`] and a [`Val`], and the one write it stands for: the CLI's HID
+//! action ([`Setting::action`]) or a Windows mixer value ([`Setting::target`], through Core Audio).
 //!
-//! Every setting maps to exactly one `g6` flag ([`Setting::flag`], [`argv`]) and to the same
+//! Every HID setting maps to exactly one `g6` flag ([`Setting::flag`], [`argv`]) and to the same
 //! `g6_proto::apply::Action` the CLI builds for that flag, so the reports sent are the ones `tests/vectors/writes.json`
-//! checks. Nothing here builds bytes: `Action::batches` does. Settings the CLI writes only through USB Audio Control
-//! (Windows' volumes and mutes), the speaker setup and the lighting effects have no setting here and stay read only.
+//! checks. Nothing here builds bytes: `Action::batches` does. The mixer settings have no CLI flag: they write the
+//! endpoint and topology controls Windows' own volume mixer writes. The speaker setup and the lighting effects have no
+//! setting here and stay read only.
 
+use g6_osaudio::Flow;
 use g6_proto::apply::Action;
 use g6_proto::eq_presets;
 use g6_proto::equalizer::{EQ_BAND_FREQS, EQ_DB_MAX, EQ_DB_MIN};
@@ -14,10 +17,10 @@ use g6_proto::types::{
 };
 
 use crate::facts;
-use crate::model::Model;
+use crate::model::{MONITORING, MixerView, Model, RECORDING};
 
 /// One device setting the window can write. Effects and bands are by index into `SbxEffect::ALL` and
-/// `EQ_BAND_FREQS`.
+/// `EQ_BAND_FREQS`; the mixer strips are by index into [`RECORDING`] and [`MONITORING`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Setting {
     Sbx,
@@ -45,6 +48,47 @@ pub enum Setting {
     Lighting,
     Colour,
     VolumeRing,
+    /// Windows' volume of the playback master (0..100 %).
+    MasterVolume,
+    /// Windows' mute of the playback master.
+    MasterMute,
+    /// Windows' volume of a recording source (index into [`RECORDING`]).
+    RecordingVolume(u8),
+    /// Windows' mute of a recording source.
+    RecordingMute(u8),
+    /// The mute of a monitoring topology part (index into [`MONITORING`]).
+    MonitoringMute(u8),
+    /// The level in dB of a monitoring topology part, only where Windows reports its range.
+    MonitoringLevel(u8),
+}
+
+/// One Windows mixer change: what Core Audio writes instead of an HID report.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OsWrite {
+    /// `IAudioEndpointVolume::SetMasterVolumeLevelScalar`; `endpoint` is `None` for the playback master (the
+    /// default, or first, G6 endpoint).
+    EndpointVolume {
+        flow: Flow,
+        endpoint: Option<String>,
+        percent: i64,
+    },
+    /// `IAudioEndpointVolume::SetMute`; `endpoint` as above.
+    EndpointMute {
+        flow: Flow,
+        endpoint: Option<String>,
+        muted: bool,
+    },
+    /// `IAudioMute::SetMute` on a monitoring topology part.
+    MonitoringMute { strip: String, muted: bool },
+    /// `IAudioVolumeLevel::SetLevelUniform`, already clamped to the part's range.
+    MonitoringLevel { strip: String, db: f64 },
+}
+
+/// What a write sends: the CLI's HID reports, or a Windows mixer value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Hid(Action),
+    Os(OsWrite),
 }
 
 /// A setting's value: a switch, or a number whose meaning is the setting's (a level, an index into its choices, mic
@@ -101,6 +145,21 @@ pub const SWATCHES: [(&str, [u8; 3]); 8] = [
     ("Purple", [160, 0, 255]),
     ("White", [255, 255, 255]),
 ];
+
+/// The strips' names are in [`RECORDING`] and [`MONITORING`]; an index past the end names no strip.
+fn strip_name(names: &[&str], i: u8) -> String {
+    names
+        .get(usize::from(i))
+        .copied()
+        .unwrap_or("Unknown strip")
+        .to_string()
+}
+
+/// The strip at `i`; the page and the settings only make indexes the strips have.
+fn strip_mut(list: &mut [crate::model::Strip], i: u8) -> &mut crate::model::Strip {
+    list.get_mut(usize::from(i))
+        .expect("a strip index within its list")
+}
 
 fn effect(i: u8) -> SbxEffect {
     SbxEffect::ALL[usize::from(i).min(4)]
@@ -162,8 +221,28 @@ impl Setting {
             S::Lighting,
             S::Colour,
             S::VolumeRing,
+            S::MasterVolume,
+            S::MasterMute,
         ]);
+        v.extend((0..5).map(S::RecordingVolume));
+        v.extend((0..5).map(S::RecordingMute));
+        v.extend((0..4).map(S::MonitoringMute));
+        v.extend((0..4).map(S::MonitoringLevel));
         v
+    }
+
+    /// A setting written through Windows (`Core Audio`) instead of the CLI's HID reports.
+    pub fn is_mixer(self) -> bool {
+        use Setting as S;
+        matches!(
+            self,
+            S::MasterVolume
+                | S::MasterMute
+                | S::RecordingVolume(_)
+                | S::RecordingMute(_)
+                | S::MonitoringMute(_)
+                | S::MonitoringLevel(_)
+        )
     }
 
     /// The name in a toast: "SBX Surround set to 62 %".
@@ -196,15 +275,23 @@ impl Setting {
             S::Lighting => "Lighting".into(),
             S::Colour => "Lighting colour".into(),
             S::VolumeRing => "Volume ring light".into(),
+            S::MasterVolume => "Master volume".into(),
+            S::MasterMute => "Master mute".into(),
+            S::RecordingVolume(i) => {
+                format!("{} volume", strip_name(&RECORDING, i))
+            }
+            S::RecordingMute(i) => format!("{} mute", strip_name(&RECORDING, i)),
+            S::MonitoringMute(i) => format!("{} mute", strip_name(&MONITORING, i)),
+            S::MonitoringLevel(i) => format!("{} level", strip_name(&MONITORING, i)),
         }
     }
 
-    /// The `g6` flag the setting is written with. Each setting has its own (checked by the tests, which also
-    /// compare the reports with what the CLI sends for it).
+    /// The `g6` flag the setting is written with; `None` for a Windows mixer setting, which has no flag. Each HID
+    /// setting has its own (checked by the tests, which also compare the reports with what the CLI sends for it).
     #[cfg(test)]
-    pub fn flag(self) -> String {
+    pub fn flag(self) -> Option<String> {
         use Setting as S;
-        match self {
+        Some(match self {
             S::Sbx => "--sbx".into(),
             S::ScoutMode => "--scout-mode".into(),
             S::EffectOn(i) => EFFECT_FLAGS[usize::from(i).min(4)].into(),
@@ -231,7 +318,13 @@ impl Setting {
             S::Lighting => "--lighting-disable".into(),
             S::Colour => "--lighting-rgb".into(),
             S::VolumeRing => "--lighting-volume-ring".into(),
-        }
+            S::MasterVolume
+            | S::MasterMute
+            | S::RecordingVolume(_)
+            | S::RecordingMute(_)
+            | S::MonitoringMute(_)
+            | S::MonitoringLevel(_) => return None,
+        })
     }
 
     /// Whether Undo may re-send the value from before. Not for the output switch, Direct mode or a preset: what Undo
@@ -254,15 +347,33 @@ impl Setting {
         match self {
             S::EffectLevel(_) => Some((0.0, 100.0, 1.0)),
             S::NoiseReduction => Some((0.0, 100.0, 20.0)),
+            S::MasterVolume | S::RecordingVolume(_) => Some((0.0, 100.0, 1.0)),
             S::EqPreamp | S::EqBand(_) => Some((EQ_DB_MIN as f32, EQ_DB_MAX as f32, 0.5)),
             _ => None,
         }
     }
 
+    /// A slider's range in a model: a monitoring level's range is the one Windows reported for its part, so it
+    /// has a slider only where Core Audio gave one. Everything else uses [`Setting::range`].
+    pub fn range_in(self, m: &Model) -> Option<(f32, f32, f32)> {
+        if let Setting::MonitoringLevel(i) = self {
+            let range = m.mixer.as_ref()?.monitoring.get(usize::from(i))?.db_range?;
+            let step = if range.step_db > 0.0 {
+                range.step_db as f32
+            } else {
+                0.5
+            };
+            return Some((range.min_db as f32, range.max_db as f32, step));
+        }
+        self.range()
+    }
+
     /// A slider's value in its unit as a `Val`.
     pub fn val_of(self, v: f32) -> Val {
         match self {
-            Setting::EqPreamp | Setting::EqBand(_) => Val::Int(tenths(f64::from(v))),
+            Setting::EqPreamp | Setting::EqBand(_) | Setting::MonitoringLevel(_) => {
+                Val::Int(tenths(f64::from(v)))
+            }
             _ => Val::Int(v.round() as i64),
         }
     }
@@ -270,7 +381,9 @@ impl Setting {
     /// A `Val` of a slider in its unit.
     pub fn unit_of(self, v: Val) -> f32 {
         match (self, v) {
-            (Setting::EqPreamp | Setting::EqBand(_), Val::Int(t)) => t as f32 / 10.0,
+            (Setting::EqPreamp | Setting::EqBand(_) | Setting::MonitoringLevel(_), Val::Int(t)) => {
+                t as f32 / 10.0
+            }
             (_, Val::Int(n)) => n as f32,
             (_, Val::On(b)) => f32::from(u8::from(b)),
         }
@@ -324,7 +437,10 @@ impl Setting {
         match (self, v) {
             (_, Val::On(b)) => if b { "On" } else { "Off" }.into(),
             (S::EffectLevel(_) | S::NoiseReduction, Val::Int(n)) => format!("{n} %"),
-            (S::EqPreamp | S::EqBand(_), Val::Int(t)) => facts::db(t as f64 / 10.0),
+            (S::MasterVolume | S::RecordingVolume(_), Val::Int(n)) => format!("{n} %"),
+            (S::EqPreamp | S::EqBand(_) | S::MonitoringLevel(_), Val::Int(t)) => {
+                facts::db(t as f64 / 10.0)
+            }
             (S::MicBoost, Val::Int(n)) => format!("{n} dB"),
             (S::SmartMode, Val::Int(n)) => pick(&facts::SMART_MODES, n),
             (S::Output, Val::Int(n)) => pick(&facts::OUTPUTS, n),
@@ -340,17 +456,24 @@ impl Setting {
     }
 
     /// What the device (or, for the colour, this session) says the setting is. `None`: not read, not known, or not
-    /// one of the values the window writes.
+    /// one of the values the window writes. The mixer settings read the Windows view in the model.
     pub fn current(self, m: &Model) -> Option<Val> {
-        self.value_in(&m.status, m.colour)
+        self.value_in(&m.status, m.mixer.as_ref(), m.colour)
     }
 
-    /// The value of the setting in a status (the colour is the session's own, never read).
-    fn value_in(self, s: &DeviceStatus, colour: Option<[u8; 3]>) -> Option<Val> {
+    /// The value of the setting in a status (the colour is the session's own, never read; the mixer strips come
+    /// from Windows' view).
+    fn value_in(
+        self,
+        s: &DeviceStatus,
+        mixer: Option<&MixerView>,
+        colour: Option<[u8; 3]>,
+    ) -> Option<Val> {
         use Setting as S;
         let on = |b: Option<bool>| b.map(Val::On);
         let rec = s.recording.unwrap_or_default();
         let index = |i: Option<usize>| i.map(|i| Val::Int(i as i64));
+        let strip = |list: &[crate::model::Strip], i: u8| list.get(usize::from(i)).copied();
         match self {
             S::Sbx => on(s.sbx_enabled),
             S::ScoutMode => on(s.scout_mode),
@@ -399,12 +522,28 @@ impl Setting {
             S::Lighting => on(s.rgb_enabled),
             S::Colour => colour.map(rgb_val),
             S::VolumeRing => on(s.ring_enabled),
+            S::MasterVolume => mixer?.master.volume.map(|v| Val::Int(i64::from(v))),
+            S::MasterMute => on(mixer?.master.muted),
+            S::RecordingVolume(i) => strip(&mixer?.recording, i)?
+                .volume
+                .map(|v| Val::Int(i64::from(v))),
+            S::RecordingMute(i) => on(strip(&mixer?.recording, i)?.muted),
+            S::MonitoringMute(i) => on(strip(&mixer?.monitoring, i)?.muted),
+            S::MonitoringLevel(i) => strip(&mixer?.monitoring, i)?
+                .db
+                .map(|d| Val::Int(tenths(d))),
         }
     }
 
     /// Whether the device now has `v`: `Some(true)` it does, `Some(false)` it has something else, `None` it didn't
     /// say. A preset counts as there when the curve is its curve, whichever name the curve is found under.
     pub fn confirmed(self, v: Val, m: &Model) -> Option<bool> {
+        // A mixer value is answered by Windows' view itself: no view at all means nothing was answered (the G6
+        // being away or Core Audio failing), not that it has another value.
+        if self.is_mixer() {
+            m.mixer.as_ref()?;
+            return self.current(m).map(|c| c == v);
+        }
         if self == Setting::EqPreset {
             // Only a curve this read answered says which preset is there.
             facts::eq_curve(&m.heard)?;
@@ -424,13 +563,17 @@ impl Setting {
         }
         // The last read left this setting out: the model still shows the value from before, but that is not an
         // answer, so a pending value keeps waiting for one.
-        self.value_in(&m.heard, m.colour)?;
+        self.value_in(&m.heard, m.mixer.as_ref(), m.colour)?;
         self.current(m).map(|c| c == v)
     }
 
     /// Shows `v` in the model as if the device had it: the pending value drawn until the read-back comes.
     pub fn put(self, v: Val, m: &mut Model) {
         use Setting as S;
+        if self.is_mixer() {
+            self.put_mixer(v, m);
+            return;
+        }
         let s: &mut DeviceStatus = &mut m.status;
         let int = match v {
             Val::Int(n) => n,
@@ -507,6 +650,40 @@ impl Setting {
                 }
             }
             S::VolumeRing => s.ring_enabled = Some(on),
+            S::MasterVolume | S::MasterMute => {}
+            S::RecordingVolume(_) | S::RecordingMute(_) => {}
+            S::MonitoringMute(_) | S::MonitoringLevel(_) => {}
+        }
+    }
+
+    /// The Windows view with `v` put into the strip this setting is: the pending value drawn until the mixer is
+    /// read back. A view that isn't there stays absent (nothing to draw it in).
+    fn put_mixer(self, v: Val, m: &mut Model) {
+        use Setting as S;
+        let Some(mx) = m.mixer.as_mut() else {
+            return;
+        };
+        let int = match v {
+            Val::Int(n) => n,
+            Val::On(b) => i64::from(b),
+        };
+        let on = match v {
+            Val::On(b) => b,
+            Val::Int(n) => n != 0,
+        };
+        let strip = strip_mut;
+        match self {
+            S::MasterVolume => mx.master.volume = u8::try_from(int.clamp(0, 100)).ok(),
+            S::MasterMute => mx.master.muted = Some(on),
+            S::RecordingVolume(i) => {
+                strip(&mut mx.recording, i).volume = u8::try_from(int.clamp(0, 100)).ok();
+            }
+            S::RecordingMute(i) => strip(&mut mx.recording, i).muted = Some(on),
+            S::MonitoringMute(i) => strip(&mut mx.monitoring, i).muted = Some(on),
+            S::MonitoringLevel(i) => {
+                strip(&mut mx.monitoring, i).db = Some(int as f64 / 10.0);
+            }
+            _ => unreachable!("not a mixer setting"),
         }
     }
 
@@ -596,6 +773,76 @@ impl Setting {
             },
             S::Colour => A::LightingRgb(rgb_of(v).ok_or_else(bad)?.map(i64::from)),
             S::VolumeRing => A::LightingVolumeRing(on(v).ok_or_else(bad)?),
+            S::MasterVolume
+            | S::MasterMute
+            | S::RecordingVolume(_)
+            | S::RecordingMute(_)
+            | S::MonitoringMute(_)
+            | S::MonitoringLevel(_) => {
+                return Err(format!("{} is set through Windows, not HID.", self.label()));
+            }
+        })
+    }
+
+    /// What writing `v` sends: the CLI's HID action, or the Windows mixer value (`Core Audio`).
+    pub fn target(self, v: Val, m: &Model) -> Result<Target, String> {
+        use Setting as S;
+        let bad = || format!("{} can't be set to {v:?}.", self.label());
+        let number = |v: Val| match v {
+            Val::Int(n) => Some(n),
+            Val::On(_) => None,
+        };
+        let switch = |v: Val| match v {
+            Val::On(b) => Some(b),
+            Val::Int(_) => None,
+        };
+        let percent = |v: Val| {
+            number(v)
+                .map(|n| n.clamp(0, 100))
+                .ok_or_else(|| format!("{} needs a percent.", self.label()))
+        };
+        let strip_of = |names: &[&str], i: u8| strip_name(names, i);
+        Ok(match self {
+            S::MasterVolume => Target::Os(OsWrite::EndpointVolume {
+                flow: Flow::Playback,
+                endpoint: None,
+                percent: percent(v)?,
+            }),
+            S::MasterMute => Target::Os(OsWrite::EndpointMute {
+                flow: Flow::Playback,
+                endpoint: None,
+                muted: switch(v).ok_or_else(bad)?,
+            }),
+            S::RecordingVolume(i) => Target::Os(OsWrite::EndpointVolume {
+                flow: Flow::Recording,
+                endpoint: Some(strip_of(&RECORDING, i)),
+                percent: percent(v)?,
+            }),
+            S::RecordingMute(i) => Target::Os(OsWrite::EndpointMute {
+                flow: Flow::Recording,
+                endpoint: Some(strip_of(&RECORDING, i)),
+                muted: switch(v).ok_or_else(bad)?,
+            }),
+            S::MonitoringMute(i) => Target::Os(OsWrite::MonitoringMute {
+                strip: strip_of(&MONITORING, i),
+                muted: switch(v).ok_or_else(bad)?,
+            }),
+            S::MonitoringLevel(i) => {
+                let range = m
+                    .mixer
+                    .as_ref()
+                    .and_then(|mx| mx.monitoring.get(usize::from(i)))
+                    .and_then(|s| s.db_range)
+                    .ok_or(
+                        "Windows doesn't report this part's level range, so its level can't be set.",
+                    )?;
+                let db = number(v).ok_or_else(bad)? as f64 / 10.0;
+                Target::Os(OsWrite::MonitoringLevel {
+                    strip: strip_of(&MONITORING, i),
+                    db: g6_osaudio::clamp_db(db, range),
+                })
+            }
+            _ => Target::Hid(self.action(v, m)?),
         })
     }
 }
@@ -605,6 +852,9 @@ use Action as A;
 /// The `g6` arguments that write `v`: what the same change is on the command line.
 #[cfg(test)]
 pub fn argv(s: Setting, v: Val, m: &Model) -> Result<Vec<String>, String> {
+    let own = s
+        .flag()
+        .ok_or_else(|| format!("{} is set through Windows.", s.label()))?;
     let action = s.action(v, m)?;
     let flag = |f: &str, rest: &[String]| {
         let mut a = vec![f.to_string()];
@@ -623,17 +873,17 @@ pub fn argv(s: Setting, v: Val, m: &Model) -> Result<Vec<String>, String> {
                 out.name().into(),
             ]
         }
-        A::MicEqPreset(p) => flag(&s.flag(), &[p.name().into()]),
+        A::MicEqPreset(p) => flag(&own, &[p.name().into()]),
         A::SmartVolumeSpecial(m) => flag(
-            &s.flag(),
+            &own,
             &[match m {
                 SmartVolumeSpecial::Night => "Night".into(),
                 SmartVolumeSpecial::Loud => "Loud".into(),
             }],
         ),
-        A::PlaybackFilter(f) => flag(&s.flag(), &[f.name().into()]),
-        A::DecoderMode(d) => flag(&s.flag(), &[d.name().into()]),
-        A::SetOutput(o) => flag(&s.flag(), &[o.name().into()]),
+        A::PlaybackFilter(f) => flag(&own, &[f.name().into()]),
+        A::DecoderMode(d) => flag(&own, &[d.name().into()]),
+        A::SetOutput(o) => flag(&own, &[o.name().into()]),
         A::EqPreamp(_) | A::SbxLevel(..) | A::MicBoost(_) | A::NoiseReductionLevel(_) => {
             let n = match v {
                 Val::Int(n) => n,
@@ -644,10 +894,10 @@ pub fn argv(s: Setting, v: Val, m: &Model) -> Result<Vec<String>, String> {
             } else {
                 n.to_string()
             };
-            flag(&s.flag(), &[text])
+            flag(&own, &[text])
         }
         _ => match v {
-            Val::On(b) => flag(&s.flag(), &[on_off(b).into()]),
+            Val::On(b) => flag(&own, &[on_off(b).into()]),
             Val::Int(_) => return Err("not a switch".into()),
         },
     })
@@ -713,7 +963,9 @@ mod tests {
             .map(rgb_val)
             .to_vec();
         }
-        let mut v: Vec<Val> = if let Some((lo, hi, step)) = s.range() {
+        let mut m = Sample::Busy.model();
+        m.colour = Some([255, 0, 0]);
+        let mut v: Vec<Val> = if let Some((lo, hi, step)) = s.range_in(&m) {
             let n = ((hi - lo) / step).round() as i32;
             (0..=n).map(|k| s.val_of(lo + step * k as f32)).collect()
         } else if !s.options().is_empty() {
@@ -726,26 +978,31 @@ mod tests {
         } else {
             vec![Val::On(true), Val::On(false)]
         };
-        let mut m = Sample::Live.model();
-        m.colour = Some([255, 0, 0]);
-        v.retain(|x| s.action(*x, &m).is_ok());
+        v.retain(|x| s.target(*x, &m).is_ok());
         v
     }
 
     #[test]
-    fn every_setting_has_its_own_flag() {
+    fn every_hid_setting_has_its_own_flag() {
         let all = Setting::all();
-        let flags: HashSet<String> = all.iter().map(|s| s.flag()).collect();
-        assert_eq!(flags.len(), all.len());
-        for s in all {
-            assert!(s.flag().starts_with("--"), "{s:?}");
+        let hid: Vec<Setting> = all.iter().copied().filter(|s| !s.is_mixer()).collect();
+        let flags: HashSet<String> = hid.iter().filter_map(|s| s.flag()).collect();
+        assert_eq!(flags.len(), hid.len());
+        for s in hid {
+            assert!(s.flag().unwrap().starts_with("--"), "{s:?}");
         }
+        // The Windows mixer settings have no command line flag.
+        assert!(
+            all.iter()
+                .filter(|s| s.is_mixer())
+                .all(|s| s.flag().is_none())
+        );
     }
 
     /// Each `writes.json` case that one setting stands for is sent byte for byte the same.
     #[test]
     fn the_reports_are_the_ones_the_cli_sends() {
-        let mut m = Sample::Live.model();
+        let mut m = Sample::Busy.model();
         m.colour = Some([255, 0, 0]);
         let cases = writes();
         let cases = cases["cases"].as_array().unwrap();
@@ -754,7 +1011,9 @@ mod tests {
             Setting::Output.put(Val::Int(out), &mut m);
             for s in Setting::all() {
                 for v in values(s) {
-                    let args = argv(s, v, &m).unwrap();
+                    let Ok(args) = argv(s, v, &m) else {
+                        continue;
+                    };
                     let Some(case) = cases.iter().find(|c| {
                         c["argv"]
                             .as_array()
@@ -784,7 +1043,7 @@ mod tests {
     fn a_shown_value_reads_back_as_itself() {
         for s in Setting::all() {
             for v in values(s) {
-                let mut m = Sample::Live.model();
+                let mut m = Sample::Busy.model();
                 m.colour = Some([255, 0, 0]);
                 s.put(v, &mut m);
                 if s == Setting::EqPreset {
@@ -794,6 +1053,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_monitoring_level_is_clamped_to_its_part_s_range() {
+        let m = Sample::Busy.model();
+        let s = Setting::MonitoringLevel(0);
+        let range = m.mixer.as_ref().unwrap().monitoring[0].db_range.unwrap();
+        let too_low = Val::Int((range.min_db * 10.0) as i64 - 100);
+        let too_high = Val::Int((range.max_db * 10.0) as i64 + 100);
+        for (v, want) in [(too_low, range.min_db), (too_high, range.max_db)] {
+            let Target::Os(OsWrite::MonitoringLevel { db, .. }) = s.target(v, &m).unwrap() else {
+                panic!("not an OS level write")
+            };
+            assert!((db - want).abs() < 1e-9, "{db} {want}");
+        }
+        // A model with no Windows range has no write and no slider.
+        let mut m = Sample::Busy.model();
+        m.mixer = None;
+        assert!(s.target(Val::Int(-60), &m).is_err());
+        assert_eq!(s.range_in(&m), None);
     }
 
     #[test]

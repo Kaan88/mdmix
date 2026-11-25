@@ -91,6 +91,11 @@ pub fn busy_mixer() -> MixerView {
         volume: None,
         db: Some(db),
         muted: Some(muted),
+        db_range: Some(g6_osaudio::LevelRange {
+            min_db: -60.0,
+            max_db: 0.0,
+            step_db: 0.5,
+        }),
     };
     MixerView {
         master: s(34, false),

@@ -59,24 +59,25 @@ struct Capture {
 
 /// The rectangle the toolkit's slider is given for a slider the kit drew in `r`: the kit's knob travels 7 px in from
 /// the ends, the toolkit's half its 18 px thumb, so the toolkit's rectangle is 2 px longer at each end.
-fn travel_rect(s: Setting, r: Rect) -> Rect {
-    if vertical(s) {
+fn travel_rect(vertical: bool, r: Rect) -> Rect {
+    if vertical {
         Rect::new(r.x, r.y - 2.0, r.w, r.h + 4.0)
     } else {
         Rect::new(r.x - 2.0, r.y, r.w + 4.0, r.h)
     }
 }
 
-/// The EQ's preamp and bands stand upright.
-fn vertical(s: Setting) -> bool {
-    matches!(s, Setting::EqPreamp | Setting::EqBand(_))
+/// Whether a slider stands upright: the EQ's preamp and bands always do; any other slider follows the shape of the
+/// region it was hit in (the mixer strips' faders stand, the rows' sliders lie).
+fn vertical(s: Setting, r: Rect) -> bool {
+    matches!(s, Setting::EqPreamp | Setting::EqBand(_)) || r.h > r.w
 }
 
 /// The toolkit's slider for a setting at the value shown.
-fn slider_for(s: Setting, shown: Val) -> Option<Slider> {
-    let (lo, hi, step) = s.range()?;
+fn slider_for(s: Setting, shown: Val, m: &crate::model::Model, vertical: bool) -> Option<Slider> {
+    let (lo, hi, step) = s.range_in(m)?;
     let sl = Slider::new(lo, hi, s.unit_of(shown)).step(step);
-    Some(if vertical(s) { sl.vertical() } else { sl })
+    Some(if vertical { sl.vertical() } else { sl })
 }
 
 /// What wakes the loop from another thread (or from the toolkit's watchers).
@@ -303,10 +304,14 @@ impl App {
     /// Takes hold of a slider at the press; the value jumps to the point unless the thumb was taken.
     fn grab(&mut self, s: Setting, r: Rect, x: f32, y: f32) {
         let shown = self.desk.shown(&self.model);
-        let Some(mut slider) = s.current(&shown).and_then(|v| slider_for(s, v)) else {
+        let vertical = vertical(s, r);
+        let Some(mut slider) = s
+            .current(&shown)
+            .and_then(|v| slider_for(s, v, &shown, vertical))
+        else {
             return;
         };
-        let track = travel_rect(s, r);
+        let track = travel_rect(vertical, r);
         if !slider.press(track, x, y) {
             return;
         }
@@ -1232,10 +1237,11 @@ mod tests {
     /// keeps the value and a press elsewhere takes the value under the pointer.
     #[test]
     fn the_slider_arithmetic_matches_the_drawn_knob() {
+        let m = crate::sample::Sample::Busy.model();
         let r = Rect::new(100.0, 50.0, 200.0, 28.0);
         let s = Setting::EffectLevel(0);
-        let sl = slider_for(s, Val::Int(62)).unwrap();
-        let t = travel_rect(s, r);
+        let sl = slider_for(s, Val::Int(62), &m, vertical(s, r)).unwrap();
+        let t = travel_rect(vertical(s, r), r);
         // The kit's knob: 7 px in from each end.
         let kx = r.x + 7.0 + 0.62 * (r.w - 14.0);
         assert_eq!(s.val_of(sl.value_at(t, kx, r.cy())), Val::Int(62));
@@ -1243,14 +1249,14 @@ mod tests {
         assert_eq!(s.val_of(sl.value_at(t, r.right(), r.cy())), Val::Int(100));
         // Upright, in steps of half a dB: the top is +12.
         let band = Setting::EqBand(2);
-        let v = slider_for(band, Val::Int(25)).unwrap();
         let vr = Rect::new(10.0, 10.0, 30.0, 172.0);
-        let tv = travel_rect(band, vr);
+        let v = slider_for(band, Val::Int(25), &m, vertical(band, vr)).unwrap();
+        let tv = travel_rect(vertical(band, vr), vr);
         assert_eq!(band.val_of(v.value_at(tv, vr.cx(), vr.y)), Val::Int(120));
         let ky = vr.bottom() - 7.0 - (2.5 + 12.0) / 24.0 * (vr.h - 14.0);
         assert_eq!(band.val_of(v.value_at(tv, vr.cx(), ky)), Val::Int(25));
         // Noise reduction moves in steps of 20.
-        let nr = slider_for(Setting::NoiseReduction, Val::Int(40)).unwrap();
+        let nr = slider_for(Setting::NoiseReduction, Val::Int(40), &m, false).unwrap();
         let x = r.x + 7.0 + 0.55 * (r.w - 14.0);
         assert_eq!(
             Setting::NoiseReduction.val_of(nr.value_at(t, x, r.cy())),
@@ -1260,10 +1266,11 @@ mod tests {
 
     #[test]
     fn a_drag_follows_the_pointer_and_ends_on_release() {
+        let m = crate::sample::Sample::Busy.model();
         let r = Rect::new(0.0, 0.0, 214.0, 28.0);
         let s = Setting::EffectLevel(3);
-        let mut sl = slider_for(s, Val::Int(0)).unwrap();
-        let t = travel_rect(s, r);
+        let mut sl = slider_for(s, Val::Int(0), &m, vertical(s, r)).unwrap();
+        let t = travel_rect(vertical(s, r), r);
         assert!(sl.press(t, 107.0, 14.0));
         assert_eq!(s.val_of(sl.value()), Val::Int(50));
         assert!(sl.drag(t, 207.0, 14.0));

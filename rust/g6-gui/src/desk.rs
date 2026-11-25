@@ -187,8 +187,8 @@ impl Desk {
                 "The G6 is not connected, so nothing was changed.",
             ));
         }
-        // The action is built now, so a value that can't be written is said at once and never shown as pending.
-        s.action(v, &self.shown(m))
+        // The target is built now, so a value that can't be written is said at once and never shown as pending.
+        s.target(v, &self.shown(m))
             .map_err(|e| Toast::about(s, e))?;
         if phase == Phase::Click && !self.pending.contains_key(&s) && s.current(m) == Some(v) {
             return Ok(None);
@@ -251,13 +251,13 @@ impl Desk {
     }
 
     fn send(&self, m: &Model, s: Setting, v: Val) -> Result<Cmd, Toast> {
-        let action = s
-            .action(v, &self.shown(m))
+        let target = s
+            .target(v, &self.shown(m))
             .map_err(|e| Toast::about(s, e))?;
         Ok(Cmd::Write(Write {
             setting: s,
             val: v,
-            action,
+            target,
         }))
     }
 
@@ -394,12 +394,17 @@ impl Desk {
                 let has = s
                     .current(m)
                     .map_or_else(|| "something else".into(), |c| s.text(c));
+                let who = if s.is_mixer() {
+                    "Windows has"
+                } else {
+                    "the G6 has"
+                };
                 self.pending.remove(&s);
                 self.settling.remove(&s);
                 *bad = Some(Toast::about(
                     s,
                     format!(
-                        "{} was not set to {}: the G6 has {has}.",
+                        "{} was not set to {}: {who} {has}.",
                         s.label(),
                         s.text(p.val)
                     ),
@@ -524,6 +529,7 @@ fn confirmation(s: Setting, v: Val, undo: bool, unread: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::intent::OsWrite;
     use crate::sample::Sample;
     use crate::worker::{Device, Queue, serve};
     use g6_proto::packet::HidReport;
@@ -532,8 +538,11 @@ mod tests {
     /// A G6 that records every report, applies what it was asked (unless told not to) and can refuse or vanish.
     struct Fake {
         status: DeviceStatus,
+        /// Windows' view of the mixer, updated by an OS write unless `stubborn`.
+        mixer: Option<crate::model::MixerView>,
         sent: Vec<HidReport>,
         writes: Vec<(Setting, Val)>,
+        os_writes: Vec<OsWrite>,
         refuse: bool,
         stubborn: bool,
         gone: bool,
@@ -545,30 +554,52 @@ mod tests {
         fn new() -> Fake {
             Fake {
                 status: Sample::Busy.model().status,
+                mixer: Some(crate::sample::busy_mixer()),
                 sent: Vec::new(),
                 writes: Vec::new(),
+                os_writes: Vec::new(),
                 refuse: false,
                 stubborn: false,
                 gone: false,
                 silent_output: 0,
             }
         }
+
+        fn fail(&self) -> Option<String> {
+            if self.gone {
+                Some("No G6 could be found.".into())
+            } else if self.refuse {
+                Some("the write failed".into())
+            } else {
+                None
+            }
+        }
     }
 
     impl Device for Fake {
         fn send(&mut self, w: &Write, reports: &[HidReport]) -> Result<(), String> {
-            if self.gone {
-                return Err("No G6 could be found.".into());
-            }
-            if self.refuse {
-                return Err("the write failed".into());
+            if let Some(e) = self.fail() {
+                return Err(e);
             }
             self.sent.extend_from_slice(reports);
             self.writes.push((w.setting, w.val));
             if !self.stubborn {
-                let mut m = Model::with_status(self.status.clone(), None);
+                let mut m = Model::with_status(self.status.clone(), self.mixer.clone());
                 w.setting.put(w.val, &mut m);
                 self.status = m.status;
+            }
+            Ok(())
+        }
+        fn os_write(&mut self, w: &Write, os: &OsWrite) -> Result<(), String> {
+            if let Some(e) = self.fail() {
+                return Err(e);
+            }
+            self.os_writes.push(os.clone());
+            self.writes.push((w.setting, w.val));
+            if !self.stubborn {
+                let mut m = Model::with_status(self.status.clone(), self.mixer.clone());
+                w.setting.put(w.val, &mut m);
+                self.mixer = m.mixer;
             }
             Ok(())
         }
@@ -585,7 +616,7 @@ mod tests {
             }
         }
         fn mixer(&mut self) -> Option<crate::model::MixerView> {
-            None
+            self.mixer.clone()
         }
     }
 
@@ -602,7 +633,7 @@ mod tests {
         fn new() -> Rig {
             let dev = Fake::new();
             Rig {
-                m: Model::with_status(dev.status.clone(), None),
+                m: Model::with_status(dev.status.clone(), dev.mixer.clone()),
                 desk: Desk::default(),
                 dev,
                 t: Instant::now(),
@@ -1206,24 +1237,129 @@ mod tests {
     }
 
     #[test]
-    fn the_mixer_strips_stay_inert() {
+    fn the_mixer_strips_write_windows_and_the_lower_row_writes_hid() {
         let m = Sample::Busy.model();
         let out = frame_of(&m, Page::Mixer);
         let written: std::collections::HashSet<Setting> =
             out.hits.iter().filter_map(|(h, _)| setting_of(h)).collect();
-        // Only the HID controls of its lower row write; the strips are Windows' (Core Audio).
-        assert_eq!(
-            written,
-            [Setting::Output, Setting::MicBoost, Setting::DirectMode]
-                .into_iter()
-                .collect()
-        );
+        let mut want: std::collections::HashSet<Setting> = [
+            Setting::Output,
+            Setting::MicBoost,
+            Setting::DirectMode,
+            Setting::MasterVolume,
+            Setting::MasterMute,
+        ]
+        .into_iter()
+        .collect();
+        want.extend((0..5).map(Setting::RecordingVolume));
+        want.extend((0..5).map(Setting::RecordingMute));
+        want.extend((0..4).map(Setting::MonitoringMute));
+        want.extend((0..4).map(Setting::MonitoringLevel));
+        assert_eq!(written, want);
+        // "Mute mix" is the one strip-like control that stays Windows' own.
+        assert!(out.hits.iter().any(|(h, _)| h == Hit::Inert(Why::Windows)));
+    }
+
+    #[test]
+    fn a_master_volume_drag_is_throttled_and_the_release_is_sent() {
+        let mut rig = Rig::new();
+        let s = Setting::MasterVolume;
+        let mut cmds = Vec::new();
+        // 100 moves, 4 ms apart: 400 ms of dragging.
+        for i in 0..100 {
+            cmds.extend(rig.act(s, Val::Int(i), Phase::Drag));
+            rig.later(4);
+            cmds.extend(rig.desk.tick(&rig.m, rig.t));
+        }
+        let during = cmds.len();
+        assert!((2..=6).contains(&during), "{during} writes");
+        cmds.extend(rig.act(s, Val::Int(99), Phase::Release));
+        assert!(matches!(
+            cmds.last(),
+            Some(Cmd::Write(Write {
+                val: Val::Int(99),
+                ..
+            }))
+        ));
+        rig.run(cmds);
+        // The worker merged what waited: one OS write, the last value, read back from Windows.
+        assert_eq!(rig.dev.writes, [(s, Val::Int(99))]);
+        assert!(rig.dev.sent.is_empty(), "nothing went to HID");
         assert!(
-            out.hits
-                .iter()
-                .filter(|(h, _)| *h == Hit::Inert(Why::Windows))
-                .count()
-                >= 20
+            matches!(
+                rig.dev.os_writes.last(),
+                Some(OsWrite::EndpointVolume { percent: 99, .. })
+            ),
+            "{:?}",
+            rig.dev.os_writes
+        );
+        assert!(rig.desk.pending.is_empty());
+        assert_eq!(s.current(&rig.m), Some(Val::Int(99)));
+        assert_eq!(
+            rig.toast.as_deref(),
+            Some("Master volume set to 99 %. Ctrl+Z undoes it.")
+        );
+    }
+
+    #[test]
+    fn a_mute_click_is_reconciled_from_the_mixer_read_back() {
+        let mut rig = Rig::new();
+        let was = Setting::MasterMute.current(&rig.m).unwrap();
+        let Val::On(was_on) = was else {
+            panic!("not a switch")
+        };
+        rig.click(Setting::MasterMute, Val::On(!was_on));
+        assert!(rig.dev.sent.is_empty(), "nothing went to HID");
+        assert_eq!(rig.dev.writes, [(Setting::MasterMute, Val::On(!was_on))]);
+        assert!(rig.desk.pending.is_empty());
+        assert_eq!(Setting::MasterMute.current(&rig.m), Some(Val::On(!was_on)));
+        assert_eq!(
+            rig.toast.as_deref(),
+            Some(if was_on {
+                "Master mute turned off. Ctrl+Z undoes it."
+            } else {
+                "Master mute turned on. Ctrl+Z undoes it."
+            })
+        );
+        // Undo goes back through the same Core Audio path.
+        let c = rig.desk.undo(&rig.m, rig.t).unwrap();
+        assert!(c.is_some());
+        rig.run(c.into_iter().collect());
+        assert_eq!(Setting::MasterMute.current(&rig.m), Some(was));
+    }
+
+    #[test]
+    fn a_refused_os_write_springs_back_with_a_toast() {
+        let mut rig = Rig::new();
+        rig.dev.refuse = true;
+        let s = Setting::MasterVolume;
+        let was = s.current(&rig.m);
+        rig.click(s, Val::Int(62));
+        assert!(rig.desk.pending.is_empty());
+        assert_eq!(s.current(&rig.desk.shown(&rig.m)), was);
+        assert_eq!(
+            rig.toast.as_deref(),
+            Some("Master volume was not changed: the write failed")
+        );
+        assert!(rig.desk.undo.is_none());
+    }
+
+    #[test]
+    fn a_stubborn_windows_mixer_springs_back_with_a_toast() {
+        let mut rig = Rig::new();
+        rig.dev.stubborn = true;
+        let s = Setting::RecordingVolume(1);
+        let was = s.current(&rig.m);
+        rig.click(s, Val::Int(20));
+        assert!(rig.desk.pending.is_empty());
+        assert_eq!(s.current(&rig.desk.shown(&rig.m)), was);
+        assert!(
+            rig.toast
+                .clone()
+                .unwrap()
+                .starts_with("External Mic volume was not set to 20 %: "),
+            "{:?}",
+            rig.toast
         );
     }
 
@@ -1266,6 +1402,12 @@ mod tests {
         assert!(
             out.hits
                 .rect_of(Hit::Set(Setting::Output, Val::Int(0)))
+                .is_some()
+        );
+        // The sidebar's speaker icon is a mute switch; the busy sample's master is not muted.
+        assert!(
+            out.hits
+                .rect_of(Hit::Set(Setting::MasterMute, Val::On(true)))
                 .is_some()
         );
     }

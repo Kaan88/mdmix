@@ -471,6 +471,55 @@ schedule against the device's real settling time are unconfirmed; the cached and
 Writing the cache beside the preferences was not tried with a read-only directory or a full disk (a failure is only a
 missing cache next time). Several settings left unanswered at once would clear them together but show one toast.
 
+### Mixer writes: Run / Not verified (2026-11-26, Windows, cargo 1.99.1)
+
+**Built:** the Mixer page's Windows controls write Windows' own values through Core Audio, as the Windows volume mixer
+does. This supersedes the "Windows' volumes and mutes … stay read only" line of G3/G4 for the strips named below.
+
+- **`g6-osaudio`** (`win.rs`) writes next to its reads, each joining the MTA for the call and using a null event
+  context: `set_endpoint_volume` (`IAudioEndpointVolume::SetMasterVolumeLevelScalar`, 0..100 % clamped) and
+  `set_endpoint_mute` (`SetMute`) on the G6 endpoint found by the same short name the read uses (`None` is the
+  default, or first, playback endpoint — the read's master); `set_monitoring_mute` (`IAudioMute::SetMute`) and
+  `set_monitoring_level` (`IAudioVolumeLevel::SetLevelUniform`, clamped to the live `GetLevelRange`) on the topology
+  part `group_monitoring` labels. A part without a range has no level write. Other platforms return an error.
+  `MonitoringEntry`/`TopologyControl` now carry `LevelRange` (`GetLevelRange`), so a part without one no longer fails
+  the whole mixer read; it just stays read only.
+- **The write path** (`intent.rs`, `worker.rs`, `desk.rs`): `Setting` has `MasterVolume`, `MasterMute`,
+  `RecordingVolume(i)`, `RecordingMute(i)`, `MonitoringMute(i)` and `MonitoringLevel(i)`; `Write` carries a `Target`
+  (`Hid(Action)` as before, or `Os(OsWrite)`), and `serve` sends an OS write through `Device::os_write`
+  (`RealDevice` calls `g6_osaudio`; the fakes record it). The rest of the desk is unchanged for them: pending value
+  drawn at once, 80 ms drag throttle with the release always sent, read-back reconcile against `Model.mixer`,
+  spring-back with a toast on refusal or a different value, Ctrl+Z, and the confirmation toast. `Setting::current`,
+  `confirmed` and `put` read and write the `MixerView` strips; for a mixer setting `confirmed` answers `None` when the
+  read brought no mixer (`Model.heard` is a `DeviceStatus`, so "unanswered" is `mixer: None`).
+- **Pages:** the sidebar volume and its speaker-icon mute, Playback's Volume and Mute, the Mixer master and every
+  recording strip's fader and Mute, and each monitoring strip's Mute are `Bind::Live`; a monitoring fader is live only
+  where Windows reported its range (its position comes from `db_fraction`). A strip with no endpoint is inert with
+  `Why::NoEndpoint`, a monitoring level without a range with `Why::NoRange`; "Mute mix" and the speaker setup stay
+  read only (`Why::Windows`'s text now says this window doesn't change that one). The Microphone page's Recording
+  volume/Mute and Monitoring volume/Mute write the External Mic's strips. `Why::Windows`'s tip no longer claims Core
+  Audio is read only.
+- **Cache:** `Strip` gained `db_range`, written as `[min, max, step]`; an older cache without it parses as `None`.
+
+**Run:** `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
+(113 tests in `g6-gui`, 11 in `g6-osaudio`, 161 in the workspace). No test calls a real Core Audio write: the fakes
+record `OsWrite`s and update their own mixer view. New tests: the mixing strips all write while "Mute mix" stays
+inert; a master volume drag of 100 moves sends at most 6 writes over 400 ms, the release sends the last value, nothing
+goes to HID and the read-back clears it; a mute click is reconciled from the Windows read-back, toast and Undo
+included, in the Mixer and from the sidebar's speaker icon; a refused OS write springs back with a toast; a Windows
+mixer that keeps another value springs back saying
+"Windows has"; a `Target::Os` write reaches `Device::os_write` and not `send`; percent ↔ scalar (with clamping) and
+dB clamping/fraction are pure unit tests. `--shot mixer dark` and `--shot mixer light` render without a window; the
+default (live) sample has no mixer and shows "—" strips, the Busy sample shows every fader, reading and mute, with
+the sidebar's volume knob at 34. Both pictures were looked at: nothing is clipped or overlapped.
+
+**Not verified:** no write ran against a real G6 or this PC's Windows volume (the rule for this step), so the
+`Set*` calls, the G6 endpoint names Windows actually reports, whether the monitoring parts exist and report a range,
+whether Windows' mixer shows the change at once, and the 80 ms throttle against COM latency are all unconfirmed.
+Nothing was clicked in a window: the drag, the Mute buttons, Undo and the tips were only exercised through their
+parts in tests. A monitoring level's fader assumes `GetLevelRange` is linear in dB; a part whose range is unusual is
+clamped in code but was never seen.
+
 ## Tests
 
 - **Protocol:** the vectors, as in `rust-port.md`.

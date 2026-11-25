@@ -45,8 +45,12 @@ pub enum Hit {
 /// Why a control doesn't write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Why {
-    /// Windows' volume or mute (Core Audio): read, never changed.
+    /// Windows' setting that this window doesn't change (the mixer's "Mute mix").
     Windows,
+    /// Windows has no G6 endpoint or part for this strip on this PC.
+    NoEndpoint,
+    /// Windows reports no level range for this part, so its level can't be set.
+    NoRange,
     /// The speaker setup: how SoundBlaster Command writes it isn't known (step G9).
     SpeakerSetup,
     /// The lighting effects run from this computer and need their thread (step G7).
@@ -71,7 +75,11 @@ impl Why {
     pub fn text(self) -> &'static str {
         match self {
             Why::Windows => {
-                "Read only: this is Windows' setting (Core Audio). Change it in Windows' sound settings."
+                "Read only: this is Windows' setting, and this one isn't changed from here. Change it in Windows' sound settings."
+            }
+            Why::NoEndpoint => "Read only: Windows has no G6 endpoint for this strip on this PC.",
+            Why::NoRange => {
+                "Read only: Windows doesn't report this part's level range, so its level can't be set."
             }
             Why::SpeakerSetup => {
                 "Read only: how SoundBlaster Command writes the speaker setup isn't known yet."

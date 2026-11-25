@@ -1,9 +1,12 @@
-//! The G6's volumes, mutes, speaker setup and output peak level, read through the operating system's audio stack
-//! (Python: `g6_os_audio.py`). Nothing here sets a value.
+//! The G6's volumes, mutes, speaker setup and output peak level, read and written through the operating system's
+//! audio stack (Python: `g6_os_audio.py`).
 //!
 //! On Windows the reads go through Core Audio (`IMMDeviceEnumerator`, `IAudioEndpointVolume`, the endpoints'
-//! `IDeviceTopology`, `PKEY_AudioEndpoint_PhysicalSpeakers`, `IAudioMeterInformation`). Every other platform gets
-//! `None` ("not available"); the Linux `amixer` reader is a later step.
+//! `IDeviceTopology`, `PKEY_AudioEndpoint_PhysicalSpeakers`, `IAudioMeterInformation`); the writes set an endpoint's
+//! Windows volume and mute (`IAudioEndpointVolume::SetMasterVolumeLevelScalar` / `SetMute`) or a topology part's
+//! (`IAudioMute::SetMute`, `IAudioVolumeLevel::SetLevelUniform`), with a null event context so nothing is told a
+//! person moved it. Every other platform gets `None` / an error ("not available"); the Linux `amixer` reader is a
+//! later step.
 //!
 //! The mapping and formatting code is pure and tested; only `win.rs` talks to COM, and it is the only place in the
 //! workspace with `unsafe`. Each public read initialises COM (MTA) on the calling thread and uses its interface
@@ -53,6 +56,14 @@ pub struct EndpointVolume {
     pub is_default: bool,
 }
 
+/// The range a topology part's level can be set to, in dB (`IAudioVolumeLevel::GetLevelRange`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LevelRange {
+    pub min_db: f64,
+    pub max_db: f64,
+    pub step_db: f64,
+}
+
 /// A volume and/or mute control inside the device topology (`TopologyControl`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TopologyControl {
@@ -60,6 +71,8 @@ pub struct TopologyControl {
     /// Per channel.
     pub level_db: Vec<f64>,
     pub muted: Option<bool>,
+    /// `None` when the part doesn't report a range (the level then can't be set).
+    pub level_range: Option<LevelRange>,
 }
 
 /// A playback or recording entry of the mixer (`level_percent`, `level_db`, `muted`, `default`).
@@ -76,6 +89,8 @@ pub struct EndpointEntry {
 pub struct MonitoringEntry {
     pub level_db: Option<f64>,
     pub muted: Option<bool>,
+    /// `None` when the part doesn't report a range: its level stays read only.
+    pub level_range: Option<LevelRange>,
 }
 
 /// The `mixer` dict of the status. Each list keeps insertion order, like a Python dict.
@@ -104,28 +119,34 @@ fn set<V>(items: &mut Vec<(String, V)>, key: &str, value: V) {
     }
 }
 
+/// The label SBC's Mixer uses for a driver part: 'Microphone Volume' -> 'External Mic'. Unknown names keep the
+/// driver's base name.
+pub fn monitoring_label(part_name: &str) -> &str {
+    let mut base = part_name;
+    // Python strips ' Volume' and then ' Mute' (each at most once, in that order).
+    for suffix in [" Volume", " Mute"] {
+        if let Some(b) = base.strip_suffix(suffix) {
+            base = b;
+        }
+    }
+    MONITORING_LABELS
+        .iter()
+        .find(|(k, _)| *k == base)
+        .map_or(base, |(_, v)| v)
+}
+
 /// `group_monitoring`: merge '<X> Volume' and '<X> Mute' parts. Unknown names keep the driver's name.
 pub fn group_monitoring(controls: &[TopologyControl]) -> Vec<(String, MonitoringEntry)> {
     let mut out: Vec<(String, MonitoringEntry)> = Vec::new();
     for ctl in controls {
-        // Python strips ' Volume' and then ' Mute' (each at most once, in that order)
-        let mut base = ctl.name.as_str();
-        for suffix in [" Volume", " Mute"] {
-            if let Some(b) = base.strip_suffix(suffix) {
-                base = b;
-            }
-        }
+        let base = monitoring_label(&ctl.name);
         if base == OUTPUT_PART {
             continue;
         }
-        let label = MONITORING_LABELS
-            .iter()
-            .find(|(k, _)| *k == base)
-            .map_or(base, |(_, v)| v);
-        let idx = match out.iter().position(|(k, _)| k == label) {
+        let idx = match out.iter().position(|(k, _)| k == base) {
             Some(i) => i,
             None => {
-                out.push((label.to_string(), MonitoringEntry::default()));
+                out.push((base.to_string(), MonitoringEntry::default()));
                 out.len() - 1
             }
         };
@@ -136,6 +157,10 @@ pub fn group_monitoring(controls: &[TopologyControl]) -> Vec<(String, Monitoring
         }
         if ctl.muted.is_some() && ctl.name.ends_with(" Mute") {
             entry.muted = ctl.muted;
+        }
+        // The level part is the one that reports a range; a mute part doesn't clear it.
+        if let Some(range) = ctl.level_range {
+            entry.level_range = Some(range);
         }
     }
     out
@@ -201,6 +226,30 @@ pub fn round2(x: f64) -> f64 {
 pub fn round_percent(scalar: f64) -> Option<i64> {
     let v = scalar * 100.0;
     v.is_finite().then(|| v.round_ties_even() as i64)
+}
+
+/// A percent (0..100) as Core Audio's scalar volume: 0.0..=1.0, with anything outside 0..100 clamped.
+pub fn scalar_of_percent(percent: i64) -> f32 {
+    percent.clamp(0, 100) as f32 / 100.0
+}
+
+/// The percent Core Audio's scalar volume stands for, rounded like [`round_percent`].
+pub fn percent_of_scalar(scalar: f64) -> Option<i64> {
+    round_percent(scalar)
+}
+
+/// `db` brought into `range` (both ends included).
+pub fn clamp_db(db: f64, range: LevelRange) -> f64 {
+    db.clamp(range.min_db, range.max_db)
+}
+
+/// Where `db` sits in `range` from 0 (its lowest) to 1 (its highest), clamped.
+pub fn db_fraction(db: f64, range: LevelRange) -> f32 {
+    let span = range.max_db - range.min_db;
+    if span <= 0.0 {
+        return 0.0;
+    }
+    ((clamp_db(db, range) - range.min_db) / span) as f32
 }
 
 fn db_text(v: f64) -> String {
@@ -278,6 +327,67 @@ pub fn read_mixer() -> Option<Mixer> {
     }
 }
 
+/// What a write says when this platform has no Core Audio.
+#[cfg(not(windows))]
+const NOT_AVAILABLE: &str = "Windows' mixer can't be changed on this platform.";
+
+/// Sets the Windows volume of a G6 endpoint: 0..100 %, clamped, as the Windows mixer's slider does.
+/// `endpoint` is the short name the read keys by ('Speakers', 'External Mic'); `None` is the default (or first) G6
+/// endpoint of that direction, which is the one the read calls the playback master. `flow` is [`Flow::Playback`] or
+/// [`Flow::Recording`].
+pub fn set_endpoint_volume(flow: Flow, endpoint: Option<&str>, percent: i64) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::set_endpoint_volume(flow, endpoint, percent)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (flow, endpoint, percent);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
+/// Sets the Windows mute of a G6 endpoint; `endpoint` as for [`set_endpoint_volume`].
+pub fn set_endpoint_mute(flow: Flow, endpoint: Option<&str>, muted: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::set_endpoint_mute(flow, endpoint, muted)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (flow, endpoint, muted);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
+/// Sets the mute of a monitoring topology part, found by the label [`group_monitoring`] gives it ('Line In',
+/// 'External Mic', ...).
+pub fn set_monitoring_mute(strip: &str, muted: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::set_monitoring_mute(strip, muted)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (strip, muted);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
+/// Sets a monitoring topology part's level in dB, clamped to the range the part reports. A part without
+/// `IAudioVolumeLevel::GetLevelRange` is refused: the control stays read only.
+pub fn set_monitoring_level(strip: &str, db: f64) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::set_monitoring_level(strip, db)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (strip, db);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
 /// The current peak level (0..1, linear) of what the G6 is playing: Core Audio's `IAudioMeterInformation` on the
 /// G6 playback endpoint. Not `Send`: keep it on the thread that opened it.
 ///
@@ -341,6 +451,7 @@ mod tests {
             name: name.into(),
             level_db: db.to_vec(),
             muted,
+            level_range: None,
         }
     }
 
@@ -423,6 +534,44 @@ mod tests {
         assert_eq!(round_percent(f64::INFINITY), None);
     }
 
+    #[test]
+    fn a_percent_is_core_audio_s_scalar() {
+        assert_eq!(scalar_of_percent(0), 0.0);
+        assert_eq!(scalar_of_percent(100), 1.0);
+        assert!((scalar_of_percent(37) - 0.37).abs() < 1e-6);
+        // Out of range is clamped, not passed on.
+        assert_eq!(scalar_of_percent(-5), 0.0);
+        assert_eq!(scalar_of_percent(150), 1.0);
+        assert_eq!(percent_of_scalar(0.0), Some(0));
+        assert_eq!(percent_of_scalar(1.0), Some(100));
+        assert_eq!(percent_of_scalar(0.37), Some(37));
+    }
+
+    #[test]
+    fn a_level_is_clamped_to_its_range() {
+        let range = LevelRange {
+            min_db: -60.0,
+            max_db: 0.0,
+            step_db: 0.5,
+        };
+        assert_eq!(clamp_db(-9.0, range), -9.0);
+        assert_eq!(clamp_db(-90.0, range), -60.0);
+        assert_eq!(clamp_db(6.0, range), 0.0);
+        assert_eq!(db_fraction(-60.0, range), 0.0);
+        assert_eq!(db_fraction(-30.0, range), 0.5);
+        assert_eq!(db_fraction(0.0, range), 1.0);
+        assert_eq!(db_fraction(6.0, range), 1.0);
+        assert_eq!(db_fraction(-90.0, range), 0.0);
+    }
+
+    #[test]
+    fn a_monitoring_part_s_label_is_the_mixer_s() {
+        assert_eq!(monitoring_label("Microphone Volume"), "External Mic");
+        assert_eq!(monitoring_label("Auxiliary Mute"), "Line In");
+        assert_eq!(monitoring_label("SPDIF-In Volume"), "SPDIF In");
+        assert_eq!(monitoring_label("Something Else"), "Something Else");
+    }
+
     fn sample() -> Mixer {
         let ep = |pct, db, muted, default| EndpointEntry {
             level_percent: pct,
@@ -442,6 +591,7 @@ mod tests {
                     MonitoringEntry {
                         level_db: Some(-9.0),
                         muted: Some(true),
+                        level_range: None,
                     },
                 ),
                 (
@@ -449,6 +599,7 @@ mod tests {
                     MonitoringEntry {
                         level_db: None,
                         muted: Some(false),
+                        level_range: None,
                     },
                 ),
                 ("Odd".into(), MonitoringEntry::default()),
@@ -487,5 +638,9 @@ mod tests {
     fn not_available_off_windows() {
         assert!(read_mixer().is_none());
         assert!(open_output_meter().is_none());
+        assert!(set_endpoint_volume(Flow::Playback, None, 50).is_err());
+        assert!(set_endpoint_mute(Flow::Recording, None, true).is_err());
+        assert!(set_monitoring_mute("Line In", true).is_err());
+        assert!(set_monitoring_level("Line In", -6.0).is_err());
     }
 }

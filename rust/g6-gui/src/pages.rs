@@ -15,7 +15,7 @@ use mdshared_ui::meter::{LevelMeter, draw_meter};
 
 use crate::facts::{self, DASH};
 use crate::icons;
-use crate::intent::{self, SWATCHES, Setting};
+use crate::intent::{self, SWATCHES, Setting, Val};
 use crate::kit::{
     self, Bind, Card, Ctl, Draw, Env, Hit, Item, Part, Tone, Why, dd, dimmed, live_seg, row, seg,
     seg_sm, value,
@@ -32,6 +32,23 @@ fn frac(level: Option<i64>, max: f32) -> Option<f32> {
 
 fn live(s: Setting) -> Bind {
     Bind::Live(s)
+}
+
+/// A Windows strip control that is live only when Windows gave the value it would write.
+fn mixer_volume_bind(present: Option<u8>, s: Setting) -> Bind {
+    if present.is_some() {
+        Bind::Live(s)
+    } else {
+        Bind::Off(Why::NoEndpoint)
+    }
+}
+
+fn mixer_mute_bind(present: Option<bool>, s: Setting) -> Bind {
+    if present.is_some() {
+        Bind::Live(s)
+    } else {
+        Bind::Off(Why::NoEndpoint)
+    }
 }
 
 fn toggle_row(label: &str, on: Option<bool>, bind: Bind) -> kit::RowSpec {
@@ -440,6 +457,9 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
         .item()
     };
     let dec = facts::index_of(&facts::DECODER_MODES, s.decoder_mode.as_deref());
+    let master = m.mixer.as_ref().map(|x| x.master);
+    let vol_bind = mixer_volume_bind(master.and_then(|s| s.volume), Setting::MasterVolume);
+    let mute_bind = mixer_mute_bind(master.and_then(|s| s.muted), Setting::MasterMute);
     let unreported = |v: Option<String>| {
         v.unwrap_or_else(|| {
             if m.direct() {
@@ -477,14 +497,14 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
                 row(
                     "Volume",
                     Ctl::Slider {
-                        frac: m.mixer.as_ref().and_then(|x| x.master.volume).map(|v| f32::from(v) / 100.0),
-                        reading: m.mixer.as_ref().and_then(|x| x.master.volume).map_or(DASH.into(), |v| v.to_string()),
+                        frac: master.and_then(|x| x.volume).map(|v| f32::from(v) / 100.0),
+                        reading: master.and_then(|x| x.volume).map_or(DASH.into(), |v| v.to_string()),
                         from_middle: false,
-                        bind: Bind::Off(Why::Windows),
+                        bind: vol_bind,
                     },
                 )
                 .item(),
-                row("Mute", Ctl::Toggle(m.mixer.as_ref().and_then(|x| x.master.muted), Bind::Off(Why::Windows))).item(),
+                row("Mute", Ctl::Toggle(master.and_then(|x| x.muted), mute_bind)).item(),
                 Item::Sub("Speaker setup".into()),
                 layout_row(0),
                 layout_row(1),
@@ -512,30 +532,55 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
 
 // ---- Mixer -------------------------------------------------------------------------------------
 
+/// A strip of a mixer group: its name, what Windows says, and what its fader and Mute button write.
+type MixStrip = (String, Option<Strip>, Bind, Bind);
+
 fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'static>> {
     let s = &m.status;
     let mx = m.mixer.clone();
     let strip_of = |f: &dyn Fn(&MixerView) -> Strip| mx.as_ref().map(f);
-    let mon: Vec<(String, Option<Strip>)> = (0..4)
-        .map(|i| (MONITORING[i].to_string(), strip_of(&|v| v.monitoring[i])))
+    let mon: Vec<MixStrip> = (0..4)
+        .map(|i| {
+            let st = strip_of(&|v| v.monitoring[i]);
+            // The fader has a position only where Windows reports the part's range; then its level can be set.
+            let level = match (st.and_then(|x| x.db_range), st.and_then(|x| x.db)) {
+                (Some(_), _) => Bind::Live(Setting::MonitoringLevel(i as u8)),
+                (None, Some(_)) => Bind::Off(Why::NoRange),
+                (None, None) => Bind::Off(Why::NoEndpoint),
+            };
+            let mute = match st.and_then(|x| x.muted) {
+                Some(_) => Bind::Live(Setting::MonitoringMute(i as u8)),
+                None => Bind::Off(Why::NoEndpoint),
+            };
+            (MONITORING[i].to_string(), st, level, mute)
+        })
         .collect();
-    let rec: Vec<(String, Option<Strip>)> = (0..5)
-        .map(|i| (RECORDING[i].to_string(), strip_of(&|v| v.recording[i])))
+    let rec: Vec<MixStrip> = (0..5)
+        .map(|i| {
+            let st = strip_of(&|v| v.recording[i]);
+            let vol =
+                mixer_volume_bind(st.and_then(|x| x.volume), Setting::RecordingVolume(i as u8));
+            let mute = mixer_mute_bind(st.and_then(|x| x.muted), Setting::RecordingMute(i as u8));
+            (RECORDING[i].to_string(), st, vol, mute)
+        })
         .collect();
-    let master = vec![(
+    let master_strip = strip_of(&|v| v.master);
+    let master: Vec<MixStrip> = vec![(
         s.output.clone().unwrap_or_else(|| "Playback".into()),
-        strip_of(&|v| v.master),
+        master_strip,
+        mixer_volume_bind(master_strip.and_then(|x| x.volume), Setting::MasterVolume),
+        mixer_mute_bind(master_strip.and_then(|x| x.muted), Setting::MasterMute),
     )];
     let mix_muted = mx.as_ref().and_then(|v| v.mix_muted);
     // The live playback level, copied into the strip's drawing: only the Playback strip has a source today. Line In,
     // Mic, SPDIF and What U Hear have no meter yet, so they say so rather than show a fake level.
     let level = meters.source().map(|(l, r)| (l.clone(), r.clone()));
     let group = |title: &str,
-                 strips: Vec<(String, Option<Strip>)>,
+                 strips: Vec<MixStrip>,
                  head: Option<Option<bool>>,
                  wide: bool,
                  level: Option<(LevelMeter, LevelMeter)>| {
-        let names: Vec<String> = strips.iter().map(|(n, _)| n.clone()).collect();
+        let names: Vec<String> = strips.iter().map(|(n, ..)| n.clone()).collect();
         let mut c = Card::new(title, Vec::new()).rack(names.clone(), wide);
         c.parts.clear();
         if let Some(h) = head {
@@ -579,9 +624,9 @@ fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'static>> {
                     ),
                 ]),
                 Item::Note(if m.mixer.is_some() {
-                    "Levels and mutes are the Windows ones (Core Audio). Monitoring strips only have a level in dB, so their faders have no position.".into()
+                    "Levels and mutes are Windows' own (Core Audio) and are written from here. Monitoring strips have a fader only where Windows reports the part's range.".into()
                 } else {
-                    "Levels and mutes are the Windows ones (Core Audio). They show — because Windows gave none. Monitoring strips only have a level in dB.".into()
+                    "Windows gave no mixer, so every strip shows —. Levels and mutes are Windows' own (Core Audio).".into()
                 }),
             ],
         )
@@ -599,14 +644,14 @@ fn strips_rack(
     p: &mut Painter,
     env: &mut Env,
     r: Rect,
-    strips: &[(String, Option<Strip>)],
+    strips: &[MixStrip],
     names: &[String],
     wide: bool,
     level: Option<(&LevelMeter, &LevelMeter, Instant)>,
 ) {
     let pal = env.pal;
     let w = kit::strip_w(p, names, wide);
-    for (i, (name, st)) in strips.iter().enumerate() {
+    for (i, (name, st, fader_bind, mute_bind)) in strips.iter().enumerate() {
         let col = Rect::new(r.x + w * i as f32, r.y, w, r.h);
         if i > 0 {
             let px = p.px().max(1.0);
@@ -659,7 +704,14 @@ fn strips_rack(
         }
         let vol = st.and_then(|s| s.volume);
         let db = st.and_then(|s| s.db);
-        let frac = env.glide(vol.map(|v| f32::from(v) / 100.0), false);
+        // A percent strip's fader is its volume; a monitoring strip's is its dB within the range Windows reported.
+        let frac = match (vol, db, st.and_then(|s| s.db_range)) {
+            (Some(v), _, _) => Some(f32::from(v) / 100.0),
+            (None, Some(d), Some(range)) => Some(g6_osaudio::db_fraction(d, range)),
+            _ => None,
+        };
+        let held = env.held(*fader_bind);
+        let frac = env.glide(frac, held);
         // The fader stops above the "no meter" line, so no groove runs through the words.
         let fader_h = fd.h - if level.is_none() { NO_METER_H } else { 0.0 };
         vslider(
@@ -670,8 +722,12 @@ fn strips_rack(
             false,
             pal.popup,
         );
-        env.hits
-            .add(Hit::Inert(Why::Windows), Rect::new(x, fd.y, fader_w, fd.h));
+        let fader_hit = match env.gate(*fader_bind) {
+            Err(why) => Hit::Inert(why),
+            Ok(strip) if frac.is_some() => Hit::Slide(strip),
+            Ok(_) => Hit::Inert(Why::NotRead),
+        };
+        env.hits.add(fader_hit, Rect::new(x, fd.y, fader_w, fd.h));
         let reading = match (vol, db) {
             (Some(v), _) => v.to_string(),
             (None, Some(d)) => facts::db_short(d),
@@ -698,27 +754,42 @@ fn strips_rack(
         };
         p.frame(btn, 5.0, fill, edge);
         p.text_center(Face::Semibold, 11.0, btn, "Mute", ink);
-        env.hits.add(Hit::Inert(Why::Windows), btn);
+        let mute_hit = match (env.gate(*mute_bind), muted) {
+            (Err(why), _) => Hit::Inert(why),
+            (Ok(_), Some(m)) => Hit::Set(mute_bind_setting(*mute_bind), Val::On(!m)),
+            (Ok(_), None) => Hit::Inert(Why::NotRead),
+        };
+        env.hits.add(mute_hit, btn);
     }
 }
 
-fn strip_slider(st: Option<Strip>) -> Ctl {
+/// The setting of a bound control. A strip's Mute region is only ever made from a `Live` binding.
+fn mute_bind_setting(bind: Bind) -> Setting {
+    match bind {
+        Bind::Live(s) => s,
+        Bind::Off(_) => unreachable!("a mute region is only made for a live binding"),
+    }
+}
+
+fn strip_slider(st: Option<Strip>, bind: Bind) -> Ctl {
     let v = st.and_then(|s| s.volume);
     Ctl::Slider {
         frac: v.map(|v| f32::from(v) / 100.0),
         reading: v.map_or(DASH.into(), |v| v.to_string()),
         from_middle: false,
-        bind: Bind::Off(Why::Windows),
+        bind,
     }
 }
 
-/// A monitoring level is in dB with no known range, so the reading says it and the knob has no place.
-fn db_slider(st: Option<Strip>) -> Ctl {
+/// A monitoring level is in dB; its slider has a position only where Windows reports the part's range.
+fn db_slider(st: Option<Strip>, bind: Bind) -> Ctl {
     Ctl::Slider {
-        frac: None,
+        frac: st
+            .and_then(|s| s.db.zip(s.db_range))
+            .map(|(d, r)| g6_osaudio::db_fraction(d, r)),
         reading: st.and_then(|s| s.db).map_or(DASH.into(), facts::db),
         from_middle: false,
-        bind: Bind::Off(Why::Windows),
+        bind,
     }
 }
 
@@ -731,6 +802,14 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
     let mic_eq = rec.mic_eq;
     let rec_mic = m.mixer.as_ref().map(|v| v.recording[1]);
     let mon_mic = m.mixer.as_ref().map(|v| v.monitoring[1]);
+    let rec_vol = mixer_volume_bind(rec_mic.and_then(|s| s.volume), Setting::RecordingVolume(1));
+    let rec_mute = mixer_mute_bind(rec_mic.and_then(|s| s.muted), Setting::RecordingMute(1));
+    let mon_mute = mixer_mute_bind(mon_mic.and_then(|s| s.muted), Setting::MonitoringMute(1));
+    let mon_level = match (mon_mic.and_then(|s| s.db_range), mon_mic.and_then(|s| s.db)) {
+        (Some(_), _) => Bind::Live(Setting::MonitoringLevel(1)),
+        (None, Some(_)) => Bind::Off(Why::NoRange),
+        (None, None) => Bind::Off(Why::NoEndpoint),
+    };
     let mut preset_row = row(
         "Mic EQ preset",
         dd(
@@ -748,11 +827,11 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
             "Microphone",
             vec![
                 row("Mic boost (dB)", seg(&facts::MIC_BOOSTS, facts::mic_boost_index(s), live(Setting::MicBoost))).item(),
-                row("Recording volume", strip_slider(rec_mic)).item(),
-                toggle_row("Mute recording", rec_mic.and_then(|s| s.muted), Bind::Off(Why::Windows)).item(),
-                row("Monitoring volume", db_slider(mon_mic)).item(),
-                toggle_row("Mute monitoring", mon_mic.and_then(|s| s.muted), Bind::Off(Why::Windows)).item(),
-                Item::Note("Monitoring plays the microphone back on the output. Volumes and mutes are Windows' (the External Mic); they show — when Windows gave none, and the monitoring level is in dB.".into()),
+                row("Recording volume", strip_slider(rec_mic, rec_vol)).item(),
+                toggle_row("Mute recording", rec_mic.and_then(|s| s.muted), rec_mute).item(),
+                row("Monitoring volume", db_slider(mon_mic, mon_level)).item(),
+                toggle_row("Mute monitoring", mon_mic.and_then(|s| s.muted), mon_mute).item(),
+                Item::Note("Monitoring plays the microphone back on the output. Volumes and mutes are Windows' (the External Mic) and are written from here; they show — when Windows gave none, and the monitoring fader appears only where Windows reports the level range.".into()),
             ],
         ),
         Card::new(

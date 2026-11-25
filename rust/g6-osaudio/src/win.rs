@@ -1,4 +1,8 @@
-//! Windows Core Audio reads. Read only: nothing here calls a `Set*` method.
+//! Windows Core Audio reads and writes.
+//!
+//! Reads: endpoints, topology parts, the speaker mask, the meter. Writes: an endpoint's scalar volume and mute
+//! (`IAudioEndpointVolume::SetMasterVolumeLevelScalar` / `SetMute`) and a topology part's mute and level
+//! (`IAudioMute::SetMute`, `IAudioVolumeLevel::SetLevelUniform`), all with a null event context.
 //!
 //! COM rules kept here: every public entry point first joins the calling thread to the MTA ([`ComGuard`]) and drops
 //! all its interface pointers before the guard goes; pointers are never handed to another thread (the types that
@@ -26,7 +30,8 @@ use windows::Win32::System::Variant::{VT_LPWSTR, VT_UI4};
 use windows::core::{Interface, PWSTR, Result};
 
 use crate::{
-    EndpointVolume, Flow, TopologyControl, build_mixer, is_g6_endpoint, round_percent, round2,
+    EndpointVolume, Flow, LevelRange, TopologyControl, build_mixer, is_g6_endpoint,
+    monitoring_label, round_percent, round2,
 };
 
 /// Joins the calling thread to the MTA and leaves it again on drop (only when this guard joined it). The raw-pointer
@@ -196,7 +201,14 @@ fn read_part(part: &IPart) -> Result<Option<TopologyControl>> {
                 ctl.level_db.push(round2(f64::from(level.GetLevel(ch)?)));
             }
             let (mut lo, mut hi, mut step) = (0.0f32, 0.0f32, 0.0f32);
-            level.GetLevelRange(0, &mut lo, &mut hi, &mut step)?;
+            // A part that doesn't report a range keeps its level read only; it doesn't make the whole mixer fail.
+            if level.GetLevelRange(0, &mut lo, &mut hi, &mut step).is_ok() {
+                ctl.level_range = Some(LevelRange {
+                    min_db: f64::from(lo),
+                    max_db: f64::from(hi),
+                    step_db: f64::from(step),
+                });
+            }
         }
         if let Some(mute) = mute {
             ctl.muted = Some(mute.GetMute()?.as_bool());
@@ -205,9 +217,9 @@ fn read_part(part: &IPart) -> Result<Option<TopologyControl>> {
     }
 }
 
-/// `monitoring`: walk upstream from the playback endpoint's connector and collect every volume/mute part.
-fn monitoring(en: &IMMDeviceEnumerator) -> Result<Vec<TopologyControl>> {
-    let mut controls: Vec<(String, TopologyControl)> = Vec::new();
+/// Every volume/mute part on the playback endpoints' upstream paths, in the read's order.
+fn monitoring_parts(en: &IMMDeviceEnumerator) -> Result<Vec<IPart>> {
+    let mut parts = Vec::new();
     for (_name, dev) in g6_devices(en, eRender)? {
         // SAFETY: COM calls on pointers we own; part indexes stay below the count the list reported.
         unsafe {
@@ -222,20 +234,30 @@ fn monitoring(en: &IMMDeviceEnumerator) -> Result<Vec<TopologyControl>> {
                     continue;
                 }
                 seen.push(pid);
-                if let Some(ctl) = read_part(&part)? {
-                    let mut key = ctl.name.clone();
-                    while controls.iter().any(|(k, _)| *k == key) {
-                        key.push('\'');
+                let mut incoming = Vec::new();
+                if let Ok(list) = part.EnumPartsIncoming() {
+                    for i in 0..list.GetCount()? {
+                        incoming.push(list.GetPart(i)?);
                     }
-                    controls.push((key, ctl));
                 }
-                let Ok(incoming) = part.EnumPartsIncoming() else {
-                    continue;
-                };
-                for i in 0..incoming.GetCount()? {
-                    stack.push(incoming.GetPart(i)?);
-                }
+                parts.push(part);
+                stack.extend(incoming);
             }
+        }
+    }
+    Ok(parts)
+}
+
+/// `monitoring`: walk upstream from the playback endpoint's connector and collect every volume/mute part.
+fn monitoring(en: &IMMDeviceEnumerator) -> Result<Vec<TopologyControl>> {
+    let mut controls: Vec<(String, TopologyControl)> = Vec::new();
+    for part in monitoring_parts(en)? {
+        if let Some(ctl) = read_part(&part)? {
+            let mut key = ctl.name.clone();
+            while controls.iter().any(|(k, _)| *k == key) {
+                key.push('\'');
+            }
+            controls.push((key, ctl));
         }
     }
     Ok(controls.into_iter().map(|(_, c)| c).collect())
@@ -262,6 +284,140 @@ pub fn read_mixer() -> Option<crate::Mixer> {
         Ok(build_mixer(&eps, &mon, mask))
     }
     all().ok()
+}
+
+fn core_error(e: windows::core::Error) -> String {
+    format!("Core Audio refused: {e}")
+}
+
+/// The G6 endpoint a write targets: the one `short` names, or for `None` the default endpoint of that direction when
+/// it is a G6 and otherwise the first one — the same pick the read makes for the playback master.
+fn endpoint_of(flow: EDataFlow, short: Option<&str>) -> std::result::Result<IMMDevice, String> {
+    let en = enumerator().map_err(core_error)?;
+    let mut devices = g6_devices(&en, flow).map_err(core_error)?;
+    if devices.is_empty() {
+        return Err("Windows has no G6 audio endpoint.".into());
+    }
+    if let Some(want) = short {
+        return devices
+            .into_iter()
+            .find(|(name, _)| crate::short_name(name).eq_ignore_ascii_case(want))
+            .map(|(_, dev)| dev)
+            .ok_or_else(|| format!("Windows has no G6 endpoint named {want}."));
+    }
+    let default = default_id(&en, flow);
+    let found = default.and_then(|id| {
+        devices
+            .iter()
+            .position(|(_, dev)| device_id(dev).ok().as_deref() == Some(id.as_str()))
+    });
+    Ok(devices.swap_remove(found.unwrap_or(0)).1)
+}
+
+fn flow_of(flow: Flow) -> EDataFlow {
+    match flow {
+        Flow::Playback => eRender,
+        Flow::Recording => eCapture,
+    }
+}
+
+/// `set_endpoint_volume`: `IAudioEndpointVolume::SetMasterVolumeLevelScalar` on the G6 endpoint, null event context.
+pub fn set_endpoint_volume(
+    flow: Flow,
+    short: Option<&str>,
+    percent: i64,
+) -> std::result::Result<(), String> {
+    let _com = ComGuard::new();
+    let dev = endpoint_of(flow_of(flow), short)?;
+    // SAFETY: Activate gives this thread its own reference to the endpoint's volume interface; the scalar is
+    // 0.0..=1.0 (clamped by `scalar_of_percent`) and the event context is null, as for Windows' own mixer.
+    unsafe {
+        let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).map_err(core_error)?;
+        vol.SetMasterVolumeLevelScalar(crate::scalar_of_percent(percent), std::ptr::null())
+            .map_err(|e| format!("Windows did not take the volume: {e}"))
+    }
+}
+
+/// `set_endpoint_mute`: `IAudioEndpointVolume::SetMute` on the G6 endpoint, null event context.
+pub fn set_endpoint_mute(
+    flow: Flow,
+    short: Option<&str>,
+    muted: bool,
+) -> std::result::Result<(), String> {
+    let _com = ComGuard::new();
+    let dev = endpoint_of(flow_of(flow), short)?;
+    // SAFETY: as `set_endpoint_volume`: an owned interface pointer used on this thread only.
+    unsafe {
+        let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).map_err(core_error)?;
+        vol.SetMute(muted, std::ptr::null())
+            .map_err(|e| format!("Windows did not take the mute: {e}"))
+    }
+}
+
+/// The monitoring part with this mixer label: the ' Mute' part for a mute, the one with a level for a level.
+fn monitoring_part(strip: &str, mute: bool) -> std::result::Result<IPart, String> {
+    let en = enumerator().map_err(core_error)?;
+    for part in monitoring_parts(&en).map_err(core_error)? {
+        // SAFETY: GetName returns a CoTaskMem string that `take_string` frees.
+        let name = unsafe { part.GetName() }
+            .map(take_string)
+            .map_err(core_error)?;
+        if monitoring_label(&name) != strip {
+            continue;
+        }
+        let is_mute = name.ends_with(" Mute");
+        if is_mute == mute {
+            let has_control = if mute {
+                part_activate::<IAudioMute>(&part).is_some()
+            } else {
+                part_activate::<IAudioVolumeLevel>(&part).is_some()
+            };
+            if has_control {
+                return Ok(part);
+            }
+        }
+    }
+    Err(format!(
+        "Windows has no G6 monitoring part named {strip} {}.",
+        if mute { "to mute" } else { "with a level" }
+    ))
+}
+
+/// `set_monitoring_mute`: `IAudioMute::SetMute` on the part the read groups under `strip`.
+pub fn set_monitoring_mute(strip: &str, muted: bool) -> std::result::Result<(), String> {
+    let _com = ComGuard::new();
+    let part = monitoring_part(strip, true)?;
+    let mute = part_activate::<IAudioMute>(&part)
+        .ok_or_else(|| format!("Windows' {strip} part has no mute control."))?;
+    // SAFETY: an owned interface pointer used on this thread only; null event context.
+    unsafe {
+        mute.SetMute(muted, None)
+            .map_err(|e| format!("Windows did not take the {strip} mute: {e}"))
+    }
+}
+
+/// `set_monitoring_level`: `IAudioVolumeLevel::SetLevelUniform` on the part the read groups under `strip`, with the
+/// level clamped to the range the part reports right now.
+pub fn set_monitoring_level(strip: &str, db: f64) -> std::result::Result<(), String> {
+    let _com = ComGuard::new();
+    let part = monitoring_part(strip, false)?;
+    let level = part_activate::<IAudioVolumeLevel>(&part)
+        .ok_or_else(|| format!("Windows' {strip} part has no level control."))?;
+    // SAFETY: an owned interface pointer used on this thread only; `GetLevelRange` writes the three locals.
+    unsafe {
+        let (mut lo, mut hi, mut step) = (0.0f32, 0.0f32, 0.0f32);
+        level
+            .GetLevelRange(0, &mut lo, &mut hi, &mut step)
+            .map_err(|e| format!("Windows did not report the {strip} level range: {e}"))?;
+        let range = LevelRange {
+            min_db: f64::from(lo),
+            max_db: f64::from(hi),
+            step_db: f64::from(step),
+        };
+        level
+            .SetLevelUniform(crate::clamp_db(db, range) as f32, None)
+            .map_err(|e| format!("Windows did not take the {strip} level: {e}"))
+    }
 }
 
 /// IAudioMeterInformation of the G6 playback endpoint. Field order matters: the interface is released before the

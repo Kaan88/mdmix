@@ -522,6 +522,8 @@ fn status_with_mixer_matches_python() {
                     .map(|d| d.as_f64().unwrap())
                     .collect(),
                 muted: t["muted"].as_bool(),
+                // Python doesn't read the range; the mixer text and JSON don't print it.
+                level_range: None,
             })
             .collect();
         let mask = c["mask"].as_u64().map(|m| m as u32);

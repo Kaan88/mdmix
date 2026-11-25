@@ -185,7 +185,12 @@ fn recording_of(v: &Map<String, Value>) -> RecordingStatus {
 // ---- the mixer ---------------------------------------------------------------------------------
 
 fn strip_json(s: &Strip) -> Value {
-    json!({ "volume": s.volume, "db": s.db, "muted": s.muted })
+    json!({
+        "volume": s.volume,
+        "db": s.db,
+        "muted": s.muted,
+        "db_range": s.db_range.map(|r| [r.min_db, r.max_db, r.step_db]),
+    })
 }
 
 fn strip_of(v: &Value) -> Strip {
@@ -194,7 +199,17 @@ fn strip_of(v: &Value) -> Strip {
         volume: o.and_then(|o| o.get("volume")).and_then(u8_of),
         db: o.and_then(|o| o.get("db")).and_then(Value::as_f64),
         muted: o.and_then(|o| boolean(o, "muted")),
+        db_range: o.and_then(|o| o.get("db_range")).and_then(level_range_of),
     }
+}
+
+fn level_range_of(v: &Value) -> Option<g6_osaudio::LevelRange> {
+    let a = v.as_array()?;
+    Some(g6_osaudio::LevelRange {
+        min_db: a.first()?.as_f64()?,
+        max_db: a.get(1)?.as_f64()?,
+        step_db: a.get(2)?.as_f64()?,
+    })
 }
 
 fn mixer_json(m: &MixerView) -> Value {

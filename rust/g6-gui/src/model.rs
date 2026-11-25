@@ -106,13 +106,15 @@ pub enum Conn {
 }
 
 /// The level and mute of one mixer strip, as Core Audio reports them. `None` is unknown. Playback and recording
-/// strips have a Windows percent; monitoring strips only have a level in dB (Core Audio gives no range for them, so
-/// no position on a fader).
+/// strips have a Windows percent; monitoring strips have a level in dB with the range the part reports (when it does,
+/// which is what makes the level writable), so the fader has a position only then.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Strip {
     pub volume: Option<u8>,
     pub db: Option<f64>,
     pub muted: Option<bool>,
+    /// `IAudioVolumeLevel::GetLevelRange` of a monitoring part; `None` for endpoints and for parts without one.
+    pub db_range: Option<g6_osaudio::LevelRange>,
 }
 
 impl Strip {
@@ -121,6 +123,7 @@ impl Strip {
             volume: Some(volume),
             db: None,
             muted: Some(muted),
+            db_range: None,
         }
     }
 }
@@ -175,6 +178,7 @@ impl MixerView {
                     volume: None,
                     db: e.level_db,
                     muted: e.muted,
+                    db_range: e.level_range,
                 })
                 .unwrap_or_default();
         }
@@ -396,6 +400,7 @@ mod tests {
                 MonitoringEntry {
                     level_db: Some(-9.0),
                     muted: Some(true),
+                    level_range: None,
                 },
             )],
             speaker_layout: Some("5.1".into()),

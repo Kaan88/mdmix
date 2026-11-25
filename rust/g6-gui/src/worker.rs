@@ -3,12 +3,13 @@
 //! A status read is up to 46 queries, and each one waits up to 500 ms for an answer, so it never runs on the UI
 //! thread. Commands that pile up while one runs are merged ([`Queue`]): reads are one read, and a newer write for a
 //! setting replaces the one still waiting. Every turn of the loop sends the waiting writes in order, then reads the
-//! whole status (and the mixer from Windows, `g6_osaudio::read_mixer`, Core Audio reads only: no Set* call), and
-//! hands back one [`ReadResult`]. The mixer read stays on this thread because its COM apartment does.
+//! whole status (and the mixer from Windows, `g6_osaudio::read_mixer`), and hands back one [`ReadResult`]. The mixer
+//! read stays on this thread because its COM apartment does.
 //!
 //! A write goes out as the reports `Action::batches` builds, the ones the CLI sends for the same flag, written the way
-//! the CLI's HID transport writes them (open, non-blocking, each report then one read of its answer, close). A batch
-//! for USB Audio Control is refused: the Rust port has no USB Audio Control writes, and the window never asks for one.
+//! the CLI's HID transport writes them (open, non-blocking, each report then one read of its answer, close); a
+//! Windows mixer write goes to `g6_osaudio` on this same thread (`Core Audio`). A batch for USB Audio Control is
+//! refused: the Rust port has no USB Audio Control writes, and the window never asks for one.
 
 use std::sync::mpsc::{self, Sender};
 use std::thread;
@@ -19,15 +20,15 @@ use g6_proto::packet::{Batch, HidReport, ProtoError};
 use g6_proto::status::DeviceStatus;
 use g6_proto::types::Output;
 
-use crate::intent::{Setting, Val};
+use crate::intent::{OsWrite, Setting, Target, Val};
 use crate::model::MixerView;
 
-/// One write: the setting, its value and the CLI action that writes it.
+/// One write: the setting, its value and the target that writes it (HID reports or a Windows mixer value).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Write {
     pub setting: Setting,
     pub val: Val,
-    pub action: Action,
+    pub target: Target,
 }
 
 /// What the UI asks of the worker.
@@ -83,6 +84,8 @@ impl Queue {
 pub trait Device {
     /// Writes the reports of `w`, in order.
     fn send(&mut self, w: &Write, reports: &[HidReport]) -> Result<(), String>;
+    /// Writes a Windows mixer value for `w` through Core Audio.
+    fn os_write(&mut self, w: &Write, os: &OsWrite) -> Result<(), String>;
     fn read(&mut self) -> Result<DeviceStatus, String>;
     fn mixer(&mut self) -> Option<MixerView>;
 }
@@ -124,7 +127,10 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
         .map(|w| WriteOutcome {
             setting: w.setting,
             val: w.val,
-            result: reports_of(&w.action).and_then(|r| dev.send(w, &r)),
+            result: match &w.target {
+                Target::Hid(action) => reports_of(action).and_then(|r| dev.send(w, &r)),
+                Target::Os(os) => dev.os_write(w, os),
+            },
         })
         .collect::<Vec<_>>();
     let mut status = dev.read();
@@ -233,6 +239,25 @@ impl Device for RealDevice {
         }
     }
 
+    fn os_write(&mut self, _w: &Write, os: &OsWrite) -> Result<(), String> {
+        match os {
+            OsWrite::EndpointVolume {
+                flow,
+                endpoint,
+                percent,
+            } => g6_osaudio::set_endpoint_volume(*flow, endpoint.as_deref(), *percent),
+            OsWrite::EndpointMute {
+                flow,
+                endpoint,
+                muted,
+            } => g6_osaudio::set_endpoint_mute(*flow, endpoint.as_deref(), *muted),
+            OsWrite::MonitoringMute { strip, muted } => {
+                g6_osaudio::set_monitoring_mute(strip, *muted)
+            }
+            OsWrite::MonitoringLevel { strip, db } => g6_osaudio::set_monitoring_level(strip, *db),
+        }
+    }
+
     fn mixer(&mut self) -> Option<MixerView> {
         g6_osaudio::read_mixer().as_ref().map(MixerView::from_os)
     }
@@ -273,7 +298,7 @@ mod tests {
         Cmd::Write(Write {
             setting,
             val,
-            action: Action::Eq(true),
+            target: Target::Hid(Action::Eq(true)),
         })
     }
 
@@ -307,11 +332,16 @@ mod tests {
         status: DeviceStatus,
         quiet_reads: usize,
         reads: usize,
+        os_writes: Vec<OsWrite>,
     }
 
     impl Device for Settling {
         fn send(&mut self, _w: &Write, _r: &[HidReport]) -> Result<(), String> {
             self.status.output = Some("Headphones".into());
+            Ok(())
+        }
+        fn os_write(&mut self, _w: &Write, os: &OsWrite) -> Result<(), String> {
+            self.os_writes.push(os.clone());
             Ok(())
         }
         fn read(&mut self) -> Result<DeviceStatus, String> {
@@ -332,7 +362,7 @@ mod tests {
         q.add(Cmd::Write(Write {
             setting: Setting::Output,
             val: Val::Int(1),
-            action: Action::Eq(true),
+            target: Target::Hid(Action::Eq(true)),
         }));
         q
     }
@@ -343,9 +373,11 @@ mod tests {
             status: sample::live_status(),
             quiet_reads: 2,
             reads: 0,
+            os_writes: Vec::new(),
         };
         let r = serve(&mut dev, &switch_to_headphones());
         assert_eq!(dev.reads, 3);
+        assert!(dev.os_writes.is_empty());
         assert_eq!(r.status.unwrap().output.as_deref(), Some("Headphones"));
     }
 
@@ -355,9 +387,35 @@ mod tests {
             status: sample::live_status(),
             quiet_reads: usize::MAX,
             reads: 0,
+            os_writes: Vec::new(),
         };
         let r = serve(&mut dev, &switch_to_headphones());
         assert_eq!(dev.reads, 1 + SETTLE_TRIES);
         assert!(r.status.unwrap().output.is_none());
+    }
+
+    #[test]
+    fn a_windows_mixer_write_goes_to_the_os_and_not_to_hid() {
+        let mut dev = Settling {
+            status: sample::live_status(),
+            quiet_reads: 0,
+            reads: 0,
+            os_writes: Vec::new(),
+        };
+        let os = OsWrite::EndpointVolume {
+            flow: g6_osaudio::Flow::Playback,
+            endpoint: None,
+            percent: 42,
+        };
+        let mut q = Queue::default();
+        q.add(Cmd::Write(Write {
+            setting: Setting::MasterVolume,
+            val: Val::Int(42),
+            target: Target::Os(os.clone()),
+        }));
+        let r = serve(&mut dev, &q);
+        assert_eq!(dev.os_writes, [os]);
+        assert_eq!(r.writes.len(), 1);
+        assert!(r.writes[0].result.is_ok());
     }
 }

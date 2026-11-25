@@ -21,7 +21,7 @@ use std::time::Instant;
 use crate::facts::{self, DASH};
 use crate::fx::Fx;
 use crate::icons;
-use crate::intent::Setting;
+use crate::intent::{Setting, Val};
 use crate::kit::{self, Bind, Env, Hit, Hits, Tone, Why, chrome_pal};
 use crate::levels::Meters;
 use crate::model::{Conn, Model, Page};
@@ -411,6 +411,17 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         y + 14.0,
         pal.text,
     );
+    // The icon is the mute: a click asks for the other state, as the mockup's speaker button does.
+    let mute_bind = match master.and_then(|s| s.muted) {
+        Some(_) => Bind::Live(Setting::MasterMute),
+        None => Bind::Off(Why::NoEndpoint),
+    };
+    let mute_hit = match (env.gate(mute_bind), master.and_then(|s| s.muted)) {
+        (Err(why), _) => Hit::Inert(why),
+        (Ok(_), Some(m)) => Hit::Set(Setting::MasterMute, Val::On(!m)),
+        (Ok(_), None) => Hit::Inert(Why::NotRead),
+    };
+    env.hits.add(mute_hit, Rect::new(x + 2.0, y, 26.0, 28.0));
     let vol = master.and_then(|s| s.volume);
     let reading = vol.map_or(DASH.to_string(), |v| v.to_string());
     let val_w = 40.0;
@@ -420,8 +431,17 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
             .value("side-volume", f32::from(v) / 100.0, fluent::MOVE)
     });
     kit::slider(p, &live, track, frac, false, live.pane);
-    env.hits
-        .add(Hit::Inert(Why::Windows), Rect::new(x, y, inner, 28.0));
+    let bind = if vol.is_some() {
+        Bind::Live(Setting::MasterVolume)
+    } else {
+        Bind::Off(Why::NoEndpoint)
+    };
+    let hit = match (env.gate(bind), frac) {
+        (Ok(s), Some(_)) => Hit::Slide(s),
+        (Ok(_), None) => Hit::Inert(Why::NotRead),
+        (Err(why), _) => Hit::Inert(why),
+    };
+    env.hits.add(hit, Rect::new(x, y, inner, 28.0));
     p.text_right(
         Face::Ui,
         kit::SIZE_VALUE,
