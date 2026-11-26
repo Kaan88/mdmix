@@ -4,11 +4,14 @@
 //! Every HID setting maps to exactly one `g6` flag ([`Setting::flag`], [`argv`]) and to the same
 //! `g6_proto::apply::Action` the CLI builds for that flag, so the reports sent are the ones `tests/vectors/writes.json`
 //! checks. Nothing here builds bytes: `Action::batches` does. The mixer settings have no CLI flag: they write the
-//! endpoint and topology controls Windows' own volume mixer writes. The speaker setup and the lighting effects have no
-//! setting here and stay read only.
+//! endpoint and topology controls Windows' own volume mixer writes. The speaker setup stays read only.
+//!
+//! The lighting effects are the exception to a setting's one write: the G6 stores no effect, so the window streams
+//! frames from its own device worker ([`effect_cmds_in`] builds the commands) and nothing is read back.
 
 use g6_osaudio::Flow;
 use g6_proto::apply::Action;
+use g6_proto::effects::Effect;
 use g6_proto::eq_presets;
 use g6_proto::equalizer::{EQ_BAND_FREQS, EQ_DB_MAX, EQ_DB_MIN};
 use g6_proto::status::DeviceStatus;
@@ -18,6 +21,7 @@ use g6_proto::types::{
 
 use crate::facts;
 use crate::model::{MONITORING, MixerView, Model, RECORDING};
+use crate::worker::{Cmd, EffectRun};
 
 /// One device setting the window can write. Effects and bands are by index into `SbxEffect::ALL` and
 /// `EQ_BAND_FREQS`; the mixer strips are by index into [`RECORDING`] and [`MONITORING`].
@@ -47,6 +51,10 @@ pub enum Setting {
     MicEqPreset,
     Lighting,
     Colour,
+    /// The lighting effect this window streams to the G6: 0 Off, 1 Pulsate, 2 Cycle, 3 Music.
+    Effect,
+    /// Music's colour source: on cycles the colour wheel, off keeps the window's colour.
+    MusicWheel,
     VolumeRing,
     /// Windows' volume of the playback master (0..100 %).
     MasterVolume,
@@ -146,6 +154,30 @@ pub const SWATCHES: [(&str, [u8; 3]); 8] = [
     ("White", [255, 255, 255]),
 ];
 
+/// The Lighting page's effect choices, in the segment's order: Off, then `Effect::ALL` in its order.
+pub const EFFECT_LABELS: [&str; 4] = ["Off", "Pulsate", "Cycle", "Music"];
+
+/// The effect a [`Setting::Effect`] value stands for; `None` is Off (and any other value).
+fn effect_at(v: Val) -> Option<Effect> {
+    match v {
+        Val::Int(n) => usize::try_from(n)
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| Effect::ALL.get(i).copied()),
+        Val::On(_) => None,
+    }
+}
+
+/// Where an effect sits in the Lighting page's segment: Off is 0, then `Effect::ALL`'s order.
+pub fn effect_index(effect: Option<Effect>) -> usize {
+    effect.map_or(0, |e| {
+        Effect::ALL
+            .iter()
+            .position(|x| *x == e)
+            .map_or(0, |i| i + 1)
+    })
+}
+
 /// The strips' names are in [`RECORDING`] and [`MONITORING`]; an index past the end names no strip.
 fn strip_name(names: &[&str], i: u8) -> String {
     names
@@ -220,6 +252,8 @@ impl Setting {
             S::MicEqPreset,
             S::Lighting,
             S::Colour,
+            S::Effect,
+            S::MusicWheel,
             S::VolumeRing,
             S::MasterVolume,
             S::MasterMute,
@@ -274,6 +308,8 @@ impl Setting {
             S::MicEqPreset => "Mic EQ preset".into(),
             S::Lighting => "Lighting".into(),
             S::Colour => "Lighting colour".into(),
+            S::Effect => "Lighting effect".into(),
+            S::MusicWheel => "Music colour cycle".into(),
             S::VolumeRing => "Volume ring light".into(),
             S::MasterVolume => "Master volume".into(),
             S::MasterMute => "Master mute".into(),
@@ -288,6 +324,8 @@ impl Setting {
 
     /// The `g6` flag the setting is written with; `None` for a Windows mixer setting, which has no flag. Each HID
     /// setting has its own (checked by the tests, which also compare the reports with what the CLI sends for it).
+    /// The two effect settings have no single flag either: theirs are the ones the CLI streams the effect with, and
+    /// they run from this window instead.
     #[cfg(test)]
     pub fn flag(self) -> Option<String> {
         use Setting as S;
@@ -317,6 +355,9 @@ impl Setting {
             // Off is --lighting-disable; on again re-sends the colour (--lighting-rgb).
             S::Lighting => "--lighting-disable".into(),
             S::Colour => "--lighting-rgb".into(),
+            // The CLI streams the effect from the same flag; Music cycles its colours without --lighting-rgb.
+            S::Effect => "--lighting-effect".into(),
+            S::MusicWheel => "--lighting-effect music (colour cycle)".into(),
             S::VolumeRing => "--lighting-volume-ring".into(),
             S::MasterVolume
             | S::MasterMute
@@ -394,6 +435,8 @@ impl Setting {
         match self {
             // The CLI writes Night and Loud only (--sbx-smart-volume-special-value).
             Setting::SmartMode => (k == 1 || k == 2).then_some(Val::Int(k as i64)),
+            // Off, Pulsate, Cycle, Music: the effect's index in the segment.
+            Setting::Effect => (k < EFFECT_LABELS.len()).then_some(Val::Int(k as i64)),
             Setting::Output => (k < 2).then_some(Val::Int(k as i64)),
             Setting::DecoderMode => (k < 3).then_some(Val::Int(k as i64)),
             Setting::MicBoost => facts::MIC_BOOSTS
@@ -451,14 +494,20 @@ impl Setting {
                 .find(|(_, o)| *o == Val::Int(n))
                 .map_or_else(|| n.to_string(), |(l, _)| l),
             (S::Colour, v) => rgb_of(v).map_or_else(|| format!("{v:?}"), hex_of),
+            (S::Effect, v) => pick(&EFFECT_LABELS, effect_index(effect_at(v)) as i64),
             (_, Val::Int(n)) => n.to_string(),
         }
     }
 
     /// What the device (or, for the colour, this session) says the setting is. `None`: not read, not known, or not
-    /// one of the values the window writes. The mixer settings read the Windows view in the model.
+    /// one of the values the window writes. The mixer settings read the Windows view in the model; the effect
+    /// settings read this window's own.
     pub fn current(self, m: &Model) -> Option<Val> {
-        self.value_in(&m.status, m.mixer.as_ref(), m.colour)
+        match self {
+            Setting::Effect => Some(Val::Int(effect_index(m.effect) as i64)),
+            Setting::MusicWheel => Some(Val::On(m.music_wheel)),
+            _ => self.value_in(&m.status, m.mixer.as_ref(), m.colour),
+        }
     }
 
     /// The value of the setting in a status (the colour is the session's own, never read; the mixer strips come
@@ -521,6 +570,8 @@ impl Setting {
             ),
             S::Lighting => on(s.rgb_enabled),
             S::Colour => colour.map(rgb_val),
+            // Kept by the window, not the G6: `current` answers these.
+            S::Effect | S::MusicWheel => None,
             S::VolumeRing => on(s.ring_enabled),
             S::MasterVolume => mixer?.master.volume.map(|v| Val::Int(i64::from(v))),
             S::MasterMute => on(mixer?.master.muted),
@@ -649,6 +700,8 @@ impl Setting {
                     m.status.rgb_enabled = Some(true);
                 }
             }
+            S::Effect => m.effect = effect_at(v),
+            S::MusicWheel => m.music_wheel = on,
             S::VolumeRing => s.ring_enabled = Some(on),
             S::MasterVolume | S::MasterMute => {}
             S::RecordingVolume(_) | S::RecordingMute(_) => {}
@@ -772,6 +825,14 @@ impl Setting {
                 }
             },
             S::Colour => A::LightingRgb(rgb_of(v).ok_or_else(bad)?.map(i64::from)),
+            // An effect is streamed by the worker frame by frame, as the CLI's --lighting-effect does: there is no
+            // one report (or one flag) that sets it.
+            S::Effect | S::MusicWheel => {
+                return Err(format!(
+                    "{} runs from this window while it is open; the G6 stores no effect.",
+                    self.label()
+                ));
+            }
             S::VolumeRing => A::LightingVolumeRing(on(v).ok_or_else(bad)?),
             S::MasterVolume
             | S::MasterMute
@@ -848,6 +909,99 @@ impl Setting {
 }
 
 use Action as A;
+
+/// The run the worker streams for `effect`: the effect's own period (the CLI's default), the window's colour where
+/// the effect takes one, and the colour to put back when the effect stops. The window itself builds runs from the
+/// colour it shows ([`effect_cmds_in`]); this is the model's own colour, for the tests.
+#[cfg(test)]
+pub fn effect_run(effect: Effect, m: &Model) -> EffectRun {
+    run_in(effect, m.colour, m.music_wheel)
+}
+
+/// [`effect_run`] for the colour the window shows, which may still be pending.
+fn run_in(effect: Effect, colour: Option<[u8; 3]>, music_wheel: bool) -> EffectRun {
+    let rgb = colour.map(|[r, g, b]| (r, g, b));
+    let rgb = match effect {
+        // Pulsate falls back to red inside the frame (`g6_proto::effects::effect_frame`).
+        Effect::Pulsate => rgb,
+        Effect::Cycle => None,
+        Effect::Music if music_wheel => None,
+        Effect::Music => rgb,
+    };
+    EffectRun {
+        effect,
+        period: effect.default_period(),
+        rgb,
+        restore: colour.unwrap_or(RESTORE_DEFAULT),
+    }
+}
+
+/// The colour put back when no colour was set from this window: the CLI's red at the end of `--lighting-effect`.
+pub const RESTORE_DEFAULT: [u8; 3] = [255, 0, 0];
+
+/// [`effect_cmds_in`] with the model's own colour.
+#[cfg(test)]
+pub fn effect_cmds(m: &mut Model, s: Setting, v: Val) -> Vec<Cmd> {
+    let colour = m.colour;
+    effect_cmds_in(m, colour, s, v)
+}
+
+/// What the Lighting page's effect settings ask the worker for, and the model after them. `colour` is the colour the
+/// window shows (a pending pick included), which a new run takes. The window sends these itself (`App::intent`):
+/// they never go through the desk or a HID write, and a static colour (or the light going off) ends a running effect
+/// before its own write goes.
+pub fn effect_cmds_in(m: &mut Model, colour: Option<[u8; 3]>, s: Setting, v: Val) -> Vec<Cmd> {
+    use Setting as S;
+    match s {
+        // The colour (or the light off) is written by the desk right after, so the effect stops first and puts no
+        // colour back: it must not paint over what comes.
+        S::Colour | S::Lighting if s == S::Colour || v == Val::On(false) => {
+            if m.effect.take().is_some() {
+                vec![Cmd::StopEffect { restore: false }]
+            } else {
+                Vec::new()
+            }
+        }
+        // Off stops the effect and puts the colour it started with back, as the CLI does at its end; another choice
+        // starts an effect or replaces the one running.
+        S::Effect => match effect_at(v) {
+            None => {
+                if m.effect.take().is_some() {
+                    // The worker writes the colour lit: the model says so, as a colour write's read-back would.
+                    m.colour = Some(colour.unwrap_or(RESTORE_DEFAULT));
+                    m.status.rgb_enabled = Some(true);
+                    vec![Cmd::StopEffect { restore: true }]
+                } else {
+                    Vec::new()
+                }
+            }
+            Some(effect) => {
+                // The one already running: as with a segment clicked on its own value, nothing goes.
+                if m.effect == Some(effect) {
+                    return Vec::new();
+                }
+                m.effect = Some(effect);
+                vec![Cmd::Effect(run_in(effect, colour, m.music_wheel))]
+            }
+        },
+        // Music's colour source: restarting Music makes the frames follow the new choice at once.
+        S::MusicWheel => {
+            let Val::On(on) = v else {
+                return Vec::new();
+            };
+            if m.music_wheel == on {
+                return Vec::new();
+            }
+            m.music_wheel = on;
+            if m.effect == Some(Effect::Music) {
+                vec![Cmd::Effect(run_in(Effect::Music, colour, on))]
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    }
+}
 
 /// The `g6` arguments that write `v`: what the same change is on the command line.
 #[cfg(test)]
@@ -1085,5 +1239,145 @@ mod tests {
         assert_eq!(Setting::EffectLevel(0).text(Val::Int(62)), "62 %");
         assert_eq!(Setting::EffectLevel(0).label(), "SBX Surround");
         assert_eq!(Setting::EqBand(5).text(Val::Int(25)), "+2.5 dB");
+    }
+
+    /// The run for each effect: its own period, the window's colour where the effect takes one, and red when nothing
+    /// is known, as the CLI's defaults are.
+    #[test]
+    fn an_effect_runs_for_its_own_period_in_the_window_s_colour() {
+        let mut m = Sample::Busy.model();
+        m.effect = None;
+        m.colour = Some([12, 34, 56]);
+        for (effect, period, rgb) in [
+            (Effect::Pulsate, 2.0, Some((12, 34, 56))),
+            (Effect::Cycle, 6.0, None),
+        ] {
+            assert_eq!(
+                effect_run(effect, &m),
+                EffectRun {
+                    effect,
+                    period,
+                    rgb,
+                    restore: [12, 34, 56],
+                },
+                "{effect:?}"
+            );
+        }
+        // Music cycles the wheel while its switch is on, and keeps the colour with it off.
+        assert!(m.music_wheel);
+        assert_eq!(effect_run(Effect::Music, &m).rgb, None);
+        assert_eq!(effect_run(Effect::Music, &m).period, 12.0);
+        m.music_wheel = false;
+        assert_eq!(effect_run(Effect::Music, &m).rgb, Some((12, 34, 56)));
+        // No colour set from here: pulsate falls back to red inside the frame, and the colour put back is the CLI's
+        // red, not a guess at the G6's.
+        m.colour = None;
+        assert_eq!(effect_run(Effect::Pulsate, &m).rgb, None);
+        for effect in Effect::ALL {
+            assert_eq!(effect_run(effect, &m).restore, [255, 0, 0], "{effect:?}");
+        }
+    }
+
+    /// Choosing an effect is one command to the worker's stream and nothing to HID; choosing the one already running,
+    /// or Off when none runs, sends nothing at all.
+    #[test]
+    fn choosing_an_effect_streams_one_run_and_sends_no_hid_write() {
+        let mut m = Sample::Busy.model();
+        m.effect = None;
+        m.colour = Some([1, 2, 3]);
+        for (k, effect) in [(1, Effect::Pulsate), (2, Effect::Cycle), (3, Effect::Music)] {
+            let cmds = effect_cmds(&mut m, Setting::Effect, Val::Int(k));
+            assert_eq!(cmds, [Cmd::Effect(effect_run(effect, &m))]);
+            assert!(cmds.iter().all(|c| !matches!(c, Cmd::Write(_))));
+            assert_eq!(m.effect, Some(effect));
+            assert_eq!(Setting::Effect.current(&m), Some(Val::Int(k)));
+        }
+        // The effect already running: the segment is on it, and nothing goes.
+        assert!(effect_cmds(&mut m, Setting::Effect, Val::Int(3)).is_empty());
+        // Off stops it, putting the run's colour back as the CLI does, and says nothing the second time.
+        assert_eq!(
+            effect_cmds(&mut m, Setting::Effect, Val::Int(0)),
+            [Cmd::StopEffect { restore: true }]
+        );
+        assert_eq!(m.effect, None);
+        assert!(effect_cmds(&mut m, Setting::Effect, Val::Int(0)).is_empty());
+        assert_eq!(Setting::Effect.current(&m), Some(Val::Int(0)));
+    }
+
+    /// A static colour, or the light going off, ends a running effect before the desk's own write, and puts no colour
+    /// back; turning the light on leaves the effect alone.
+    #[test]
+    fn a_static_colour_ends_the_effect_before_its_own_write() {
+        let mut m = Sample::Busy.model();
+        assert_eq!(m.effect, Some(Effect::Music));
+        assert_eq!(
+            effect_cmds(&mut m, Setting::Colour, rgb_val([1, 2, 3])),
+            [Cmd::StopEffect { restore: false }]
+        );
+        assert_eq!(m.effect, None);
+        // Nothing runs: a colour has nothing to stop.
+        assert!(effect_cmds(&mut m, Setting::Colour, rgb_val([1, 2, 3])).is_empty());
+        m.effect = Some(Effect::Pulsate);
+        assert!(effect_cmds(&mut m, Setting::Lighting, Val::On(true)).is_empty());
+        assert_eq!(m.effect, Some(Effect::Pulsate));
+        assert_eq!(
+            effect_cmds(&mut m, Setting::Lighting, Val::On(false)),
+            [Cmd::StopEffect { restore: false }]
+        );
+        assert_eq!(m.effect, None);
+    }
+
+    /// A new run takes the colour the window shows, a pick still pending included, not the model's older one; and Off
+    /// leaves the model with the colour the worker puts back, lit, as a colour write's read-back would.
+    #[test]
+    fn a_run_takes_the_shown_colour_and_off_leaves_the_put_back_colour_lit() {
+        let mut m = Sample::Busy.model();
+        m.effect = None;
+        m.colour = Some([1, 2, 3]);
+        let cmds = effect_cmds_in(&mut m, Some([4, 5, 6]), Setting::Effect, Val::Int(1));
+        let Cmd::Effect(run) = cmds[0] else {
+            panic!("{cmds:?}")
+        };
+        assert_eq!((run.rgb, run.restore), (Some((4, 5, 6)), [4, 5, 6]));
+        // Nothing set from here and the light off: Off puts the CLI's red back, and the model says so.
+        m.colour = None;
+        m.status.rgb_enabled = Some(false);
+        assert_eq!(
+            effect_cmds_in(&mut m, None, Setting::Effect, Val::Int(0)),
+            [Cmd::StopEffect { restore: true }]
+        );
+        assert_eq!(m.colour, Some(RESTORE_DEFAULT));
+        assert_eq!(m.status.rgb_enabled, Some(true));
+    }
+
+    /// Music's switch restarts Music in the new colour source, is kept for a later Music, and neither effect setting
+    /// has a single write of its own.
+    #[test]
+    fn music_s_colour_switch_restarts_music_and_waits_for_it() {
+        let mut m = Sample::Busy.model();
+        m.colour = Some([9, 8, 7]);
+        assert_eq!(m.effect, Some(Effect::Music));
+        assert!(m.music_wheel);
+        assert_eq!(
+            effect_cmds(&mut m, Setting::MusicWheel, Val::On(false)),
+            [Cmd::Effect(effect_run(Effect::Music, &m))]
+        );
+        assert!(!m.music_wheel);
+        assert_eq!(effect_run(Effect::Music, &m).rgb, Some((9, 8, 7)));
+        // The same choice again sends nothing.
+        assert!(effect_cmds(&mut m, Setting::MusicWheel, Val::On(false)).is_empty());
+        // Another effect runs: the choice is kept, but nothing starts or restarts.
+        m.effect = Some(Effect::Cycle);
+        assert!(effect_cmds(&mut m, Setting::MusicWheel, Val::On(true)).is_empty());
+        assert!(m.music_wheel);
+        assert_eq!(Setting::MusicWheel.current(&m), Some(Val::On(true)));
+        for s in [Setting::Effect, Setting::MusicWheel] {
+            assert!(s.action(Val::Int(1), &m).is_err(), "{s:?}");
+            assert!(s.target(Val::Int(1), &m).is_err(), "{s:?}");
+            assert!(s.flag().is_some(), "{s:?}");
+            assert!(!s.label().is_empty(), "{s:?}");
+        }
+        assert_eq!(Setting::Effect.text(Val::Int(2)), "Cycle");
+        assert_eq!(Setting::Effect.text(Val::Int(0)), "Off");
     }
 }

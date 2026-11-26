@@ -53,8 +53,8 @@ pub enum Why {
     NoRange,
     /// The speaker setup: how SoundBlaster Command writes it isn't known (step G9).
     SpeakerSetup,
-    /// The lighting effects run from this computer and need their thread (step G7).
-    Effects,
+    /// Music's colour is the Music effect's: there is nothing to change while another effect (or none) runs.
+    NeedsMusic,
     /// The command line has no write for this choice.
     NoWrite,
     /// The G6 is away.
@@ -84,9 +84,7 @@ impl Why {
             Why::SpeakerSetup => {
                 "Read only: how SoundBlaster Command writes the speaker setup isn't known yet."
             }
-            Why::Effects => {
-                "Not built yet: effects run from this computer. The command line has them (g6 --lighting-effect)."
-            }
+            Why::NeedsMusic => "Needs the Music effect.",
             Why::NoWrite => "Read only: the command line has no write for this choice.",
             Why::Away => "The G6 is not connected.",
             Why::NotRead => "Not read from the G6 yet.",

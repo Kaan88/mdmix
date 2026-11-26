@@ -603,6 +603,10 @@ mod tests {
             }
             Ok(())
         }
+        fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+            Ok(())
+        }
+        fn end_frames(&mut self) {}
         fn read(&mut self) -> Result<DeviceStatus, String> {
             if self.gone {
                 Err("No G6 could be found.".into())
@@ -726,6 +730,7 @@ mod tests {
             status: Ok(status),
             mixer: None,
             writes: Vec::new(),
+            effect_ended: None,
         };
         let full = m.status.clone();
         let partial = DeviceStatus {
@@ -1230,8 +1235,8 @@ mod tests {
         for s in Setting::all() {
             assert!(live.contains(&s), "{s:?} has no control");
         }
-        // Windows' volumes and mutes, the speaker setup, the effects and Smart Volume's Normal stay read only.
-        for w in [Why::Windows, Why::SpeakerSetup, Why::Effects, Why::NoWrite] {
+        // Windows' volumes and mutes, the speaker setup and Smart Volume's Normal stay read only.
+        for w in [Why::Windows, Why::SpeakerSetup, Why::NoWrite] {
             assert!(why.contains(&w), "{w:?}");
         }
     }
@@ -1258,6 +1263,67 @@ mod tests {
         assert_eq!(written, want);
         // "Mute mix" is the one strip-like control that stays Windows' own.
         assert!(out.hits.iter().any(|(h, _)| h == Hit::Inert(Why::Windows)));
+    }
+
+    /// The Lighting page's effect segment is the window's own stream: live with the G6 there, inert with the reason
+    /// when it is away or still being read. Music's colour switch is live only while Music runs.
+    #[test]
+    fn the_lighting_effects_are_live_with_the_g6_and_music_s_switch_waits_for_music() {
+        // Music running: every choice of the segment writes, and the colour switch is live just below it.
+        let music = Sample::Busy.model();
+        assert_eq!(music.effect, Some(g6_proto::effects::Effect::Music));
+        let out = frame_of(&music, Page::Lighting);
+        for k in 0..4 {
+            assert!(
+                out.hits
+                    .iter()
+                    .any(|(h, _)| h == Hit::Set(Setting::Effect, Val::Int(k))),
+                "choice {k}"
+            );
+        }
+        assert!(
+            out.hits
+                .iter()
+                .any(|(h, _)| h == Hit::Set(Setting::MusicWheel, Val::On(false))),
+            "the switch asks for the other state"
+        );
+
+        // No effect: the switch is inert and says what it needs, and Off is what the segment is on.
+        let mut idle = Sample::Busy.model();
+        idle.effect = None;
+        let out = frame_of(&idle, Page::Lighting);
+        assert!(
+            out.hits
+                .iter()
+                .any(|(h, _)| h == Hit::Inert(Why::NeedsMusic))
+        );
+        assert!(
+            !out.hits
+                .iter()
+                .any(|(h, _)| matches!(h, Hit::Set(Setting::MusicWheel, _)))
+        );
+        assert_eq!(Setting::Effect.current(&idle), Some(Val::Int(0)));
+
+        // Away or still reading: the segment writes nothing, as every other device control.
+        for (conn, why) in [
+            (Conn::Away("No G6 could be found.".into()), Why::Away),
+            (Conn::Reading, Why::Reading),
+        ] {
+            let mut m = Sample::Busy.model();
+            m.conn = conn;
+            let out = frame_of(&m, Page::Lighting);
+            assert!(
+                out.hits.iter().any(|(h, _)| h == Hit::Inert(why)),
+                "{why:?}"
+            );
+            assert!(
+                !out.hits.iter().any(|(h, _)| matches!(
+                    h,
+                    Hit::Set(Setting::Effect, _) | Hit::Set(Setting::MusicWheel, _)
+                )),
+                "{why:?}"
+            );
+        }
     }
 
     #[test]

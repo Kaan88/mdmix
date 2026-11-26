@@ -13,6 +13,7 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use g6_proto::effects::Effect;
 use mdshared_text::Bitmap;
 use mdshared_ui::anim::{Clock, SystemClock};
 use mdshared_ui::colour_picker;
@@ -42,13 +43,13 @@ use crate::desk::{Desk, Phase, Toast};
 use crate::dialog;
 use crate::frame::{FrameIn, FrameOut, draw_frame, popup_area};
 use crate::fx::{Fx, TOAST_FOR};
-use crate::intent::{Setting, Val};
+use crate::intent::{self, Setting, Val};
 use crate::kit::{Hit, Hits};
 use crate::levels::{self, LevelsHandle, MeterEvent, Meters};
 use crate::model::{Conn, Model, Page};
 use crate::pick::{self, ColourPick, Press};
 use crate::prefs::{self, Prefs, Theme};
-use crate::worker::{Cmd, ReadResult, Worker};
+use crate::worker::{Cmd, Peak, ReadResult, Worker};
 
 /// The slider in hand: its setting, the rectangle its thumb travels in, and the toolkit's slider doing the arithmetic.
 struct Capture {
@@ -108,12 +109,14 @@ pub fn run(page: Option<Page>) -> i32 {
         let _ = motion.send_event(UserEvent::Motion);
     });
     let meter_proxy = proxy.clone();
-    let worker = Worker::start(move |r| {
+    // The meter thread's playback peak, read by the worker for the Music lighting effect.
+    let peak = Peak::default();
+    let worker = Worker::start(peak.clone(), move |r| {
         let _ = proxy.send_event(UserEvent::Read(Box::new(r)));
     });
     // The meter's own thread opens the endpoint's meter when the Mixer page needs it: never the HID worker, never the
-    // UI thread (see `g6_osaudio::OutputMeter`).
-    let levels = LevelsHandle::start(meter_proxy);
+    // UI thread (see `g6_osaudio::OutputMeter`). It leaves every reading in `peak` for the Music effect.
+    let levels = LevelsHandle::start(meter_proxy, peak);
     let mut prefs = Prefs::load();
     if let Some(p) = page {
         prefs.page = p;
@@ -256,8 +259,20 @@ impl App {
     fn read_done(&mut self, r: ReadResult) {
         // The writes of the turn are settled against its read; a read the user asked for says how it went.
         let read_ok = r.status.is_ok();
+        let ended = r.effect_ended.clone();
         if let Some(t) = self.desk.reconcile(&mut self.model, r, Instant::now()) {
             self.say(t);
+        }
+        // An effect the worker stopped by itself (a frame failed: the G6 went away), or one whose G6 is now away,
+        // is gone from the window too. The worker is told to stop whenever the window drops the effect: a read can
+        // fail while the frames still go (a status query timed out), and an effect chosen while the worker was
+        // reading after a failed frame would start there after this result. Then the window and the worker agree.
+        let had = self.model.effect.is_some();
+        if let Some(t) = effect_after_read(&mut self.model, ended) {
+            self.say(t);
+        }
+        if had && self.model.effect.is_none() {
+            self.send(Cmd::StopEffect { restore: false });
         }
         // A full status read is what the next start opens on.
         if read_ok && self.model.conn == Conn::Connected {
@@ -270,17 +285,60 @@ impl App {
             self.capture = None;
             self.fx.pick = None;
         }
+        self.sync_meter();
         self.sync_dialog();
         self.redraw();
     }
 
-    /// A user action on a device control: the desk decides what goes to the worker.
+    /// A user action on a device control: the desk decides what goes to the worker, except the lighting effects,
+    /// which this window streams itself.
     fn intent(&mut self, s: Setting, v: Val, phase: Phase) {
+        // An effect is not one write: the worker streams its frames, and choosing one starts or stops that stream.
+        if matches!(s, Setting::Effect | Setting::MusicWheel) {
+            self.send_effect(s, v);
+            return;
+        }
         match self.desk.intent(&self.model, s, v, phase, Instant::now()) {
-            Ok(Some(cmd)) => self.send(cmd),
-            Ok(None) => {}
+            Ok(cmd) => {
+                // A static colour, or the light going off, stops a running effect before the desk writes. A click on
+                // the colour already set writes nothing, so the effect puts that colour back itself: stopped without
+                // it, the light would stay on whatever frame went last.
+                let mut stops = self.effect_cmds(s, v);
+                if cmd.is_none() && phase == Phase::Click && s == Setting::Colour {
+                    for c in &mut stops {
+                        if let Cmd::StopEffect { restore } = c {
+                            *restore = true;
+                            self.model.status.rgb_enabled = Some(true);
+                        }
+                    }
+                }
+                for c in stops {
+                    self.send(c);
+                }
+                if let Some(cmd) = cmd {
+                    self.send(cmd);
+                }
+                self.sync_meter();
+            }
             Err(t) => self.say(t),
         }
+        self.redraw();
+    }
+
+    /// The effect commands a change of `s` to `v` asks for, a new run taking the colour the window shows (a pick
+    /// still pending included).
+    fn effect_cmds(&mut self, s: Setting, v: Val) -> Vec<Cmd> {
+        let colour = self.desk.shown(&self.model).colour;
+        intent::effect_cmds_in(&mut self.model, colour, s, v)
+    }
+
+    /// The effect commands (if any) a change of `s` to `v` asks for, sent in order; a page on which the meter can
+    /// run is re-evaluated, since Music needs it wherever the window is.
+    fn send_effect(&mut self, s: Setting, v: Val) {
+        for cmd in self.effect_cmds(s, v) {
+            self.send(cmd);
+        }
+        self.sync_meter();
         self.redraw();
     }
 
@@ -288,13 +346,22 @@ impl App {
         if !self.worker.ask(cmd) {
             self.model.conn = Conn::Away("The device worker is not running.".into());
             self.desk.pending.clear();
+            // No worker streams an effect any more, and Music must not keep the meter polling for it.
+            self.model.effect = None;
+            self.sync_meter();
         }
     }
 
-    /// Ctrl+Z: the last single setting back to what it was, as a new write.
+    /// Ctrl+Z: the last single setting back to what it was, as a new write. Undoing back to a static colour stops a
+    /// running effect first, as picking that colour would.
     fn undo(&mut self) {
         match self.desk.undo(&self.model, Instant::now()) {
-            Ok(Some(cmd)) => self.send(cmd),
+            Ok(Some(cmd)) => {
+                if let Cmd::Write(w) = &cmd {
+                    self.send_effect(w.setting, w.val);
+                }
+                self.send(cmd);
+            }
             Ok(None) => {}
             Err(t) => self.say(t),
         }
@@ -500,13 +567,23 @@ impl App {
         }
     }
 
-    /// Starts or stops the live playback meter: it runs only while the Mixer page is shown and the window is there
-    /// for a person to see. Called on a page switch, a minimise/restore, an occlusion, and after each frame while the
-    /// window first appears; it sends nothing when the answer hasn't changed.
+    /// Whether the meter's readings are on screen: the Mixer page of a window there for a person to see.
+    fn meter_seen(&self) -> bool {
+        self.page == Page::Mixer
+            && self.window.is_some()
+            && self.drawn_once
+            && !self.minimized
+            && !self.occluded
+    }
+
+    /// Starts or stops the live playback meter: it runs on the Mixer page of a window that is there for a person to
+    /// see, and for as long as the Music effect runs (it follows the level on any page). Called on a page switch, a
+    /// minimise/restore, an occlusion, when the effect changes, and after each frame while the window first appears;
+    /// it sends nothing when the answer hasn't changed.
     fn sync_meter(&mut self) {
-        let visible = self.window.is_some() && self.drawn_once && !self.minimized && !self.occluded;
+        let music = self.model.effect == Some(Effect::Music);
         self.levels
-            .set_wanted(levels::should_run(self.page, visible));
+            .set_wanted(levels::should_run(self.page, self.meter_seen(), music));
     }
 
     fn set_page(&mut self, page: Page) {
@@ -913,7 +990,9 @@ impl App {
             }
         }
         self.prefs.save();
-        // The meter's thread is waited for: one poll interval at most, and the endpoint is let go before the window is.
+        // The worker puts a running effect's colour back before it leaves, and the meter's thread is waited for: one
+        // poll interval at most, and the endpoint is let go before the window is.
+        self.worker.stop();
         self.levels.stop();
         event_loop.exit();
     }
@@ -975,6 +1054,19 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// What a finished read says about the lighting effect: a G6 that went away takes the effect with it (the worker
+/// stops streaming frames it can't send), and the worker may also have stopped the effect itself, with the words for
+/// a toast. `None` leaves the effect as it is.
+fn effect_after_read(model: &mut Model, ended: Option<String>) -> Option<Toast> {
+    if matches!(model.conn, Conn::Away(_)) {
+        model.effect = None;
+        return None;
+    }
+    let msg = ended?;
+    model.effect = None;
+    Some(Toast::plain(msg))
 }
 
 #[cfg(windows)]
@@ -1074,9 +1166,11 @@ impl ApplicationHandler<UserEvent> for App {
                 self.redraw();
             }
             // A silent reading once the meters are at rest changes nothing: the window stays asleep while the thread
-            // keeps polling (the plan: no fake levels, and no frames for a level that isn't moving).
+            // keeps polling (the plan: no fake levels, and no frames for a level that isn't moving). Readings for the
+            // Music effect alone (another page, or minimised) are kept out of the picture, so they ask for no frame.
             UserEvent::Levels(e) => {
-                if self.meters.apply(e, Instant::now()) {
+                let seen = self.meter_seen();
+                if self.meters.apply(e, Instant::now()) && seen {
                     self.redraw();
                 }
             }
@@ -1210,14 +1304,20 @@ impl ApplicationHandler<UserEvent> for App {
         if self.fx.toasts.tick(now) {
             self.redraw();
         }
-        // Something moving or a timer: wake for it. Nothing: sleep until an event, using no CPU.
+        // Something moving or a timer: wake for it. Nothing: sleep until an event, using no CPU. The meter's fall is
+        // only worth a frame where its strips are on screen: Music's readings elsewhere go to the worker alone.
+        let meter_wake = if self.meter_seen() {
+            self.meters.next_wake(now, levels::POLL)
+        } else {
+            None
+        };
         let due = [
             self.deadline,
             self.desk.due(),
             self.desk.settle_due(),
             self.fx.toasts.deadline(),
             self.fx.tip.deadline(),
-            self.meters.next_wake(now, levels::POLL),
+            meter_wake,
         ]
         .into_iter()
         .flatten()
@@ -1280,5 +1380,27 @@ mod tests {
         assert_eq!(s.val_of(sl.value()), Val::Int(100));
         assert!(sl.release());
         assert!(!sl.drag(t, 7.0, 14.0));
+    }
+
+    /// A read that ends the effect clears it: the worker's own stop says why in a toast, while a G6 that went away
+    /// just takes the effect with it (the banner already says the G6 is gone).
+    #[test]
+    fn a_finished_read_clears_an_effect_the_worker_stopped() {
+        let mut m = crate::sample::Sample::Busy.model();
+        assert_eq!(m.effect, Some(Effect::Music));
+        let t = effect_after_read(&mut m, Some("Music stopped: the G6 went away.".into()));
+        assert_eq!(m.effect, None);
+        assert_eq!(
+            t.map(|t| t.text).as_deref(),
+            Some("Music stopped: the G6 went away.")
+        );
+        // A read that says nothing about the effect leaves it running.
+        let mut m = crate::sample::Sample::Busy.model();
+        assert!(effect_after_read(&mut m, None).is_none());
+        assert_eq!(m.effect, Some(Effect::Music));
+        // The G6 away: the effect goes with it, and no toast is made over the banner.
+        m.conn = Conn::Away("No G6 could be found.".into());
+        assert!(effect_after_read(&mut m, None).is_none());
+        assert_eq!(m.effect, None);
     }
 }

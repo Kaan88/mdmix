@@ -520,6 +520,85 @@ Nothing was clicked in a window: the drag, the Mute buttons, Undo and the tips w
 parts in tests. A monitoring level's fader assumes `GetLevelRange` is linear in dB; a part whose range is unusual is
 clamped in code but was never seen.
 
+### Lighting effects: Run / Not verified (2026-11-26, Windows, cargo 1.99.1)
+
+**Built:** the Lighting page's Effects card is live: Off, Pulsate, Cycle and Music, the CLI's `--lighting-effect`
+set, streamed from the device worker (device-side item 3). This replaces `Why::Effects`.
+
+- **The worker** (`worker.rs`): `Cmd::Effect(EffectRun)` starts or replaces an effect and `Cmd::StopEffect { restore }`
+  stops it. While one runs the loop waits with `recv_timeout` until the next frame. That frame is the CLI's
+  `effect_frame` turned into `lighting_frame` reports, sent every `FRAME_INTERVAL_S` (1/30 s) on a HID handle held
+  open between frames, the way `hold_hid_open` works. Music's level is the CLI's
+  `LevelFollower.update(level_to_brightness(peak, MUSIC_FLOOR_DB), FRAME_INTERVAL_S)`. Frames and effect commands
+  cause no status read. Writes still go through the queue: an effect change is applied before that turn's writes, and
+  a waiting command goes before a frame that is due. A late frame skips the ones it missed instead of bursting. The
+  bytes are only `lighting_frame` and `lighting_enable_set_rgb`; g6-proto and g6-cli are unchanged, so the vectors
+  were not re-exported.
+- **Stopping:**
+  - **Off:** the worker puts the colour back with `lighting_enable_set_rgb`, as the CLI does at its end. That is
+    the colour set from this window, or the CLI's red when none was set. The model then shows that colour, lit.
+  - **A static colour or the light off:** the effect stops first, with no colour put back, then the desk's own write
+    goes. A click on the colour already set writes nothing, so the effect puts that colour back itself.
+  - **Closing the window:** `Worker::stop` hangs up and waits at most 1 s; the worker puts the colour back first.
+  - **A failed frame (unplug):** the worker ends the effect without putting a colour back. It reads the status and
+    delivers it with `effect_ended`, and the window shows that reason in a toast.
+  - **The window dropping the effect:** whenever it does (a failed read, `effect_ended`, the worker gone), it also
+    sends `StopEffect { restore: false }`, so the window and the worker never disagree.
+- **The effect is session-only:** `Model.effect` and `Model.music_wheel` are never cached and nothing is read back.
+  Nothing restarts an effect after the window restarts.
+- **Music** reads `worker::Peak`, an atomic holding the louder channel's playback peak. The meter thread writes it,
+  and 0 when the meter is stopped or can't be opened. `levels::should_run(page, visible, music)` keeps the meter on
+  while Music runs, on any page and when minimised. Those readings ask for no frame unless the Mixer page is on
+  screen.
+- **The page:**
+  - The Effect segment is live: a new effect takes the colour the window shows, a pending pick included.
+  - Period shows the effect's own default (2, 6 or 12 s; "—" when Off).
+  - "Music: cycle colours" is live only while Music runs (`Why::NeedsMusic`). On, it cycles the wheel; off, it
+    uses the colour set here.
+
+**Run:** `cargo fmt --all --check`, `cargo clippy --release --workspace --all-targets -- -D warnings` and
+`cargo test --release --workspace` pass (131 tests in `g6-gui`, 179 in the workspace). New tests, all on fakes, use
+channels with timeouts and no sleeps:
+- each effect's frames match `lighting_frame(effect_frame(…))`;
+- Music follows the peak and fades;
+- late frames skip ahead;
+- a waiting command goes before a due frame;
+- an effect sends frames and never reads the status;
+- a stop with restore sends exactly `lighting_enable_set_rgb` after the last frame;
+- a write during an effect is served and the frames resume;
+- hanging up puts the colour back and ends the thread;
+- a failing frame ends the effect and says why;
+- the queue keeps the last effect change;
+- the commands for each choice (the run, Off, a static colour, the Music switch) and the shown colour;
+- the page's live and inert bindings;
+- `should_run` with Music.
+
+DeepSeek Flash wrote it in two halves (worker; page and app). `cc-reviewer` reviewed the combined change, and its six
+findings are fixed:
+- re-clicking the current colour left the light on the last frame;
+- a pending colour was ignored by a new run;
+- the window and the worker could disagree after `effect_ended`;
+- Off's colour was missing from the model;
+- frames due back to back could starve commands;
+- with the worker gone, Music kept the meter running.
+
+Not every fix has a test: the three in `App` (the first, third and sixth) were checked only by reading the code,
+because `App` isn't built in tests.
+
+**Not verified (never tried on the real G6, and the window was not run):**
+- whether the G6 keeps up with 30 frames a second from the GUI, and what a frame costs on Windows hidapi;
+- how Music follows real playback (the meter has never read a real endpoint);
+- that Off, a colour pick, closing the window and unplugging each leave the light as described;
+- whether the 1 s wait on close is enough;
+- how much a status read (a write's read-back, or the 1/3/7 s settle reads) stalls the frames; a read can take
+  seconds, and frames pause meanwhile.
+
+**Open decisions:**
+- whether Period should be adjustable (the CLI has `--lighting-effect-period`; the window uses the default);
+- whether the volume ring or turning the light on should also stop an effect (today they don't);
+- whether an effect should survive a restart (today it doesn't, as briefed);
+- whether reads during an effect should be held back so the frames don't stall.
+
 ## Tests
 
 - **Protocol:** the vectors, as in `rust-port.md`.

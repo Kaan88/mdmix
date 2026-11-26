@@ -10,17 +10,33 @@
 //! the CLI's HID transport writes them (open, non-blocking, each report then one read of its answer, close); a
 //! Windows mixer write goes to `g6_osaudio` on this same thread (`Core Audio`). A batch for USB Audio Control is
 //! refused: the Rust port has no USB Audio Control writes, and the window never asks for one.
+//!
+//! A lighting effect (Pulsate, Cycle, Music) is streamed here too, never on the UI thread: one frame's reports every
+//! `FRAME_INTERVAL_S` on a handle held open between frames, the way the CLI's `--lighting-effect` streams them, with
+//! [`Effector`] working the frame out from the effect, the clock and, for Music, the meter's playback [`Peak`]. The
+//! command that starts an effect is not a write: it is applied before that turn's writes, and it on its own causes no
+//! status read. Frames cause none either. Stopping the effect, or closing the window while it runs, puts the static
+//! colour back as the CLI does when its stream ends (`lighting_enable_set_rgb`); a frame that fails (the G6 went away)
+//! ends the effect and comes back as one [`ReadResult`] carrying `effect_ended`.
 
-use std::sync::mpsc::{self, Sender};
+use std::ffi::CString;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
-use g6_device::{DeviceError, Hid, Lookup, STATUS_NOT_FOUND};
+use g6_device::{DeviceError, Handle, Hid, Lookup, STATUS_NOT_FOUND};
 use g6_proto::apply::{Action, Host};
+use g6_proto::effects::{
+    Effect, FRAME_INTERVAL_S, LevelFollower, MUSIC_FLOOR_DB, Rgb, effect_frame, level_to_brightness,
+};
+use g6_proto::lighting::lighting_frame;
 use g6_proto::packet::{Batch, HidReport, ProtoError};
 use g6_proto::status::DeviceStatus;
 use g6_proto::types::Output;
 
-use crate::intent::{OsWrite, Setting, Target, Val};
+use crate::intent::{OsWrite, Setting, Target, Val, rgb_val};
 use crate::model::MixerView;
 
 /// One write: the setting, its value and the target that writes it (HID reports or a Windows mixer value).
@@ -38,6 +54,39 @@ pub enum Cmd {
     Read { user: bool },
     /// Send this, then read the status back.
     Write(Write),
+    /// Start a lighting effect, or replace the one running. Frames go out at `FRAME_INTERVAL_S` with no status read.
+    Effect(EffectRun),
+    /// Stop the running effect (nothing when none runs). `restore` sends the run's `restore` colour as the CLI does
+    /// at the end of `--lighting-effect` (`lighting_enable_set_rgb`); false when the window sends a colour or
+    /// `--lighting-disable` right after.
+    StopEffect { restore: bool },
+}
+
+/// A lighting effect as the CLI's `--lighting-effect` streams it: `effect_frame(effect, t, period, rgb, level)`
+/// turned into `lighting_frame` reports.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectRun {
+    pub effect: Effect,
+    /// Seconds per round (`Effect::default_period` unless the window offers another).
+    pub period: f64,
+    /// Pulsate's colour (red when `None`); Music's fixed colour, or `None` to cycle the wheel. Cycle ignores it.
+    pub rgb: Option<Rgb>,
+    /// The static colour put back when the effect is stopped with `restore`, or when the window closes.
+    pub restore: [u8; 3],
+}
+
+/// The playback peak (0..1, linear: the louder of left and right) the meter thread last read, shared with the
+/// worker for the Music effect. 0 when the meter is stopped or can't be opened.
+#[derive(Clone, Debug, Default)]
+pub struct Peak(Arc<AtomicU32>);
+
+impl Peak {
+    pub fn set(&self, peak: f32) {
+        self.0.store(peak.to_bits(), Ordering::Relaxed);
+    }
+    pub fn get(&self) -> f64 {
+        f64::from(f32::from_bits(self.0.load(Ordering::Relaxed)))
+    }
 }
 
 /// How one write went: sent, or why not.
@@ -57,13 +106,29 @@ pub struct ReadResult {
     pub status: Result<DeviceStatus, String>,
     pub mixer: Option<MixerView>,
     pub writes: Vec<WriteOutcome>,
+    /// The effect stopped by itself (a frame failed: the G6 went away), and why. The window drops its effect.
+    pub effect_ended: Option<String>,
 }
 
 /// The commands of one turn, merged.
 #[derive(Debug, Default, PartialEq)]
 pub struct Queue {
     pub writes: Vec<Write>,
+    /// A read was asked for (by a person, or by the window's own refresh).
+    pub read: bool,
     pub user: bool,
+    /// The effect to start or stop, when one came in. Not a write: the loop applies it before this turn's writes.
+    pub effect: Option<EffectChange>,
+}
+
+/// What a turn does with the running lighting effect. Unlike a write these don't merge to one value: the last one
+/// asked for wins, so "start a colour then stop the effect" ends with the effect stopped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EffectChange {
+    /// Start this effect, replacing the one running (whose colour is not put back).
+    Start(EffectRun),
+    /// Stop the running effect, putting the run's `restore` colour back when asked to.
+    Stop { restore: bool },
 }
 
 impl Queue {
@@ -71,11 +136,16 @@ impl Queue {
     /// made them in (SBX and Scout Mode switch each other off: the last one asked for wins).
     pub fn add(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Read { user } => self.user |= user,
+            Cmd::Read { user } => {
+                self.read = true;
+                self.user |= user;
+            }
             Cmd::Write(w) => {
                 self.writes.retain(|x| x.setting != w.setting);
                 self.writes.push(w);
             }
+            Cmd::Effect(run) => self.effect = Some(EffectChange::Start(run)),
+            Cmd::StopEffect { restore } => self.effect = Some(EffectChange::Stop { restore }),
         }
     }
 }
@@ -88,6 +158,10 @@ pub trait Device {
     fn os_write(&mut self, w: &Write, os: &OsWrite) -> Result<(), String>;
     fn read(&mut self) -> Result<DeviceStatus, String>;
     fn mixer(&mut self) -> Option<MixerView>;
+    /// Writes one effect frame's reports on a handle held open between frames (the CLI's `hold_hid_open`).
+    fn frame(&mut self, reports: &[HidReport]) -> Result<(), String>;
+    /// Lets the held handle go (the CLI's `end_hid_hold`).
+    fn end_frames(&mut self);
 }
 
 /// The window has no toggle and names the output of every preset, so neither question is asked.
@@ -150,54 +224,259 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
         status,
         mixer: dev.mixer(),
         writes,
+        effect_ended: None,
     }
 }
 
 /// How often, and how far apart, a read-back that came without the output is read again.
 const SETTLE_TRIES: usize = 3;
 #[cfg(not(test))]
-const SETTLE_GAP: std::time::Duration = std::time::Duration::from_millis(400);
+const SETTLE_GAP: Duration = Duration::from_millis(400);
 #[cfg(test)]
-const SETTLE_GAP: std::time::Duration = std::time::Duration::from_millis(1);
+const SETTLE_GAP: Duration = Duration::from_millis(1);
+
+/// One running lighting effect: the frame timing and, for Music, the level follower, so a frame's reports can be
+/// worked out from a clock reading and a peak alone.
+pub struct Effector {
+    run: EffectRun,
+    /// The clock reading the effect started at: frames are due at `start + n * FRAME_INTERVAL_S`.
+    start: Instant,
+    /// Music's light level, which rises with the peak at once and falls off after it.
+    follower: LevelFollower,
+    /// The index of the next frame.
+    frames: u64,
+}
+
+impl Effector {
+    /// Starts `run`, its first frame due at `start`.
+    fn new(run: EffectRun, start: Instant) -> Effector {
+        Effector {
+            run,
+            start,
+            follower: LevelFollower::default(),
+            frames: 0,
+        }
+    }
+
+    /// When the next frame is due.
+    fn next_due(&self) -> Instant {
+        self.start + Duration::from_secs_f64(self.frames as f64 * FRAME_INTERVAL_S)
+    }
+
+    /// The reports of the frame due now, taken from `t` seconds after the start. A frame that comes late (a status
+    /// read overran) skips the ones it missed rather than sending them back to back: the next is always due one
+    /// interval after the frame `t` falls in.
+    fn reports(&mut self, now: Instant, peak: f64) -> Result<Vec<HidReport>, String> {
+        let t = now.saturating_duration_since(self.start).as_secs_f64();
+        let index = (t / FRAME_INTERVAL_S).floor();
+        if index.is_finite() && index >= 0.0 {
+            self.frames = self.frames.max(index as u64);
+        }
+        self.frames += 1;
+        let level = match self.run.effect {
+            Effect::Music => Some(
+                self.follower
+                    .update(level_to_brightness(peak, MUSIC_FLOOR_DB), FRAME_INTERVAL_S),
+            ),
+            _ => None,
+        };
+        let (r, g, b, brightness) =
+            effect_frame(self.run.effect, t, self.run.period, self.run.rgb, level)
+                .map_err(|e| e.0)?;
+        lighting_frame(r.into(), g.into(), b.into(), brightness.into()).map_err(|e| e.0)
+    }
+}
+
+/// What the loop waits for next.
+enum Wake {
+    /// A command came.
+    Cmd(Cmd),
+    /// The running effect's next frame is due now.
+    Frame,
+    /// The window closed: the sender is gone.
+    HungUp,
+}
+
+/// Waits for the next command, or for the running effect's next frame, whichever comes first.
+fn next_wake(rx: &Receiver<Cmd>, running: Option<&Effector>) -> Wake {
+    let Some(e) = running else {
+        return match rx.recv() {
+            Ok(c) => Wake::Cmd(c),
+            Err(_) => Wake::HungUp,
+        };
+    };
+    // A command waiting is taken before a frame that is due: frames that keep running late (a slow write) must not
+    // starve a stop, a write or the window closing.
+    match rx.try_recv() {
+        Ok(c) => return Wake::Cmd(c),
+        Err(mpsc::TryRecvError::Disconnected) => return Wake::HungUp,
+        Err(mpsc::TryRecvError::Empty) => {}
+    }
+    let due = e.next_due();
+    let now = Instant::now();
+    if due <= now {
+        return Wake::Frame;
+    }
+    match rx.recv_timeout(due - now) {
+        Ok(c) => Wake::Cmd(c),
+        Err(RecvTimeoutError::Timeout) => Wake::Frame,
+        Err(RecvTimeoutError::Disconnected) => Wake::HungUp,
+    }
+}
+
+/// Puts a run's static colour back: the write the CLI makes when `--lighting-effect` ends.
+fn put_back(dev: &mut dyn Device, rgb: [u8; 3]) {
+    let action = Action::LightingRgb(rgb.map(i64::from));
+    let Ok(reports) = reports_of(&action) else {
+        return;
+    };
+    let w = Write {
+        setting: Setting::Colour,
+        val: rgb_val(rgb),
+        target: Target::Hid(action),
+    };
+    let _ = dev.send(&w, &reports);
+}
+
+/// A frame that failed (the G6 went away): the effect stops without putting a colour back, and the window is told why,
+/// with a fresh read so it also sees where the device now stands.
+fn stop_without_restore(
+    dev: &mut dyn Device,
+    running: &mut Option<Effector>,
+    deliver: &mut dyn FnMut(ReadResult),
+    why: String,
+) {
+    *running = None;
+    dev.end_frames();
+    let q = Queue {
+        read: true,
+        ..Queue::default()
+    };
+    let mut r = serve(dev, &q);
+    r.effect_ended = Some(format!("The lighting effect stopped: {why}"));
+    deliver(r);
+}
+
+/// The worker thread: commands are merged into a turn and served, and between turns a running effect's frames go out,
+/// one per interval, with no status read of their own.
+fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn FnMut(ReadResult)) {
+    let mut running: Option<Effector> = None;
+    loop {
+        match next_wake(rx, running.as_ref()) {
+            Wake::HungUp => {
+                // The window closed: a running effect puts its colour back before the thread leaves.
+                if let Some(e) = running.take() {
+                    dev.end_frames();
+                    put_back(dev, e.run.restore);
+                }
+                return;
+            }
+            Wake::Frame => {
+                let Some(e) = running.as_mut() else {
+                    continue;
+                };
+                let reports = match e.reports(Instant::now(), peak.get()) {
+                    Ok(r) => r,
+                    Err(why) => {
+                        stop_without_restore(dev, &mut running, deliver, why);
+                        continue;
+                    }
+                };
+                if let Err(err) = dev.frame(&reports) {
+                    stop_without_restore(dev, &mut running, deliver, err);
+                }
+            }
+            Wake::Cmd(first) => {
+                let mut q = Queue::default();
+                q.add(first);
+                while let Ok(more) = rx.try_recv() {
+                    q.add(more);
+                }
+                // An effect command is no write, and it is applied before the writes of this turn.
+                match q.effect.take() {
+                    None => {}
+                    Some(EffectChange::Start(effect)) => {
+                        if running.take().is_some() {
+                            dev.end_frames();
+                        }
+                        running = Some(Effector::new(effect, Instant::now()));
+                    }
+                    Some(EffectChange::Stop { restore }) => {
+                        if let Some(e) = running.take() {
+                            dev.end_frames();
+                            if restore {
+                                put_back(dev, e.run.restore);
+                            }
+                        }
+                    }
+                }
+                // Nothing to send and nothing to read: an effect command alone is answered by the frames.
+                if q.writes.is_empty() && !q.read {
+                    continue;
+                }
+                deliver(serve(dev, &q));
+            }
+        }
+    }
+}
 
 /// The UI end of the worker. The function given to `start` is called with every result, on the worker's thread; the
 /// window uses it to wake its loop.
 pub struct Worker {
-    tx: Sender<Cmd>,
+    tx: Option<Sender<Cmd>>,
+    /// Told once when the thread has finished, however it finished.
+    done: Option<Receiver<()>>,
 }
 
+/// How long [`Worker::stop`] waits for the thread to put a colour back and leave.
+const STOP_WAIT: Duration = Duration::from_secs(1);
+
 impl Worker {
-    pub fn start(mut deliver: impl FnMut(ReadResult) + Send + 'static) -> Worker {
+    /// `peak` is the meter thread's playback peak, read for the Music effect.
+    pub fn start(peak: Peak, mut deliver: impl FnMut(ReadResult) + Send + 'static) -> Worker {
         let (tx, rx) = mpsc::channel::<Cmd>();
+        let (done_tx, done) = mpsc::channel::<()>();
         let spawned = thread::Builder::new()
             .name("g6-device".into())
             .spawn(move || {
                 // `hidapi` is set up on this thread and stays here.
-                let mut dev = RealDevice { hid: None };
-                while let Ok(first) = rx.recv() {
-                    let mut q = Queue::default();
-                    q.add(first);
-                    while let Ok(more) = rx.try_recv() {
-                        q.add(more);
-                    }
-                    deliver(serve(&mut dev, &q));
-                }
+                let mut dev = RealDevice {
+                    hid: None,
+                    held: None,
+                };
+                run(&mut dev, &rx, &peak, &mut deliver);
+                let _ = done_tx.send(());
             });
         if let Err(e) = spawned {
             eprintln!("g6-gui: the device worker did not start: {e}");
         }
-        Worker { tx }
+        Worker {
+            tx: Some(tx),
+            done: Some(done),
+        }
     }
 
     /// Hands a command to the worker. False when the worker is gone.
     pub fn ask(&self, cmd: Cmd) -> bool {
-        self.tx.send(cmd).is_ok()
+        self.tx.as_ref().is_some_and(|tx| tx.send(cmd).is_ok())
+    }
+
+    /// Hangs up on the worker as the window closes. A running effect puts its `restore` colour back first; this
+    /// waits a short, bounded time for that and never for a status read. A status read already under way can outlast
+    /// the wait (one is up to 46 queries, each waiting 500 ms); the thread then finishes it and leaves on its own.
+    pub fn stop(&mut self) {
+        self.tx = None;
+        if let Some(done) = self.done.take() {
+            let _ = done.recv_timeout(STOP_WAIT);
+        }
     }
 }
 
 /// The G6 through `g6-device`.
 struct RealDevice {
     hid: Option<Hid>,
+    /// The handle an effect's frames go out on, held open between them (the CLI's `hold_hid_open`).
+    held: Option<Handle>,
 }
 
 impl RealDevice {
@@ -209,34 +488,46 @@ impl RealDevice {
             .as_mut()
             .ok_or_else(|| "HID is not available.".into())
     }
+
+    /// The path of the G6's HID interface.
+    fn path(&mut self) -> Result<CString, String> {
+        match self.hid()?.lookup().map_err(describe)? {
+            Lookup::Found(path) => Ok(path),
+            Lookup::NoInterface => Err(STATUS_NOT_FOUND.into()),
+            Lookup::NoDevice => Err(NO_DEVICE.into()),
+        }
+    }
+}
+
+/// One report, then one read of its answer, as the CLI's `write_reports` does.
+fn write_reports(d: &Handle, reports: &[HidReport]) -> Result<(), DeviceError> {
+    for r in reports {
+        d.write_report(r)?;
+        d.read()?;
+    }
+    Ok(())
 }
 
 impl Device for RealDevice {
     fn send(&mut self, _w: &Write, reports: &[HidReport]) -> Result<(), String> {
-        let h = self.hid()?;
-        let path = match h.lookup().map_err(describe)? {
-            Lookup::Found(path) => path,
-            Lookup::NoInterface => return Err(STATUS_NOT_FOUND.into()),
-            Lookup::NoDevice => return Err(NO_DEVICE.into()),
-        };
         let fail = |e: DeviceError| format!("The G6 did not take the write: {e}");
-        let d = h.open(&path).map_err(fail)?;
-        d.set_nonblocking().map_err(fail)?;
-        for r in reports {
-            d.write_report(r).map_err(fail)?;
-            // As the CLI does: one read after each report, so an answer doesn't wait in the queue.
-            d.read().map_err(fail)?;
+        // A running effect's handle is open already: the write goes out on it, as the CLI's `send_hid` does.
+        if let Some(d) = self.held.as_ref() {
+            let sent = write_reports(d, reports);
+            if sent.is_err() {
+                self.held = None;
+            }
+            return sent.map_err(fail);
         }
-        Ok(())
+        let path = self.path()?;
+        let d = self.hid()?.open(&path).map_err(fail)?;
+        d.set_nonblocking().map_err(fail)?;
+        write_reports(&d, reports).map_err(fail)
     }
 
     fn read(&mut self) -> Result<DeviceStatus, String> {
-        let h = self.hid()?;
-        match h.lookup().map_err(describe)? {
-            Lookup::Found(path) => status_of(h.read_status(&path)),
-            Lookup::NoInterface => Err(STATUS_NOT_FOUND.into()),
-            Lookup::NoDevice => Err(NO_DEVICE.into()),
-        }
+        let path = self.path()?;
+        status_of(self.hid()?.read_status(&path))
     }
 
     fn os_write(&mut self, _w: &Write, os: &OsWrite) -> Result<(), String> {
@@ -261,6 +552,29 @@ impl Device for RealDevice {
     fn mixer(&mut self) -> Option<MixerView> {
         g6_osaudio::read_mixer().as_ref().map(MixerView::from_os)
     }
+
+    fn frame(&mut self, reports: &[HidReport]) -> Result<(), String> {
+        let fail = |e: DeviceError| format!("The G6 did not take the lighting frame: {e}");
+        if self.held.is_none() {
+            let path = self.path()?;
+            let d = self.hid()?.open(&path).map_err(fail)?;
+            d.set_nonblocking().map_err(fail)?;
+            self.held = Some(d);
+        }
+        let Some(d) = self.held.as_ref() else {
+            return Err("HID is not available.".into());
+        };
+        let written = write_reports(d, reports);
+        // A handle that failed is not trusted for the next frame: it is opened again for that one.
+        if written.is_err() {
+            self.held = None;
+        }
+        written.map_err(fail)
+    }
+
+    fn end_frames(&mut self) {
+        self.held = None;
+    }
 }
 
 const NO_DEVICE: &str = "No G6 could be found. Is it connected to this computer?";
@@ -282,6 +596,7 @@ fn describe(e: DeviceError) -> String {
 mod tests {
     use super::*;
     use crate::sample;
+    use g6_proto::lighting::lighting_enable_set_rgb;
 
     #[test]
     fn a_read_with_no_answers_is_not_a_status() {
@@ -355,6 +670,10 @@ mod tests {
         fn mixer(&mut self) -> Option<MixerView> {
             None
         }
+        fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+            Ok(())
+        }
+        fn end_frames(&mut self) {}
     }
 
     fn switch_to_headphones() -> Queue {
@@ -417,5 +736,415 @@ mod tests {
         assert_eq!(dev.os_writes, [os]);
         assert_eq!(r.writes.len(), 1);
         assert!(r.writes[0].result.is_ok());
+    }
+
+    #[test]
+    fn the_queue_keeps_the_last_effect_change_and_a_read_of_its_own() {
+        let mut q = Queue::default();
+        q.add(Cmd::Effect(pulsate([1, 2, 3])));
+        q.add(Cmd::StopEffect { restore: true });
+        assert_eq!(q.effect, Some(EffectChange::Stop { restore: true }));
+        assert!(q.writes.is_empty());
+        assert!(!q.read, "an effect command is not a read");
+        q.add(Cmd::Read { user: false });
+        assert!(q.read);
+        assert_eq!(
+            q.effect,
+            Some(EffectChange::Stop { restore: true }),
+            "a read keeps the effect change"
+        );
+    }
+
+    /// Pulsate in the window's colour, as the Lighting page starts it.
+    fn pulsate(restore: [u8; 3]) -> EffectRun {
+        EffectRun {
+            effect: Effect::Pulsate,
+            period: Effect::Pulsate.default_period(),
+            rgb: Some((0, 200, 255)),
+            restore,
+        }
+    }
+
+    fn cycle() -> EffectRun {
+        EffectRun {
+            effect: Effect::Cycle,
+            period: Effect::Cycle.default_period(),
+            rgb: None,
+            restore: [1, 2, 3],
+        }
+    }
+
+    /// The clock reading `t` seconds after `start`.
+    fn at(start: Instant, t: f64) -> Instant {
+        start + Duration::from_secs_f64(t)
+    }
+
+    /// The same reading as the effect sees it: seconds since `start`. Taken back through the duration so a frame's
+    /// time is the loop's own rather than this test's.
+    fn seconds(start: Instant, now: Instant) -> f64 {
+        now.saturating_duration_since(start).as_secs_f64()
+    }
+
+    #[test]
+    fn a_frame_is_the_cli_s_frame_for_the_effect() {
+        let start = Instant::now();
+        for (effect, period, rgb) in [
+            (Effect::Pulsate, 2.0, Some((0, 200, 255))),
+            (Effect::Pulsate, 2.0, None),
+            (Effect::Cycle, 6.0, None),
+        ] {
+            let run = EffectRun {
+                effect,
+                period,
+                rgb,
+                restore: [0, 0, 0],
+            };
+            let mut e = Effector::new(run, start);
+            for t in [0.0, 0.4, 1.5] {
+                let now = at(start, t);
+                let reports = e.reports(now, 0.0).unwrap();
+                let (r, g, b, br) =
+                    effect_frame(effect, seconds(start, now), period, rgb, None).unwrap();
+                let want = lighting_frame(r.into(), g.into(), b.into(), br.into()).unwrap();
+                assert_eq!(reports, want, "{effect:?} at {t} s");
+            }
+        }
+    }
+
+    #[test]
+    fn music_follows_the_peak_and_fades_as_the_cli_does() {
+        let start = Instant::now();
+        let run = EffectRun {
+            effect: Effect::Music,
+            period: Effect::Music.default_period(),
+            rgb: None,
+            restore: [0, 0, 0],
+        };
+        let mut e = Effector::new(run, start);
+        let mut follower = LevelFollower::default();
+        let mut brightness = Vec::new();
+        // Full scale, then silence: the light starts at full and fades off rather than cutting.
+        for (k, peak) in [1.0_f64, 1.0, 0.0, 0.0, 0.0, 0.0].into_iter().enumerate() {
+            let now = at(start, k as f64 * FRAME_INTERVAL_S);
+            let reports = e.reports(now, peak).unwrap();
+            let level =
+                follower.update(level_to_brightness(peak, MUSIC_FLOOR_DB), FRAME_INTERVAL_S);
+            let (r, g, b, br) = effect_frame(
+                Effect::Music,
+                seconds(start, now),
+                run.period,
+                None,
+                Some(level),
+            )
+            .unwrap();
+            assert_eq!(
+                reports,
+                lighting_frame(r.into(), g.into(), b.into(), br.into()).unwrap()
+            );
+            brightness.push(br);
+        }
+        assert_eq!(brightness[0], 255, "a full peak lights the whole light");
+        assert!(
+            brightness[2..].windows(2).all(|w| w[1] < w[0]),
+            "the peak fades instead of cutting: {brightness:?}"
+        );
+        // Silence on its own is dark.
+        let mut silent = Effector::new(run, start);
+        let reports = silent.reports(start, 0.0).unwrap();
+        let (r, g, b, br) = effect_frame(Effect::Music, 0.0, run.period, None, Some(0.0)).unwrap();
+        assert_eq!(br, 0);
+        assert_eq!(
+            reports,
+            lighting_frame(r.into(), g.into(), b.into(), br.into()).unwrap()
+        );
+    }
+
+    /// A frame that is already due waits behind a command: frames running late must not starve a stop.
+    #[test]
+    fn a_waiting_command_goes_before_a_frame_that_is_due() {
+        let (tx, rx) = mpsc::channel();
+        let late = Effector::new(cycle(), Instant::now() - Duration::from_secs(1));
+        tx.send(Cmd::StopEffect { restore: true }).unwrap();
+        assert!(matches!(
+            next_wake(&rx, Some(&late)),
+            Wake::Cmd(Cmd::StopEffect { restore: true })
+        ));
+        assert!(matches!(next_wake(&rx, Some(&late)), Wake::Frame));
+        drop(tx);
+        assert!(matches!(next_wake(&rx, Some(&late)), Wake::HungUp));
+    }
+
+    #[test]
+    fn a_late_frame_skips_the_ones_it_missed() {
+        let start = Instant::now();
+        let mut e = Effector::new(cycle(), start);
+        let first = e.reports(start, 0.0).unwrap();
+        assert_eq!(e.next_due(), at(start, FRAME_INTERVAL_S));
+        // Just over half a second of status read: one frame goes out at that reading, and the next is due one
+        // interval later, so the fifteen frames that were missed are not sent back to back.
+        let late = at(start, 0.51);
+        let reports = e.reports(late, 0.0).unwrap();
+        assert_ne!(reports, first);
+        assert_eq!(e.next_due(), at(start, 16.0 * FRAME_INTERVAL_S));
+        assert!(e.next_due() > late);
+    }
+
+    /// What the loop did, one message each, in order.
+    #[derive(Debug)]
+    enum Seen {
+        Send(Write, Vec<HidReport>),
+        Frame(Vec<HidReport>),
+        EndFrames,
+        Read,
+    }
+
+    impl Seen {
+        fn what(&self) -> &'static str {
+            match self {
+                Seen::Send(..) => "a write",
+                Seen::Frame(_) => "a frame",
+                Seen::EndFrames => "the end of the frames",
+                Seen::Read => "a status read",
+            }
+        }
+    }
+
+    /// A G6 that records what it is asked to do.
+    struct Recorder {
+        seen: Sender<Seen>,
+        status: DeviceStatus,
+        /// Frames fail, as they do when the G6 is unplugged.
+        frame_fails: bool,
+    }
+
+    impl Recorder {
+        fn seen(&self, s: Seen) {
+            let _ = self.seen.send(s);
+        }
+    }
+
+    impl Device for Recorder {
+        fn send(&mut self, w: &Write, reports: &[HidReport]) -> Result<(), String> {
+            self.seen(Seen::Send(w.clone(), reports.to_vec()));
+            Ok(())
+        }
+        fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+            Ok(())
+        }
+        fn read(&mut self) -> Result<DeviceStatus, String> {
+            self.seen(Seen::Read);
+            Ok(self.status.clone())
+        }
+        fn mixer(&mut self) -> Option<MixerView> {
+            None
+        }
+        fn frame(&mut self, reports: &[HidReport]) -> Result<(), String> {
+            if self.frame_fails {
+                return Err("No G6 could be found.".into());
+            }
+            self.seen(Seen::Frame(reports.to_vec()));
+            Ok(())
+        }
+        fn end_frames(&mut self) {
+            self.seen(Seen::EndFrames);
+        }
+    }
+
+    /// A worker loop on a thread of its own, with a recording fake, driven by commands.
+    struct Rig {
+        cmds: Sender<Cmd>,
+        seen: Receiver<Seen>,
+        results: Receiver<ReadResult>,
+        thread: thread::JoinHandle<()>,
+    }
+
+    /// How long a test waits for the loop: generous, so a slow machine doesn't fail it.
+    const LONG: Duration = Duration::from_secs(10);
+
+    fn rig(frame_fails: bool) -> Rig {
+        let (cmds, rx) = mpsc::channel::<Cmd>();
+        let (seen_tx, seen) = mpsc::channel::<Seen>();
+        let (res_tx, results) = mpsc::channel::<ReadResult>();
+        let mut dev = Recorder {
+            seen: seen_tx,
+            status: sample::live_status(),
+            frame_fails,
+        };
+        let thread = thread::spawn(move || {
+            let peak = Peak::default();
+            run(&mut dev, &rx, &peak, &mut |r| {
+                let _ = res_tx.send(r);
+            });
+        });
+        Rig {
+            cmds,
+            seen,
+            results,
+            thread,
+        }
+    }
+
+    impl Rig {
+        /// The next thing the loop did.
+        fn next(&self) -> Seen {
+            self.seen.recv_timeout(LONG).expect("the loop got there")
+        }
+
+        /// The next thing that isn't a frame: one may be in flight when a command is sent.
+        fn next_besides_frames(&self) -> Seen {
+            loop {
+                let s = self.next();
+                if !matches!(s, Seen::Frame(_)) {
+                    return s;
+                }
+            }
+        }
+
+        /// The next frame.
+        fn frame(&self) -> Vec<HidReport> {
+            match self.next() {
+                Seen::Frame(r) => r,
+                other => panic!("expected a frame, got {}", other.what()),
+            }
+        }
+
+        /// Closes the window, and returns everything the loop did on the way out (frames included).
+        fn close(self) -> Vec<Seen> {
+            let Rig {
+                cmds,
+                seen,
+                results,
+                thread,
+            } = self;
+            drop(cmds);
+            drop(results);
+            thread.join().expect("the worker thread ended");
+            let mut out = Vec::new();
+            while let Ok(s) = seen.try_recv() {
+                out.push(s);
+            }
+            out
+        }
+    }
+
+    /// Everything the loop did but the frames.
+    fn no_frames(seen: Vec<Seen>) -> Vec<Seen> {
+        seen.into_iter()
+            .filter(|s| !matches!(s, Seen::Frame(_)))
+            .collect()
+    }
+
+    #[test]
+    fn an_effect_sends_frames_without_a_status_read() {
+        let rig = rig(false);
+        rig.cmds.send(Cmd::Effect(pulsate([9, 8, 7]))).unwrap();
+        let first = rig.frame();
+        assert_eq!(first.len(), 3, "a frame is the CLI's three reports");
+        let second = rig.frame();
+        assert_ne!(second, first, "the frames keep coming");
+        // Two frames in a row, and no status read in between: an effect is not a write.
+        rig.cmds.send(Cmd::StopEffect { restore: false }).unwrap();
+        match rig.next_besides_frames() {
+            Seen::EndFrames => {}
+            other => panic!("expected the frames to end, got {}", other.what()),
+        }
+        // `restore: false` sends nothing more: the next thing the device sees is the read asked for here.
+        rig.cmds.send(Cmd::Read { user: false }).unwrap();
+        match rig.next() {
+            Seen::Read => {}
+            other => panic!("expected the read asked for, got {}", other.what()),
+        }
+        assert!(rig.close().is_empty(), "the device was asked nothing else");
+    }
+
+    #[test]
+    fn a_stop_with_restore_sends_the_run_s_colour_after_the_last_frame() {
+        let rig = rig(false);
+        rig.cmds.send(Cmd::Effect(pulsate([9, 8, 7]))).unwrap();
+        let _ = rig.frame();
+        rig.cmds.send(Cmd::StopEffect { restore: true }).unwrap();
+        match rig.next_besides_frames() {
+            Seen::EndFrames => {}
+            other => panic!("expected the frames to end, got {}", other.what()),
+        }
+        match rig.next() {
+            Seen::Send(w, reports) => {
+                assert_eq!(w.setting, Setting::Colour);
+                assert_eq!(w.val, rgb_val([9, 8, 7]));
+                assert_eq!(reports, lighting_enable_set_rgb(9, 8, 7).unwrap());
+            }
+            other => panic!("expected the restore write, got {}", other.what()),
+        }
+        assert!(
+            rig.close().is_empty(),
+            "the restore is the last thing sent, and a status read is not asked for"
+        );
+    }
+
+    #[test]
+    fn a_write_during_an_effect_is_served_and_the_frames_resume() {
+        let rig = rig(false);
+        rig.cmds.send(Cmd::Effect(cycle())).unwrap();
+        let _ = rig.frame();
+        rig.cmds.send(w(Setting::Sbx, Val::On(true))).unwrap();
+        match rig.next_besides_frames() {
+            Seen::Send(w, reports) => {
+                assert_eq!(w.setting, Setting::Sbx);
+                assert_eq!(reports, reports_of(&Action::Eq(true)).unwrap());
+            }
+            other => panic!("expected the write, got {}", other.what()),
+        }
+        match rig.next() {
+            Seen::Read => {}
+            other => panic!("expected the turn's status read, got {}", other.what()),
+        }
+        let r = rig.results.recv_timeout(LONG).expect("the turn's result");
+        assert_eq!(r.writes.len(), 1);
+        assert!(r.writes[0].result.is_ok());
+        assert!(r.effect_ended.is_none());
+        // And the frames carry on where the read left them.
+        let _ = rig.frame();
+        rig.cmds.send(Cmd::StopEffect { restore: false }).unwrap();
+        match rig.next_besides_frames() {
+            Seen::EndFrames => {}
+            other => panic!("expected the frames to end, got {}", other.what()),
+        }
+        assert!(rig.close().is_empty());
+    }
+
+    #[test]
+    fn the_window_closing_puts_the_colour_back_and_ends_the_thread() {
+        let rig = rig(false);
+        rig.cmds.send(Cmd::Effect(pulsate([1, 2, 3]))).unwrap();
+        let _ = rig.frame();
+        let seen = no_frames(rig.close());
+        assert_eq!(seen.len(), 2, "the frames end and the colour goes back");
+        assert!(matches!(seen[0], Seen::EndFrames));
+        match &seen[1] {
+            Seen::Send(w, reports) => {
+                assert_eq!(w.setting, Setting::Colour);
+                assert_eq!(w.val, rgb_val([1, 2, 3]));
+                assert_eq!(reports, &lighting_enable_set_rgb(1, 2, 3).unwrap());
+            }
+            other => panic!("expected the restore write, got {}", other.what()),
+        }
+    }
+
+    #[test]
+    fn a_frame_that_fails_ends_the_effect_and_says_why() {
+        let rig = rig(true);
+        rig.cmds.send(Cmd::Effect(cycle())).unwrap();
+        let r = rig.results.recv_timeout(LONG).expect("the effect's end");
+        let why = r.effect_ended.expect("the effect ended");
+        assert!(why.starts_with("The lighting effect stopped:"), "{why}");
+        assert!(why.contains("No G6 could be found."), "{why}");
+        assert!(!r.user);
+        assert!(r.writes.is_empty());
+        assert!(r.status.is_ok(), "the end comes with a fresh read");
+        // Nothing is put back (the G6 is gone) and no more frames come.
+        let seen = no_frames(rig.close());
+        assert_eq!(seen.len(), 2, "the frames end and the status is read once");
+        assert!(matches!(seen[0], Seen::EndFrames));
+        assert!(matches!(seen[1], Seen::Read));
     }
 }

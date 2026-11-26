@@ -6,6 +6,7 @@
 
 use std::time::Instant;
 
+use g6_proto::effects::Effect;
 use g6_proto::equalizer::{EQ_BAND_FREQS, EQ_DB_MAX, EQ_DB_MIN};
 use g6_proto::status::DeviceStatus;
 use g6_proto::types::SbxEffect;
@@ -865,6 +866,7 @@ fn lighting(m: &Model) -> Vec<Card<'static>> {
     let on = s.rgb_enabled;
     let ring_on = s.ring_enabled;
     let colour = m.colour;
+    let effect = m.effect;
     let hex = colour.map_or(DASH.to_string(), intent::hex_of);
     // Turning the light on sends a colour; with none set from here, there is none to send.
     let head_bind = if on != Some(true) && colour.is_none() {
@@ -872,6 +874,13 @@ fn lighting(m: &Model) -> Vec<Card<'static>> {
     } else {
         live(Setting::Lighting)
     };
+    // Music's colour is the effect's own while it runs; otherwise there is nothing for the switch to change.
+    let wheel_bind = if effect == Some(Effect::Music) {
+        live(Setting::MusicWheel)
+    } else {
+        Bind::Off(Why::NeedsMusic)
+    };
+    let period = effect.map_or(DASH.to_string(), |e| format!("{} s", e.default_period()));
     let quick: Vec<[u8; 3]> = SWATCHES.iter().map(|(_, rgb)| *rgb).collect();
     vec![
         Card::new(
@@ -907,10 +916,23 @@ fn lighting(m: &Model) -> Vec<Card<'static>> {
         Card::new(
             "Effects",
             vec![
-                row("Effect", seg(&["Off", "Pulsate", "Cycle", "Music"], None, Bind::Off(Why::Effects))).item(),
-                row("Period", value(DASH)).help("Seconds for one pulse or colour turn. Needs an effect.").item(),
-                toggle_row("Music: cycle colours", None, Bind::Off(Why::Effects)).help("Needs the Music effect.").item(),
-                Item::Note("Host-side effects: they run while this app is open, so there is nothing to read back. Music follows the playback level (Windows).".into()),
+                row(
+                    "Effect",
+                    seg(
+                        &intent::EFFECT_LABELS,
+                        Some(intent::effect_index(effect)),
+                        live(Setting::Effect),
+                    ),
+                )
+                .help("Streamed from this window while it is open; the G6 stores no effect.")
+                .item(),
+                row("Period", value(period))
+                    .help("Seconds for one pulse or colour turn. Set by the effect; the G6 has no period of its own.")
+                    .item(),
+                toggle_row("Music: cycle colours", Some(m.music_wheel), wheel_bind)
+                    .help("Music follows the playback level (Windows), in the wheel's colours or in the colour above.")
+                    .item(),
+                Item::Note("Host-side effects: they run while this window is open and stop when it closes or a colour is picked; nothing is read back. Music follows the playback level (Windows).".into()),
             ],
         ),
     ]

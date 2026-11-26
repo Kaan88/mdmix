@@ -3,6 +3,7 @@
 //! The model is replaced by each whole status read. What a write asked for and hasn't been read back yet is kept apart,
 //! in `desk::Desk`, and drawn over it.
 
+use g6_proto::effects::Effect;
 use g6_proto::status::DeviceStatus;
 
 use crate::{facts, icons};
@@ -211,6 +212,11 @@ pub struct Model {
     pub stale: bool,
     /// The static colour written last in this session: the G6 can't be asked for it.
     pub colour: Option<[u8; 3]>,
+    /// The lighting effect this window is streaming to the G6, if any. The G6 stores no effect, so this is the
+    /// session's own: it never comes from a status read and never goes into the cache.
+    pub effect: Option<Effect>,
+    /// Music's colour: true cycles the wheel, false keeps this window's colour.
+    pub music_wheel: bool,
 }
 
 impl Model {
@@ -224,6 +230,8 @@ impl Model {
             heard: DeviceStatus::default(),
             stale: false,
             colour: None,
+            effect: None,
+            music_wheel: true,
         }
     }
 
@@ -239,6 +247,8 @@ impl Model {
             mixer,
             stale: false,
             colour: None,
+            effect: None,
+            music_wheel: true,
         }
     }
 
@@ -252,6 +262,8 @@ impl Model {
             mixer,
             stale: false,
             colour: None,
+            effect: None,
+            music_wheel: true,
         }
     }
 

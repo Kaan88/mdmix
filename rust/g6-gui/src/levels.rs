@@ -4,10 +4,15 @@
 //! The thread is the only place the meter is opened and read: `g6_osaudio::OutputMeter` holds COM pointers and is
 //! neither `Send` nor `Sync`, and opening it joins that thread to COM's multithreaded apartment.
 //!
-//! It runs only while the Mixer page is shown and the window is visible (not minimised or hidden): the window starts
-//! it on a page switch and on a restore, and stops it when the page is left or the window goes away, so the endpoint
-//! isn't polled for a page nobody sees. While the level is silent the thread keeps polling; the window just stops
-//! asking for frames once the meters are at rest ([`Meters::next_wake`], folded into the loop's `WaitUntil`).
+//! It runs while the Mixer page is shown in a window that is visible (not minimised or hidden), and for as long as
+//! the Music lighting effect runs, whose brightness is the playback level even when no page is watched. The window
+//! starts it on a page switch, on a restore and when the effect starts, and stops it when the page is left, the
+//! window goes away or the effect stops, so the endpoint isn't polled for nothing. While the level is silent the
+//! thread keeps polling; the window just stops asking for frames once the meters are at rest ([`Meters::next_wake`],
+//! folded into the loop's `WaitUntil`).
+//!
+//! Every reading is also left in the [`Peak`] the device worker reads for Music: the louder of the two channels, and
+//! 0.0 whenever the meter is stopped, can't be opened or goes away.
 //!
 //! Reduced motion does not stop the meter: a level is data, not decoration.
 
@@ -20,6 +25,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::app::UserEvent;
 use crate::model::Page;
+use crate::worker::Peak;
 
 /// How often the thread reads the endpoint's peak: 30 Hz, as the plan's audio thread does.
 pub const POLL: Duration = Duration::from_millis(33);
@@ -31,9 +37,10 @@ const RETRY: Duration = Duration::from_secs(2);
 /// The caption over a strip whose level has no source.
 pub const NO_METER: &str = "no meter";
 
-/// The live meter runs only while the Mixer page is shown in a window a person can see.
-pub fn should_run(page: Page, visible: bool) -> bool {
-    page == Page::Mixer && visible
+/// The live meter runs while the Mixer page is shown in a window a person can see, or while the Music effect runs:
+/// that one has no page of its own and follows the level wherever the window is.
+pub fn should_run(page: Page, visible: bool, music: bool) -> bool {
+    music || (page == Page::Mixer && visible)
 }
 
 /// What the meter thread tells the window.
@@ -159,12 +166,13 @@ pub struct LevelsHandle {
 }
 
 impl LevelsHandle {
-    /// Starts the thread. It waits until it is asked to run, so nothing is opened at start-up.
-    pub fn start(proxy: EventLoopProxy<UserEvent>) -> LevelsHandle {
+    /// Starts the thread. It waits until it is asked to run, so nothing is opened at start-up. Every reading is also
+    /// left in `peak`, which the device worker reads for the Music effect.
+    pub fn start(proxy: EventLoopProxy<UserEvent>, peak: Peak) -> LevelsHandle {
         let (tx, rx) = mpsc::channel();
         let join = match thread::Builder::new()
             .name("g6-meter".into())
-            .spawn(move || run(rx, proxy))
+            .spawn(move || run(rx, proxy, peak))
         {
             Ok(j) => Some(j),
             Err(e) => {
@@ -204,8 +212,14 @@ impl LevelsHandle {
 
 /// The thread: wait for `Start`, open the endpoint's meter on this thread, then read it 30 times a second until
 /// `Stop`. An open that fails is retried every [`RETRY`] while it is still wanted, so plugging the G6 in shows the
-/// meter without leaving the page.
-fn run(rx: Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>) {
+/// meter without leaving the page. Every reading goes into `peak` too (0 when nothing is read), which Music plays by.
+fn run(rx: Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>, peak: Peak) {
+    poll(rx, proxy, &peak);
+    // The window is gone: no level is being read any more, so Music must not play the last one for ever.
+    peak.set(0.0);
+}
+
+fn poll(rx: Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>, peak: &Peak) {
     // The meter's COM pointers live on this thread, for as long as the meter is open.
     let mut meter: Option<g6_osaudio::OutputMeter> = None;
     loop {
@@ -231,6 +245,7 @@ fn run(rx: Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>) {
                         break;
                     }
                     None => {
+                        peak.set(0.0);
                         if proxy
                             .send_event(UserEvent::Levels(MeterEvent::Unavailable))
                             .is_err()
@@ -251,6 +266,7 @@ fn run(rx: Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>) {
             Ok(Cmd::Stop) => {
                 // Dropping the meter here leaves COM's apartment before the thread does anything else with it.
                 meter = None;
+                peak.set(0.0);
                 if proxy
                     .send_event(UserEvent::Levels(MeterEvent::Unavailable))
                     .is_err()
@@ -262,6 +278,8 @@ fn run(rx: Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>) {
             Err(RecvTimeoutError::Timeout) => {
                 let Some(m) = &meter else { continue };
                 let [left, right] = m.peaks();
+                // Music plays the louder of the two: a peak either channel reaches is what is heard.
+                peak.set(left.max(right) as f32);
                 let event = MeterEvent::Peaks {
                     left: left as f32,
                     right: right as f32,
@@ -280,13 +298,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_meter_runs_only_on_the_mixer_page_of_a_visible_window() {
-        assert!(should_run(Page::Mixer, true));
+    fn the_meter_runs_on_the_mixer_page_of_a_visible_window() {
+        assert!(should_run(Page::Mixer, true, false));
         for page in Page::ALL.into_iter().filter(|p| *p != Page::Mixer) {
-            assert!(!should_run(page, true), "{page:?}");
+            assert!(!should_run(page, true, false), "{page:?}");
         }
-        assert!(!should_run(Page::Mixer, false));
-        assert!(!should_run(Page::Sbx, false));
+        assert!(!should_run(Page::Mixer, false, false));
+        assert!(!should_run(Page::Sbx, false, false));
+    }
+
+    /// The Music effect plays the level wherever the window is: another page, minimised, or not drawn yet.
+    #[test]
+    fn the_music_effect_keeps_the_meter_on_wherever_the_window_is() {
+        for page in Page::ALL {
+            for visible in [true, false] {
+                assert!(should_run(page, visible, true), "{page:?} {visible}");
+            }
+        }
     }
 
     /// The handle sends one command per change, which is what the window's page switch and minimise/restore call

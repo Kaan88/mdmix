@@ -4,6 +4,7 @@
 //! off), written out here; a test feeds the transcript through `collect_status` and compares. `busy` is the same G6
 //! with Direct mode off and things switched on, so a shot shows the lit states too: it is invented, not read.
 
+use g6_proto::effects::Effect;
 use g6_proto::status::{DeviceStatus, RecordingStatus, SbxState};
 
 use crate::model::{MixerView, Model, Strip};
@@ -157,7 +158,13 @@ impl Sample {
     pub fn model(self) -> Model {
         match self {
             Sample::Live => Model::with_status(live_status(), None),
-            Sample::Busy => Model::with_status(busy_status(), Some(busy_mixer())),
+            Sample::Busy => {
+                let mut m = Model::with_status(busy_status(), Some(busy_mixer()));
+                // A busy window has an effect running: the Lighting page then shows Music chosen, its period and
+                // the colour cycle it is on.
+                m.effect = Some(Effect::Music);
+                m
+            }
             Sample::Away => {
                 let mut m = Model::with_status(live_status(), None);
                 m.conn = crate::model::Conn::Away(
