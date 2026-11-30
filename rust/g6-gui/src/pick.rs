@@ -125,8 +125,12 @@ impl ColourPick {
             let stops = self.cache.hex_stops().to_vec();
             let field = self.picker.field_mut();
             if clicks >= 2 {
+                // The toolkit deprecated the caret-only route for `textfield::FieldInput` (drag, triple click, edit menu);
+                // moving the hex field to it is a follow-up.
+                #[allow(deprecated)]
                 field.select_word_at(rel, &stops);
             } else {
+                #[allow(deprecated)]
                 field.press(rel, &stops, shift);
                 self.text_drag = true;
             }
@@ -145,6 +149,7 @@ impl ColourPick {
             let stops = self.cache.hex_stops().to_vec();
             let field = self.picker.field_mut();
             let before = field.caret();
+            #[allow(deprecated)] // as in `press`
             field.drag(rel, &stops);
             return (field.caret() != before, None);
         }
