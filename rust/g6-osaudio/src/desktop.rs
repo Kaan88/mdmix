@@ -28,9 +28,17 @@ impl Tray {
         self.inner.hwnd()
     }
 
+    /// Whether the icon is in the notification area now: false while Explorer won't take it yet (right after
+    /// sign-in, say). The icon is retried every few seconds and when Explorer (re)starts.
+    #[cfg(windows)]
+    pub fn icon_shown(&self) -> bool {
+        self.inner.icon_shown()
+    }
+
     /// Puts an icon in the notification area: `ico` is an .ico file's bytes (its first image is used), `tip` the
-    /// hover text. `on_event` is called on the icon's own thread. `None` when the icon can't be made or on a
-    /// platform without one.
+    /// hover text. `on_event` is called on the icon's own thread. Returns as soon as the icon's window exists, without
+    /// waiting for Explorer to take the icon (see [`Tray::icon_shown`]). `None` when the icon can't be made or on
+    /// a platform without one.
     pub fn start(
         ico: &'static [u8],
         tip: &str,
