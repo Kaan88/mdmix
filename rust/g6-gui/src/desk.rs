@@ -1840,6 +1840,10 @@ mod tests {
         let busy = Sample::Busy.model();
         let mut pulsing = Sample::Busy.model();
         pulsing.effect = Some(g6_proto::effects::Effect::Pulsate);
+        // An endpoint that is already the default has nothing to write (Why::AlreadyDefault).
+        if let Some(mx) = pulsing.mixer.as_mut() {
+            mx.defaults = [Some((false, false)); crate::model::OS_ENDPOINTS];
+        }
         let mut live = std::collections::HashSet::new();
         let mut why = std::collections::HashSet::new();
         for m in [&busy, &pulsing] {
@@ -1856,7 +1860,7 @@ mod tests {
             assert!(live.contains(&s), "{s:?} has no control");
         }
         // Windows' volumes and mutes and the speaker setup stay read only.
-        for w in [Why::Windows, Why::SpeakerSetup] {
+        for w in [Why::Windows, Why::SpeakerSetup, Why::AlreadyDefault] {
             assert!(why.contains(&w), "{w:?}");
         }
     }
@@ -1880,6 +1884,18 @@ mod tests {
         want.extend((0..5).map(Setting::RecordingMute));
         want.extend((0..4).map(Setting::MonitoringMute));
         want.extend((0..4).map(Setting::MonitoringLevel));
+        // Balance and "Set Default" of every endpoint, but the roles it already has.
+        let defaults = m.mixer.as_ref().unwrap().defaults;
+        for i in 0..crate::model::OS_ENDPOINTS as u8 {
+            want.insert(Setting::Balance(i));
+            let (dev, com) = defaults[usize::from(i)].unwrap();
+            if !dev {
+                want.insert(Setting::DefaultDevice(i));
+            }
+            if !com {
+                want.insert(Setting::DefaultComm(i));
+            }
+        }
         assert_eq!(written, want);
         // "Mute mix" is the one strip-like control that stays Windows' own.
         assert!(out.hits.iter().any(|(h, _)| h == Hit::Inert(Why::Windows)));

@@ -88,6 +88,15 @@ pub enum Setting {
     /// Windows' speaker setup of the G6 playback endpoint: an index into `facts::LAYOUTS` (the CLI's
     /// `--playback-speakers-to-*`). Windows keeps one for the endpoint, so it is set for the output in use.
     SpeakerSetup,
+    /// Windows' left/right balance (-100..100) of an endpoint: an index into `model::OS_ENDPOINTS` (the CLI's
+    /// `--playback-balance` and `--mixer-recording-*-balance`).
+    Balance(u8),
+    /// Make the endpoint (index into `model::OS_ENDPOINTS`) Windows' default device of its direction (the CLI's
+    /// `--set-default-endpoint NAME --set-default-endpoint-role Device`). Only On can be written: Windows has no
+    /// "not default", another device is made the default instead.
+    DefaultDevice(u8),
+    /// The same for the default communication device (`--set-default-endpoint-role Communication`).
+    DefaultComm(u8),
 }
 
 /// One Windows mixer change: what Core Audio writes instead of an HID report.
@@ -112,6 +121,18 @@ pub enum OsWrite {
     MonitoringLevel { strip: String, db: f64 },
     /// `IPolicyConfig` `SetPropertyValue` and `SetDeviceFormat`: the playback endpoint's speaker setup.
     SpeakerSetup(g6_osaudio::settings::SpeakerSetup),
+    /// `IAudioEndpointVolume::SetChannelVolumeLevelScalar` on the first two channels; `endpoint` as above.
+    Balance {
+        flow: Flow,
+        endpoint: Option<String>,
+        balance: i64,
+    },
+    /// `IPolicyConfig::SetDefaultEndpoint`; `endpoint` as above.
+    DefaultEndpoint {
+        flow: Flow,
+        endpoint: Option<String>,
+        role: g6_osaudio::settings::DefaultRole,
+    },
     /// `IPolicyConfig::SetDeviceFormat`: the endpoint's default format; `endpoint` as above.
     DeviceFormat {
         flow: Flow,
@@ -336,6 +357,9 @@ impl Setting {
         v.push(S::PlaybackQuality);
         v.extend((0..4).map(S::RecordingQuality));
         v.push(S::SpeakerSetup);
+        for i in 0..crate::model::OS_ENDPOINTS as u8 {
+            v.extend([S::Balance(i), S::DefaultDevice(i), S::DefaultComm(i)]);
+        }
         v
     }
 
@@ -353,6 +377,9 @@ impl Setting {
                 | S::PlaybackQuality
                 | S::RecordingQuality(_)
                 | S::SpeakerSetup
+                | S::Balance(_)
+                | S::DefaultDevice(_)
+                | S::DefaultComm(_)
         )
     }
 
@@ -427,6 +454,12 @@ impl Setting {
             S::PlaybackQuality => "Playback audio quality".into(),
             S::RecordingQuality(i) => format!("{} audio quality", strip_name(&RECORDING, i)),
             S::SpeakerSetup => "Speaker setup".into(),
+            S::Balance(i) => format!("{} balance", crate::model::os_endpoint(i).2),
+            S::DefaultDevice(i) => format!("{} as default device", crate::model::os_endpoint(i).2),
+            S::DefaultComm(i) => format!(
+                "{} as default communication device",
+                crate::model::os_endpoint(i).2
+            ),
         }
     }
 
@@ -479,7 +512,10 @@ impl Setting {
             | S::MonitoringLevel(_)
             | S::PlaybackQuality
             | S::RecordingQuality(_)
-            | S::SpeakerSetup => return None,
+            | S::SpeakerSetup
+            | S::Balance(_)
+            | S::DefaultDevice(_)
+            | S::DefaultComm(_) => return None,
         })
     }
 
@@ -504,6 +540,7 @@ impl Setting {
             S::EffectLevel(_) => Some((0.0, 100.0, 1.0)),
             S::NoiseReduction => Some((0.0, 100.0, 20.0)),
             S::MasterVolume | S::RecordingVolume(_) => Some((0.0, 100.0, 1.0)),
+            S::Balance(_) => Some((-100.0, 100.0, 1.0)),
             S::EqPreamp | S::EqBand(_) => Some((EQ_GAIN_MIN_DB as f32, EQ_GAIN_MAX_DB as f32, 0.5)),
             _ => None,
         }
@@ -653,6 +690,7 @@ impl Setting {
             (_, Val::On(b)) => if b { "On" } else { "Off" }.into(),
             (S::EffectLevel(_) | S::NoiseReduction, Val::Int(n)) => format!("{n} %"),
             (S::MasterVolume | S::RecordingVolume(_), Val::Int(n)) => format!("{n} %"),
+            (S::Balance(_), Val::Int(n)) => facts::balance_text(n),
             (S::EqPreamp | S::EqBand(_) | S::MonitoringLevel(_), Val::Int(t)) => {
                 facts::db(t as f64 / 10.0)
             }
@@ -775,6 +813,24 @@ impl Setting {
                 self.formats(mixer)?.0.current.as_ref().map(format_val)
             }
             S::SpeakerSetup => index(mixer?.layout_index()),
+            S::Balance(i) => mixer?
+                .balance
+                .get(usize::from(i))
+                .copied()
+                .flatten()
+                .map(Val::Int),
+            S::DefaultDevice(i) => mixer?
+                .defaults
+                .get(usize::from(i))
+                .copied()
+                .flatten()
+                .map(|(d, _)| Val::On(d)),
+            S::DefaultComm(i) => mixer?
+                .defaults
+                .get(usize::from(i))
+                .copied()
+                .flatten()
+                .map(|(_, c)| Val::On(c)),
         }
     }
 
@@ -941,6 +997,7 @@ impl Setting {
             S::RecordingVolume(_) | S::RecordingMute(_) => {}
             S::MonitoringMute(_) | S::MonitoringLevel(_) => {}
             S::PlaybackQuality | S::RecordingQuality(_) | S::SpeakerSetup => {}
+            S::Balance(_) | S::DefaultDevice(_) | S::DefaultComm(_) => {}
         }
     }
 
@@ -987,6 +1044,27 @@ impl Setting {
                     .ok()
                     .and_then(|i| facts::LAYOUTS.get(i))
                     .map(|l| l.to_string());
+            }
+            S::Balance(i) => {
+                if let Some(b) = mx.balance.get_mut(usize::from(i)) {
+                    *b = Some(int.clamp(-100, 100));
+                }
+            }
+            S::DefaultDevice(i) | S::DefaultComm(i) => {
+                // The one made default takes the role from the other endpoints of its direction.
+                let flow = crate::model::os_endpoint(i).0;
+                let device = matches!(self, S::DefaultDevice(_));
+                for (k, d) in mx.defaults.iter_mut().enumerate() {
+                    let Some((dev, com)) = d.as_mut() else {
+                        continue;
+                    };
+                    let slot = if device { dev } else { com };
+                    if k == usize::from(i) {
+                        *slot = on;
+                    } else if on && crate::model::os_endpoint(k as u8).0 == flow {
+                        *slot = false;
+                    }
+                }
             }
             _ => unreachable!("not a mixer setting"),
         }
@@ -1106,7 +1184,10 @@ impl Setting {
             | S::MonitoringLevel(_)
             | S::PlaybackQuality
             | S::RecordingQuality(_)
-            | S::SpeakerSetup => {
+            | S::SpeakerSetup
+            | S::Balance(_)
+            | S::DefaultDevice(_)
+            | S::DefaultComm(_) => {
                 return Err(format!("{} is set through Windows, not HID.", self.label()));
             }
         })
@@ -1200,6 +1281,33 @@ impl Setting {
                     Some(2) => Sp::SevenPointOne,
                     _ => return Err(bad()),
                 }))
+            }
+            S::Balance(i) => {
+                let (flow, endpoint, _) = crate::model::os_endpoint(i);
+                Target::Os(OsWrite::Balance {
+                    flow,
+                    endpoint: endpoint.map(str::to_string),
+                    balance: number(v).ok_or_else(bad)?.clamp(-100, 100),
+                })
+            }
+            S::DefaultDevice(i) | S::DefaultComm(i) => {
+                use g6_osaudio::settings::DefaultRole;
+                if switch(v) != Some(true) {
+                    return Err(format!(
+                        "Windows can't make a device not the default: make another one the default instead ({}).",
+                        self.label()
+                    ));
+                }
+                let (flow, endpoint, _) = crate::model::os_endpoint(i);
+                Target::Os(OsWrite::DefaultEndpoint {
+                    flow,
+                    endpoint: endpoint.map(str::to_string),
+                    role: if matches!(self, S::DefaultDevice(_)) {
+                        DefaultRole::Device
+                    } else {
+                        DefaultRole::Communication
+                    },
+                })
             }
             _ => Target::Hid(self.action(v, m)?),
         })

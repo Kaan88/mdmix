@@ -148,6 +148,28 @@ pub struct MixerView {
     pub playback_format: Option<g6_osaudio::FormatChoices>,
     /// The same for each recording endpoint, in [`RECORDING`]'s order.
     pub recording_formats: [Option<g6_osaudio::FormatChoices>; 5],
+    /// Windows' name of the playback master's endpoint ("Speakers"), to match the settings below to it.
+    pub master_name: Option<String>,
+    /// Left/right balance (-100..100) of the endpoints in [`OS_ENDPOINTS`] order; not cached.
+    pub balance: [Option<i64>; 6],
+    /// Whether each endpoint (in [`OS_ENDPOINTS`] order) is Windows' default device and default communication
+    /// device of its direction; not cached.
+    pub defaults: [Option<(bool, bool)>; 6],
+}
+
+/// The endpoints with a balance and a "Set Default": the playback master (index 0), then [`RECORDING`]'s.
+pub const OS_ENDPOINTS: usize = 6;
+
+/// The endpoint `i` of [`OS_ENDPOINTS`] stands for: its direction, the name a write takes (`None`: the playback
+/// master) and the name shown.
+pub fn os_endpoint(i: u8) -> (g6_osaudio::Flow, Option<&'static str>, &'static str) {
+    match i {
+        0 => (g6_osaudio::Flow::Playback, None, "Playback"),
+        n => {
+            let name = RECORDING[usize::from(n - 1).min(RECORDING.len() - 1)];
+            (g6_osaudio::Flow::Recording, Some(name), name)
+        }
+    }
 }
 
 /// The recording endpoints with an "Audio Quality" in SBC: External Mic (Microphone), then Line In, SPDIF In and
@@ -166,15 +188,15 @@ impl MixerView {
                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
                 .map(|(_, e)| strip_of(e))
         };
-        let master = m
+        let master_entry = m
             .playback
             .iter()
             .find(|(_, e)| e.default)
-            .or_else(|| m.playback.first())
-            .map(|(_, e)| strip_of(e))
-            .unwrap_or_default();
+            .or_else(|| m.playback.first());
+        let master = master_entry.map(|(_, e)| strip_of(e)).unwrap_or_default();
         let mut v = MixerView {
             master,
+            master_name: master_entry.map(|(k, _)| k.clone()),
             mix_muted: master.muted,
             speaker_layout: m.speaker_layout.clone().filter(|l| !l.is_empty()),
             ..MixerView::default()
@@ -196,6 +218,33 @@ impl MixerView {
                 .unwrap_or_default();
         }
         v
+    }
+
+    /// Puts Windows' balance and default devices into the view, matched to the strips by name.
+    pub fn with_settings(mut self, os: &g6_osaudio::settings::OsSettings) -> MixerView {
+        for i in 0..OS_ENDPOINTS as u8 {
+            let (flow, name, _) = os_endpoint(i);
+            let Some(name) = name
+                .map(str::to_string)
+                .or_else(|| self.master_name.clone())
+            else {
+                continue;
+            };
+            let k = usize::from(i);
+            if let Some(list) = &os.balance {
+                self.balance[k] = list
+                    .iter()
+                    .find(|(f, n, _)| *f == flow && n.eq_ignore_ascii_case(&name))
+                    .map(|(_, _, b)| *b);
+            }
+            if let Some(list) = &os.defaults {
+                self.defaults[k] = list
+                    .iter()
+                    .find(|d| d.flow == flow && d.name.eq_ignore_ascii_case(&name))
+                    .map(|d| (d.default_device, d.default_communication));
+            }
+        }
+        self
     }
 
     /// Which of `facts::LAYOUTS` Windows has set, when it is one of them.

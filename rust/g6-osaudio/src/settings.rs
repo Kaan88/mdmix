@@ -232,6 +232,24 @@ pub fn voice_test(seconds: f64, report: &mut dyn FnMut(&str)) -> Result<(), Stri
     }
 }
 
+/// As [`set_default_endpoint`], for the endpoint `endpoint` names in `flow` (`None`: the default, or first, G6
+/// endpoint of that direction, as [`crate::set_endpoint_volume`] picks it).
+pub fn set_default_endpoint_of(
+    flow: Flow,
+    endpoint: Option<&str>,
+    role: DefaultRole,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        crate::win_settings::set_default_endpoint_of(flow, endpoint, role)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (flow, endpoint, role);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
 /// The Windows settings `--status` shows, `None` where there is nothing to read.
 pub fn read_settings() -> Option<OsSettings> {
     #[cfg(windows)]

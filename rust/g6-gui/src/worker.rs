@@ -713,6 +713,16 @@ impl Device for RealDevice {
                 format,
             } => g6_osaudio::set_device_format(*flow, endpoint.as_deref(), *format),
             OsWrite::SpeakerSetup(setup) => g6_osaudio::settings::set_speaker_setup(*setup),
+            OsWrite::Balance {
+                flow,
+                endpoint,
+                balance,
+            } => g6_osaudio::settings::set_balance(*flow, endpoint.as_deref(), *balance),
+            OsWrite::DefaultEndpoint {
+                flow,
+                endpoint,
+                role,
+            } => g6_osaudio::settings::set_default_endpoint_of(*flow, endpoint.as_deref(), *role),
         }
     }
 
@@ -741,6 +751,9 @@ impl Device for RealDevice {
             .any(|f| f.probe == g6_osaudio::Probe::NotYet);
         self.probe_put_off = put_off && !probe;
         self.probe_ok = true;
+        if let Some(os) = g6_osaudio::settings::read_settings() {
+            v = v.with_settings(&os);
+        }
         Some(v)
     }
 

@@ -81,6 +81,12 @@ The pages follow SBC's grouping (from the owner's SBC screenshots), in this app'
   is off; values that are none of the voices show as "Custom"). No Test button.
 - Mixer: Playback, Monitoring (Line In, External Mic, SPDIF In), Recording (External Mic, SPDIF In, What U Hear,
   Line In); the plain "Mic" endpoint, which SBC doesn't list, last in each.
+- Balance and Set Default (Windows): each endpoint (the playback master, External Mic, Line In, SPDIF In, What U
+  Hear, Mic) has a centred Balance slider (`Setting::Balance`, Windows' channel volumes) and two switches, Default
+  device and Default communication device (`Setting::DefaultDevice`/`DefaultComm`, `IPolicyConfig::SetDefaultEndpoint`;
+  a switch that is on is inert, since Windows has no "not default"). They sit under the endpoint's own rows on
+  Playback and Recording, and all together in the Mixer's "Balance and default devices" card (in place of a gear on
+  each strip).
 - Lighting: unchanged (master switch in the header, colour, effects as a segmented control).
 - Footer: there is no footer bar; the sidebar is the global area (output switch, playback volume and mute, speaker
   setup). A mic volume there is not added yet.

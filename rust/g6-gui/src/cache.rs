@@ -280,6 +280,9 @@ mod tests {
         let uncached = MixerView {
             playback_format: None,
             recording_formats: Default::default(),
+            master_name: None,
+            balance: Default::default(),
+            defaults: Default::default(),
             ..busy_mixer()
         };
         for (status, mixer) in [(live_status(), None), (busy_status(), Some(uncached))] {
@@ -317,6 +320,9 @@ mod tests {
             mixer: Some(MixerView {
                 playback_format: None,
                 recording_formats: Default::default(),
+                master_name: None,
+                balance: Default::default(),
+                defaults: Default::default(),
                 ..busy_mixer()
             }),
         };

@@ -174,6 +174,15 @@ pub fn eq_preset_name(s: &DeviceStatus) -> Option<&'static str> {
     })
 }
 
+/// A balance as words: "Centre", "Left 20", "Right 100".
+pub fn balance_text(b: i64) -> String {
+    match b {
+        0 => "Centre".into(),
+        n if n < 0 => format!("Left {}", -n),
+        n => format!("Right {n}"),
+    }
+}
+
 /// A profile id as SBC shows it: "AdventureAndAction" -> "Adventure And Action" (an all-caps run stays together:
 /// "FPS", "RDR2").
 pub fn profile_label(id: &str) -> String {

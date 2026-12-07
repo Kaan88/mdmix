@@ -264,6 +264,67 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
     out
 }
 
+/// Windows' settings of an endpoint of `model::OS_ENDPOINTS` beside its volume: the left/right balance, and the
+/// "Set Default" pair (default device, default communication device), each a switch that is on where the endpoint
+/// has that role.
+fn endpoint_rows(m: &Model, i: u8, with_name: bool) -> Vec<Item> {
+    let mx = m.mixer.as_ref();
+    let name = crate::model::os_endpoint(i).2;
+    let label = |what: &str| {
+        if with_name {
+            format!("{name} {what}")
+        } else {
+            let mut c = what.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect())
+                .unwrap_or_default()
+        }
+    };
+    let k = usize::from(i);
+    let bal = mx.and_then(|x| x.balance[k]);
+    let defaults = mx.and_then(|x| x.defaults[k]);
+    let gate = |present: bool, s: Setting| {
+        if !cfg!(windows) {
+            Bind::Off(Why::NotWindows)
+        } else if present {
+            live(s)
+        } else {
+            Bind::Off(Why::NoEndpoint)
+        }
+    };
+    let role = |on: Option<bool>, s: Setting| match on {
+        Some(true) => Bind::Off(Why::AlreadyDefault),
+        _ => gate(on.is_some(), s),
+    };
+    vec![
+        row(
+            &label("balance"),
+            Ctl::Slider {
+                frac: bal.map(|b| ((b + 100) as f32 / 200.0).clamp(0.0, 1.0)),
+                reading: bal.map_or(DASH.into(), facts::balance_text),
+                from_middle: true,
+                bind: gate(bal.is_some(), Setting::Balance(i)),
+            },
+        )
+        .help("Windows' left/right balance of this endpoint.")
+        .item(),
+        toggle_row(
+            &label("default device"),
+            defaults.map(|d| d.0),
+            role(defaults.map(|d| d.0), Setting::DefaultDevice(i)),
+        )
+        .help("Windows' default device of this direction (Set as Default Device).")
+        .item(),
+        toggle_row(
+            &label("default communication device"),
+            defaults.map(|d| d.1),
+            role(defaults.map(|d| d.1), Setting::DefaultComm(i)),
+        )
+        .help("Windows' default communication device (Set as Default Communication Device).")
+        .item(),
+    ]
+}
+
 /// SBC's SBX profiles (Gaming, Music, Movie, ...) as a dropdown: the one whose settings are on the G6 for the
 /// output in use, or "Custom".
 fn profile_row(m: &Model) -> Item {
@@ -800,6 +861,7 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
             ]
             .into_iter()
             .chain(quality_row(m, Setting::PlaybackQuality, "Audio Quality"))
+            .chain(endpoint_rows(m, 0, false))
             .chain([
                 Item::Sub("Speaker setup".into()),
                 layout_row(0),
@@ -952,6 +1014,13 @@ fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'static>> {
                     "Windows gave no mixer, so every strip shows —. Levels and mutes are Windows' own (Core Audio).".into()
                 }),
             ],
+        )
+        .span(),
+        Card::new(
+            "Balance and default devices",
+            (0..crate::model::OS_ENDPOINTS as u8)
+                .flat_map(|i| endpoint_rows(m, i, true))
+                .collect(),
         )
         .span(),
     ]
@@ -1185,6 +1254,7 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
             Setting::RecordingQuality(i as u8),
             &format!("{} audio quality", RECORDING[i]),
         ));
+        other_input.extend(endpoint_rows(m, i as u8 + 1, true));
     }
     vec![
         Card::new(
@@ -1198,6 +1268,7 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
             ]
             .into_iter()
             .chain(quality_row(m, Setting::RecordingQuality(1), "Audio Quality"))
+            .chain(endpoint_rows(m, 2, false))
             .chain([
                 Item::Note("Monitoring plays the microphone back on the output. Volumes and mutes are Windows' (the External Mic) and are written from here; they show — when Windows gave none, and the monitoring fader appears only where Windows reports the level range.".into()),
             ])

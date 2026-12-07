@@ -120,7 +120,25 @@ pub(crate) fn endpoint_named(short: &str) -> std::result::Result<(Flow, IMMDevic
 pub fn set_default_endpoint(short: &str, role: DefaultRole) -> std::result::Result<(), String> {
     let _com = ComGuard::new();
     let (_, dev) = endpoint_named(short)?;
-    let id = HSTRING::from(device_id(&dev).map_err(core_error)?);
+    make_default(&dev, short, role)
+}
+
+pub fn set_default_endpoint_of(
+    flow: Flow,
+    short: Option<&str>,
+    role: DefaultRole,
+) -> std::result::Result<(), String> {
+    let _com = ComGuard::new();
+    let dev = endpoint_of(flow_of(flow), short)?;
+    make_default(&dev, short.unwrap_or("the G6 playback endpoint"), role)
+}
+
+fn make_default(
+    dev: &IMMDevice,
+    short: &str,
+    role: DefaultRole,
+) -> std::result::Result<(), String> {
+    let id = HSTRING::from(device_id(dev).map_err(core_error)?);
     let policy = policy_config()?;
     let mut roles = Vec::new();
     if role.device() {
