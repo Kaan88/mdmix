@@ -6,6 +6,7 @@
 
 use crate::commands as cmd;
 use crate::eq_presets;
+use crate::memory::{self, OutputSettings};
 use crate::model::{
     AudioUnit, Channels, DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxFeature,
     SmartVolumeMode,
@@ -135,6 +136,12 @@ pub trait Host {
     fn toggle_target(&mut self) -> Result<Output, ProtoError>;
     /// For a preset without an output: the output in use, Headphones when it can't be told.
     fn current_output(&mut self) -> Output;
+    /// Right before switching to `target`: the settings to write back on it after the switch (see
+    /// [`crate::memory`]), or `None` to send the switch alone. A host that keeps no memory sends the switch alone.
+    fn output_restore(&mut self, target: Output) -> Result<Option<OutputSettings>, ProtoError> {
+        let _ = target;
+        Ok(None)
+    }
 }
 
 impl Request {
@@ -239,10 +246,14 @@ fn usb(requests: Vec<UsbRequest>) -> Vec<Batch> {
     vec![Batch::Usb(requests)]
 }
 
-fn output_switch(o: Output) -> Vec<Batch> {
+/// The switch, then what was kept for the output switched to.
+fn output_switch(o: Output, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoError> {
+    let restore = host.output_restore(o)?;
     let mut r = cmd::select_output(o);
-    r.extend(cmd::legacy_output_tail(o));
-    hid(r)
+    if let Some(s) = restore {
+        r.extend(memory::restore(&s));
+    }
+    Ok(hid(r))
 }
 
 impl Action {
@@ -250,8 +261,11 @@ impl Action {
     pub fn batches(&self, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoError> {
         use Action as A;
         Ok(match self {
-            A::ToggleOutput => output_switch(host.toggle_target()?),
-            A::SetOutput(o) => output_switch(*o),
+            A::ToggleOutput => {
+                let o = host.toggle_target()?;
+                output_switch(o, host)?
+            }
+            A::SetOutput(o) => output_switch(*o, host)?,
             A::PlaybackMute(m) | A::MixerPlaybackMute(m) => usb(cmd::mute(AudioUnit::Playback, *m)),
             A::PlaybackVolume(v) => usb(cmd::volume(AudioUnit::Playback, v.percent, v.channels)?),
             A::SpeakersToStereo

@@ -15,6 +15,7 @@ use g6_proto::effects::{
     Effect, FRAME_INTERVAL_S, LevelFollower, MUSIC_FLOOR_DB, effect_frame, level_to_brightness,
 };
 use g6_proto::eq_presets::find_eq_preset;
+use g6_proto::memory::{Memory, OutputSettings};
 use g6_proto::model::Output;
 use g6_proto::numtext::float_text;
 use g6_proto::plan::Host;
@@ -209,9 +210,53 @@ impl CliHost<'_> {
     }
 }
 
+/// The file next to the toggle state that keeps each output's SBX switches and EQ for the output switch.
+pub const OUTPUT_MEMORY_FILE_NAME: &str = "g6-cli-output-settings";
+
+impl CliHost<'_> {
+    /// Reads the G6, keeps the settings of the output in use, and gives what was kept for `target`. A dry run reads
+    /// nothing and puts nothing back.
+    fn output_memory(&mut self, target: Output) -> Result<Option<OutputSettings>, String> {
+        let say =
+            |out: &mut dyn Write, line: &str| writeln!(out, "{line}").map_err(|e| e.to_string());
+        if self.dry_run {
+            say(
+                self.out,
+                "dry run: the G6 is not read, so the output's SBX switches and EQ are not put back after the switch",
+            )?;
+            return Ok(None);
+        }
+        let path = self
+            .env
+            .toggle_state_path()
+            .with_file_name(OUTPUT_MEMORY_FILE_NAME);
+        let shown = path.to_string_lossy().into_owned();
+        let status = self.env.read_status().map_err(|e| e.to_string())?;
+        let mut memory = std::fs::read_to_string(&path)
+            .map(|t| Memory::from_text(&t))
+            .unwrap_or_default();
+        let restore = memory.switching(&status, target);
+        std::fs::write(&path, memory.to_text()).map_err(|e| os_error_text(&e, &shown))?;
+        if restore.is_none() && status.output.as_deref() != Some(target.name()) {
+            say(
+                self.out,
+                &format!(
+                    "no SBX and EQ settings kept for {} yet; they are kept from the next switch away from it",
+                    target.name()
+                ),
+            )?;
+        }
+        Ok(restore)
+    }
+}
+
 impl Host for CliHost<'_> {
     fn toggle_target(&mut self) -> Result<Output, ProtoError> {
         self.toggle().map_err(ProtoError)
+    }
+
+    fn output_restore(&mut self, target: Output) -> Result<Option<OutputSettings>, ProtoError> {
+        self.output_memory(target).map_err(ProtoError)
     }
 
     fn current_output(&mut self) -> Output {

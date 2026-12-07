@@ -31,6 +31,7 @@ use g6_proto::commands::colour_frame;
 use g6_proto::effects::{
     Effect, FRAME_INTERVAL_S, LevelFollower, MUSIC_FLOOR_DB, Rgb, effect_frame, level_to_brightness,
 };
+use g6_proto::memory::{Memory, OutputSettings};
 use g6_proto::model::Output;
 use g6_proto::plan::{Action, Host};
 use g6_proto::status::DeviceStatus;
@@ -162,12 +163,24 @@ pub trait Device {
     fn frame(&mut self, reports: &[HidReport]) -> Result<(), String>;
     /// Lets the held handle go (the CLI's `end_hid_hold`).
     fn end_frames(&mut self);
+    /// Takes the output in use's SBX switches and EQ from `before` (the read just made) and gives back what was
+    /// kept for `target`, for the output switch to write back (`g6_proto::memory`). A device that keeps nothing,
+    /// like the tests' fakes, gives nothing back and the switch goes alone.
+    fn output_memory(&mut self, before: &DeviceStatus, target: Output) -> Option<OutputSettings> {
+        let _ = (before, target);
+        None
+    }
 }
 
-/// The window has no toggle and names the output of every preset, so neither question is asked.
-struct NoHost;
+/// The window has no toggle and names the output of every preset, so neither question is asked; an output switch
+/// writes back what the worker found kept for the output it goes to.
+struct NoHost(Option<OutputSettings>);
 
 impl Host for NoHost {
+    fn output_restore(&mut self, _target: Output) -> Result<Option<OutputSettings>, ProtoError> {
+        Ok(self.0.take())
+    }
+
     fn toggle_target(&mut self) -> Result<Output, ProtoError> {
         Err(ProtoError("The window has no output toggle.".into()))
     }
@@ -178,8 +191,16 @@ impl Host for NoHost {
 
 /// The reports of a write, as the CLI builds them. Only HID: there is no USB Audio Control write in the Rust port.
 pub fn reports_of(action: &Action) -> Result<Vec<HidReport>, String> {
+    reports_with(action, None)
+}
+
+/// [`reports_of`], with the settings an output switch writes back after itself.
+fn reports_with(
+    action: &Action,
+    restore: Option<OutputSettings>,
+) -> Result<Vec<HidReport>, String> {
     let mut out = Vec::new();
-    for b in action.batches(&mut NoHost).map_err(|e| e.0)? {
+    for b in action.batches(&mut NoHost(restore)).map_err(|e| e.0)? {
         match b {
             Batch::Hid(r) => out.extend(r),
             Batch::Usb(_) => {
@@ -202,7 +223,17 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
             setting: w.setting,
             val: w.val,
             result: match &w.target {
-                Target::Hid(action) => reports_of(action).and_then(|r| dev.send(w, &r)),
+                Target::Hid(action) => {
+                    let restore = match action {
+                        // the settings of the output being left, read right before it is left
+                        Action::SetOutput(to) => dev
+                            .read()
+                            .ok()
+                            .and_then(|before| dev.output_memory(&before, *to)),
+                        _ => None,
+                    };
+                    reports_with(action, restore).and_then(|r| dev.send(w, &r))
+                }
                 Target::Os(os) => dev.os_write(w, os),
             },
         })
@@ -517,6 +548,9 @@ impl Worker {
     }
 }
 
+/// The file next to the status cache that keeps each output's SBX switches and EQ.
+const OUTPUT_MEMORY_FILE: &str = "output-settings.txt";
+
 /// The G6 through `g6-device`.
 struct RealDevice {
     hid: Option<Hid>,
@@ -570,6 +604,18 @@ impl Device for RealDevice {
         let d = self.hid()?.open(&path).map_err(fail)?;
         d.set_nonblocking().map_err(fail)?;
         write_reports(&d, reports).map_err(fail)
+    }
+
+    fn output_memory(&mut self, before: &DeviceStatus, target: Output) -> Option<OutputSettings> {
+        let path = crate::cache::path()?.with_file_name(OUTPUT_MEMORY_FILE);
+        let mut memory = std::fs::read_to_string(&path)
+            .map(|t| Memory::from_text(&t))
+            .unwrap_or_default();
+        let restore = memory.switching(before, target);
+        if let Err(e) = mdshared_app::settings::write_atomic(&path, &memory.to_text()) {
+            eprintln!("g6-gui: output settings not saved: {e}");
+        }
+        restore
     }
 
     fn read(&mut self) -> Result<DeviceStatus, String> {
@@ -691,6 +737,65 @@ mod tests {
         });
         assert!(reports_of(&usb).is_err());
         assert_eq!(reports_of(&Action::Eq(true)).unwrap().len(), 2);
+    }
+
+    /// A G6 whose per-output memory holds an EQ switch, and that records what it is sent.
+    struct Remembers {
+        sent: Vec<HidReport>,
+        asked: Option<(Option<String>, Output)>,
+    }
+
+    impl Device for Remembers {
+        fn send(&mut self, _w: &Write, r: &[HidReport]) -> Result<(), String> {
+            self.sent.extend_from_slice(r);
+            Ok(())
+        }
+        fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+            Ok(())
+        }
+        fn read(&mut self) -> Result<DeviceStatus, String> {
+            Ok(sample::live_status())
+        }
+        fn mixer(&mut self) -> Option<MixerView> {
+            None
+        }
+        fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+            Ok(())
+        }
+        fn end_frames(&mut self) {}
+        fn output_memory(
+            &mut self,
+            before: &DeviceStatus,
+            target: Output,
+        ) -> Option<OutputSettings> {
+            self.asked = Some((before.output.clone(), target));
+            Some(OutputSettings {
+                eq: Some(true),
+                ..OutputSettings::default()
+            })
+        }
+    }
+
+    #[test]
+    fn an_output_switch_writes_back_what_was_kept_for_the_output() {
+        let mut dev = Remembers {
+            sent: Vec::new(),
+            asked: None,
+        };
+        let mut q = Queue::default();
+        q.add(Cmd::Write(Write {
+            setting: Setting::Output,
+            val: Val::Int(1),
+            target: Target::Hid(Action::SetOutput(Output::Headphones)),
+        }));
+        serve(&mut dev, &q);
+        // the memory was handed the read made before the switch
+        let before = sample::live_status().output;
+        assert_eq!(dev.asked, Some((before, Output::Headphones)));
+        let mut want = g6_proto::commands::select_output(Output::Headphones);
+        want.extend(g6_proto::commands::eq_switch(true));
+        want.extend(g6_proto::commands::eq_switch(true));
+        assert_eq!(dev.sent, want);
     }
 
     /// A G6 that leaves the output unanswered for its first reads after a write.

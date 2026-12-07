@@ -1,0 +1,333 @@
+//! The settings SBC keeps for each output and writes back after switching to it: the SBX switches, the SBX master,
+//! the equalizer curve and the EQ switch (never the SBX levels). The captures show the re-send after every switch
+//! (`g6-sbc-mit-a`, "Output Speakers -> Headphones with EQ on"; `g6-sbc-mit-b`, block 6).
+//!
+//! A program that switches outputs reads these from the G6 before it switches, keeps them for the output it leaves,
+//! and after the switch writes back what it kept for the output it goes to ([`restore`]). The text form
+//! ([`Memory::to_text`]) lets it keep them between runs.
+
+use crate::commands;
+use crate::model::{ModeSwitch, Output, SbxFeature};
+use crate::numtext::{float_text, parse_float};
+use crate::params;
+use crate::status::DeviceStatus;
+use crate::wire::HidReport;
+
+/// One output's settings; `None` is a value that could not be read, and is not written back.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct OutputSettings {
+    /// In [`SbxFeature::ALL`] order.
+    pub sbx: [Option<bool>; 5],
+    pub sbx_master: Option<bool>,
+    pub eq: Option<bool>,
+    pub eq_preamp_db: Option<f64>,
+    pub eq_bands_db: [Option<f64>; 10],
+}
+
+impl OutputSettings {
+    /// The settings in a status read.
+    pub fn from_status(s: &DeviceStatus) -> OutputSettings {
+        OutputSettings {
+            sbx: SbxFeature::ALL.map(|f| s.sbx_effect(f).and_then(|e| e.enabled)),
+            sbx_master: s.sbx_enabled,
+            eq: s.eq_enabled,
+            eq_preamp_db: s.eq_preamp_db,
+            eq_bands_db: s.eq_bands_db.unwrap_or_default(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == OutputSettings::default()
+    }
+}
+
+/// What SBC writes after an output switch, in its order: the SBX switches (Surround, Crystalizer, Bass, Smart
+/// Volume, Dialog+), the SBX master with its register read, the preamp and the ten bands, then the EQ switch twice.
+pub fn restore(s: &OutputSettings) -> Vec<HidReport> {
+    let mut out = Vec::new();
+    for f in SbxFeature::RESEND_ORDER {
+        if let Some(on) = s.sbx[f.index()] {
+            out.extend(commands::sbx_switch(f, on));
+        }
+    }
+    if let Some(on) = s.sbx_master {
+        out.extend(commands::mode_switch(ModeSwitch::Sbx, on));
+    }
+    let curve = std::iter::once((params::EQ_PREAMP, s.eq_preamp_db))
+        .chain(params::EQ_BANDS.into_iter().zip(s.eq_bands_db));
+    for (p, db) in curve {
+        if let Some(db) = db {
+            out.extend(params::write(p, db as f32));
+        }
+    }
+    if let Some(on) = s.eq {
+        for _ in 0..2 {
+            out.extend(params::write_switch(params::EQ, on));
+        }
+    }
+    out
+}
+
+/// The settings kept for both outputs.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Memory {
+    pub speakers: Option<OutputSettings>,
+    pub headphones: Option<OutputSettings>,
+}
+
+impl Memory {
+    pub fn get(&self, o: Output) -> Option<OutputSettings> {
+        match o {
+            Output::Speakers => self.speakers,
+            Output::Headphones => self.headphones,
+        }
+    }
+
+    pub fn set(&mut self, o: Output, s: OutputSettings) {
+        let slot = match o {
+            Output::Speakers => &mut self.speakers,
+            Output::Headphones => &mut self.headphones,
+        };
+        *slot = (!s.is_empty()).then_some(s);
+    }
+
+    /// Keeps the settings of the output the status says is in use, and returns what is kept for `target`. `None`
+    /// when the status doesn't say which output is in use, or when it already is `target` (nothing to put back).
+    pub fn switching(&mut self, before: &DeviceStatus, target: Output) -> Option<OutputSettings> {
+        let current = before.output.as_deref().and_then(Output::from_name)?;
+        self.set(current, OutputSettings::from_status(before));
+        if current == target {
+            return None;
+        }
+        self.get(target)
+    }
+
+    /// One line per output: `<Output> sbx=1,0,-,0,0 master=1 eq=0 preamp=0.0 bands=0.0,...`, `-` for unknown.
+    pub fn to_text(&self) -> String {
+        let flag = |v: Option<bool>| v.map_or("-", |b| if b { "1" } else { "0" }).to_string();
+        let num = |v: Option<f64>| v.map_or_else(|| "-".to_string(), float_text);
+        let mut text = String::new();
+        for o in Output::BOTH {
+            let Some(s) = self.get(o) else { continue };
+            text += &format!(
+                "{} sbx={} master={} eq={} preamp={} bands={}\n",
+                o.name(),
+                s.sbx.map(flag).join(","),
+                flag(s.sbx_master),
+                flag(s.eq),
+                num(s.eq_preamp_db),
+                s.eq_bands_db.map(num).join(","),
+            );
+        }
+        text
+    }
+
+    /// Reads [`Memory::to_text`]. A line that doesn't read is skipped, so a damaged file loses only that output.
+    pub fn from_text(text: &str) -> Memory {
+        let mut m = Memory::default();
+        for line in text.lines() {
+            if let Some((o, s)) = parse_line(line) {
+                m.set(o, s);
+            }
+        }
+        m
+    }
+}
+
+fn parse_line(line: &str) -> Option<(Output, OutputSettings)> {
+    let mut words = line.split_whitespace();
+    let output = Output::from_name(words.next()?)?;
+    let flag = |w: &str| -> Option<Option<bool>> {
+        match w {
+            "1" => Some(Some(true)),
+            "0" => Some(Some(false)),
+            "-" => Some(None),
+            _ => None,
+        }
+    };
+    let num = |w: &str| -> Option<Option<f64>> {
+        if w == "-" {
+            Some(None)
+        } else {
+            parse_float(w).filter(|x| x.is_finite()).map(Some)
+        }
+    };
+    let mut s = OutputSettings::default();
+    for w in words {
+        let (key, value) = w.split_once('=')?;
+        match key {
+            "sbx" => {
+                let v: Vec<_> = value.split(',').map(flag).collect::<Option<_>>()?;
+                s.sbx = v.try_into().ok()?;
+            }
+            "master" => s.sbx_master = flag(value)?,
+            "eq" => s.eq = flag(value)?,
+            "preamp" => s.eq_preamp_db = num(value)?,
+            "bands" => {
+                let v: Vec<_> = value.split(',').map(num).collect::<Option<_>>()?;
+                s.eq_bands_db = v.try_into().ok()?;
+            }
+            _ => return None,
+        }
+    }
+    Some((output, s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::trimmed_hex;
+
+    fn hexes(r: &[HidReport]) -> Vec<String> {
+        r.iter().map(trimmed_hex).collect()
+    }
+
+    /// Hex with whole trailing zero bytes removed, as `trimmed_hex` gives it.
+    fn trim(h: String) -> String {
+        let mut h = h;
+        while h.ends_with("00") {
+            h.truncate(h.len() - 2);
+        }
+        h
+    }
+
+    /// The parameter writes of a capture listing, as (bank and id, value) pairs, each with its commit.
+    fn params_of(list: &[(&str, &str)]) -> Vec<String> {
+        list.iter()
+            .flat_map(|(id, v)| {
+                [
+                    trim(format!("5a120701{id}{v}")),
+                    trim(format!("5a110301{id}")),
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn restore_matches_mit_b_headphones_to_speakers() {
+        // g6-sbc-mit-b, block 6, 1796635369.863: after "5a 2c 05 00 02" and "5a 2c 01 01" SBC writes 96 00 = 1.0
+        // (twice there; once here), 96 07 18 04 02 = 0.0, SBX master off, the Hip Hop curve, 96 09 = 0.0 twice.
+        let s = OutputSettings {
+            sbx: [
+                Some(true),
+                Some(false),
+                Some(false),
+                Some(false),
+                Some(false),
+            ],
+            sbx_master: Some(false),
+            eq: Some(false),
+            eq_preamp_db: Some(0.0),
+            eq_bands_db: [0.0, 0.0, 2.0, 2.5, 1.5, 2.5, 0.0, -2.5, -1.0, -1.5].map(Some),
+        };
+        let mut want = params_of(&[
+            ("9600", "0000803f"),
+            ("9607", "00000000"),
+            ("9618", "00000000"),
+            ("9604", "00000000"),
+            ("9602", "00000000"),
+        ]);
+        want.extend(["5a26050701".to_string(), "5a260308ffff".to_string()]);
+        want.extend(params_of(&[
+            ("960a", "00000000"),
+            ("960b", "00000000"),
+            ("960c", "00000000"),
+            ("960d", "00000040"),
+            ("960e", "00002040"),
+            ("960f", "0000c03f"),
+            ("9610", "00002040"),
+            ("9611", "00000000"),
+            ("9612", "000020c0"),
+            ("9613", "000080bf"),
+            ("9614", "0000c0bf"),
+            ("9609", "00000000"),
+            ("9609", "00000000"),
+        ]));
+        assert_eq!(hexes(&restore(&s)), want);
+    }
+
+    #[test]
+    fn restore_matches_mit_a_speakers_to_headphones() {
+        // g6-sbc-mit-a, 1796634798.359: SBC first writes 96 00 and 96 07 = 0.0, then the stored switches (00 07
+        // on, 18 04 02 off), SBX master on, a flat curve and 96 09 = 1.0 twice. The two leading zero writes are
+        // not restored state and are not sent here.
+        let s = OutputSettings {
+            sbx: [
+                Some(true),
+                Some(true),
+                Some(false),
+                Some(false),
+                Some(false),
+            ],
+            sbx_master: Some(true),
+            eq: Some(true),
+            eq_preamp_db: Some(0.0),
+            eq_bands_db: [Some(0.0); 10],
+        };
+        let mut want = params_of(&[
+            ("9600", "0000803f"),
+            ("9607", "0000803f"),
+            ("9618", "00000000"),
+            ("9604", "00000000"),
+            ("9602", "00000000"),
+        ]);
+        want.extend(["5a260507010001".to_string(), "5a260308ffff".to_string()]);
+        let flat: Vec<String> = (0x0a..=0x14).map(|id| format!("96{id:02x}")).collect();
+        let flat: Vec<(&str, &str)> = flat.iter().map(|id| (id.as_str(), "00000000")).collect();
+        want.extend(params_of(&flat));
+        want.extend(params_of(&[("9609", "0000803f"), ("9609", "0000803f")]));
+        assert_eq!(hexes(&restore(&s)), want);
+    }
+
+    #[test]
+    fn unknown_values_are_not_written() {
+        assert!(restore(&OutputSettings::default()).is_empty());
+        let s = OutputSettings {
+            eq: Some(true),
+            ..OutputSettings::default()
+        };
+        assert_eq!(restore(&s).len(), 4);
+    }
+
+    #[test]
+    fn switching_keeps_the_output_left_and_gives_the_one_entered() {
+        let mut m = Memory::default();
+        let mut before = DeviceStatus {
+            output: Some("Speakers".into()),
+            eq_enabled: Some(true),
+            ..DeviceStatus::default()
+        };
+        // nothing kept for Headphones yet
+        assert_eq!(m.switching(&before, Output::Headphones), None);
+        assert_eq!(m.speakers.unwrap().eq, Some(true));
+        before.output = Some("Headphones".into());
+        before.eq_enabled = Some(false);
+        let back = m.switching(&before, Output::Speakers).unwrap();
+        assert_eq!(back.eq, Some(true));
+        assert_eq!(m.headphones.unwrap().eq, Some(false));
+        // to the output in use: nothing to put back
+        assert_eq!(m.switching(&before, Output::Headphones), None);
+    }
+
+    #[test]
+    fn text_round_trip() {
+        let mut m = Memory::default();
+        m.set(
+            Output::Headphones,
+            OutputSettings {
+                sbx: [Some(true), None, Some(false), Some(false), Some(true)],
+                sbx_master: Some(true),
+                eq: None,
+                eq_preamp_db: Some(-1.5),
+                eq_bands_db: [Some(2.5); 10],
+            },
+        );
+        let text = m.to_text();
+        assert!(text.starts_with("Headphones sbx=1,-,0,0,1 master=1 eq=- preamp=-1.5 bands=2.5,"));
+        assert_eq!(Memory::from_text(&text), m);
+        assert_eq!(
+            Memory::from_text("Speakers sbx=1\nnonsense\n"),
+            Memory::default()
+        );
+    }
+}

@@ -154,11 +154,11 @@ pub struct Cli {
 
     // Playback device settings
     #[arg(long, help_heading = PLAYBACK_HID, action = ArgAction::SetTrue,
-          help = "Flip between Speakers and Headphones, based on the state remembered from the previous --toggle-output (not on what the G6 is set to now).")]
+          help = "Flip between Speakers and Headphones, based on the state remembered from the previous --toggle-output (not on what the G6 is set to now). Like --set-output, it writes back the SBX switches and EQ kept for that output.")]
     pub toggle_output: bool,
     #[arg(long, help_heading = PLAYBACK_HID, value_name = "{Speakers|Headphones}",
           value_parser = ["Speakers", "Headphones"], hide_possible_values = true,
-          help = "Select the sound output.")]
+          help = "Select the sound output. As SBC does, the SBX switches and EQ of the output left are kept (in the temp directory, next to the toggle state) and those kept for the output selected are written back after the switch; a dry run reads nothing and writes nothing back.")]
     pub set_output: Option<String>,
     #[arg(long, help_heading = PLAYBACK_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true, help = "Turn Direct mode on or off.")]

@@ -9,6 +9,7 @@ pub mod curves;
 pub mod effects;
 pub mod eq_presets;
 mod eq_presets_table;
+pub mod memory;
 pub mod model;
 pub mod numtext;
 pub mod params;

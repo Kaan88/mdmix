@@ -25,22 +25,6 @@ pub fn select_output(o: Output) -> Vec<HidReport> {
     ]
 }
 
-/// What the old builder sent after the switch: zeroed preamp and bands, the EQ switch off, and for headphones the
-/// Smart Volume mode zeroed too.
-pub fn legacy_output_tail(o: Output) -> Vec<HidReport> {
-    let mut v = Vec::new();
-    v.extend(params::write(params::EQ_PREAMP, 0.0));
-    for b in params::EQ_BANDS {
-        v.extend(params::write(b, 0.0));
-    }
-    v.extend(params::write(params::EQ, 0.0));
-    if o == Output::Headphones {
-        v.extend(params::write(params::SMART_VOLUME_MODE, 0.0));
-    }
-    v.extend(params::write(params::EQ, 0.0));
-    v
-}
-
 // ---- the 39 switch family --------------------------------------------------------------------------------------
 
 /// Switches written as `5a 39 03 00 <flag> <value>` and confirmed with the flag read `5a 39 01 01`.
