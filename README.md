@@ -54,7 +54,7 @@ Tested on G6 firmware **2.1.250903.1324**. Firmware updates are out of scope; us
 ## Get it
 
 There is no published release yet. Build it from source with Rust 1.99 or later (`rustup` from
-[rustup.rs](https://rustup.rs)); the Rust code is in [`rust/`](rust/) on the `f/g0-proto` branch.
+[rustup.rs](https://rustup.rs)); the code is in [`rust/`](rust/).
 
 **Windows** also needs Visual Studio Build Tools (Desktop development with C++). From the repository root:
 
