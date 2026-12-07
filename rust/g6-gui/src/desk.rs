@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 
 use crate::intent::{Setting, Val};
 use crate::model::{Conn, Model};
-use crate::worker::{Cmd, ReadResult, Write};
+use crate::worker::{Cmd, ReadResult, Write, WriteOutcome};
+use g6_proto::status::DeviceStatus;
 
 /// The least time between two writes of a dragged slider (the mockup's figure; to tune on the device).
 pub const THROTTLE: Duration = Duration::from_millis(80);
@@ -398,6 +399,23 @@ impl Desk {
         self.intent_as(m, u.setting, u.before, Phase::Click, now, true)
     }
 
+    /// A read-back right after a write of another setting (an SBX level, say) cannot move the output on its own: the
+    /// G6 can answer the output query wrongly while it settles, and the output switch then flickered. Such an answer
+    /// is taken as unanswered, so the output shown stays and a follow-up read, which carries no write, decides.
+    fn doubt_output(&self, m: &Model, s: &mut DeviceStatus, writes: &[WriteOutcome]) {
+        let output_asked = self.pending.contains_key(&Setting::Output)
+            || writes.iter().any(|w| w.setting == Setting::Output);
+        if m.have_status
+            && !writes.is_empty()
+            && !output_asked
+            && m.status.output.is_some()
+            && s.output.is_some()
+            && s.output != m.status.output
+        {
+            s.output = None;
+        }
+    }
+
     /// A turn of the worker came back: the model takes the read, and each write is settled against it. Returns the
     /// toast to show, if any (an error wins over a confirmation). A read-back that leaves a setting unanswered keeps
     /// its requested value pending and schedules follow-up reads (`follow_up`); nothing is said until one answers.
@@ -405,7 +423,11 @@ impl Desk {
         let why = r.status.as_ref().err().cloned();
         let wrote = !r.writes.is_empty();
         let about = r.writes.first().map(|w| w.setting);
-        m.apply(r.status, r.mixer);
+        let mut status = r.status;
+        if let Ok(s) = status.as_mut() {
+            self.doubt_output(m, s, &r.writes);
+        }
+        m.apply(status, r.mixer);
         if let Some(why) = why {
             let had = !self.pending.is_empty();
             self.pending.clear();
@@ -661,7 +683,7 @@ mod tests {
     use crate::intent::OsWrite;
     use crate::sample::Sample;
     use crate::worker::{Device, Queue, serve};
-    use g6_proto::status::DeviceStatus;
+
     use g6_proto::wire::HidReport;
 
     /// A G6 that records every report, applies what it was asked (unless told not to) and can refuse or vanish.
@@ -677,6 +699,8 @@ mod tests {
         gone: bool,
         /// The next reads leave the output out, as the G6 does while it settles after a switch.
         silent_output: usize,
+        /// The next reads answer the other output, as a G6 settling after a write might.
+        wrong_output: usize,
     }
 
     impl Fake {
@@ -691,6 +715,7 @@ mod tests {
                 stubborn: false,
                 gone: false,
                 silent_output: 0,
+                wrong_output: 0,
             }
         }
 
@@ -744,6 +769,17 @@ mod tests {
                 if self.silent_output > 0 {
                     self.silent_output = self.silent_output.saturating_sub(1);
                     s.output = None;
+                }
+                if self.wrong_output > 0 {
+                    self.wrong_output -= 1;
+                    s.output = Some(
+                        if s.output.as_deref() == Some("Speakers") {
+                            "Headphones"
+                        } else {
+                            "Speakers"
+                        }
+                        .into(),
+                    );
                 }
                 Ok(s)
             }
@@ -1473,6 +1509,52 @@ mod tests {
         assert_eq!(rig.m.status.output.as_deref(), Some("Speakers"));
         assert_eq!(rig.toast.as_deref(), Some("Output set to Speakers."));
         assert_eq!(rig.desk.settle_due(), None);
+    }
+
+    #[test]
+    fn the_output_switch_stays_put_while_an_sbx_level_is_written() {
+        let mut rig = Rig::new();
+        let out = Setting::Output.current(&rig.m);
+        assert!(out.is_some());
+        // While the level is being written the G6 answers the other output, once per read-back.
+        rig.dev.wrong_output = 1;
+        let s = Setting::EffectLevel(0);
+        let c = rig.act(s, Val::Int(70), Phase::Drag).expect("a write");
+        rig.run(vec![c]);
+        assert_eq!(Setting::Output.current(&rig.desk.shown(&rig.m)), out);
+        rig.dev.wrong_output = 1;
+        rig.later(100);
+        let c = rig.act(s, Val::Int(60), Phase::Release);
+        rig.run(c.into_iter().collect());
+        assert_eq!(Setting::Output.current(&rig.desk.shown(&rig.m)), out);
+        assert_eq!(s.current(&rig.desk.shown(&rig.m)), Some(Val::Int(60)));
+        // The follow-up read, with no write, has the real output: still the same, and nothing is pending.
+        rig.later(8000);
+        while rig.follow() {
+            rig.later(8000);
+        }
+        assert_eq!(Setting::Output.current(&rig.m), out);
+        assert!(!rig.m.stale);
+    }
+
+    #[test]
+    fn an_output_changed_elsewhere_shows_after_the_follow_up_read() {
+        let mut rig = Rig::new();
+        let s = Setting::EffectLevel(0);
+        let was = rig.m.status.output.clone();
+        let other = if was.as_deref() == Some("Speakers") {
+            "Headphones"
+        } else {
+            "Speakers"
+        };
+        rig.dev.status.output = Some(other.into());
+        rig.click(s, Val::Int(30));
+        assert_eq!(rig.m.status.output, was);
+        rig.later(8000);
+        while rig.follow() {
+            rig.later(8000);
+        }
+        assert_eq!(rig.m.status.output.as_deref(), Some(other));
     }
 
     #[test]
