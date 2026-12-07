@@ -70,7 +70,7 @@ All values below are bytes in hex. "F32" is a little-endian float32.
   mdmix keeps the same memory (`g6-proto::memory`): it reads the G6 before switching, keeps the left output's values
   and writes back the target's. CLI and GUI share one file, `output-memory.txt` in the per-user data folder
   (`g6_device::output_memory_path`: `%LOCALAPPDATA%\g6-gui`, `~/Library/Application Support/g6-gui`,
-  `$XDG_DATA_HOME/g6-gui`). It also records the last switch target: when the G6 is found on another output, the
+  `$XDG_DATA_HOME/g6-gui`, or `~/.local/share/g6-gui` when `XDG_DATA_HOME` is not set). It also records the last switch target: when the G6 is found on another output, the
   entry of the output left outside mdmix is dropped as stale. A dry run reads nothing and writes nothing back.
 - Read: query `5a 2c01 01`, answer `5a 2c05 01 <code>`; `02` is Speakers, `04` Headphones.
 

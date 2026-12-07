@@ -95,7 +95,7 @@ pub fn playback_nodes(m: &Model) -> Vec<Node> {
     } else if on(s.sbx_enabled) {
         let names: Vec<&str> = EFFECTS
             .iter()
-            .filter(|(e, _, _)| s.sbx_effect(*e).and_then(|x| x.enabled) == Some(true))
+            .filter(|(e, _, _)| s.sbx_control(*e).and_then(|x| x.enabled) == Some(true))
             .map(|(_, n, _)| *n)
             .collect();
         if names.is_empty() {

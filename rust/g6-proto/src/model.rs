@@ -181,8 +181,8 @@ pub enum SbxControl {
 }
 
 impl SbxControl {
-    /// The order the status lists them in (and the JSON keeps), which is also the order SBC re-sends their switches
-    /// in after an output change.
+    /// The order the status lists them in and the JSON keeps. SBC's re-send after an output switch writes the
+    /// switches in this order too (`96 00 07 18 04 02`), so the output memory uses it.
     pub const ALL: [SbxControl; 5] = [
         SbxControl::Surround,
         SbxControl::Crystalizer,

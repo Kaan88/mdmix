@@ -568,8 +568,8 @@ impl Setting {
         match self {
             S::Sbx => on(s.sbx_enabled),
             S::ScoutMode => on(s.scout_mode),
-            S::EffectOn(i) => on(s.sbx_effect(effect(i)).and_then(|e| e.enabled)),
-            S::EffectLevel(i) => s.sbx_effect(effect(i)).and_then(|e| e.level).map(Val::Int),
+            S::EffectOn(i) => on(s.sbx_control(effect(i)).and_then(|e| e.enabled)),
+            S::EffectLevel(i) => s.sbx_control(effect(i)).and_then(|e| e.level).map(Val::Int),
             S::SmartMode => index(facts::index_of(
                 &facts::SMART_MODES,
                 s.smart_volume_mode.as_deref(),
@@ -1406,7 +1406,7 @@ mod tests {
     fn normal_and_spdif_direct_show_their_side_effects_at_once() {
         let mut m = Sample::Live.model();
         Setting::SmartMode.put(Val::Int(0), &mut m);
-        let sv = m.status.sbx_effect(SbxControl::SmartVolume).unwrap();
+        let sv = m.status.sbx_control(SbxControl::SmartVolume).unwrap();
         assert_eq!(sv.level, Some(50));
         m.status.direct_mode = Some(true);
         Setting::SpdifDirect.put(Val::On(true), &mut m);

@@ -185,7 +185,7 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
     ];
     let effects_off = bypassed || s.sbx_enabled == Some(false);
     for (i, (effect, name, help)) in EFFECTS.into_iter().enumerate() {
-        let st = s.sbx_effect(effect);
+        let st = s.sbx_control(effect);
         let i = i as u8;
         let mut items = vec![
             row(

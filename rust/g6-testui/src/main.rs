@@ -340,7 +340,7 @@ impl App {
         });
         egui::Grid::new("sbx").num_columns(2).show(ui, |ui| {
             for (i, effect) in SbxControl::ALL.into_iter().enumerate() {
-                let state = st.sbx_effect(effect).unwrap_or_default();
+                let state = st.sbx_control(effect).unwrap_or_default();
                 let name = effect_label(effect);
                 let flag = effect_flag(effect);
                 if let Some(on) = Self::switch(ui, name, state.enabled) {

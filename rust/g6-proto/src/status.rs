@@ -79,7 +79,7 @@ pub struct DeviceStatus {
 }
 
 impl DeviceStatus {
-    pub fn sbx_effect(&self, f: SbxControl) -> Option<SbxState> {
+    pub fn sbx_control(&self, f: SbxControl) -> Option<SbxState> {
         self.sbx.map(|s| s[f.index()])
     }
 }

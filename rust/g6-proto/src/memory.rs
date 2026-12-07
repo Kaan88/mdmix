@@ -28,7 +28,7 @@ impl OutputSettings {
     /// The settings in a status read.
     pub fn from_status(s: &DeviceStatus) -> OutputSettings {
         OutputSettings {
-            sbx: SbxControl::ALL.map(|f| s.sbx_effect(f).and_then(|e| e.enabled)),
+            sbx: SbxControl::ALL.map(|f| s.sbx_control(f).and_then(|e| e.enabled)),
             sbx_master: s.sbx_enabled,
             eq: s.eq_enabled,
             eq_preamp_db: s.eq_preamp_db.filter(|db| in_range(*db)),
