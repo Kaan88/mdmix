@@ -527,6 +527,7 @@ impl App {
                 }
             }
             Job::SaveSwatch | Job::RemoveSwatch => {
+                self.reload_lighting();
                 let Some(c) = self.model.colour else {
                     self.say(Toast::plain("Pick a colour first."));
                     return;
@@ -539,6 +540,7 @@ impl App {
                 self.save_lighting();
             }
             Job::SaveLighting => {
+                self.reload_lighting();
                 let m = &self.model;
                 let n = (1..)
                     .map(|i| format!("Profile {i}"))
@@ -552,19 +554,24 @@ impl App {
                     period: m.effect.and(m.effect_period),
                     ring: m.status.ring_enabled,
                 };
-                if self.model.saved.save_profile(p).is_ok() {
-                    self.save_lighting();
-                    self.say(Toast::plain(format!("Saved the lighting as {n}.")));
+                match self.model.saved.save_profile(p) {
+                    Ok(()) => {
+                        self.save_lighting();
+                        self.say(Toast::plain(format!("Saved the lighting as {n}.")));
+                    }
+                    Err(e) => self.say(Toast::plain(e)),
                 }
             }
             Job::DeleteLighting(i) => {
-                if let Some(name) = self
+                // By the name shown: the file may have changed under the window since.
+                let shown = self
                     .model
                     .saved
                     .profiles
                     .get(usize::from(i))
-                    .map(|p| p.name.clone())
-                {
+                    .map(|p| p.name.clone());
+                self.reload_lighting();
+                if let Some(name) = shown {
                     self.model.saved.delete_profile(&name);
                     self.save_lighting();
                     self.say(Toast::plain(format!("Deleted {name}.")));
@@ -577,6 +584,20 @@ impl App {
                 for (s, v) in intent::lighting_profile_intents(&p) {
                     self.intent(s, v, Phase::Click);
                 }
+            }
+        }
+    }
+
+    /// Reads the saved lighting again before a change, so one made meanwhile (by the `g6` command, or another
+    /// window) is kept rather than overwritten.
+    fn reload_lighting(&mut self) {
+        #[cfg(not(test))]
+        if let Some(path) = g6_device::lighting_store::lighting_store_path() {
+            match g6_device::lighting_store::LightingStore::load(&path) {
+                Ok(s) => self.model.saved = s,
+                Err(e) => self.say(Toast::plain(format!(
+                    "The saved lighting could not be read: {e}"
+                ))),
             }
         }
     }

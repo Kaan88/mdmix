@@ -95,7 +95,9 @@ impl LightingStore {
                             _ => {}
                         }
                     }
-                    store.profiles.retain(|q| q.name != p.name);
+                    store
+                        .profiles
+                        .retain(|q| !q.name.eq_ignore_ascii_case(&p.name));
                     store.profiles.push(p);
                 }
                 _ => {}
@@ -236,6 +238,14 @@ mod tests {
             LightingStore::parse("swatch\t1 2 3\nnonsense\nprofile\tA\trgb=1,2\tfuture=x\n");
         assert_eq!(s.swatches, [[1, 2, 3]]);
         assert_eq!(s.profiles[0].rgb, None);
+        // a name met twice, in any case, keeps the later one
+        let twice = LightingStore::parse(
+            "profile	Night	on=1
+profile	NIGHT	on=0
+",
+        );
+        assert_eq!(twice.profiles.len(), 1);
+        assert_eq!(twice.profiles[0].on, Some(false));
         assert!(s.remove_swatch([1, 2, 3]) && !s.remove_swatch([1, 2, 3]));
         s.save_profile(LightingProfile {
             name: "a".into(),
