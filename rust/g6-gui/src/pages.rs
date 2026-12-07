@@ -857,8 +857,8 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
                         bind: vol_bind,
                     },
                 )
+                .mute(master.and_then(|x| x.muted), mute_bind)
                 .item(),
-                row("Mute", Ctl::Toggle(master.and_then(|x| x.muted), mute_bind)).item(),
             ]
             .into_iter()
             .chain(quality_row(m, Setting::PlaybackQuality, "Audio Quality"))
@@ -1354,15 +1354,10 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
         let st = m.mixer.as_ref().map(|v| v.recording[i]);
         let vol = mixer_volume_bind(st.and_then(|s| s.volume), Setting::RecordingVolume(i as u8));
         let mute = mixer_mute_bind(st.and_then(|s| s.muted), Setting::RecordingMute(i as u8));
-        other_input.push(row(&format!("{} volume", RECORDING[i]), strip_slider(st, vol)).item());
         other_input.push(
-            toggle_row(
-                &format!("Mute {}", RECORDING[i]),
-                st.and_then(|s| s.muted),
-                mute,
-            )
-            .child()
-            .item(),
+            row(&format!("{} volume", RECORDING[i]), strip_slider(st, vol))
+                .mute(st.and_then(|s| s.muted), mute)
+                .item(),
         );
         other_input.extend(quality_row(
             m,
@@ -1375,11 +1370,13 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
         Card::new(
             "Microphone",
             vec![
-                row("Mic recording volume", strip_slider(rec_mic, rec_vol)).item(),
-                toggle_row("Mute recording", rec_mic.and_then(|s| s.muted), rec_mute).item(),
+                row("Mic recording volume", strip_slider(rec_mic, rec_vol))
+                    .mute(rec_mic.and_then(|s| s.muted), rec_mute)
+                    .item(),
                 row("Microphone boost (dB)", seg(&facts::MIC_BOOSTS, facts::mic_boost_index(s), live(Setting::MicBoost))).item(),
-                row("Mic monitoring volume", db_slider(mon_mic, mon_level)).item(),
-                toggle_row("Mute monitoring", mon_mic.and_then(|s| s.muted), mon_mute).item(),
+                row("Mic monitoring volume", db_slider(mon_mic, mon_level))
+                    .mute(mon_mic.and_then(|s| s.muted), mon_mute)
+                    .item(),
             ]
             .into_iter()
             .chain(quality_row(m, Setting::RecordingQuality(1), "Audio Quality"))
