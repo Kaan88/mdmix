@@ -112,6 +112,9 @@ pub enum UserEvent {
 
 const WHEEL_LINE: f32 = 48.0;
 
+/// The window's title (also how a second start finds it when there is no tray icon).
+const WINDOW_TITLE: &str = "SoundBlaster X G6";
+
 /// The notification-area icon (a glyph on transparent, hand-tuned at 16 and 32 px).
 const TRAY_ICON: &[u8] = include_bytes!("../assets/mdmix-tray.ico");
 /// The app's icon: the window's title, the taskbar and Alt+Tab.
@@ -138,6 +141,10 @@ fn set_autostart(on: bool) -> Result<(), String> {
 }
 
 pub fn run(page: Option<Page>, tray: bool) -> i32 {
+    // One window at a time: a second start brings the first to the front and ends.
+    if !g6_osaudio::desktop::claim_single_instance(WINDOW_TITLE) {
+        return 0;
+    }
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {
@@ -1823,7 +1830,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let (w, h) = self.prefs.size.unwrap_or((1180, 780));
         let attributes = Window::default_attributes()
-            .with_title("SoundBlaster X G6")
+            .with_title(WINDOW_TITLE)
             .with_decorations(false)
             .with_visible(false)
             .with_inner_size(LogicalSize::new(f64::from(w), f64::from(h)))

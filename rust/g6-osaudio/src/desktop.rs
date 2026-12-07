@@ -50,6 +50,23 @@ impl Drop for Tray {
     }
 }
 
+/// The named mutex one running window holds (the installer's `AppMutex` waits for it to go).
+pub const INSTANCE_MUTEX: &str = "mdmix-g6-gui";
+
+/// Claims [`INSTANCE_MUTEX`] for this process's lifetime. False when another copy holds it: that copy has then
+/// been asked to come to the front (its tray icon's Open, or its window raised), and this one should end.
+pub fn claim_single_instance(window_title: &str) -> bool {
+    #[cfg(windows)]
+    {
+        crate::win_desktop::claim_single_instance(window_title)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window_title;
+        true
+    }
+}
+
 /// The name of the "Start with Windows" entry.
 pub const AUTOSTART_NAME: &str = "mdmix G6";
 

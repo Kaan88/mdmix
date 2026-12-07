@@ -36,6 +36,40 @@ const MENU_SPEAKERS: usize = 1;
 const MENU_HEADPHONES: usize = 2;
 const MENU_OPEN: usize = 3;
 const MENU_QUIT: usize = 4;
+/// Another copy asks this one to come to the front.
+const SHOW_MESSAGE: u32 = WM_APP + 2;
+const TRAY_CLASS: PCWSTR = w!("g6-gui-tray");
+
+pub fn claim_single_instance(window_title: &str) -> bool {
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, ShowWindow};
+    let name = HSTRING::from(crate::desktop::INSTANCE_MUTEX);
+    // SAFETY: creates (or opens) a named mutex; the handle is kept open for the whole process on purpose, so the
+    // name stays taken until it ends. GetLastError is read right after the call.
+    let (handle, existed) = unsafe {
+        let h = CreateMutexW(None, false, &name);
+        (h, GetLastError() == ERROR_ALREADY_EXISTS)
+    };
+    if !existed {
+        // a failure to make it at all is no reason not to run
+        std::mem::forget(handle);
+        return true;
+    }
+    // SAFETY: looks up the other copy's windows by class and title, and posts to or raises them; a window that
+    // went meanwhile just makes the call fail.
+    unsafe {
+        if let Ok(tray) = FindWindowW(TRAY_CLASS, PCWSTR::null()) {
+            let _ = PostMessageW(Some(tray), SHOW_MESSAGE, WPARAM(0), LPARAM(0));
+        } else if let Ok(w) = FindWindowW(PCWSTR::null(), &HSTRING::from(window_title)) {
+            if IsIconic(w).as_bool() {
+                let _ = ShowWindow(w, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(w);
+        }
+    }
+    false
+}
 
 pub fn autostart_value() -> Option<String> {
     let name = HSTRING::from(AUTOSTART_NAME);
@@ -175,6 +209,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             LRESULT(0)
         }
+        SHOW_MESSAGE => {
+            emit(TrayEvent::Open);
+            LRESULT(0)
+        }
         WM_CLOSE => {
             // SAFETY: our own window, on its own thread.
             let _ = unsafe { DestroyWindow(hwnd) };
@@ -256,7 +294,7 @@ impl TrayThread {
                     let class = WNDCLASSW {
                         lpfnWndProc: Some(wndproc),
                         hInstance: module.into(),
-                        lpszClassName: w!("g6-gui-tray"),
+                        lpszClassName: TRAY_CLASS,
                         ..Default::default()
                     };
                     RegisterClassW(&class);
@@ -266,7 +304,7 @@ impl TrayThread {
                     );
                     let hwnd = match CreateWindowExW(
                         WINDOW_EX_STYLE(0),
-                        w!("g6-gui-tray"),
+                        TRAY_CLASS,
                         w!("g6-gui tray"),
                         // A hidden top-level window (never shown): a message-only one would not hear
                         // Explorer's "TaskbarCreated" broadcast.
