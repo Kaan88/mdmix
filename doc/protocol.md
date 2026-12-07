@@ -6,9 +6,8 @@ What mdmix sends to a Creative Sound BlasterX G6 and what it reads back. Sources
 `doc/parity.md`. The code is the record of facts: where this text and the code disagree, the code wins, and so does the
 unit test with the captured bytes.
 
-Everything marked **to confirm by capture** is in the code and works as far as is known, but no capture in this
-repository shows it yet. Section "To confirm by capture" at the end lists them all. Never send bytes that Sound Blaster
-Command (SBC) was not seen to send.
+Section "To confirm by capture" at the end lists what no capture in this repository shows yet. Never send bytes that
+Sound Blaster Command (SBC) was not seen to send.
 
 ## Device and transports
 
@@ -53,7 +52,8 @@ Command (SBC) was not seen to send.
   not match, so a stale answer to a different query is not misread; the output parser (`parse_output`) checks no prefix
   and just reads byte 4.
 - A query is `5a <cmd> <sub> <arg...>`; the matching answer is `5a <cmd'> <len> ...` with the data after a fixed
-  header. The fixed headers are in `g6-proto/src/status.rs` (`Q_*` for queries, `R_*` for answer prefixes).
+  header. The fixed headers are in `g6-proto/src/status.rs` (`Q_*` for queries, `A_*` for answer prefixes); the
+parameter reads come from the same table as the writes (`g6-proto/src/params.rs`).
 
 ## Control families (HID)
 
@@ -61,11 +61,15 @@ All values below are bytes in hex. "F32" is a little-endian float32.
 
 ### Output (speakers / headphones)
 
-- Switch: `5a 2c05 00 <code>` with code `02` speakers, `04` headphones (`5a 2c05 00 04` / `5a 2c05 00 02` in
-  `g6-sbc-session-c`), then `5a 2c01 01 00`. In `g6-sbc-session-c` SBC then re-sends the **stored** values of the
-  playback parameters (the SBX levels, `17` = 80.0, the EQ preamp and bands such as the Hip Hop curve; no `06`), not
-  zeros. mdmix instead sends a block of zeroed parameters; see "Open code questions". The output switch with the EQ
-  on and non-flat is **to confirm by capture**.
+- Switch: `5a 2c05 00 <code>` with code `02` speakers, `04` headphones, then `5a 2c01 01`. Right after it SBC writes
+  back what it keeps for the output it switched to (`g6-sbc-mit-a` "Output ... with EQ on", `g6-sbc-mit-b` block 6):
+  the SBX switches in the order `00 07 18 04 02`, the SBX master (`5a 26 05 07 01 00 <on>`, then `5a 26 03 08 ff ff`),
+  the preamp and bands `0a`..`14`, and the EQ switch `09` twice. Never the SBX levels, `06` or `17`. The values are
+  SBC's own memory per output; they can differ from the dump the G6 pushes after the switch (`5a 11 32 ...`). SBC
+  does not always send the whole SBX part (twice none, once only `00` and `07`); mdmix always sends what it kept.
+  mdmix keeps the same memory (`g6-proto::memory`): it reads the G6 before switching, keeps the left output's values
+  and writes back the target's (CLI: file `g6-cli-output-settings` next to the toggle state; GUI: `output-settings.txt`
+  next to its status cache). A dry run reads nothing and writes nothing back.
 - Read: query `5a 2c01 01`, answer `5a 2c05 01 <code>`; `02` is Speakers, `04` Headphones.
 
 ### Playback: Direct mode and friends
@@ -80,13 +84,16 @@ Three switches share the form `5a 3903 00 <flag> <on:1>` followed by the commit 
 
 Read: SBC sends the query `5a 3901 01` and gets `5a 3905 01 <A> <B> ...`, where (byte A, byte B): A bit `0x20` = Direct mode, B bit
 `0x20` = S/PDIF-out Direct mode, B bit `0x04` = headphone virtualisation to Line Out, B bit `0x40` set = volume ring
-light **off**. Direct mode, S/PDIF-out Direct mode and the
-writes for them are **to confirm by capture** (no owner capture has them; bit B `0x20` was never seen set; the frozen `tests/vectors/status_live.json` has one answer with Direct on, `5a 39 05 01 20 40 00 04`, A = `0x20`).
+light **off**. Only this answer carries the flags: `5a 39 01 02` is answered `5a 39 09 02 ...`, another layout.
+The writes are confirmed by `g6-sbc-mit-a`. The two Direct modes exclude each other: S/PDIF-out Direct on is
+followed by Direct off (`5a 39 03 00 0d 01`, `5a 39 01 01`, `5a 39 03 00 05 00`, `5a 39 01 01`). After Direct
+mode goes off SBC writes again `96 09`, `95 00`, `95 04`, `95 2c`, `95 13` with the values it keeps and `95 0a` =
+0.0 (the only value seen; its meaning is unknown); mdmix sends the same from a status read (`commands::direct_off_resend`).
 
 DAC filter: write `5a 6c03 00 <code> 00...` then `5a 6c01 01 00`. Read: query `5a 6c01 01`, answer
 `5a 6c03 01 <code>`. Codes: `01` Fast roll-off / minimum phase and `02` Slow roll-off / minimum phase were seen only in readback
-(`g6-sbc-startup-a` and `g6-sbc-startup-b`), never in a write. All four writes, including the linear-phase codes `04`
-and `05`, are **to confirm by capture**. Whether the answer reads `00` while Direct mode is on is unconfirmed (the
+(`g6-sbc-startup-a` and `g6-sbc-startup-b`); all four writes, including the linear-phase codes `04` and `05`, are in
+`g6-sbc-mit-a`. Whether the answer reads `00` while Direct mode is on is unconfirmed (the
 frozen `tests/vectors/status_live.json` contradicts the older claim that it does).
 
 ### Playback volume, mute
@@ -107,8 +114,9 @@ Parameters in group `01 96`. Each effect has a switch and a level, both F32, set
 | Bass | `18` | `19` |
 
 A switch is 1.0 or 0.0. A level is the percentage divided by 100 as F32 (0..100 in steps of 1). Smart Volume also has
-a mode parameter `06` (Normal, Loud, Night); mdmix sends only Loud (F32 1.0) and Night (F32 2.0) for it; Normal (0.0)
-appears only in readback. The written values are **to confirm by capture**. Parameter `17` held 80.0 in every capture and is the bass crossover frequency in Hz; mdmix
+a mode parameter `06`: Normal 0.0, Loud 1.0, Night 2.0 (`g6-sbc-mit-b`). After Normal SBC also writes the level
+`05` = 0.5; mdmix does the same (the CLI offers only Loud and Night, its choices being frozen; the GUI offers all
+three). Parameter `17` held 80.0 in every capture and is the bass crossover frequency in Hz; mdmix
 never writes any other value.
 
 SBX master switch and Scout Mode share a mode register: write `5a 2605 07 <which> 00 <on>` (`which` `01` = SBX,
@@ -127,7 +135,7 @@ eleven writes; startup-b shows SBC re-sending the stored curve). mdmix's presets
 
 Parameter `02` in group `01 97`, F32: 2.0 Normal, 3.0 Night (both seen in `g6-sbc-startup-a` and
 `g6-sbc-startup-b`), and 1.0 for Full. The write form is a `12 07` data report plus a `11 03` commit with the
-`01 97` group. The Full value and the write packets for the decoder are **to confirm by capture**. Read: query
+`01 97` group; all three writes are in `g6-sbc-mit-a`. Read: query
 `5a 11 03 01 97 02`, answer `5a 11 08 01 00 97 02 <F32>`. An older claim was that it reads 0 while Direct mode is on;
 `tests/vectors/status_live.json` contradicts that, so treat it as unconfirmed.
 
@@ -138,33 +146,34 @@ Group `01 95`, F32 values with the same data / commit pair (`12 07`, `11 03`):
 | Id | Meaning |
 |---|---|
 | `04` | Noise reduction switch (SBC calls it that; mdmix's `--recording-voice-clarity` writes this) |
-| `05` | Noise reduction level, 0 / 20 / 40 / 60 / 80 / 100 % as 0.0 .. 0.5 in steps of 0.1 (`VOICE_CLARITY_LEVEL`) |
+| `05` | Noise reduction level, 0 / 20 / 40 / 60 / 80 / 100 % as 0.0 .. 0.5 in steps of 0.1; read back as percent × 200 |
 | `00` | Acoustic echo cancellation |
 | `2c` | Mic smart volume |
 | `13` | Mic EQ switch |
 | `14`..`1b` | The eight mic EQ band gains in dB |
 
 Mic boost is its own family: write `5a 3c04 00 00 02 <dB as a 4-byte little-endian integer>` then `5a 3c02 01 00`, with dB one of 0, 10, 20, 30;
-read: query `5a 3c02 01`, answer `5a 3c04 01 00 02 <dB>`. Only the 0 dB answer (`5a 3c04 01 00 02 00`) is in the owner's startup
-and session-c captures; no boost write and no non-zero readback has been captured here.
+read: query `5a 3c02 01`, answer `5a 3c04 01 00 02 <dB>`. All four writes are in `g6-sbc-mit-a` (SBC sends each
+write twice, with four reads after each; mdmix sends it once).
 
-Mic EQ presets are eight F32 gains written to ids `14`..`1b`; the presets (1..10 and dm1) are in the code table
-`g6-proto::tables::MIC_EQ_PRESETS`. Only PRESET_1's gains appear in the owner's captures (written and read in `g6-sbc-startup-a` and `g6-sbc-startup-b`); presets
-2..10 and dm1 are **to confirm by capture**.
+Mic EQ presets are F32 gains in dB written to ids `14`..`1b`; the presets (1..10 and DM-1) are in
+`g6-proto::model::MicEqPreset`, all confirmed by `g6-sbc-mit-a`. Preset 4 writes seven bands: SBC leaves `18` as it
+was, and the status match ignores that band for preset 4.
 
 ### Lighting
 
 - Off: `5a 3a02 06 00`.
 - Volume ring (LED indicator): `5a 3903 00 0e <flag>` where the device takes `00` for on and `01` for off, then
   `5a 3901 01 00`.
-- On, with a static colour (the code's sequence; in `g6-sbc-session-c` at the Solo marker, 1795480345.238, SBC sends one coloured group ending `5a 3a 09 0a 00 03 01 01 ff 00 00 ff`, brightness `ff`, red, after about 0.35 s of zero-brightness groups): three times the sequence `5a 3a02 06 01`, `5a 3a06 04 00 03 01 00 01 00`,
-  `5a 3a09 0a 00 03 01 01 <brightness> <blue> <green> <red>`. The colour report's brightness byte is `ff` at full
-  brightness.
+- On, with a static colour: three times the group `5a 3a02 06 01`, `5a 3a06 04 00 03 01 00 01`,
+  `5a 3a09 0a 00 03 01 01 <brightness> <blue> <green> <red>`, brightness `ff` (`g6-sbc-mit-b` block 7: every colour
+  change is three groups about 15 ms apart; red is `ff 00 00 ff`). When the light is switched on SBC first streams
+  about two seconds of black groups; mdmix does not.
 - Effects (pulsate, cycle, music reactive) are done by the host: it streams colour reports (mdmix at `FRAME_INTERVAL_S`, about 30 frames per
   second; SBC sends the three-report group about every 15.6 ms, roughly 64 per second: 642 frames in 10.1 s, of
   which the colour changes about 19 times a second while pulsating at the default speed, about 57 at the fastest and about 24 at the slower one); the G6 stores no effect.
 - Read: on/off only. SBC asks `5a 3a 01 07` and gets `5a 3a02 07 <on>`; for the ring it asks `5a 3a 01 10` and gets
-  `5a 3a02 10 <on>`. Whether the colour can be read is unresolved: SBC's startup sends `5a 3a 06 0b 01 00 01 01 01`
+  `5a 3a02 10 <on>`. mdmix asks the same. Whether the colour can be read is unresolved: SBC's startup sends `5a 3a 06 0b 01 00 01 01 01`
   (listed in `doc/queries-startup.txt`), but the answer has not been decoded as a colour.
 
 ## USB Audio Class control requests
@@ -187,16 +196,22 @@ All use a SET_CUR (`bRequest 0x01`) with `bmRequestType 0x21` (host to device, c
   | `0a` | Monitoring: External Mic |
   | `0c` | Monitoring: S/PDIF In |
 
-- Data: mute is one byte (0 or 1). Volume is a signed 16-bit little-endian value in 1/256 dB. The code has one
-  table for playback and monitoring (0 % = `0xc000`, i.e. -64 dB, up to 100 % = `0x0000`, 0 dB, in steps of 10 %) and
-  a second for recording (0 % = `0xd000`, 100 % = `0x0900`, +9 dB). Volumes are set per channel, left then right.
-- The speaker layout (stereo, 5.1, 7.1) is sent by the code as a volume SET_CUR with data `00 f4` (0xf400, -12 dB)
-  on both playback channels, identical for every layout (`playback.rs`). Whether SBC does that, and how the layout
-  really changes, is **to confirm by capture**.
+- Data: mute is one byte (0 or 1). Volume is a signed 16-bit little-endian value in 1/256 dB, set per channel, left
+  then right (moving one channel in SBC's balance sends only that one). The curves are tables in
+  `g6-proto/src/curves.rs`:
+  - playback (unit `01`): all 101 steps from `g6-sbc-mit-b` (0 % = `0xc000`, -64 dB; 100 % = `0x0000`);
+  - recording (units `03`..`06`): 0 % = `0xd000` (-48 dB) .. 100 % = `0x0900` (+9 dB) in steps of 10; 68..100 % per
+    percent and the +9 dB top are in `g6-sbc-mit-c` (units `04`, `06`); units `03` and `05` matched `04` at every
+    point `g6-sbc-mit-a` has; below 68 % no capture;
+  - monitoring (units `09`, `0a`, `0c`): the top differs per unit: `0x0900` (+9 dB) for the mic `0a`, `0x0020`
+    (+0.125 dB) for line in `09` (`g6-sbc-mit-a`); S/PDIF in `0c` was not seen at the top and keeps `0x0000`. The
+    points below the top still follow the playback taper, which no capture confirms.
+- Speaker layout (stereo, 5.1, 7.1): SBC sends the G6 nothing but the current playback volume again on unit `01`
+  (`g6-sbc-mit-a`, "Speaker config"); the layout is set on the computer's side. mdmix's layout options send nothing.
+  Speaker type (Desktop, Bookshelf, ...) sends nothing either.
 
 `g6-sbc-startup-b` and `g6-sbc-session-c` do contain UAC2 requests, but only for the sample rate (unit `0f`, 48 kHz as
-`80 bb 00 00`) and the clock selector (unit `11`, value `01`). None of the owner's captures contains an audio-class volume or mute
-request (each of the two has 11 SET_CUR/GET_CUR on units `0f` and `11` only), so every unit ID and curve in this section comes from the code alone and is **to confirm by capture**.
+`80 bb 00 00`) and the clock selector (unit `11`, value `01`). The audio-class volume and mute requests above are in `g6-sbc-mit-a`, `-b` and `-c`.
 
 The Rust port does not send these requests itself: the HID transport and the worker refuse them
 (`HidTransport::send_usb`, `worker.rs:185`). The builders only feed dry-run output and tests. On Windows the GUI reads and
@@ -223,37 +238,19 @@ sets volumes through Core Audio (`g6-osaudio`).
 
 ## To confirm by capture
 
-The code carries these facts, but no capture in this repository shows them: the owner's `g6-sbc-startup-a`,
-`g6-sbc-startup-b` and `g6-sbc-session-c` hold no audio-class requests and none of the writes below. A capture session
-(files `payloads/raw/g6-sbc-mit-*`) is meant to settle them.
+The `g6-sbc-mit-a`, `-b` and `-c` captures settled the earlier list (mic EQ presets, decoder and DAC filter writes,
+Direct modes, mic boost, noise reduction levels, Smart Volume modes, the output switch with EQ and SBX on, the
+audio-class units and the speaker layout). Still open:
 
-1. Mic EQ presets 2..10 and dm1 (only PRESET_1 was seen, written and read by SBC in startup-a/b).
-2. Decoder writes: Normal, Full, Night.
-3. DAC filter writes, all four filters.
-4. Direct mode and S/PDIF-out Direct mode on and off, plus readback (bit B `0x20` was never seen set).
-5. Mic boost writes at 0, 10, 20 and 30 dB, and a non-zero readback.
-6. Noise reduction level, 0 to 100 in steps of 20.
-7. Smart Volume mode (parameter `06`): Normal, Loud, Night.
-8. The output switch with the EQ on and a non-flat curve.
-9. The whole audio-class side: playback volume curve left/right and mute (unit `01`); recording curve and mute (unit
-   `04`); mic monitoring level and mute (unit `0a`); monitoring and mute on units `09` and `0c`; recording and mute on
-   units `03`, `05` and `06`; and whether monitoring uses the playback curve.
-10. Speaker layout Stereo, 5.1 and 7.1 (what SBC sends, if anything).
+1. Monitoring curves below the top (units `09`, `0a`, `0c`), and the top of S/PDIF-in monitoring (`0c`).
+2. The recording curve below 68 %, and the top of units `03` and `05`.
+3. When SBC sends the SBX part of its output-switch re-send, and when only part of it.
+4. The meaning of recording parameter `95 0a`, which SBC sets to 0.0 after Direct mode goes off.
+5. Whether the readback of the switches re-sent after Direct off (`96 09`, `95 ..`) is meaningful while Direct mode
+   is on.
 
 ## Open code questions
 
-These are questions about the Rust code, not facts about the device:
-
-- `rust/g6-proto/src/lighting.rs:46` says SBC sends the colour group three times; in `g6-sbc-session-c` SBC sent it once.
-
-- mdmix sends readback queries that SBC never sends: `5a 02 0a 39 81 00` (mode flags), `5a 02 0a 3a 00 06 01 00` and
-  `5a 3a 02 07 01` (RGB), `5a 02 0a 3a 00 0e 01 00` and `5a 3a 02 10 01` (ring). SBC's equivalents are `5a 39 01 01`
-  (answered `5a 39 05 01 ...`), `5a 3a 01 07` (answered `5a 3a 02 07 <on>`) and `5a 3a 01 10` (answered
-  `5a 3a 02 10 <on>`). The `5a 02 0a 39 81` shape is really the device's rejection reply to `5a 39 01 04/05`, and in
-  `status_live.json` both `5a 02 0a` queries get no answer.
-- `parse_mode_flags` (`status.rs:34`, `:148`) also accepts the prefix `5a 39 09 02`, which is SBC's answer to
-  `5a 39 01 02`, a different layout; it would misread that as Direct, S/PDIF Direct and Line Out virtualisation all
-  on, and the ring off.
-- `rust/g6-proto/src/playback.rs` (lines 24-41): `toggle` sends zeroed parameters `0a..14` and `09` (twice), which
-  likely flattens or turns off the EQ on every set or toggle of the output, whereas SBC re-sends the stored values.
-- `status.rs` `percent()` may read a 100 % noise reduction level back as 50 (the table tops out at 0.5).
+- `--toggle-output` in the CLI still toggles from its state file, not from the output the G6 reports.
+- The GUI's "Voice Clarity" switch shows mode bit `0x04` but writes the noise reduction switch `95 04` (the same
+  write as `--recording-voice-clarity`); the G6 sets the bit itself while any mic effect is on.
