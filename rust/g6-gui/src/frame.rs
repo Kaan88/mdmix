@@ -258,7 +258,7 @@ fn draw_title(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         12.5,
         x,
         r.cy(),
-        "SoundBlaster X G6",
+        crate::APP_NAME,
         pal.text,
         260.0,
     );

@@ -17,9 +17,10 @@ use g6_proto::wire::{HidReport, hex};
 pub const USB_NOT_BUILT: &str = "USB Audio Control (volumes, mutes) isn't built yet in the Rust \
                                  port; only HID settings can be written";
 
-/// The udev rule that lets a normal user open the G6.
+/// The udev rule that lets a normal user open the G6. hidapi's Linux backend opens the G6's `/dev/hidraw*` node, so
+/// the rule matches the hidraw subsystem; a rule on the USB device alone grants `/dev/bus/usb` only.
 pub const UDEV_RULE: &str =
-    r#"SUBSYSTEM=="usb", ATTRS{idVendor}=="041e", ATTRS{idProduct}=="3256", TAG+="uaccess""#;
+    r#"SUBSYSTEM=="hidraw", ATTRS{idVendor}=="041e", ATTRS{idProduct}=="3256", TAG+="uaccess""#;
 
 pub struct HidTransport {
     hid: Hid,
@@ -213,5 +214,6 @@ mod tests {
         assert!(UDEV_RULE.contains(&format!("idVendor}}==\"{VENDOR_ID:04x}\"")));
         assert!(UDEV_RULE.contains(&format!("idProduct}}==\"{PRODUCT_ID:04x}\"")));
         assert!(UDEV_RULE.contains("uaccess"));
+        assert!(UDEV_RULE.starts_with(r#"SUBSYSTEM=="hidraw""#));
     }
 }

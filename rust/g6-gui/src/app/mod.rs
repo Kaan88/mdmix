@@ -164,7 +164,7 @@ pub enum UserEvent {
 const WHEEL_LINE: f32 = 48.0;
 
 /// The window's title.
-const WINDOW_TITLE: &str = "SoundBlaster X G6";
+const WINDOW_TITLE: &str = crate::APP_NAME;
 
 /// The notification-area icon (a glyph on transparent, hand-tuned at 16 and 32 px).
 const TRAY_ICON: &[u8] = include_bytes!("../../assets/mdmix-tray.ico");

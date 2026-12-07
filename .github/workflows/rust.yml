@@ -7,19 +7,28 @@ on:
 
 jobs:
   check:
-    runs-on: windows-latest
+    name: check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: rust
     steps:
       - uses: actions/checkout@v4
+      - name: Linux libraries (hidapi's hidraw backend)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libudev-dev
       - name: Toolchain
         run: |
           rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
           rustup default 1.99.1
       - name: Format
+        if: runner.os == 'Windows'
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test (no hardware)
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast

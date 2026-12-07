@@ -10,6 +10,14 @@ account, runs no background service and sends no telemetry. It comes with a `g6`
 > menu-bar icon, start at login and a DMG are still to do. On Linux the `g6` command line sets the G6's own settings; the window and the system mixer come later.
 > mdmix is unofficial and is not affiliated with, endorsed by or supported by Creative Technology Ltd.
 
+![mdmix showing the SBX Acoustic Engine page in the dark theme](doc/screenshots/sbx-dark.png)
+
+| Equalizer | Signal chain |
+|---|---|
+| ![The equalizer page: preset, curve and ten band sliders](doc/screenshots/equalizer-light.png) | ![The signal chain page: every stage of the playback and mic paths](doc/screenshots/signal-chain-dark.png) |
+
+The pictures are drawn by the app itself from a sample device state (`g6-gui --shots <dir>`).
+
 ## What it does
 
 mdmix talks to the G6 over USB directly, the way Sound Blaster Command does. A change takes effect as soon as you

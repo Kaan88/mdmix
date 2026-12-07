@@ -10,6 +10,9 @@
 // see the text). A panic or a startup failure is appended to `g6-gui.log` (see `log`).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+/// The app's name, as the window's title, its title row and the tray icon's tip show it. The device card names the
+/// G6 itself.
+pub const APP_NAME: &str = "mdmix";
 mod app;
 mod args;
 mod cache;

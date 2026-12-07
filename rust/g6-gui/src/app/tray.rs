@@ -28,7 +28,7 @@ impl App {
         let Some(proxy) = self.jobs.clone() else {
             return;
         };
-        self.tray = g6_osaudio::desktop::Tray::start(TRAY_ICON, "SoundBlaster X G6", move |e| {
+        self.tray = g6_osaudio::desktop::Tray::start(TRAY_ICON, crate::APP_NAME, move |e| {
             let _ = proxy.send_event(UserEvent::Tray(e));
         });
         self.publish_window();
