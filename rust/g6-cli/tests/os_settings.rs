@@ -85,6 +85,11 @@ impl Env for FakeOs {
         report("playing noise on front left (FL)");
         self.result()
     }
+    fn voice_test(&mut self, seconds: f64, report: &mut dyn FnMut(&str)) -> Result<(), String> {
+        self.calls.push(format!("voice test {seconds}"));
+        report("recording 3 s from External Mic");
+        self.result()
+    }
     fn toggle_state_path(&self) -> PathBuf {
         unreachable!()
     }
@@ -266,4 +271,24 @@ fn speaker_test_plays_through_windows() {
 "
     );
     assert_eq!(env.calls.len(), 2);
+}
+
+#[test]
+fn voice_morph_test_records_then_plays() {
+    let mut env = FakeOs::default();
+    let (r, out) = run(&["--recording-voice-morph-test"], &mut env);
+    assert!(r.is_ok());
+    assert_eq!(env.calls, ["voice test 3"]);
+    assert_eq!(
+        out,
+        "voice test: recording 3 s from External Mic
+"
+    );
+    let (_, out) = run(&["--dry-run", "--recording-voice-morph-test"], &mut env);
+    assert_eq!(
+        out,
+        "dry run: would record 3 s from the G6's External Mic and play it back
+"
+    );
+    assert_eq!(env.calls.len(), 1);
 }

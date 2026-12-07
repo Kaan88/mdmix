@@ -190,6 +190,8 @@ Windows sound settings (Windows only):
           Left/right balance of What U Hear in Windows (-100 left only, 0 centred, 100 right only); --status shows it.
       --playback-speaker-test <{all|FL|FR|C|LFE|BL|BR|SL|SR}>
           Play a short burst of noise through the G6 playback endpoint on one channel, or on each channel of the current Windows speaker setup in turn (all), about 1.3 s per channel, at the Windows volume. Played by this program (WASAPI shared mode); nothing is sent to the G6.
+      --recording-voice-morph-test
+          Hear your microphone as others do (SBC's Voice Morph "Test"): record 3 s from the G6's External Mic, then play it back through the G6. The G6 applies its microphone effects, Voice Morph among them, before the sound reaches the computer, so the playback carries them. Nothing is sent to the G6.
 
 Saved settings:
       --profile-save <FILE>  Read the G6's settings and store them in FILE.

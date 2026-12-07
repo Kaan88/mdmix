@@ -92,5 +92,6 @@
 --mixer-recording-spdif-in-balance | values 1 | names {-100..100} | default -
 --mixer-recording-what-u-hear-balance | values 1 | names {-100..100} | default -
 --playback-speaker-test | values 1 | names {all|FL|FR|C|LFE|BL|BR|SL|SR} | default - | choices all,FL,FR,C,LFE,BL,BR,SL,SR
+--recording-voice-morph-test | values - | names - | default -
 --profile-save | values 1 | names FILE | default -
 --profile-load | values 1 | names FILE | default -

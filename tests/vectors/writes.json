@@ -5245,6 +5245,12 @@
     "FL"
    ],
    "hid": []
+  },
+  {
+   "argv": [
+    "--recording-voice-morph-test"
+   ],
+   "hid": []
   }
  ]
 }

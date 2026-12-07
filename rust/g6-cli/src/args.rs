@@ -482,6 +482,9 @@ pub struct Cli {
           value_parser = ["all", "FL", "FR", "C", "LFE", "BL", "BR", "SL", "SR"], hide_possible_values = true,
           help = "Play a short burst of noise through the G6 playback endpoint on one channel, or on each channel of the current Windows speaker setup in turn (all), about 1.3 s per channel, at the Windows volume. Played by this program (WASAPI shared mode); nothing is sent to the G6.")]
     pub playback_speaker_test: Option<String>,
+    #[arg(long, help_heading = WINDOWS, action = ArgAction::SetTrue,
+          help = "Hear your microphone as others do (SBC's Voice Morph \"Test\"): record 3 s from the G6's External Mic, then play it back through the G6. The G6 applies its microphone effects, Voice Morph among them, before the sound reaches the computer, so the playback carries them. Nothing is sent to the G6.")]
+    pub recording_voice_morph_test: bool,
 
     // Saved settings
     #[arg(long, help_heading = PROFILES, value_name = "FILE",
@@ -822,6 +825,10 @@ impl Cli {
                 i(&self.mixer_recording_what_u_hear_balance),
             ),
             ("playback_speaker_test", s(&self.playback_speaker_test)),
+            (
+                "recording_voice_morph_test",
+                b(self.recording_voice_morph_test),
+            ),
             ("profile_save", s(&self.profile_save)),
             ("profile_load", s(&self.profile_load)),
             ("eq_preset_output", s(&self.eq_preset_output)),

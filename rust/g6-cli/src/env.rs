@@ -68,6 +68,11 @@ pub trait Env {
         let _ = (channel, report);
         Err(OS_NOT_AVAILABLE.into())
     }
+    /// `--recording-voice-morph-test`: records from the G6's External Mic, then plays it back on the G6.
+    fn voice_test(&mut self, seconds: f64, report: &mut dyn FnMut(&str)) -> Result<(), String> {
+        let _ = (seconds, report);
+        Err(OS_NOT_AVAILABLE.into())
+    }
     /// Where `--toggle-output` remembers the last state.
     fn toggle_state_path(&self) -> PathBuf;
     /// Where the output switch keeps each output's SBX switches and EQ (shared with the window).
@@ -209,6 +214,10 @@ impl Env for SystemEnv {
         report: &mut dyn FnMut(&str),
     ) -> Result<(), String> {
         g6_osaudio::settings::speaker_test(channel, report)
+    }
+
+    fn voice_test(&mut self, seconds: f64, report: &mut dyn FnMut(&str)) -> Result<(), String> {
+        g6_osaudio::settings::voice_test(seconds, report)
     }
 
     fn toggle_state_path(&self) -> PathBuf {

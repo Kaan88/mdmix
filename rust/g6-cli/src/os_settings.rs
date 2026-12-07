@@ -74,20 +74,47 @@ pub fn apply_os_settings(cli: &Cli, env: &mut dyn Env, io: &mut Io) -> Result<()
                 "dry run: would play the speaker test ({which}) on the G6"
             )?;
         } else {
-            let out = &mut *io.out;
-            let mut failed = None;
-            let r = env.speaker_test(channel, &mut |step| {
-                if let Err(e) = writeln!(out, "speaker test: {step}") {
-                    failed.get_or_insert(e);
-                }
-            });
-            done(r)?;
-            if let Some(e) = failed {
-                return Err(e.into());
-            }
+            report_steps(io, "speaker test", |report| {
+                env.speaker_test(channel, report)
+            })?;
+        }
+    }
+    if cli.recording_voice_morph_test {
+        if cli.dry_run {
+            writeln!(
+                io.out,
+                "dry run: would record {VOICE_TEST_SECONDS} s from the G6's External Mic and play it back"
+            )?;
+        } else {
+            report_steps(io, "voice test", |report| {
+                env.voice_test(VOICE_TEST_SECONDS, report)
+            })?;
         }
     }
     Ok(())
+}
+
+/// How long `--recording-voice-morph-test` records.
+pub const VOICE_TEST_SECONDS: f64 = 3.0;
+
+/// Runs `f`, printing each step it reports as `{what}: {step}`.
+fn report_steps(
+    io: &mut Io,
+    what: &str,
+    f: impl FnOnce(&mut dyn FnMut(&str)) -> Result<(), String>,
+) -> Result<(), CliError> {
+    let out = &mut *io.out;
+    let mut failed = None;
+    let r = f(&mut |step| {
+        if let Err(e) = writeln!(out, "{what}: {step}") {
+            failed.get_or_insert(e);
+        }
+    });
+    done(r)?;
+    match failed {
+        Some(e) => Err(e.into()),
+        None => Ok(()),
+    }
 }
 
 /// A speaker layout option: nothing goes to the G6 (SBC sends nothing either); Windows' speaker setup of the G6
@@ -130,6 +157,7 @@ impl Cli {
     pub fn clear_os_settings(&mut self) {
         self.set_default_endpoint = None;
         self.playback_speaker_test = None;
+        self.recording_voice_morph_test = false;
         self.playback_balance = None;
         self.mixer_recording_line_in_balance = None;
         self.mixer_recording_external_mic_balance = None;
