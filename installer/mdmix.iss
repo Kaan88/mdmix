@@ -29,8 +29,8 @@
 #define AppName "mdmix"
 #define AppExe "g6-gui.exe"
 #define RunValue "mdmix G6"
-; The GUI does not create this mutex yet; it should (CreateMutexW, this name) so Setup can see it running.
-#define AppMutexName "mdmix-g6-gui"
+; The GUI creates both mutexes (session-local and Global\), so Setup and the uninstaller see it running in any session.
+#define AppMutexes "mdmix-g6-gui,Global\mdmix-g6-gui"
 ; Icon from the tray branch (f/sbc-windows); without it Setup keeps Inno's default icon.
 #define IconFile AddBackslash(SourcePath) + "..\rust\g6-gui\assets\mdmix.ico"
 
@@ -59,7 +59,7 @@ SetupIconFile={#IconFile}
 #endif
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
-AppMutex={#AppMutexName}
+AppMutex={#AppMutexes}
 CloseApplications=yes
 RestartApplications=no
 ChangesEnvironment=yes
@@ -122,6 +122,23 @@ begin
   if RunValueIsOurs(ExpandConstant('{app}\{#AppExe}')) then
     if not RegDeleteValue(HKEY_CURRENT_USER, RunKey, '{#RunValue}') then
       Log('Could not delete the Run value {#RunValue}');
+end;
+
+// A running tray app holds g6-gui.exe open: ask the user to quit it first. Silent: abort and log.
+function InitializeUninstall: Boolean;
+begin
+  Result := True;
+  while CheckForMutexes('{#AppMutexes}') do begin
+    if UninstallSilent then begin
+      Log('mdmix is running; uninstall aborted. Quit mdmix and run the uninstaller again.');
+      Result := False;
+      exit;
+    end;
+    if MsgBox('mdmix is running. Quit it (tray icon, Quit), then click Retry.', mbError, MB_RETRYCANCEL) <> IDRETRY then begin
+      Result := False;
+      exit;
+    end;
+  end;
 end;
 
 // Upgrade: if the app's own setting (or an earlier Setup) has mdmix starting with Windows, keep the task ticked.
