@@ -225,8 +225,9 @@ fn stripped_hex(r: &HidReport) -> String {
     hex(&r[..end])
 }
 
-/// Runs one recorded case; returns what didn't match, and the case as this code sends it.
-fn replay(case: &Value, tmp: &TempDir) -> (Option<String>, Value) {
+/// Runs one recorded case; returns what didn't match, and the case as this code sends it (`None` when the run
+/// failed: there is nothing to record).
+fn replay(case: &Value, tmp: &TempDir) -> (Option<String>, Option<Value>) {
     let args = strings(&case["argv"]);
     let toggle = tmp.0.join("toggle");
     // the vectors assume the toggle state says Speakers was set last
@@ -239,10 +240,7 @@ fn replay(case: &Value, tmp: &TempDir) -> (Option<String>, Value) {
     };
     let o = run(&dry(&args), &mut env);
     if let Err(e) = o.result {
-        return (
-            Some(format!("{args:?}: failed: {e}\n{}", o.err)),
-            case.clone(),
-        );
+        return (Some(format!("{args:?}: failed: {e}\n{}", o.err)), None);
     }
     let log = rec.log.borrow();
     let hid: Vec<String> = log.hid.iter().map(stripped_hex).collect();
@@ -302,7 +300,7 @@ fn replay(case: &Value, tmp: &TempDir) -> (Option<String>, Value) {
     } else {
         None
     };
-    (problem, got)
+    (problem, Some(got))
 }
 
 /// writes.json as text: one-space indent, keys in the file's own order.
@@ -362,7 +360,19 @@ fn every_write_vector() {
     let tmp = TempDir::new("writes");
     let results: Vec<_> = cases.iter().map(|c| replay(c, &tmp)).collect();
     if std::env::var_os("UPDATE_VECTORS").is_some() {
-        let got: Vec<Value> = results.into_iter().map(|(_, got)| got).collect();
+        // a case that fails to run is an error, never a vector to write down
+        let failed: Vec<String> = results
+            .iter()
+            .filter(|(_, got)| got.is_none())
+            .filter_map(|(p, _)| p.clone())
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "UPDATE_VECTORS: {} cases fail to run; writes.json is not written:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
+        let got: Vec<Value> = results.into_iter().filter_map(|(_, got)| got).collect();
         let text = vectors_text(v["note"].as_str().unwrap(), &got);
         std::fs::write(manifest().join("../../tests/vectors/writes.json"), text).unwrap();
         return;
