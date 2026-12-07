@@ -423,9 +423,22 @@ fn eq_curve(
         })
         .collect();
     let old = p.clip(area.inset(1.0));
-    for w in pts.windows(2) {
-        if let [Some(a), Some(b)] = w {
-            segment(p, *a, *b, 1.0, line);
+    // A smooth curve through each run of known handles, as SBC draws it, flat past the first and last band.
+    let runs: Vec<Vec<(f32, f32)>> = pts
+        .split(|pt| pt.is_none())
+        .map(|run| run.iter().flatten().copied().collect::<Vec<_>>())
+        .filter(|run| !run.is_empty())
+        .collect();
+    for run in &runs {
+        let mut path = smooth_curve(run, 12);
+        if pts.first().is_some_and(Option::is_some) && run.first() == pts[0].as_ref() {
+            path.insert(0, (area.x, run[0].1));
+        }
+        if pts.last().is_some_and(Option::is_some) && run.last() == pts[9].as_ref() {
+            path.push((area.right(), run[run.len() - 1].1));
+        }
+        for w in path.windows(2) {
+            segment(p, w[0], w[1], 1.0, line);
         }
     }
     for (i, pt) in pts.iter().enumerate() {
@@ -459,6 +472,56 @@ fn eq_curve(
         }
         env.hits.add(hit, col);
     }
+}
+
+/// Points along a monotone cubic (Fritsch-Carlson) through `pts`, whose x rise: it passes through every point and
+/// never leaves the range of the two points it joins, so it neither overshoots the ends of the scale nor bumps
+/// between equal neighbours. `steps` points per span, the points themselves included.
+pub fn smooth_curve(pts: &[(f32, f32)], steps: usize) -> Vec<(f32, f32)> {
+    let n = pts.len();
+    if n < 2 {
+        return pts.to_vec();
+    }
+    let h: Vec<f32> = pts
+        .windows(2)
+        .map(|w| (w[1].0 - w[0].0).max(1e-6))
+        .collect();
+    let d: Vec<f32> = pts
+        .windows(2)
+        .zip(&h)
+        .map(|(w, h)| (w[1].1 - w[0].1) / h)
+        .collect();
+    // Tangents: zero at a peak, a dip or a flat, else the weighted harmonic mean of the slopes either side.
+    let mut m = vec![0.0f32; n];
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for k in 1..n - 1 {
+        if d[k - 1] * d[k] > 0.0 {
+            let (w1, w2) = (2.0 * h[k] + h[k - 1], h[k] + 2.0 * h[k - 1]);
+            m[k] = (w1 + w2) / (w1 / d[k - 1] + w2 / d[k]);
+        }
+    }
+    // The ends: a tangent steeper than three times the slope would overshoot.
+    for (k, dk) in [(0, d[0]), (n - 1, d[n - 2])] {
+        if m[k].abs() > 3.0 * dk.abs() {
+            m[k] = 3.0 * dk;
+        }
+    }
+    let mut out = vec![pts[0]];
+    for k in 0..n - 1 {
+        let (x0, y0, x1, y1) = (pts[k].0, pts[k].1, pts[k + 1].0, pts[k + 1].1);
+        for j in 1..=steps.max(1) {
+            let t = j as f32 / steps.max(1) as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            let y = (2.0 * t3 - 3.0 * t2 + 1.0) * y0
+                + (t3 - 2.0 * t2 + t) * h[k] * m[k]
+                + (-2.0 * t3 + 3.0 * t2) * y1
+                + (t3 - t2) * h[k] * m[k + 1];
+            let y = y.clamp(y0.min(y1), y0.max(y1));
+            out.push((x0 + t * (x1 - x0), y));
+        }
+    }
+    out
 }
 
 /// The plot of the curve inside the card's drawing rectangle.
@@ -1413,6 +1476,46 @@ mod tests {
 
     use super::*;
     use crate::sample::Sample;
+
+    #[test]
+    fn the_curve_passes_through_each_handle_and_never_overshoots() {
+        // Band heights in dB, the extremes and equal neighbours included.
+        let dbs = [12.0, 12.0, -12.0, 0.0, 0.0, 6.0, -3.0, -12.0, -12.0, 12.0];
+        let area = Rect::new(0.0, 0.0, 400.0, 134.0);
+        let pts: Vec<(f32, f32)> = dbs
+            .iter()
+            .enumerate()
+            .map(|(i, db)| (handle_x(area, i), handle_y(area, *db)))
+            .collect();
+        let steps = 12;
+        let c = smooth_curve(&pts, steps);
+        assert_eq!(c.len(), (pts.len() - 1) * steps + 1);
+        for (k, pt) in pts.iter().enumerate() {
+            let on = c[k * steps];
+            assert!(
+                (on.0 - pt.0).abs() < 1e-3 && (on.1 - pt.1).abs() < 1e-3,
+                "band {k}"
+            );
+        }
+        let (top, bottom) = (handle_y(area, 12.0), handle_y(area, -12.0));
+        for (k, w) in pts.windows(2).enumerate() {
+            let (lo, hi) = (w[0].1.min(w[1].1), w[0].1.max(w[1].1));
+            for q in &c[k * steps..=(k + 1) * steps] {
+                assert!(
+                    q.1 >= lo - 1e-3 && q.1 <= hi + 1e-3,
+                    "span {k} leaves its ends"
+                );
+                assert!(q.1 >= top - 1e-3 && q.1 <= bottom + 1e-3);
+            }
+        }
+        // Equal neighbours stay flat between them.
+        assert!(
+            c[3 * steps..=4 * steps]
+                .iter()
+                .all(|q| (q.1 - pts[3].1).abs() < 1e-3)
+        );
+        assert_eq!(smooth_curve(&pts[..1], steps), pts[..1]);
+    }
 
     #[test]
     fn every_page_has_cards_but_the_chain() {
