@@ -900,6 +900,19 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
         ),
     )
     .child();
+    let mut nr_level_row = row(
+        "Noise reduction level",
+        Ctl::Slider {
+            frac: frac(rec.noise_reduction_level, 100.0),
+            reading: facts::percent(rec.noise_reduction_level),
+            from_middle: false,
+            bind: live(Setting::NoiseReduction),
+        },
+    )
+    .child();
+    if rec.noise_reduction == Some(false) {
+        nr_level_row = nr_level_row.help("Needs Noise reduction.");
+    }
     if mic_eq == Some(false) {
         preset_row = preset_row.help("Needs Mic EQ.");
     }
@@ -919,16 +932,7 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
             "Voice Clarity",
             vec![
                 toggle_row("Noise reduction", rec.noise_reduction, live(Setting::NoiseReductionSwitch)).item(),
-                row(
-                    "Noise reduction level",
-                    Ctl::Slider {
-                        frac: frac(rec.noise_reduction_level, 100.0),
-                        reading: facts::percent(rec.noise_reduction_level),
-                        from_middle: false,
-                        bind: live(Setting::NoiseReduction),
-                    },
-                )
-                .child()
+                nr_level_row
                 .item(),
                 toggle_row("Acoustic echo cancellation", rec.acoustic_echo_cancellation, live(Setting::Aec)).item(),
                 toggle_row("Smart Volume", rec.smart_volume, live(Setting::MicSmartVolume)).item(),
