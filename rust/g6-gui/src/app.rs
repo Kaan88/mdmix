@@ -1999,7 +1999,7 @@ mod tests {
         app.grab(s, r, x, y);
         let c = app.capture.as_ref().expect("taken");
         assert_eq!(s.val_of(c.slider.value()), Val::Int(was), "no jump");
-        while rx.try_recv().is_ok() {}
+        assert!(rx.try_recv().is_err(), "the press writes nothing");
         // Up by a tenth of the travel: about ten more.
         let step = (crate::dial::TRAVEL - 18.0) / 10.0;
         app.pointer_moved(x, y - step);

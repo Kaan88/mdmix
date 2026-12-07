@@ -211,6 +211,23 @@ impl Desk {
         if phase == Phase::Click && !self.pending.contains_key(&s) && s.current(m) == Some(v) {
             return Ok(None);
         }
+        // A press (or a release) that leaves the value where it is writes nothing: a dial or a slider taken where it
+        // stands and let go without a move sends nothing, and keeps the Undo there was. Once a drag has written, the
+        // release always goes.
+        let unmoved = !self.pending.contains_key(&s)
+            && s.current(m) == Some(v)
+            && !self
+                .held
+                .is_some_and(|h| h.setting == s && (h.sent.is_some() || h.waiting.is_some()));
+        if unmoved && matches!(phase, Phase::Drag | Phase::Release) {
+            self.held = (phase == Phase::Drag).then_some(Held {
+                setting: s,
+                sent: None,
+                waiting: None,
+                read_back: false,
+            });
+            return Ok(None);
+        }
         let before = self
             .pending
             .get(&s)
@@ -502,8 +519,11 @@ impl Desk {
             Some(true) => {
                 self.pending.remove(&s);
                 self.settling.remove(&s);
-                *good = Some(Toast::about(s, confirmation(s, p.val, p.undo, false)));
-                self.remember(s, p, p.val);
+                // Back where it started (dragged away and back): nothing changed, so nothing to say or undo.
+                if p.before != Some(p.val) {
+                    *good = Some(Toast::about(s, confirmation(s, p.val, p.undo, false)));
+                    self.remember(s, p, p.val);
+                }
             }
             None if s.unreadable() => {
                 s.put(p.val, m);
@@ -1087,6 +1107,7 @@ mod tests {
         }
         let during = cmds.len();
         // At most one write per 80 ms (the first goes at once), and every one of them the latest value then.
+        // The first move goes at once, the rest are throttled.
         assert!((2..=6).contains(&during), "{during} writes");
         cmds.extend(rig.act(s, Val::Int(99), Phase::Release));
         let last = cmds.last().cloned();
@@ -1132,7 +1153,11 @@ mod tests {
             .act(s, s.val_of(sl.value()), Phase::Drag)
             .into_iter()
             .collect();
-        assert_eq!(cmds.len(), 1, "the first move goes at once");
+        assert_eq!(
+            cmds.len(),
+            0,
+            "the press, where the handle stands, writes nothing"
+        );
         // 100 moves up the plot, 4 ms apart.
         for i in 1..=100 {
             let y = from - i as f32 * 0.5;
@@ -1143,6 +1168,7 @@ mod tests {
             cmds.extend(rig.desk.tick(&rig.m, rig.t));
         }
         let during = cmds.len();
+        // The first move goes at once, the rest are throttled.
         assert!((2..=6).contains(&during), "{during} writes");
         sl.release();
         let last = s.val_of(sl.value());
@@ -1151,6 +1177,28 @@ mod tests {
         assert_eq!(rig.dev.writes.last(), Some(&(s, last)));
         assert!(rig.desk.pending.is_empty());
         assert_eq!(s.current(&rig.m), Some(last));
+    }
+
+    #[test]
+    fn a_press_and_release_without_a_move_sends_nothing_and_keeps_the_undo() {
+        let mut rig = Rig::new();
+        // An earlier change leaves something to undo.
+        let a = Setting::EffectLevel(1);
+        rig.click(a, Val::Int(33));
+        let undo = rig.desk.undo;
+        assert!(undo.is_some());
+        let sent = rig.dev.sent.len();
+        let s = Setting::EffectLevel(0);
+        let v = s.current(&rig.m).expect("read");
+        assert!(
+            rig.act(s, v, Phase::Drag).is_none(),
+            "the press writes nothing"
+        );
+        rig.later(200);
+        assert!(rig.act(s, v, Phase::Release).is_none(), "nor the release");
+        assert_eq!(rig.dev.sent.len(), sent);
+        assert!(rig.desk.pending.is_empty() && rig.desk.dragging().is_none());
+        assert_eq!(format!("{:?}", rig.desk.undo), format!("{undo:?}"));
     }
 
     #[test]
@@ -1857,6 +1905,7 @@ mod tests {
             cmds.extend(rig.desk.tick(&rig.m, rig.t));
         }
         let during = cmds.len();
+        // The first move goes at once, the rest are throttled.
         assert!((2..=6).contains(&during), "{during} writes");
         cmds.extend(rig.act(s, Val::Int(99), Phase::Release));
         assert!(matches!(
