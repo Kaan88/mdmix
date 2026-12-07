@@ -9,11 +9,12 @@
 //! The lighting effects are the exception to a setting's one write: the G6 stores no effect, so the window streams
 //! frames from its own device worker ([`effect_cmds_in`] builds the commands) and nothing is read back.
 
-use g6_osaudio::Flow;
+use g6_osaudio::{DeviceFormat, Flow, FormatChoices};
 use g6_proto::effects::Effect;
 use g6_proto::eq_presets;
 use g6_proto::model::{
     DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxControl, SmartVolumeMode,
+    VoiceMorphVoice,
 };
 use g6_proto::params::{EQ_BAND_LABELS, EQ_GAIN_MAX_DB, EQ_GAIN_MIN_DB};
 use g6_proto::plan::Action;
@@ -50,6 +51,10 @@ pub enum Setting {
     MicSmartVolume,
     MicEq,
     MicEqPreset,
+    /// The Voice Morph switch (`95 0a`).
+    VoiceMorph,
+    /// The Voice Morph voice: an index into `VoiceMorphVoice::all()`.
+    VoiceMorphVoice,
     Lighting,
     Colour,
     /// The lighting effect this window streams to the G6: 0 Off, 1 Pulsate, 2 Cycle, 3 Music.
@@ -72,6 +77,12 @@ pub enum Setting {
     MonitoringMute(u8),
     /// The level in dB of a monitoring topology part, only where Windows reports its range.
     MonitoringLevel(u8),
+    /// Windows' default format of the playback master's endpoint (SBC's Playback "Audio Quality"); the value is
+    /// [`format_val`]. Windows only.
+    PlaybackQuality,
+    /// The same for a recording endpoint (index into [`RECORDING`]): the External Mic is SBC's Recording >
+    /// Microphone "Audio Quality", Line In, SPDIF In and What U Hear its Other Input ones.
+    RecordingQuality(u8),
 }
 
 /// One Windows mixer change: what Core Audio writes instead of an HID report.
@@ -94,6 +105,20 @@ pub enum OsWrite {
     MonitoringMute { strip: String, muted: bool },
     /// `IAudioVolumeLevel::SetLevelUniform`, already clamped to the part's range.
     MonitoringLevel { strip: String, db: f64 },
+    /// `IPolicyConfig::SetDeviceFormat`: the endpoint's default format; `endpoint` as above.
+    DeviceFormat {
+        flow: Flow,
+        endpoint: Option<String>,
+        format: DeviceFormat,
+    },
+}
+
+/// A format as an "Audio Quality" value: rate, depth and channels packed (the container and speaker mask are the
+/// endpoint's own, so a read back in another container is the same choice).
+pub fn format_val(f: &DeviceFormat) -> Val {
+    Val::Int(
+        (i64::from(f.rate) << 16) | (i64::from(f.bits & 0xff) << 8) | i64::from(f.channels & 0xff),
+    )
 }
 
 /// What a write sends: the CLI's HID reports, or a Windows mixer value.
@@ -194,6 +219,12 @@ fn strip_name(names: &[&str], i: u8) -> String {
         .to_string()
 }
 
+/// The entry at `i` of a per-strip list; the settings only make indexes the list has.
+fn strip_mut_any<T>(list: &mut [T], i: u8) -> &mut T {
+    list.get_mut(usize::from(i))
+        .expect("a strip index within its list")
+}
+
 /// The strip at `i`; the page and the settings only make indexes the strips have.
 fn strip_mut(list: &mut [crate::model::Strip], i: u8) -> &mut crate::model::Strip {
     list.get_mut(usize::from(i))
@@ -207,6 +238,24 @@ fn effect(i: u8) -> SbxControl {
 #[cfg(test)]
 fn on_off(on: bool) -> &'static str {
     if on { "Enabled" } else { "Disabled" }
+}
+
+/// The format a [`format_val`] stands for (with the channel count's own container and mask).
+fn format_of_val(v: Val) -> Option<DeviceFormat> {
+    let Val::Int(n) = v else { return None };
+    let rate = u32::try_from(n >> 16).ok()?;
+    let bits = ((n >> 8) & 0xff) as u16;
+    let channels = (n & 0xff) as u16;
+    (rate > 0 && bits > 0 && channels > 0).then(|| DeviceFormat::pcm(channels, bits, bits, rate))
+}
+
+/// SBC's label of a format: "24 bit, 48 kHz", with `channels` "2 channel, 24 bit, 48 kHz".
+pub fn format_label(f: &DeviceFormat, channels: bool) -> String {
+    if channels {
+        f.label_with_channels()
+    } else {
+        f.label()
+    }
 }
 
 /// Tenths of a dB as the CLI takes them: "-12", "3.5".
@@ -224,6 +273,10 @@ fn tenths(db: f64) -> i64 {
 
 fn mic_eq_presets() -> Vec<MicEqPreset> {
     MicEqPreset::all().collect()
+}
+
+fn voices() -> Vec<VoiceMorphVoice> {
+    VoiceMorphVoice::all().collect()
 }
 
 impl Setting {
@@ -257,6 +310,8 @@ impl Setting {
             S::MicSmartVolume,
             S::MicEq,
             S::MicEqPreset,
+            S::VoiceMorph,
+            S::VoiceMorphVoice,
             S::Lighting,
             S::Colour,
             S::Effect,
@@ -270,6 +325,8 @@ impl Setting {
         v.extend((0..5).map(S::RecordingMute));
         v.extend((0..4).map(S::MonitoringMute));
         v.extend((0..4).map(S::MonitoringLevel));
+        v.push(S::PlaybackQuality);
+        v.extend((0..4).map(S::RecordingQuality));
         v
     }
 
@@ -284,7 +341,33 @@ impl Setting {
                 | S::RecordingMute(_)
                 | S::MonitoringMute(_)
                 | S::MonitoringLevel(_)
+                | S::PlaybackQuality
+                | S::RecordingQuality(_)
         )
+    }
+
+    /// The "Audio Quality" view of this setting in a Windows view, and whether its labels name the channels (the
+    /// recording one does, as SBC's).
+    pub fn formats(self, mx: Option<&MixerView>) -> Option<(&FormatChoices, bool)> {
+        match self {
+            Setting::PlaybackQuality => Some((mx?.playback_format.as_ref()?, false)),
+            Setting::RecordingQuality(i) => {
+                Some((mx?.recording_formats.get(usize::from(i))?.as_ref()?, true))
+            }
+            _ => None,
+        }
+    }
+
+    /// A dropdown's choices in a model: "Audio Quality" lists what Windows read; the rest are [`Setting::options`].
+    pub fn options_in(self, m: &Model) -> Vec<(String, Val)> {
+        match self.formats(m.mixer.as_ref()) {
+            Some((fc, channels)) => fc
+                .supported
+                .iter()
+                .map(|f| (format_label(f, channels), format_val(f)))
+                .collect(),
+            None => self.options(),
+        }
     }
 
     /// The name in a toast: "SBX Surround set to 62 %".
@@ -314,6 +397,8 @@ impl Setting {
             S::MicSmartVolume => "Mic Smart Volume".into(),
             S::MicEq => "Mic EQ".into(),
             S::MicEqPreset => "Mic EQ preset".into(),
+            S::VoiceMorph => "Voice Morph".into(),
+            S::VoiceMorphVoice => "Voice Morph voice".into(),
             S::Lighting => "Lighting".into(),
             S::Colour => "Lighting colour".into(),
             S::Effect => "Lighting effect".into(),
@@ -328,6 +413,8 @@ impl Setting {
             S::RecordingMute(i) => format!("{} mute", strip_name(&RECORDING, i)),
             S::MonitoringMute(i) => format!("{} mute", strip_name(&MONITORING, i)),
             S::MonitoringLevel(i) => format!("{} level", strip_name(&MONITORING, i)),
+            S::PlaybackQuality => "Playback audio quality".into(),
+            S::RecordingQuality(i) => format!("{} audio quality", strip_name(&RECORDING, i)),
         }
     }
 
@@ -361,6 +448,8 @@ impl Setting {
             S::MicSmartVolume => "--recording-voice-clarity-smart-volume".into(),
             S::MicEq => "--recording-voice-clarity-mic-eq".into(),
             S::MicEqPreset => "--recording-voice-clarity-mic-eq-preset".into(),
+            S::VoiceMorph => "--recording-voice-morph".into(),
+            S::VoiceMorphVoice => "--recording-voice-morph-voice".into(),
             // Off is --lighting-disable; on again re-sends the colour (--lighting-rgb).
             S::Lighting => "--lighting-disable".into(),
             S::Colour => "--lighting-rgb".into(),
@@ -374,7 +463,9 @@ impl Setting {
             | S::RecordingVolume(_)
             | S::RecordingMute(_)
             | S::MonitoringMute(_)
-            | S::MonitoringLevel(_) => return None,
+            | S::MonitoringLevel(_)
+            | S::PlaybackQuality
+            | S::RecordingQuality(_) => return None,
         })
     }
 
@@ -422,8 +513,18 @@ impl Setting {
     /// The value a key moves a slider to from `cur`, or `None` when the slider can't move that way (no range, or already
     /// at the end). A step is the slider's own step, a page about a tenth of its travel (at least a step), Home and
     /// End its ends. The result is clamped to the range and made a `Val` as a dragged value is.
+    #[cfg(test)]
     pub fn nudged(self, m: &Model, cur: Val, by: Nudge) -> Option<Val> {
-        let (lo, hi, step) = self.range_in(m)?;
+        self.nudged_by(m, cur, by, None)
+    }
+
+    /// [`Setting::nudged`] for a control whose step is its own (`step`, the Bass and Treble sliders' whole dB)
+    /// rather than the setting's.
+    pub fn nudged_by(self, m: &Model, cur: Val, by: Nudge, step: Option<f32>) -> Option<Val> {
+        let (lo, hi, own) = self.range_in(m)?;
+        // A control's own step also lands on its own grid: Bass at +2.5 dB goes to +4 (or +2), not +3.5.
+        let snap = step.is_some();
+        let step = step.unwrap_or(own);
         // A step is never less than what a value can say: a tenth of a dB, one percent.
         let unit = if matches!(
             self,
@@ -445,6 +546,11 @@ impl Setting {
             Nudge::Max => hi,
         }
         .clamp(lo, hi);
+        let to = if snap {
+            (lo + ((to - lo) / step).round() * step).clamp(lo, hi)
+        } else {
+            to
+        };
         let v = self.val_of(to);
         (v != self.val_of(now)).then_some(v)
     }
@@ -506,6 +612,11 @@ impl Setting {
                 .enumerate()
                 .map(|(i, p)| (facts::mic_eq_name(p.name()), Val::Int(i as i64)))
                 .collect(),
+            Setting::VoiceMorphVoice => voices()
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (v.label().to_string(), Val::Int(i as i64)))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -530,12 +641,16 @@ impl Setting {
             (S::SmartMode, Val::Int(n)) => pick(&facts::SMART_MODES, n),
             (S::Output, Val::Int(n)) => pick(&facts::OUTPUTS, n),
             (S::DecoderMode, Val::Int(n)) => pick(&facts::DECODER_MODES, n),
-            (S::DacFilter | S::EqPreset | S::MicEqPreset, Val::Int(n)) => self
+            (S::DacFilter | S::EqPreset | S::MicEqPreset | S::VoiceMorphVoice, Val::Int(n)) => self
                 .options()
                 .into_iter()
                 .find(|(_, o)| *o == Val::Int(n))
                 .map_or_else(|| n.to_string(), |(l, _)| l),
             (S::Colour, v) => rgb_of(v).map_or_else(|| format!("{v:?}"), hex_of),
+            (S::PlaybackQuality | S::RecordingQuality(_), v) => format_of_val(v).map_or_else(
+                || format!("{v:?}"),
+                |f| format_label(&f, self != S::PlaybackQuality),
+            ),
             (S::Effect, v) => pick(&EFFECT_LABELS, effect_index(effect_at(v)) as i64),
             (_, Val::Int(n)) => n.to_string(),
         }
@@ -610,6 +725,13 @@ impl Setting {
                     .and_then(MicEqPreset::from_name)
                     .and_then(|p| mic_eq_presets().iter().position(|x| *x == p)),
             ),
+            S::VoiceMorph => on(rec.voice_morph),
+            S::VoiceMorphVoice => index(
+                s.voice_morph_voice
+                    .as_deref()
+                    .and_then(VoiceMorphVoice::from_name)
+                    .and_then(|v| voices().iter().position(|x| *x == v)),
+            ),
             S::Lighting => on(s.rgb_enabled),
             S::Colour => colour.map(rgb_val),
             // Kept by the window, not the G6: `current` answers these.
@@ -625,6 +747,9 @@ impl Setting {
             S::MonitoringLevel(i) => strip(&mixer?.monitoring, i)?
                 .db
                 .map(|d| Val::Int(tenths(d))),
+            S::PlaybackQuality | S::RecordingQuality(_) => {
+                self.formats(mixer)?.0.current.as_ref().map(format_val)
+            }
         }
     }
 
@@ -745,6 +870,14 @@ impl Setting {
             S::MicEqPreset => {
                 s.mic_eq_preset = mic_eq_presets().get(idx).map(|p| p.name().to_string());
             }
+            S::VoiceMorph => {
+                let mut r = s.recording.unwrap_or_default();
+                r.voice_morph = Some(on);
+                s.recording = Some(r);
+            }
+            S::VoiceMorphVoice => {
+                s.voice_morph_voice = voices().get(idx).map(|v| v.name().to_string());
+            }
             S::Lighting => s.rgb_enabled = Some(on),
             S::Colour => {
                 if let Some(rgb) = rgb_of(v) {
@@ -760,6 +893,7 @@ impl Setting {
             S::MasterVolume | S::MasterMute => {}
             S::RecordingVolume(_) | S::RecordingMute(_) => {}
             S::MonitoringMute(_) | S::MonitoringLevel(_) => {}
+            S::PlaybackQuality | S::RecordingQuality(_) => {}
         }
     }
 
@@ -789,6 +923,17 @@ impl Setting {
             S::MonitoringMute(i) => strip(&mut mx.monitoring, i).muted = Some(on),
             S::MonitoringLevel(i) => {
                 strip(&mut mx.monitoring, i).db = Some(int as f64 / 10.0);
+            }
+            S::PlaybackQuality | S::RecordingQuality(_) => {
+                let fc = match self {
+                    S::RecordingQuality(i) => strip_mut_any(&mut mx.recording_formats, i),
+                    _ => &mut mx.playback_format,
+                };
+                if let Some(fc) = fc.as_mut()
+                    && let Some(f) = fc.supported.iter().find(|f| format_val(f) == v)
+                {
+                    fc.current = Some(*f);
+                }
             }
             _ => unreachable!("not a mixer setting"),
         }
@@ -866,6 +1011,12 @@ impl Setting {
                     .and_then(|i| mic_eq_presets().get(i).copied())
                     .ok_or_else(bad)?,
             ),
+            S::VoiceMorph => A::VoiceMorph(on(v).ok_or_else(bad)?),
+            S::VoiceMorphVoice => A::VoiceMorphVoice(
+                idx(v)
+                    .and_then(|i| voices().get(i).copied())
+                    .ok_or_else(bad)?,
+            ),
             S::Lighting => match on(v).ok_or_else(bad)? {
                 false => A::LightingDisable,
                 true => {
@@ -890,7 +1041,9 @@ impl Setting {
             | S::RecordingVolume(_)
             | S::RecordingMute(_)
             | S::MonitoringMute(_)
-            | S::MonitoringLevel(_) => {
+            | S::MonitoringLevel(_)
+            | S::PlaybackQuality
+            | S::RecordingQuality(_) => {
                 return Err(format!("{} is set through Windows, not HID.", self.label()));
             }
         })
@@ -954,6 +1107,28 @@ impl Setting {
                     db: g6_osaudio::clamp_db(db, range),
                 })
             }
+            S::PlaybackQuality | S::RecordingQuality(_) => {
+                let (fc, _) = self
+                    .formats(m.mixer.as_ref())
+                    .ok_or("Windows gave no formats for this endpoint.")?;
+                // The container and speaker mask are the ones the endpoint took this choice in.
+                let format = *fc
+                    .supported
+                    .iter()
+                    .find(|f| format_val(f) == v)
+                    .ok_or_else(|| {
+                        format!("Windows doesn't list {} for this endpoint.", self.text(v))
+                    })?;
+                let (flow, endpoint) = match self {
+                    S::RecordingQuality(i) => (Flow::Recording, Some(strip_of(&RECORDING, i))),
+                    _ => (Flow::Playback, None),
+                };
+                Target::Os(OsWrite::DeviceFormat {
+                    flow,
+                    endpoint,
+                    format,
+                })
+            }
             _ => Target::Hid(self.action(v, m)?),
         })
     }
@@ -967,6 +1142,9 @@ fn mixer_close(s: Setting, have: Val, want: Val, m: &Model) -> bool {
     let (Val::Int(h), Val::Int(w)) = (have, want) else {
         return have == want;
     };
+    if matches!(s, Setting::PlaybackQuality | Setting::RecordingQuality(_)) {
+        return h == w;
+    }
     let tol = match s {
         Setting::MonitoringLevel(i) => {
             let step = m
@@ -1184,6 +1362,7 @@ pub fn argv(s: Setting, v: Val, m: &Model) -> Result<Vec<String>, String> {
             ]
         }
         A::MicEqPreset(p) => flag(&own, &[p.name().into()]),
+        A::VoiceMorphVoice(voice) => flag(&own, &[voice.name().into()]),
         A::SmartVolumeMode(m) => flag(&own, &[m.name().into()]),
         A::DacFilter(f) => flag(&own, &[f.name().into()]),
         A::DecoderMode(d) => flag(&own, &[d.name().into()]),
@@ -1364,6 +1543,53 @@ mod tests {
         let expected: std::collections::BTreeSet<String> =
             ["--sbx-smart-volume-special-value Normal".to_string()].into();
         assert_eq!(missing, expected);
+    }
+
+    #[test]
+    fn voices_are_offered_in_sbc_s_order_and_written_by_their_cli_names() {
+        let m = Sample::Busy.model();
+        let s = Setting::VoiceMorphVoice;
+        let labels: Vec<String> = s.options().into_iter().map(|(l, _)| l).collect();
+        assert_eq!(
+            labels,
+            [
+                "Neutral",
+                "Male",
+                "Female",
+                "Kid",
+                "Elderly",
+                "Deep Voice",
+                "From Up North",
+                "Unstable",
+                "Emo",
+                "Elf",
+                "Dwarf",
+                "Demon",
+                "Infiltrator",
+                "Brute",
+                "Orc",
+                "Marine",
+                "Chipmunk",
+                "Robot",
+            ]
+        );
+        assert_eq!(
+            argv(s, Val::Int(6), &m).unwrap(),
+            ["--recording-voice-morph-voice", "FROM_UP_NORTH"]
+        );
+        assert_eq!(
+            argv(Setting::VoiceMorph, Val::On(true), &m).unwrap(),
+            ["--recording-voice-morph", "Enabled"]
+        );
+        // The busy sample has Deep Voice; values that are no voice show as Custom and select nothing.
+        assert_eq!(s.current(&m), Some(Val::Int(5)));
+        let mut c = m.clone();
+        c.status.voice_morph_voice = Some("CUSTOM".into());
+        assert_eq!(s.current(&c), None);
+        assert_eq!(
+            facts::voice_morph_label(&c.status).as_deref(),
+            Some("Custom")
+        );
     }
 
     #[test]

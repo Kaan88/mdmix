@@ -1,6 +1,6 @@
 //! The device worker: a thread that owns the HID handle, sends writes and reads the whole status back.
 //!
-//! A status read is up to 46 queries, and each one waits up to 500 ms for an answer, so it never runs on the UI
+//! A status read is up to 55 queries, and each one waits up to 500 ms for an answer, so it never runs on the UI
 //! thread. Commands that pile up while one runs are merged ([`Queue`]): reads are one read, and a newer write for a
 //! setting replaces the one still waiting. Every turn of the loop sends the waiting writes in order, then reads the
 //! whole status (and the mixer from Windows, `g6_osaudio::read_mixer`), and hands back one [`ReadResult`]. The mixer
@@ -169,6 +169,10 @@ pub trait Device {
     fn output_memory(&mut self, before: &DeviceStatus, target: Output) -> Option<OutputSettings> {
         let _ = (before, target);
         None
+    }
+    /// Whether the last read put off probing a format list: the worker reads again once that read was delivered.
+    fn formats_put_off(&mut self) -> bool {
+        false
     }
     /// After an output switch: whether it went out, so the memory from [`Device::output_memory`] is written (or
     /// dropped).
@@ -511,6 +515,12 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
                     continue;
                 }
                 deliver(serve(dev, &q));
+                // The first read lists the formats in use alone; their probe follows, in a read of its own.
+                if dev.formats_put_off() {
+                    let mut again = Queue::default();
+                    again.add(Cmd::Read { user: false });
+                    deliver(serve(dev, &again));
+                }
             }
         }
     }
@@ -546,6 +556,9 @@ impl Worker {
                     held: None,
                     leaving: flag,
                     pending: None,
+                    formats: Default::default(),
+                    probe_ok: false,
+                    probe_put_off: false,
                 };
                 run(&mut dev, &rx, &peak, &mut deliver);
                 let _ = done_tx.send(());
@@ -599,6 +612,12 @@ struct RealDevice {
     leaving: Arc<AtomicBool>,
     /// The output memory of the switch being sent, written once it went out.
     pending: Option<g6_device::PendingMemory>,
+    /// The "Audio Quality" lists probed, by endpoint id.
+    formats: g6_osaudio::FormatCache,
+    /// A status has been delivered, so a list may now be probed (the first read goes out without waiting for it).
+    probe_ok: bool,
+    /// A read listed an endpoint's current format alone, its probe put off.
+    probe_put_off: bool,
 }
 
 impl RealDevice {
@@ -688,11 +707,40 @@ impl Device for RealDevice {
                 g6_osaudio::set_monitoring_mute(strip, *muted)
             }
             OsWrite::MonitoringLevel { strip, db } => g6_osaudio::set_monitoring_level(strip, *db),
+            OsWrite::DeviceFormat {
+                flow,
+                endpoint,
+                format,
+            } => g6_osaudio::set_device_format(*flow, endpoint.as_deref(), *format),
         }
     }
 
+    fn formats_put_off(&mut self) -> bool {
+        std::mem::take(&mut self.probe_put_off)
+    }
+
     fn mixer(&mut self) -> Option<MixerView> {
-        g6_osaudio::read_mixer().as_ref().map(MixerView::from_os)
+        let Some(mut v) = g6_osaudio::read_mixer().as_ref().map(MixerView::from_os) else {
+            // Gone (or Core Audio failing): the lists are probed again when it is back.
+            self.formats.clear();
+            return None;
+        };
+        let probe = self.probe_ok;
+        let cache = &mut self.formats;
+        v.playback_format =
+            g6_osaudio::read_formats(g6_osaudio::Flow::Playback, None, cache, probe);
+        for i in crate::model::QUALITY_INPUTS {
+            let name = crate::model::RECORDING[usize::from(i)];
+            v.recording_formats[usize::from(i)] =
+                g6_osaudio::read_formats(g6_osaudio::Flow::Recording, Some(name), cache, probe);
+        }
+        let put_off = std::iter::once(&v.playback_format)
+            .chain(&v.recording_formats)
+            .flatten()
+            .any(|f| f.probe == g6_osaudio::Probe::NotYet);
+        self.probe_put_off = put_off && !probe;
+        self.probe_ok = true;
+        Some(v)
     }
 
     fn frame(&mut self, reports: &[HidReport]) -> Result<(), String> {
@@ -1208,6 +1256,8 @@ mod tests {
         status: DeviceStatus,
         /// Frames fail, as they do when the G6 is unplugged.
         frame_fails: bool,
+        /// How many more reads put a format probe off.
+        put_off: usize,
     }
 
     impl Recorder {
@@ -1241,6 +1291,11 @@ mod tests {
         fn end_frames(&mut self) {
             self.seen(Seen::EndFrames);
         }
+        fn formats_put_off(&mut self) -> bool {
+            let was = self.put_off > 0;
+            self.put_off = self.put_off.saturating_sub(1);
+            was
+        }
     }
 
     /// A worker loop on a thread of its own, with a recording fake, driven by commands.
@@ -1255,6 +1310,10 @@ mod tests {
     const LONG: Duration = Duration::from_secs(10);
 
     fn rig(frame_fails: bool) -> Rig {
+        rig_with(frame_fails, 0)
+    }
+
+    fn rig_with(frame_fails: bool, put_off: usize) -> Rig {
         let (cmds, rx) = mpsc::channel::<Cmd>();
         let (seen_tx, seen) = mpsc::channel::<Seen>();
         let (res_tx, results) = mpsc::channel::<ReadResult>();
@@ -1262,6 +1321,7 @@ mod tests {
             seen: seen_tx,
             status: sample::live_status(),
             frame_fails,
+            put_off,
         };
         let thread = thread::spawn(move || {
             let peak = Peak::default();
@@ -1325,6 +1385,19 @@ mod tests {
         seen.into_iter()
             .filter(|s| !matches!(s, Seen::Frame(_)))
             .collect()
+    }
+
+    #[test]
+    fn a_put_off_format_probe_gets_a_read_of_its_own_after_the_first() {
+        let rig = rig_with(false, 1);
+        rig.cmds.send(Cmd::Read { user: true }).unwrap();
+        let first = rig.results.recv_timeout(LONG).expect("the first read");
+        assert!(first.user);
+        let second = rig.results.recv_timeout(LONG).expect("the probe's read");
+        assert!(!second.user, "not announced");
+        assert!(matches!(rig.next(), Seen::Read));
+        assert!(matches!(rig.next(), Seen::Read));
+        assert!(rig.close().is_empty(), "one more read, then nothing");
     }
 
     #[test]

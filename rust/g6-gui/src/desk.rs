@@ -1827,7 +1827,9 @@ mod tests {
     /// The setting a region writes, if it writes one.
     fn setting_of(h: Hit) -> Option<Setting> {
         match h {
-            Hit::Set(s, _) | Hit::Slide(s) | Hit::Handle(s) | Hit::Open(s) => Some(s),
+            Hit::Set(s, _) | Hit::Slide(s) | Hit::Tone(s) | Hit::Handle(s) | Hit::Open(s) => {
+                Some(s)
+            }
             _ => None,
         }
     }
@@ -2080,6 +2082,85 @@ mod tests {
     }
 
     #[test]
+    fn an_audio_quality_choice_sets_windows_format_and_reads_it_back() {
+        use crate::intent::format_val;
+        use g6_osaudio::{DeviceFormat, Flow};
+        let mut rig = Rig::new();
+        let s = Setting::PlaybackQuality;
+        // 24 bit, 96 kHz from the list: the endpoint took it in a 32-bit container, for the 5.1 mask.
+        let want = DeviceFormat::pcm(6, 24, 24, 96_000);
+        let v = format_val(&want);
+        assert!(
+            s.options_in(&rig.m)
+                .iter()
+                .any(|(l, o)| *o == v && l == "24 bit, 96 kHz")
+        );
+        rig.click(s, v);
+        assert!(rig.dev.sent.is_empty(), "nothing went to HID");
+        assert_eq!(
+            rig.dev.os_writes,
+            [OsWrite::DeviceFormat {
+                flow: Flow::Playback,
+                endpoint: None,
+                format: DeviceFormat {
+                    container: 32,
+                    mask: 0x60F,
+                    ..want
+                },
+            }]
+        );
+        assert!(rig.desk.pending.is_empty());
+        assert_eq!(s.current(&rig.m), Some(v));
+        assert_eq!(s.text(v), "24 bit, 96 kHz");
+        // The mic's labels name the channels, and its write goes to the External Mic endpoint.
+        let mic = Setting::RecordingQuality(1);
+        let v = format_val(&DeviceFormat::pcm(2, 16, 16, 44_100));
+        assert_eq!(mic.text(v), "2 channel, 16 bit, 44.1 kHz");
+        rig.click(mic, v);
+        assert!(matches!(
+            rig.dev.os_writes.last(),
+            Some(OsWrite::DeviceFormat { flow: Flow::Recording, endpoint: Some(e), .. }) if e == "External Mic"
+        ));
+        assert_eq!(mic.current(&rig.m), Some(v));
+        // Other Input: each endpoint its own, by name.
+        for (i, name) in [(0u8, "Line In"), (2, "SPDIF In"), (3, "What U Hear")] {
+            let s = Setting::RecordingQuality(i);
+            let v = format_val(&DeviceFormat::pcm(2, 24, 24, 96_000));
+            assert_eq!(s.label(), format!("{name} audio quality"));
+            rig.click(s, v);
+            assert!(matches!(
+                rig.dev.os_writes.last(),
+                Some(OsWrite::DeviceFormat { flow: Flow::Recording, endpoint: Some(e), .. }) if e == name
+            ));
+            assert_eq!(s.current(&rig.m), Some(v));
+        }
+        // An endpoint Windows gave no formats for writes nothing.
+        let mut m = rig.m.clone();
+        m.mixer.as_mut().unwrap().recording_formats[2] = None;
+        assert!(Setting::RecordingQuality(2).target(v, &m).is_err());
+    }
+
+    #[test]
+    fn an_audio_quality_windows_kept_springs_back() {
+        let mut rig = Rig::new();
+        rig.dev.stubborn = true;
+        let s = Setting::PlaybackQuality;
+        let was = s.current(&rig.m);
+        let v = crate::intent::format_val(&g6_osaudio::DeviceFormat::pcm(6, 16, 16, 192_000));
+        rig.click(s, v);
+        assert!(rig.desk.pending.is_empty());
+        assert_eq!(s.current(&rig.desk.shown(&rig.m)), was);
+        let t = rig.toast.clone().unwrap();
+        assert!(
+            t.starts_with("Playback audio quality was not set to 16 bit, 192 kHz: "),
+            "{t}"
+        );
+        // A format the endpoint doesn't list is refused before anything is written.
+        let odd = crate::intent::format_val(&g6_osaudio::DeviceFormat::pcm(6, 32, 32, 8_000));
+        assert!(s.target(odd, &rig.m).is_err());
+    }
+
+    #[test]
     fn away_or_not_read_nothing_writes() {
         let away = Sample::Away.model();
         let mut starting = Model::starting();
@@ -2158,6 +2239,39 @@ mod tests {
         assert_eq!(s.current(&rig.desk.shown(&rig.m)), Some(Val::On(true)));
         let out = frame_of(&rig.m, Page::Microphone);
         assert!(out.hits.rect_of(Hit::Set(s, Val::On(false))).is_some());
+    }
+
+    #[test]
+    fn the_voice_dropdown_needs_voice_morph_on() {
+        let mut m = Sample::Busy.model();
+        let out = frame_of(&m, Page::Microphone);
+        assert!(
+            out.hits
+                .rect_of(Hit::Open(Setting::VoiceMorphVoice))
+                .is_some()
+        );
+        assert!(
+            out.hits
+                .rect_of(Hit::Set(Setting::VoiceMorph, Val::On(false)))
+                .is_some()
+        );
+        Setting::VoiceMorph.put(Val::On(false), &mut m);
+        let out = frame_of(&m, Page::Microphone);
+        assert!(
+            out.hits
+                .rect_of(Hit::Open(Setting::VoiceMorphVoice))
+                .is_none()
+        );
+        assert!(
+            out.hits
+                .iter()
+                .any(|(h, _)| h == Hit::Inert(Why::NeedsVoiceMorph))
+        );
+        assert!(
+            out.hits
+                .rect_of(Hit::Set(Setting::VoiceMorph, Val::On(true)))
+                .is_some()
+        );
     }
 
     // ---- the colour picker: the toolkit's picker over the Lighting page, its colours through the desk ----

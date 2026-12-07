@@ -177,8 +177,10 @@ fn status_json(s: &DeviceStatus) -> Value {
             "acoustic_echo_cancellation": r.acoustic_echo_cancellation,
             "smart_volume": r.smart_volume,
             "mic_eq": r.mic_eq,
+            "voice_morph": r.voice_morph,
         })),
         "mic_eq_preset": s.mic_eq_preset,
+        "voice_morph_voice": s.voice_morph_voice,
     })
 }
 

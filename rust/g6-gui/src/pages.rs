@@ -55,6 +55,46 @@ fn mixer_mute_bind(present: Option<bool>, s: Setting) -> Bind {
 pub(crate) const DIRECT_HELP: &str =
     "The shortest path to the DAC. Turns off SBX, Scout Mode and SPDIF-Out Direct.";
 
+/// SBC's "Audio Quality": Windows' default format of the endpoint, as a dropdown of the formats it takes. Windows
+/// only (`None` elsewhere): it is the endpoint's format, and SBC sends the G6 nothing for it (`g6-sbc-mit-d`).
+fn quality_row(m: &Model, s: Setting, label: &str) -> Option<Item> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let found = s.formats(m.mixer.as_ref());
+    // A format in use that is no PCM choice is described as Windows has it.
+    let text = s
+        .current(m)
+        .map(|v| s.text(v))
+        .or_else(|| found.and_then(|(fc, _)| fc.current_text.clone()))
+        .unwrap_or_else(|| DASH.to_string());
+    let options: Vec<String> = s.options_in(m).into_iter().map(|(l, _)| l).collect();
+    let options: Vec<&str> = options.iter().map(String::as_str).collect();
+    let bind = match quality_bind(found.map(|(fc, _)| fc), s) {
+        Ok(s) => live(s),
+        Err(why) => Bind::Off(why),
+    };
+    Some(
+        row(label, dd(text, &options, bind))
+            .help("Windows' default format for this endpoint (shared mode).")
+            .item(),
+    )
+}
+
+/// What an "Audio Quality" dropdown can do: choose among the probed list, or say why it can't (the endpoint missing,
+/// the probe still to come, refused, or empty).
+fn quality_bind(fc: Option<&g6_osaudio::FormatChoices>, s: Setting) -> Result<Setting, Why> {
+    use g6_osaudio::{Probe, ProbeError};
+    let fc = fc.ok_or(Why::NoEndpoint)?;
+    match fc.probe {
+        Probe::Refused(ProbeError::ExclusiveNotAllowed) => Err(Why::ExclusiveNotAllowed),
+        Probe::Refused(ProbeError::DeviceInUse) => Err(Why::DeviceInUse),
+        Probe::NotYet => Err(Why::FormatsPending),
+        Probe::Done if fc.supported.is_empty() => Err(Why::NoFormats),
+        Probe::Done => Ok(s),
+    }
+}
+
 fn toggle_row(label: &str, on: Option<bool>, bind: Bind) -> kit::RowSpec {
     row(label, Ctl::Toggle(on, bind))
 }
@@ -304,13 +344,60 @@ fn equalizer(m: &Model) -> Vec<Card<'static>> {
         h: 210.0,
         f: Box::new(move |p, env, r| eq_bands(p, env, r, pre, bands, off)),
     });
+    let tone_part = Part::Draw(Draw {
+        h: TONE_H,
+        f: Box::new(move |p, env, r| tone_sliders(p, env, r, bands, off)),
+    });
     vec![
         Card::new("Equalizer", vec![preset_row])
             .head(on, live(Setting::Eq))
             .span()
             .then(curve_part)
+            .then(tone_part)
             .then(bands_part),
     ]
+}
+
+/// SBC's Bass and Treble sliders: views of the 62 Hz and 8 kHz bands (`g6-sbc-mit-d`: Bass writes only band 0x0c,
+/// Treble only 0x13), with their own label and −12/12 ends. They are dragged in whole dB (`App::grab`).
+pub const TONE_BANDS: [(&str, u8); 2] = [("Bass", 1), ("Treble", 8)];
+
+/// One tone row's height; the part holds both.
+const TONE_ROW: f32 = 34.0;
+const TONE_H: f32 = TONE_ROW * 2.0 + 8.0;
+
+fn tone_sliders(p: &mut Painter, env: &mut Env, r: Rect, bands: [Option<f64>; 10], off: bool) {
+    let pal = env.pal;
+    let dim = if off { dimmed(&pal, pal.popup) } else { pal };
+    for (k, (name, band)) in TONE_BANDS.iter().enumerate() {
+        let v = bands[usize::from(*band)];
+        let row_r = Rect::new(r.x, r.y + 4.0 + TONE_ROW * k as f32, r.w, TONE_ROW);
+        p.text(Face::Ui, 13.0, row_r.x, row_r.cy(), name, dim.text, 66.0);
+        let lo_x = row_r.x + 70.0;
+        p.text(Face::Ui, 10.5, lo_x, row_r.cy(), "-12", dim.muted, 26.0);
+        let reading_w = 56.0;
+        let hi_r = row_r.right() - reading_w - 6.0;
+        p.text_right(Face::Ui, 10.5, hi_r, row_r.cy(), "12", dim.muted);
+        let track = Rect::new(
+            lo_x + 28.0,
+            row_r.y + 6.0,
+            (hi_r - 20.0 - lo_x - 28.0).max(40.0),
+            TONE_ROW - 12.0,
+        );
+        let bind = live(Setting::EqBand(*band));
+        let held = env.held(bind);
+        let frac = env.glide(v.map(db_frac), held);
+        env.tone_ring(p, bind, track, pal.popup);
+        kit::slider(p, &dim, track, frac, true, pal.popup);
+        let text = v.map_or(DASH.to_string(), facts::db);
+        p.text_right(Face::Ui, 11.0, row_r.right(), row_r.cy(), &text, dim.text);
+        let hit = match (env.gate(bind), frac) {
+            (Ok(s), Some(_)) => Hit::Tone(s),
+            (Ok(_), None) => Hit::Inert(Why::NotRead),
+            (Err(why), _) => Hit::Inert(why),
+        };
+        env.hits.add(hit, track);
+    }
 }
 
 fn db_frac(v: f64) -> f32 {
@@ -355,9 +442,22 @@ fn eq_curve(
         })
         .collect();
     let old = p.clip(area.inset(1.0));
-    for w in pts.windows(2) {
-        if let [Some(a), Some(b)] = w {
-            segment(p, *a, *b, 1.0, line);
+    // A smooth curve through each run of known handles, as SBC draws it, flat past the first and last band.
+    let runs: Vec<Vec<(f32, f32)>> = pts
+        .split(|pt| pt.is_none())
+        .map(|run| run.iter().flatten().copied().collect::<Vec<_>>())
+        .filter(|run| !run.is_empty())
+        .collect();
+    for run in &runs {
+        let mut path = smooth_curve(run, 12);
+        if pts.first().is_some_and(Option::is_some) && run.first() == pts[0].as_ref() {
+            path.insert(0, (area.x, run[0].1));
+        }
+        if pts.last().is_some_and(Option::is_some) && run.last() == pts[9].as_ref() {
+            path.push((area.right(), run[run.len() - 1].1));
+        }
+        for w in path.windows(2) {
+            segment(p, w[0], w[1], 1.0, line);
         }
     }
     for (i, pt) in pts.iter().enumerate() {
@@ -391,6 +491,56 @@ fn eq_curve(
         }
         env.hits.add(hit, col);
     }
+}
+
+/// Points along a monotone cubic (Fritsch-Carlson) through `pts`, whose x rise: it passes through every point and
+/// never leaves the range of the two points it joins, so it neither overshoots the ends of the scale nor bumps
+/// between equal neighbours. `steps` points per span, the points themselves included.
+pub fn smooth_curve(pts: &[(f32, f32)], steps: usize) -> Vec<(f32, f32)> {
+    let n = pts.len();
+    if n < 2 {
+        return pts.to_vec();
+    }
+    let h: Vec<f32> = pts
+        .windows(2)
+        .map(|w| (w[1].0 - w[0].0).max(1e-6))
+        .collect();
+    let d: Vec<f32> = pts
+        .windows(2)
+        .zip(&h)
+        .map(|(w, h)| (w[1].1 - w[0].1) / h)
+        .collect();
+    // Tangents: zero at a peak, a dip or a flat, else the weighted harmonic mean of the slopes either side.
+    let mut m = vec![0.0f32; n];
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for k in 1..n - 1 {
+        if d[k - 1] * d[k] > 0.0 {
+            let (w1, w2) = (2.0 * h[k] + h[k - 1], h[k] + 2.0 * h[k - 1]);
+            m[k] = (w1 + w2) / (w1 / d[k - 1] + w2 / d[k]);
+        }
+    }
+    // The ends: a tangent steeper than three times the slope would overshoot.
+    for (k, dk) in [(0, d[0]), (n - 1, d[n - 2])] {
+        if m[k].abs() > 3.0 * dk.abs() {
+            m[k] = 3.0 * dk;
+        }
+    }
+    let mut out = vec![pts[0]];
+    for k in 0..n - 1 {
+        let (x0, y0, x1, y1) = (pts[k].0, pts[k].1, pts[k + 1].0, pts[k + 1].1);
+        for j in 1..=steps.max(1) {
+            let t = j as f32 / steps.max(1) as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            let y = (2.0 * t3 - 3.0 * t2 + 1.0) * y0
+                + (t3 - 2.0 * t2 + t) * h[k] * m[k]
+                + (-2.0 * t3 + 3.0 * t2) * y1
+                + (t3 - t2) * h[k] * m[k + 1];
+            let y = y.clamp(y0.min(y1), y0.max(y1));
+            out.push((x0 + t * (x1 - x0), y));
+        }
+    }
+    out
 }
 
 /// The plot of the curve inside the card's drawing rectangle.
@@ -623,11 +773,16 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
                 )
                 .item(),
                 row("Mute", Ctl::Toggle(master.and_then(|x| x.muted), mute_bind)).item(),
+            ]
+            .into_iter()
+            .chain(quality_row(m, Setting::PlaybackQuality, "Audio Quality"))
+            .chain([
                 Item::Sub("Speaker setup".into()),
                 layout_row(0),
                 layout_row(1),
                 Item::Note(layout_note(m)),
-            ],
+            ])
+            .collect(),
         ),
         Card::new(
             "Signal path",
@@ -1001,6 +1156,11 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
             .child()
             .item(),
         );
+        other_input.extend(quality_row(
+            m,
+            Setting::RecordingQuality(i as u8),
+            &format!("{} audio quality", RECORDING[i]),
+        ));
     }
     vec![
         Card::new(
@@ -1011,8 +1171,13 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
                 row("Microphone boost (dB)", seg(&facts::MIC_BOOSTS, facts::mic_boost_index(s), live(Setting::MicBoost))).item(),
                 row("Mic monitoring volume", db_slider(mon_mic, mon_level)).item(),
                 toggle_row("Mute monitoring", mon_mic.and_then(|s| s.muted), mon_mute).item(),
+            ]
+            .into_iter()
+            .chain(quality_row(m, Setting::RecordingQuality(1), "Audio Quality"))
+            .chain([
                 Item::Note("Monitoring plays the microphone back on the output. Volumes and mutes are Windows' (the External Mic) and are written from here; they show — when Windows gave none, and the monitoring fader appears only where Windows reports the level range.".into()),
-            ],
+            ])
+            .collect(),
         ),
         Card::new(
             "Voice Clarity",
@@ -1034,8 +1199,39 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
                 )),
             ],
         ),
+        voice_morph(m),
         Card::new("Other Input", other_input).span(),
     ]
+}
+
+/// Voice Morph as SBC lays it out: the switch in the header, the voice under it. A voice is picked only while the
+/// switch is on.
+fn voice_morph(m: &Model) -> Card<'static> {
+    let on = m.status.recording.unwrap_or_default().voice_morph;
+    let bind = if on == Some(false) {
+        Bind::Off(Why::NeedsVoiceMorph)
+    } else {
+        live(Setting::VoiceMorphVoice)
+    };
+    let mut voice = row(
+        "Voice",
+        dd(
+            facts::voice_morph_label(&m.status).unwrap_or_else(|| DASH.into()),
+            &facts::VOICE_MORPH_LABELS,
+            bind,
+        ),
+    );
+    if on == Some(false) {
+        voice = voice.help("Needs Voice Morph.");
+    }
+    Card::new(
+        "Voice Morph",
+        vec![
+            voice.item(),
+            Item::Note("A running Sound Blaster Command can turn Voice Morph back on.".into()),
+        ],
+    )
+    .head(on, live(Setting::VoiceMorph))
 }
 
 // ---- Lighting ----------------------------------------------------------------------------------
@@ -1330,6 +1526,86 @@ mod tests {
 
     use super::*;
     use crate::sample::Sample;
+
+    #[test]
+    fn the_curve_passes_through_each_handle_and_never_overshoots() {
+        // Band heights in dB, the extremes and equal neighbours included.
+        let dbs = [12.0, 12.0, -12.0, 0.0, 0.0, 6.0, -3.0, -12.0, -12.0, 12.0];
+        let area = Rect::new(0.0, 0.0, 400.0, 134.0);
+        let pts: Vec<(f32, f32)> = dbs
+            .iter()
+            .enumerate()
+            .map(|(i, db)| (handle_x(area, i), handle_y(area, *db)))
+            .collect();
+        let steps = 12;
+        let c = smooth_curve(&pts, steps);
+        assert_eq!(c.len(), (pts.len() - 1) * steps + 1);
+        for (k, pt) in pts.iter().enumerate() {
+            let on = c[k * steps];
+            assert!(
+                (on.0 - pt.0).abs() < 1e-3 && (on.1 - pt.1).abs() < 1e-3,
+                "band {k}"
+            );
+        }
+        let (top, bottom) = (handle_y(area, 12.0), handle_y(area, -12.0));
+        for (k, w) in pts.windows(2).enumerate() {
+            let (lo, hi) = (w[0].1.min(w[1].1), w[0].1.max(w[1].1));
+            for q in &c[k * steps..=(k + 1) * steps] {
+                assert!(
+                    q.1 >= lo - 1e-3 && q.1 <= hi + 1e-3,
+                    "span {k} leaves its ends"
+                );
+                assert!(q.1 >= top - 1e-3 && q.1 <= bottom + 1e-3);
+            }
+        }
+        // Equal neighbours stay flat between them.
+        assert!(
+            c[3 * steps..=4 * steps]
+                .iter()
+                .all(|q| (q.1 - pts[3].1).abs() < 1e-3)
+        );
+        assert_eq!(smooth_curve(&pts[..1], steps), pts[..1]);
+    }
+
+    #[test]
+    fn audio_quality_says_why_it_cant_be_chosen() {
+        use g6_osaudio::{DeviceFormat, FormatChoices, Probe, ProbeError};
+        let s = Setting::PlaybackQuality;
+        let cur = DeviceFormat::pcm(2, 24, 32, 48_000);
+        let fc = |probe, supported: Vec<DeviceFormat>| FormatChoices {
+            current: Some(cur),
+            supported,
+            probe,
+            current_text: None,
+        };
+        assert_eq!(quality_bind(None, s), Err(Why::NoEndpoint));
+        assert_eq!(
+            quality_bind(Some(&fc(Probe::NotYet, vec![cur])), s),
+            Err(Why::FormatsPending)
+        );
+        assert_eq!(
+            quality_bind(
+                Some(&fc(
+                    Probe::Refused(ProbeError::ExclusiveNotAllowed),
+                    vec![cur]
+                )),
+                s
+            ),
+            Err(Why::ExclusiveNotAllowed)
+        );
+        assert_eq!(
+            quality_bind(
+                Some(&fc(Probe::Refused(ProbeError::DeviceInUse), vec![cur])),
+                s
+            ),
+            Err(Why::DeviceInUse)
+        );
+        assert_eq!(
+            quality_bind(Some(&fc(Probe::Done, vec![])), s),
+            Err(Why::NoFormats)
+        );
+        assert_eq!(quality_bind(Some(&fc(Probe::Done, vec![cur])), s), Ok(s));
+    }
 
     #[test]
     fn every_page_has_cards_but_the_chain() {

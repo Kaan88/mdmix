@@ -38,6 +38,9 @@ pub enum Hit {
     Set(Setting, Val),
     /// A slider of this setting: pressed, it is taken hold of and dragged.
     Slide(Setting),
+    /// The Equalizer page's Bass or Treble slider: a second slider of its band, moved in whole dB, with a focus of its
+    /// own (`pages::TONE_BANDS`).
+    Tone(Setting),
     /// An EQ band's handle on the curve: pressed near the handle, it is taken hold of and dragged up and down.
     Handle(Setting),
     /// A dropdown of this setting: a click opens its choices.
@@ -76,6 +79,16 @@ pub enum Why {
     NoColour,
     /// The preset's curve depends on the output, which isn't known.
     NoOutput,
+    /// The endpoint's formats are still being asked for.
+    FormatsPending,
+    /// Windows lists no format for the endpoint.
+    NoFormats,
+    /// The endpoint doesn't allow exclusive mode, so Windows won't say which formats it takes.
+    ExclusiveNotAllowed,
+    /// Another application holds the endpoint in exclusive mode.
+    DeviceInUse,
+    /// A Voice Morph voice is picked only while Voice Morph is on.
+    NeedsVoiceMorph,
 }
 
 impl Why {
@@ -102,6 +115,15 @@ impl Why {
                 "The G6 can't be asked which colour it had: pick a colour below to turn the light on."
             }
             Why::NoOutput => "The output isn't known, so the preset's curve can't be chosen.",
+            Why::FormatsPending => "Asking Windows which formats this endpoint takes…",
+            Why::NoFormats => "Windows lists no format for this endpoint.",
+            Why::ExclusiveNotAllowed => {
+                "Windows won't list this endpoint's formats: \"Allow applications to take exclusive control\" is off in its Advanced properties."
+            }
+            Why::DeviceInUse => {
+                "Windows won't list this endpoint's formats: another application is using it in exclusive mode."
+            }
+            Why::NeedsVoiceMorph => "Needs Voice Morph.",
         }
     }
 }
@@ -118,6 +140,8 @@ pub enum Bind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     Slide(Setting),
+    /// The Bass or Treble slider of this band (`Hit::Tone`).
+    Tone(Setting),
     Stage(Page, u8),
     Switch(Setting),
     Back,
@@ -128,9 +152,18 @@ impl Focus {
     pub fn of(hit: Hit) -> Option<Focus> {
         match hit {
             Hit::Slide(s) => Some(Focus::Slide(s)),
+            Hit::Tone(s) => Some(Focus::Tone(s)),
             Hit::Stage(p, i) => Some(Focus::Stage(p, i)),
             Hit::Set(s, _) => Some(Focus::Switch(s)),
             Hit::Back => Some(Focus::Back),
+            _ => None,
+        }
+    }
+
+    /// The setting of a slider that has the keyboard (an upright one or a Bass/Treble one).
+    pub fn slider(self) -> Option<Setting> {
+        match self {
+            Focus::Slide(s) | Focus::Tone(s) => Some(s),
             _ => None,
         }
     }
@@ -160,10 +193,8 @@ impl Hits {
     pub fn add(&mut self, hit: Hit, r: Rect) {
         // A slider keeps where it was drawn, whole: `clip_from` cuts the regions to the view, and the keyboard
         // reaches a slider scrolled out of sight.
-        if matches!(hit, Hit::Slide(_)) {
+        if matches!(hit, Hit::Slide(_) | Hit::Tone(_)) {
             self.1.push((hit, r));
-        }
-        if matches!(hit, Hit::Slide(_)) {
             self.3.push((hit, r));
         }
         self.0.push((hit, r));
@@ -182,7 +213,7 @@ impl Hits {
     /// A region the keyboard reaches with Tab (a chain stage, a switch, the back button), kept whole like a slider's
     /// so one scrolled out of view is reached and scrolled to. An inert region is added but not reachable.
     pub fn add_focusable(&mut self, hit: Hit, r: Rect) {
-        if hit.acts() && !matches!(hit, Hit::Slide(_)) && Focus::of(hit).is_some() {
+        if hit.acts() && !matches!(hit, Hit::Slide(_) | Hit::Tone(_)) && Focus::of(hit).is_some() {
             self.3.push((hit, r));
         }
         self.add(hit, r);
@@ -282,11 +313,27 @@ impl Hits {
     /// The page's live sliders and where they were drawn, in drawing order, whether or not they are in view (the
     /// regions in `self.0` are cut to the view, and a slider scrolled out of it is not there to be hit). The
     /// sidebar's comes last.
+    #[cfg(test)]
     pub fn slides(&self) -> impl Iterator<Item = (Setting, Rect)> + '_ {
         self.1.iter().filter_map(|(h, r)| match h {
             Hit::Slide(s) => Some((*s, *r)),
             _ => None,
         })
+    }
+
+    /// The whole rectangle a slider region at the point was drawn in, before the view cut it: what its orientation and
+    /// travel are read from. `cut` when no whole one holds the point.
+    pub fn whole_slider_at(&self, hit: Hit, cut: Rect, x: f32, y: f32) -> Rect {
+        self.1
+            .iter()
+            .rev()
+            .find(|(h, r)| *h == hit && r.contains(x, y))
+            .map_or(cut, |(_, r)| *r)
+    }
+
+    /// Whether the slider a focus names was drawn live this frame, in view or not.
+    pub fn has_slider(&self, f: Focus) -> bool {
+        self.1.iter().any(|(h, _)| Focus::of(*h) == Some(f))
     }
 
     pub fn rect_of(&self, hit: Hit) -> Option<Rect> {
@@ -440,9 +487,23 @@ impl<'a> Env<'a> {
 
     /// Rings a bound slider's `r` when the keyboard has it. Drawn before the slider, which sits on `ground`.
     pub fn focus_ring(&self, p: &mut Painter, bind: Bind, r: Rect, ground: Rgb) {
-        if matches!(bind, Bind::Live(s) if self.focus == Some(Focus::Slide(s)))
-            && self.gate(bind).is_ok()
-        {
+        self.ring_for(p, bind, Focus::Slide, r, ground);
+    }
+
+    /// [`Env::focus_ring`] for a Bass or Treble slider, which has a focus of its own.
+    pub fn tone_ring(&self, p: &mut Painter, bind: Bind, r: Rect, ground: Rgb) {
+        self.ring_for(p, bind, Focus::Tone, r, ground);
+    }
+
+    fn ring_for(
+        &self,
+        p: &mut Painter,
+        bind: Bind,
+        kind: fn(Setting) -> Focus,
+        r: Rect,
+        ground: Rgb,
+    ) {
+        if matches!(bind, Bind::Live(s) if self.focus == Some(kind(s))) && self.gate(bind).is_ok() {
             p.frame(r.inset(-2.0), 7.0, ground, self.pal.accent);
         }
     }
@@ -1808,6 +1869,19 @@ mod tests {
 
     /// A slider keeps where it was drawn: scrolled out of the view, or added after `clip_from` (the sidebar's), it is
     /// still in the list the keyboard walks.
+    #[test]
+    fn a_slider_cut_by_the_view_keeps_its_whole_rectangle() {
+        let mut h = Hits::default();
+        let s = Setting::MasterVolume;
+        let whole = Rect::new(0.0, 90.0, 200.0, 20.0);
+        h.add(Hit::Slide(s), whole);
+        h.clip_from(0, Rect::new(0.0, 100.0, 8.0, 100.0));
+        let (hit, cut) = h.at_rect(4.0, 105.0).expect("the part in view");
+        // Cut, it is taller than wide; whole, it lies flat.
+        assert!(cut.h > cut.w);
+        assert_eq!(h.whole_slider_at(hit, cut, 4.0, 105.0), whole);
+    }
+
     #[test]
     fn sliders_are_listed_whole_whether_or_not_they_are_in_view() {
         let mut h = Hits::default();

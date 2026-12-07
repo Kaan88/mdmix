@@ -143,7 +143,16 @@ pub struct MixerView {
     pub mix_muted: Option<bool>,
     /// Windows' speaker setup of the default output ("Stereo", "5.1", "7.1", or another name or a hex mask).
     pub speaker_layout: Option<String>,
+    /// Windows' default format of the playback master's endpoint and the ones it takes ("Audio Quality"); Windows
+    /// only, read with the mixer and not cached.
+    pub playback_format: Option<g6_osaudio::FormatChoices>,
+    /// The same for each recording endpoint, in [`RECORDING`]'s order.
+    pub recording_formats: [Option<g6_osaudio::FormatChoices>; 5],
 }
+
+/// The recording endpoints with an "Audio Quality" in SBC: External Mic (Microphone), then Line In, SPDIF In and
+/// What U Hear (Other Input), as indexes into [`RECORDING`].
+pub const QUALITY_INPUTS: [u8; 4] = [1, 0, 2, 3];
 
 pub const MONITORING: [&str; 4] = ["Line In", "External Mic", "SPDIF In", "Mic"];
 pub const RECORDING: [&str; 5] = ["Line In", "External Mic", "SPDIF In", "What U Hear", "Mic"];
@@ -345,6 +354,7 @@ fn keep_known(new: &mut DeviceStatus, old: &DeviceStatus) -> bool {
         );
         kept |= keep(&mut n.smart_volume, &o.smart_volume);
         kept |= keep(&mut n.mic_eq, &o.mic_eq);
+        kept |= keep(&mut n.voice_morph, &o.voice_morph);
     }
     kept |= keep(&mut new.firmware, &old.firmware);
     kept |= keep(&mut new.output, &old.output);
@@ -370,6 +380,7 @@ fn keep_known(new: &mut DeviceStatus, old: &DeviceStatus) -> bool {
     kept |= keep(&mut new.voice_clarity, &old.voice_clarity);
     kept |= keep(&mut new.recording, &old.recording);
     kept |= keep(&mut new.mic_eq_preset, &old.mic_eq_preset);
+    kept |= keep(&mut new.voice_morph_voice, &old.voice_morph_voice);
     kept
 }
 

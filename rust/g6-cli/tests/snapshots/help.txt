@@ -122,6 +122,8 @@ Recording device settings:
       --recording-voice-clarity-smart-volume <{Enabled|Disabled}>                                                                                         Turn the microphone smart volume on or off.
       --recording-voice-clarity-mic-eq <{Enabled|Disabled}>                                                                                               Turn the microphone equalizer on or off.
       --recording-voice-clarity-mic-eq-preset <{PRESET_1|PRESET_2|PRESET_3|PRESET_4|PRESET_5|PRESET_6|PRESET_7|PRESET_8|PRESET_9|PRESET_10|PRESET_DM_1}>  Choose the microphone equalizer preset.
+      --recording-voice-morph <{Enabled|Disabled}>                                                                                                        Turn Voice Morph on or off (a running Sound Blaster Command can turn it back on).
+      --recording-voice-morph-voice <VOICE>                                                                                                               Choose the Voice Morph voice, heard while Voice Morph is on. VOICE is one of NEUTRAL, MALE, FEMALE, KID, ELDERLY, DEEP_VOICE, FROM_UP_NORTH, UNSTABLE, EMO, ELF, DWARF, DEMON, INFILTRATOR, BRUTE, ORC, MARINE, CHIPMUNK, ROBOT.
 
 Recording volume:
       --recording-mute <{Enabled|Disabled}>

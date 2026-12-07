@@ -104,6 +104,7 @@ fn status_json(s: &DeviceStatus) -> Value {
         "voice_clarity": s.voice_clarity,
         "recording": s.recording.map(|r| recording_json(&r)),
         "mic_eq_preset": s.mic_eq_preset,
+        "voice_morph_voice": s.voice_morph_voice,
     })
 }
 
@@ -131,6 +132,7 @@ fn status_of(v: &Map<String, Value>) -> DeviceStatus {
         scout_mode: boolean(v, "scout_mode"),
         voice_clarity: boolean(v, "voice_clarity"),
         mic_eq_preset: string(v, "mic_eq_preset"),
+        voice_morph_voice: string(v, "voice_morph_voice"),
         ..DeviceStatus::default()
     };
     s.sbx = v
@@ -169,6 +171,7 @@ fn recording_json(r: &RecordingStatus) -> Value {
         "acoustic_echo_cancellation": r.acoustic_echo_cancellation,
         "smart_volume": r.smart_volume,
         "mic_eq": r.mic_eq,
+        "voice_morph": r.voice_morph,
     })
 }
 
@@ -179,6 +182,7 @@ fn recording_of(v: &Map<String, Value>) -> RecordingStatus {
         acoustic_echo_cancellation: boolean(v, "acoustic_echo_cancellation"),
         smart_volume: boolean(v, "smart_volume"),
         mic_eq: boolean(v, "mic_eq"),
+        voice_morph: boolean(v, "voice_morph"),
     }
 }
 
@@ -247,6 +251,7 @@ fn mixer_of(v: &Map<String, Value>) -> MixerView {
             .get("speaker_layout")
             .and_then(Value::as_str)
             .map(str::to_string),
+        ..MixerView::default()
     }
 }
 
@@ -271,7 +276,13 @@ mod tests {
 
     #[test]
     fn a_full_status_round_trips_with_and_without_the_mixer() {
-        for (status, mixer) in [(live_status(), None), (busy_status(), Some(busy_mixer()))] {
+        // The "Audio Quality" formats are read fresh each time, never cached.
+        let uncached = MixerView {
+            playback_format: None,
+            recording_formats: Default::default(),
+            ..busy_mixer()
+        };
+        for (status, mixer) in [(live_status(), None), (busy_status(), Some(uncached))] {
             let c = Cached { status, mixer };
             let back = from_json(&to_json(&c)).expect("the cache parses");
             assert_eq!(back, c);
@@ -303,7 +314,11 @@ mod tests {
         let path = dir.join(FILE);
         let c = Cached {
             status: busy_status(),
-            mixer: Some(busy_mixer()),
+            mixer: Some(MixerView {
+                playback_format: None,
+                recording_formats: Default::default(),
+                ..busy_mixer()
+            }),
         };
         save_at(&path, &c);
         assert_eq!(load_at(&path).as_ref(), Some(&c));

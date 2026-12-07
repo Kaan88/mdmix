@@ -150,6 +150,7 @@ pub fn status_to_pyval_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>) -> P
             ),
             ("smart_volume", b(r.smart_volume)),
             ("mic_eq", b(r.mic_eq)),
+            ("voice_morph", b(r.voice_morph)),
         ])
     });
     dict(vec![
@@ -188,6 +189,7 @@ pub fn status_to_pyval_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>) -> P
         ("voice_clarity", b(st.voice_clarity)),
         ("recording", recording),
         ("mic_eq_preset", s(&st.mic_eq_preset)),
+        ("voice_morph_voice", s(&st.voice_morph_voice)),
         ("mixer", mixer.map_or(PyVal::None, mixer_to_pyval)),
     ])
 }
@@ -351,6 +353,11 @@ pub fn format_status_full(
             mic_eq += &format!(", preset {p}");
         }
         rec.push(("mic equalizer", Cell::Text(mic_eq)));
+        let mut morph = on_off(r.voice_morph);
+        if let Some(v) = st.voice_morph_voice.as_ref().filter(|v| !v.is_empty()) {
+            morph += &format!(", voice {v}");
+        }
+        rec.push(("voice morph", Cell::Text(morph)));
     }
     section("Recording", rec);
 

@@ -65,8 +65,18 @@ pub const EQ_GAIN_MAX_DB: f64 = 12.0;
 pub const ECHO_CANCELLATION: Param = rec(0x00);
 pub const NOISE_REDUCTION: Param = rec(0x04);
 pub const NOISE_REDUCTION_LEVEL: Param = rec(0x05);
-/// A switch SBC sets to 0.0 when Direct mode goes off; its meaning is unknown.
-pub const RECORDING_0A: Param = rec(0x0a);
+/// The Voice Morph switch (`g6-sbc-mit-e`). SBC also sets it to 0.0 when Direct mode goes off.
+pub const VOICE_MORPH: Param = rec(0x0a);
+/// The eight values of a Voice Morph voice, always written together in this order (`g6-sbc-mit-e`).
+pub const VOICE_MORPH_VALUES: [Param; 8] = {
+    let mut b = [rec(0); 8];
+    let mut i = 0;
+    while i < 8 {
+        b[i] = rec(0x0b + i as u8);
+        i += 1;
+    }
+    b
+};
 pub const MIC_EQ: Param = rec(0x13);
 /// The mic equalizer's eight band gains in dB.
 pub const MIC_EQ_BANDS: [Param; 8] = {
@@ -129,6 +139,8 @@ mod tests {
         assert_eq!(EQ_BANDS[0].id, 0x0b);
         assert_eq!(EQ_BANDS[9].id, 0x14);
         assert_eq!(MIC_EQ_BANDS[7].id, 0x1b);
+        assert_eq!(VOICE_MORPH_VALUES[0].id, 0x0b);
+        assert_eq!(VOICE_MORPH_VALUES[7].id, 0x12);
     }
 
     #[test]

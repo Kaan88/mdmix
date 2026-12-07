@@ -91,7 +91,7 @@ The writes are confirmed by `g6-sbc-mit-a`. The two Direct modes exclude each ot
 followed by Direct off (`5a 39 03 00 0d 01`, `5a 39 01 01`, `5a 39 03 00 05 00`, `5a 39 01 01`). mdmix sends the
 Direct off only when a status read just before says Direct mode is on (a dry run does not read and does not send it).
 After Direct mode goes off SBC writes again `96 09`, `95 00`, `95 04`, `95 2c`, `95 13` with the values it keeps and
-`95 0a` = 0.0; mdmix does not, because the only values it could send come from a read taken while Direct mode was on
+`95 0a` (the Voice Morph switch, see Recording) = 0.0; mdmix does not, because the only values it could send come from a read taken while Direct mode was on
 (open question below).
 
 DAC filter: write `5a 6c03 00 <code> 00...` then `5a 6c01 01 00`. Read: query `5a 6c01 01`, answer
@@ -135,6 +135,10 @@ Same parameter scheme, group `01 96`: `09` enable (1.0 / 0.0), `0a` preamp, `0b`
 writes the preamp and all ten bands, and the G6 stores no preset name (`g6-sbc-session-c` shows Rock and Hip Hop as
 eleven writes; startup-b shows SBC re-sending the stored curve). mdmix's presets are in `g6-proto::eq_presets`.
 
+SBC's Bass and Treble sliders are views of two bands, nothing of their own (`g6-sbc-mit-d`): Bass writes only band
+`0c` (62 Hz) and Treble only `13` (8 kHz), -12..+12 dB in 1 dB steps, as the same data / commit pair as a band
+(`5a 12 07 01 96 <band> <f32 LE>`, then `5a 11 03 01 96 <band>`). mdmix's Bass and Treble sliders write those bands.
+
 ### Decoder
 
 Parameter `02` in group `01 97`, F32: 2.0 Normal, 3.0 Night (both seen in `g6-sbc-startup-a` and
@@ -155,6 +159,8 @@ Group `01 95`, F32 values with the same data / commit pair (`12 07`, `11 03`):
 | `2c` | Mic smart volume |
 | `13` | Mic EQ switch |
 | `14`..`1b` | The eight mic EQ band gains in dB |
+| `0a` | Voice Morph switch (1.0 on, 0.0 off; `g6-sbc-mit-d`, `g6-sbc-mit-e`) |
+| `0b`..`12` | The eight values of a Voice Morph voice, always written as one block in this order |
 
 Mic boost is its own family: write `5a 3c04 00 00 02 <dB as a 4-byte little-endian integer>` then `5a 3c02 01 00`, with dB one of 0, 10, 20, 30;
 read: query `5a 3c02 01`, answer `5a 3c04 01 00 02 <dB>`. All four writes are in `g6-sbc-mit-a` (SBC sends each
@@ -180,6 +186,41 @@ values stay `PRESET_1`..`PRESET_10`, `PRESET_DM_1`):
 | 9 | Reduce harshness, improve clarity |
 | 10 | Improve clarity |
 | DM-1 | Improve vocal and clarity |
+
+Voice Morph (`g6-sbc-mit-e`; `-d` has the switch and two voices): picking a voice writes `95 0b`, `0c`, .. `12` in that
+order, each a data report and its commit; the switch is `95 0a`. The G6 answers each commit with
+`5a 11 08 01 00 95 <id> <F32>`, and the commit is the same report as the parameter query, so status reads the switch
+and the eight values back with the existing query and matches them to a voice (`CUSTOM` when they are none). A standalone status read of `95 0a`..`12`
+(nothing written before it) was confirmed against SBC on the real G6 on 2026-12-07: it answered `95 0a` =
+`00 00 80 3f` (on) and the Neutral values while SBC showed Voice Morph on with Neutral. SBC can turn Voice Morph
+back on by itself after it was turned off. The exact F32 bytes of every voice are in
+`g6-proto::model::VoiceMorphVoice` and its test. SBC sends no name: the names below are **inferred by order**. In
+`mit-e` the owner picked the voices top to bottom from Male, then Neutral, then turned Voice Morph off, so blocks
+1..17 are Male..Robot and block 18 is Neutral (17 blocks for the 17 names after Neutral). CLI values are the names in
+upper case with `_` (`DEEP_VOICE`, `FROM_UP_NORTH`).
+
+| Voice (SBC's order) | `0b` | `0c` | `0d` | `0e` | `0f` | `10` | `11` | `12` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Neutral | 400 | 1400 | 2000 | 1 | 1 | 1 | 0 | 0 |
+| Male | 400 | 1400 | 2000 | 0.6 | 1.05 | 1 | 0 | 0 |
+| Female | 400 | 1400 | 2220 | 2.37 | 0.92 | 1 | 0 | 0 |
+| Kid | 400 | 1400 | 2000 | 3 | 0.66 | 1 | 0 | 0 |
+| Elderly | 713 | 1500 | 1800 | 1.4 | 1.45 | 1 | 0.1818 | 0 |
+| Deep Voice | 339.544 | 1362.5 | 2046 | 0.429119 | 1.20132 | 1 | 0 | 0 |
+| From Up North | 400 | 1400 | 2000 | 1 | 1 | -0.2066 | 0 | 0.264461 |
+| Unstable | 400 | 1400 | 2000 | 2.37 | 0.92 | 2.5 | 0 | 0 |
+| Emo | 400 | 1400 | 2000 | 1 | 1 | 0.2 | 0 | 0 |
+| Elf | 398 | 1395 | 2451 | 1.11 | 0.96 | 1 | 0 | 0 |
+| Dwarf | 294 | 1527 | 2055 | 0.77 | 0.97 | 1 | 0 | 0 |
+| Demon | 453 | 1544 | 2600 | 0.69 | 2 | 1 | 0 | 0 |
+| Infiltrator | 200 | 1370 | 2000 | 1.24 | 1.06 | 1 | 0.13 | 0 |
+| Brute | 383 | 1428 | 2550 | 0.65 | 1.31138 | 1 | 0.03 | 0 |
+| Orc | 468 | 1321 | 2200 | 0.66 | 1.5 | 1 | 0 | 0 |
+| Marine | 388 | 1155 | 1848 | 0.8 | 1.08 | 0.54 | 0 | 0 |
+| Chipmunk | 400 | 1400 | 2000 | 1 | 0.601627 | 1 | 0 | 0 |
+| Robot | 400 | 1400 | 2000 | 1.394 | 1 | -0.00824 | 0 | 0 |
+
+(Rounded here; the code holds the captured bytes.) The meaning of each of the eight values is not known.
 
 ### Lighting
 
@@ -234,6 +275,10 @@ All use a SET_CUR (`bRequest 0x01`) with `bmRequestType 0x21` (host to device, c
 `g6-sbc-startup-b` and `g6-sbc-session-c` do contain UAC2 requests, but only for the sample rate (unit `0f`, 48 kHz as
 `80 bb 00 00`) and the clock selector (unit `11`, value `01`). The audio-class volume and mute requests above are in `g6-sbc-mit-a`, `-b` and `-c`.
 
+SBC's "Audio Quality" (Playback, and Recording > Microphone) sends the G6 nothing but a `5a 3c 02 01` query
+(`g6-sbc-mit-d`): it is the Windows endpoint's default (shared mode) format. mdmix sets it through Windows
+(`g6-osaudio::set_device_format`, `IPolicyConfig::SetDeviceFormat`), not the G6.
+
 The Rust port does not send these requests itself: the HID transport and the worker refuse them
 (`HidTransport::send_usb` in `g6-cli`, `reports_with` in `g6-gui/src/worker.rs`). The builders only feed dry-run output and tests. On Windows the GUI reads and
 sets volumes through Core Audio (`g6-osaudio`).
@@ -266,11 +311,12 @@ audio-class units and the speaker layout). Still open:
 1. Monitoring curves below the top (units `09`, `0a`, `0c`), and the top of S/PDIF-in monitoring (`0c`).
 2. The recording curve below 68 %, and the top of units `03` and `05`.
 3. When SBC sends the SBX part of its output-switch re-send, and when only part of it.
-4. The re-send after Direct mode goes off (`96 09`, `95 00`, `95 04`, `95 2c`, `95 13`, then `95 0a` = 0.0): where
-   SBC's values come from, whether a readback taken while Direct mode is on is meaningful, and what `95 0a` is. mdmix
-   sends none of it until this is known.
+4. The re-send after Direct mode goes off (`96 09`, `95 00`, `95 04`, `95 2c`, `95 13`, then `95 0a` = 0.0, which
+   turns Voice Morph off): where SBC's values come from and whether a readback taken while Direct mode is on is
+   meaningful. mdmix sends none of it until this is known.
 5. Whether switching "Apply headphone virtualisation to Line Out" (`5a 39 03 00 0a <on>`) makes SBC re-send the
    SBX switches and the EQ, as the output switch does. mdmix sends the switch alone.
+6. Voice Morph: whether the voice names match the blocks as inferred by order.
 
 ## Open code questions
 

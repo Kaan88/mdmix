@@ -67,14 +67,18 @@ The pages follow SBC's grouping (from the owner's SBC screenshots), in this app'
   Volume mode (Normal / Loud / Night) as a segmented row. A dial is a slider underneath (same `Setting`, same flag,
   keys, focus ring, desk throttle, read-back, spring-back, Undo); it is dragged up and down from where it stands,
   200 px for the whole range, and never jumps on a press. The wheel scrolls the page, as over the sliders.
-- Equalizer: unchanged (master switch in the header, preset, preamp and ten bands). No Bass/Treble: not supported.
+- Equalizer: master switch in the header, preset, a smooth curve, Bass and Treble, preamp and ten bands. Bass and
+  Treble are views of the 62 Hz and 8 kHz bands (`g6-sbc-mit-d`), not settings of their own: same setting and flag,
+  moved in whole dB, each with its own keyboard focus apart from its band's upright slider.
 - Playback: Output (output, volume, mute, speaker setup per output); Signal path (Direct Mode | SPDIF-Out Direct
   Mode side by side, Filters = DAC filter, headphone virtualization to Line Out); Decoder (Dolby DRC Normal / Full /
   Night). No Audio Quality: not supported.
 - Recording: Microphone (mic recording volume and mute, microphone boost, mic monitoring volume and mute); Voice
   Clarity (Noise reduction switch with its level beneath, echo cancellation, Smart Volume, Mic EQ and its preset
   "Preset N - <SBC's name>", and a read-only line with the Voice Clarity state); Other Input (SPDIF In, What U Hear,
-  Line In recording volume and mute: the same Windows controls as the Mixer's strips). No Voice Morph.
+  Line In recording volume and mute: the same Windows controls as the Mixer's strips); Voice Morph (its switch in
+  the card header, as SBC, and a Voice dropdown with SBC's 18 voices, inert with "Needs Voice Morph." while the switch
+  is off; values that are none of the voices show as "Custom"). No Test button.
 - Mixer: Playback, Monitoring (Line In, External Mic, SPDIF In), Recording (External Mic, SPDIF In, What U Hear,
   Line In); the plain "Mic" endpoint, which SBC doesn't list, last in each.
 - Lighting: unchanged (master switch in the header, colour, effects as a segmented control).
@@ -286,7 +290,8 @@ G6:** no write in this step went to a device; everything below was checked again
   (`--decoder-mode`), the DAC filter (`--playback-filter`); EQ on/off (`--eq`), the preset for the output in use
   (`--eq-preset ID --eq-preset-output OUT`), the preamp (`--eq-preamp`) and the ten bands (`--eq-band FREQ DB`), in
   half-dB steps; mic boost (`--recording-mic-boost-db`; Microphone, Mixer), the noise reduction switch, its level (steps of
-  20), echo cancellation, Smart Volume, Mic EQ and its preset (`--recording-voice-clarity*`); lighting off
+  20), echo cancellation, Smart Volume, Mic EQ and its preset (`--recording-voice-clarity*`); Voice Morph and its voice (`--recording-voice-morph`,
+  `--recording-voice-morph-voice`); lighting off
   (`--lighting-disable`), a static colour from eight (`--lighting-rgb R G B`, which also turns the light on; the
   switch turns it on again in the colour set last), the volume ring (`--lighting-volume-ring`).
 - **What stays read only, with the reason in the control's tip** (`kit::Why`): Windows' volumes and mutes, the
@@ -315,7 +320,7 @@ G6:** no write in this step went to a device; everything below was checked again
   shows it away; Undo re-sends the old value; the mixer strips, the speaker setup and the effects stay inert; nothing
   writes while the G6 is away or not read.
 - **Not verified:** any write on the real G6, and so everything about the device's side: the read-back after each
-  write (the worker reads the whole status, about 46 queries, after every turn; while dragging that may make the
+  write (the worker reads the whole status, about 55 queries, after every turn; while dragging that may make the
   turns slower than 80 ms, which the merging absorbs), the 80 ms figure, what Direct mode off restores, an output
   switch's own EQ rewrite (the CLI's `--set-output` sends 28 to 30 reports). Nothing was clicked in a window: the
   pointer capture, the dropdown lists (the toolkit's `menu`, Esc, arrows, Enter, the wheel), Ctrl+Z and the timer that

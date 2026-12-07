@@ -29,3 +29,4 @@ Recording
   echo cancellation       off
   mic smart volume        off
   mic equalizer           off, preset PRESET_1
+  voice morph             unknown

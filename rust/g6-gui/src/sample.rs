@@ -47,8 +47,10 @@ pub fn live_status() -> DeviceStatus {
             acoustic_echo_cancellation: Some(false),
             smart_volume: Some(false),
             mic_eq: Some(false),
+            voice_morph: None,
         }),
         mic_eq_preset: Some("PRESET_1".into()),
+        voice_morph_voice: None,
     }
 }
 
@@ -80,7 +82,9 @@ pub fn busy_status() -> DeviceStatus {
         acoustic_echo_cancellation: Some(true),
         smart_volume: Some(false),
         mic_eq: Some(true),
+        voice_morph: Some(true),
     });
+    s.voice_morph_voice = Some("DEEP_VOICE".into());
     s
 }
 
@@ -115,6 +119,33 @@ pub fn busy_mixer() -> MixerView {
         ],
         mix_muted: Some(false),
         speaker_layout: Some("5.1".into()),
+        playback_format: Some(busy_formats(6, 0x60F)),
+        recording_formats: [0, 1, 2, 3, 4].map(|i| (i < 4).then(|| busy_formats(2, 0x3))),
+    }
+}
+
+/// An invented "Audio Quality" list: 16 and 24 bit at 44.1 to 192 kHz, 24 bit at 48 kHz in use.
+fn busy_formats(channels: u16, mask: u32) -> g6_osaudio::FormatChoices {
+    let f = |bits, container, rate| g6_osaudio::DeviceFormat {
+        channels,
+        bits,
+        container,
+        rate,
+        mask,
+    };
+    let supported: Vec<_> = [(16, 16), (24, 32)]
+        .into_iter()
+        .flat_map(|(b, c)| {
+            [44_100, 48_000, 96_000, 192_000]
+                .into_iter()
+                .map(move |r| f(b, c, r))
+        })
+        .collect();
+    g6_osaudio::FormatChoices {
+        current: Some(f(24, 32, 48_000)),
+        supported,
+        probe: g6_osaudio::Probe::Done,
+        current_text: None,
     }
 }
 

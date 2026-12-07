@@ -87,6 +87,15 @@ fn slider_for(s: Setting, shown: Val, m: &crate::model::Model, vertical: bool) -
     Some(if vertical { sl.vertical() } else { sl })
 }
 
+/// The Bass and Treble sliders' step in dB (`g6-sbc-mit-d`: SBC's move in whole dB).
+const TONE_STEP_DB: f32 = 1.0;
+
+/// The toolkit's slider for a Bass or Treble slider: its band's range, flat, in whole dB.
+fn tone_slider(s: Setting, shown: Val, m: &crate::model::Model) -> Option<Slider> {
+    let (lo, hi, _) = s.range_in(m)?;
+    Some(Slider::new(lo, hi, s.unit_of(shown)).step(TONE_STEP_DB))
+}
+
 /// What wakes the loop from another thread (or from the toolkit's watchers).
 pub enum UserEvent {
     // Boxed: a read is much larger than the motion notice, and the queue hands it over once.
@@ -472,6 +481,15 @@ impl App {
         self.take(s, track, slider, x, y, 0.0);
     }
 
+    /// The press of a Bass or Treble slider: flat, in whole dB (`pages::TONE_BANDS`).
+    fn grab_tone(&mut self, s: Setting, r: Rect, x: f32, y: f32) {
+        let shown = self.desk.shown(&self.model);
+        let Some(slider) = s.current(&shown).and_then(|v| tone_slider(s, v, &shown)) else {
+            return;
+        };
+        self.take(s, travel_rect(false, r), slider, x, y, 0.0);
+    }
+
     /// Takes hold of a band's handle on the EQ curve, when the press is within reach of it: the same capture, drag
     /// throttle and Undo as the band's slider, with the pointer's height mapped through the preamp's offset. The
     /// handle is taken where the toolkit's thumb stands, so a press never moves the band, wherever on the handle it
@@ -525,9 +543,10 @@ impl App {
         let Some(r) = self.hits.rect_of(Hit::Open(s)) else {
             return;
         };
-        let now = s.current(&self.desk.shown(&self.model));
+        let shown = self.desk.shown(&self.model);
+        let now = s.current(&shown);
         let items: Vec<MenuItem<Hit>> = s
-            .options()
+            .options_in(&shown)
             .into_iter()
             .map(|(label, v)| MenuItem::new(Hit::Set(s, v), label).checked(now == Some(v)))
             .collect();
@@ -992,10 +1011,19 @@ impl App {
             let _ = w.drag_resize_window(dir);
             return;
         }
-        if let Some((Hit::Slide(s), r)) = self.hits.at_rect(x, y) {
+        // Orientation and travel come from the whole slider, not the part of it the view left in sight.
+        if let Some((Hit::Slide(s), cut)) = self.hits.at_rect(x, y) {
+            let r = self.hits.whole_slider_at(Hit::Slide(s), cut, x, y);
             self.release_keys();
             self.focus = Some(Focus::Slide(s));
             self.grab(s, r, x, y);
+            return;
+        }
+        if let Some((Hit::Tone(s), cut)) = self.hits.at_rect(x, y) {
+            let r = self.hits.whole_slider_at(Hit::Tone(s), cut, x, y);
+            self.release_keys();
+            self.focus = Some(Focus::Tone(s));
+            self.grab_tone(s, r, x, y);
             return;
         }
         // A press anywhere else takes the keyboard off the slider (a handle on the EQ curve is a pointer-only control).
@@ -1110,7 +1138,12 @@ impl App {
             Hit::Open(Setting::Colour) => self.open_picker(),
             Hit::Open(s) => self.open_menu(s),
             // A slider is taken on the press (`grab`), not on a click.
-            Hit::Slide(_) | Hit::Handle(_) | Hit::Drag | Hit::Inert(_) | Hit::Blocked => {}
+            Hit::Slide(_)
+            | Hit::Tone(_)
+            | Hit::Handle(_)
+            | Hit::Drag
+            | Hit::Inert(_)
+            | Hit::Blocked => {}
         }
         self.redraw();
         false
@@ -1227,12 +1260,12 @@ impl App {
             return self.focus_next(self.mods.shift);
         }
         // A G6 that is away or being read has no slider to move: the keyboard leaves the slider.
-        if self.model.conn != Conn::Connected && matches!(self.focus, Some(Focus::Slide(_))) {
+        if self.model.conn != Conn::Connected && self.focus.and_then(Focus::slider).is_some() {
             self.focus = None;
         }
         // A button that has the keyboard: Enter and Space press it, as a click on it does, once per press (a held
         // key's repeats are swallowed, so a switch doesn't flip-flop and a stage doesn't ping-pong pages).
-        if let Some(f) = self.focus.filter(|f| !matches!(f, Focus::Slide(_))) {
+        if let Some(f) = self.focus.filter(|f| f.slider().is_none()) {
             if !matches!(name, K::Enter | K::Space) {
                 return false;
             }
@@ -1265,11 +1298,12 @@ impl App {
                 None => true,
             };
         }
-        let focus = match self.focus {
-            Some(Focus::Slide(s)) if self.hits.slides().any(|(h, _)| h == s) => Some(s),
-            _ => None,
+        let Some(f) = self.focus.filter(|f| self.hits.has_slider(*f)) else {
+            return false;
         };
-        let Some(s) = focus else { return false };
+        let Some(s) = f.slider() else { return false };
+        // Bass and Treble move in whole dB, as they do under the pointer.
+        let step = matches!(f, Focus::Tone(_)).then_some(TONE_STEP_DB);
         let by = match name {
             K::Left | K::Down => Nudge::Down,
             K::Right | K::Up => Nudge::Up,
@@ -1281,7 +1315,10 @@ impl App {
         };
         // From the value shown (a pending one included), so keys held down add up before the G6 answers.
         let shown = self.desk.shown(&self.model);
-        if let Some(v) = s.current(&shown).and_then(|c| s.nudged(&shown, c, by)) {
+        if let Some(v) = s
+            .current(&shown)
+            .and_then(|c| s.nudged_by(&shown, c, by, step))
+        {
             self.intent(s, v, Phase::Drag);
         }
         true
@@ -1293,7 +1330,7 @@ impl App {
         if self.capture.is_some() {
             return;
         }
-        let Some(Focus::Slide(s)) = self.focus else {
+        let Some(s) = self.focus.and_then(Focus::slider) else {
             return;
         };
         if self.desk.dragging() != Some(s) {
@@ -1331,7 +1368,7 @@ impl App {
                     _ => None,
                 }
             }
-            Focus::Slide(_) => None,
+            Focus::Slide(_) | Focus::Tone(_) => None,
         }
     }
 
@@ -1339,7 +1376,7 @@ impl App {
     /// is away or not read) loses it. A slider's focus is left to the keys, which keep its gesture's rules.
     fn settle_focus(&mut self) {
         if let Some(f) = self.focus
-            && !matches!(f, Focus::Slide(_))
+            && f.slider().is_none()
             && self.hits.focused(f).is_none()
         {
             self.focus = None;
@@ -1765,6 +1802,18 @@ mod tests {
         assert_eq!(band.val_of(v.value_at(tv, vr.cx(), vr.y)), Val::Int(120));
         let ky = vr.bottom() - 7.0 - (2.5 + 12.0) / 24.0 * (vr.h - 14.0);
         assert_eq!(band.val_of(v.value_at(tv, vr.cx(), ky)), Val::Int(25));
+        // Flat, a band is Bass or Treble: whole dB, -12 at the left, +12 at the right.
+        let tone = Setting::EqBand(1);
+        let hr = Rect::new(100.0, 50.0, 300.0, 22.0);
+        let h = tone_slider(tone, Val::Int(25), &m).unwrap();
+        let th = travel_rect(false, hr);
+        assert_eq!(tone.val_of(h.value_at(th, hr.x, hr.cy())), Val::Int(-120));
+        assert_eq!(
+            tone.val_of(h.value_at(th, hr.right(), hr.cy())),
+            Val::Int(120)
+        );
+        let near = hr.x + 7.0 + (2.6 + 12.0) / 24.0 * (hr.w - 14.0);
+        assert_eq!(tone.val_of(h.value_at(th, near, hr.cy())), Val::Int(30));
         // Noise reduction moves in steps of 20.
         let nr = slider_for(Setting::NoiseReduction, Val::Int(40), &m, false).unwrap();
         let x = r.x + 7.0 + 0.55 * (r.w - 14.0);
@@ -1979,6 +2028,45 @@ mod tests {
         // Escape lets the slider go, and the keys are the page's again.
         assert!(app.slider_key(Some(&K::Escape), false));
         assert!(!app.slider_key(Some(&K::Left), false));
+    }
+
+    /// Bass and Treble are focused apart from their bands' upright sliders, and their keys move in whole dB (a page
+    /// in 2 dB), where the band's own slider moves in half a dB.
+    #[test]
+    fn bass_and_treble_have_their_own_focus_and_whole_db_keys() {
+        use keys::KeyName as K;
+        let (mut app, rx) = test_app();
+        app.page = Page::Equalizer;
+        draw_now(&mut app);
+        let s = Setting::EqBand(1);
+        let order: Vec<Focus> = app
+            .hits
+            .focus_order()
+            .into_iter()
+            .map(|(f, _, _)| f)
+            .collect();
+        assert!(order.contains(&Focus::Tone(s)) && order.contains(&Focus::Slide(s)));
+        assert!(order.contains(&Focus::Tone(Setting::EqBand(8))));
+        let cur = |app: &App| match s.current(&app.desk.shown(&app.model)) {
+            Some(Val::Int(t)) => t,
+            other => panic!("a read band, not {other:?}"),
+        };
+        let was = cur(&app);
+        app.focus = Some(Focus::Tone(s));
+        assert!(app.slider_key(Some(&K::Right), false));
+        let Ok(Cmd::Write(w)) = rx.try_recv() else {
+            panic!("the key writes");
+        };
+        assert_eq!(w.setting, s);
+        assert_eq!(cur(&app), (was + 10).min(120));
+        let before = cur(&app);
+        assert!(app.slider_key(Some(&K::PageDown), false));
+        assert_eq!(cur(&app), (before - 20).max(-120));
+        app.drop_focus();
+        let before = cur(&app);
+        app.focus = Some(Focus::Slide(s));
+        assert!(app.slider_key(Some(&K::Left), false));
+        assert_eq!(cur(&app), (before - 5).max(-120));
     }
 
     /// The SBX levels are dials: a press takes the level where it is, a drag up raises it and down lowers it, and
