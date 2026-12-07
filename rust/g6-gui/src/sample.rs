@@ -47,8 +47,10 @@ pub fn live_status() -> DeviceStatus {
             acoustic_echo_cancellation: Some(false),
             smart_volume: Some(false),
             mic_eq: Some(false),
+            voice_morph: None,
         }),
         mic_eq_preset: Some("PRESET_1".into()),
+        voice_morph_voice: None,
     }
 }
 
@@ -80,7 +82,9 @@ pub fn busy_status() -> DeviceStatus {
         acoustic_echo_cancellation: Some(true),
         smart_volume: Some(false),
         mic_eq: Some(true),
+        voice_morph: Some(true),
     });
+    s.voice_morph_voice = Some("DEEP_VOICE".into());
     s
 }
 

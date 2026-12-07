@@ -104,6 +104,7 @@ fn status_json(s: &DeviceStatus) -> Value {
         "voice_clarity": s.voice_clarity,
         "recording": s.recording.map(|r| recording_json(&r)),
         "mic_eq_preset": s.mic_eq_preset,
+        "voice_morph_voice": s.voice_morph_voice,
     })
 }
 
@@ -131,6 +132,7 @@ fn status_of(v: &Map<String, Value>) -> DeviceStatus {
         scout_mode: boolean(v, "scout_mode"),
         voice_clarity: boolean(v, "voice_clarity"),
         mic_eq_preset: string(v, "mic_eq_preset"),
+        voice_morph_voice: string(v, "voice_morph_voice"),
         ..DeviceStatus::default()
     };
     s.sbx = v
@@ -169,6 +171,7 @@ fn recording_json(r: &RecordingStatus) -> Value {
         "acoustic_echo_cancellation": r.acoustic_echo_cancellation,
         "smart_volume": r.smart_volume,
         "mic_eq": r.mic_eq,
+        "voice_morph": r.voice_morph,
     })
 }
 
@@ -179,6 +182,7 @@ fn recording_of(v: &Map<String, Value>) -> RecordingStatus {
         acoustic_echo_cancellation: boolean(v, "acoustic_echo_cancellation"),
         smart_volume: boolean(v, "smart_volume"),
         mic_eq: boolean(v, "mic_eq"),
+        voice_morph: boolean(v, "voice_morph"),
     }
 }
 

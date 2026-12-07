@@ -358,6 +358,63 @@ impl MicEqPreset {
     }
 }
 
+/// A Voice Morph voice: the eight values SBC writes to `95 0b`..`95 12` when the voice is picked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct VoiceMorphVoice(usize);
+
+/// Each voice in SBC's dropdown order, with the f32 bit patterns of its eight values exactly as `g6-sbc-mit-e`
+/// carries them. The names are matched to the blocks by order (the owner picked the voices top to bottom after
+/// Neutral, then Neutral); SBC does not name them on the wire.
+#[rustfmt::skip]
+const VOICES: [(&str, &str, [u32; 8]); 18] = [
+    ("NEUTRAL", "Neutral", [0x43c80000, 0x44af0000, 0x44fa0000, 0x3f800000, 0x3f800000, 0x3f800000, 0x00000000, 0x00000000]),
+    ("MALE", "Male", [0x43c80000, 0x44af0000, 0x44fa0000, 0x3f19999a, 0x3f866666, 0x3f800000, 0x00000000, 0x00000000]),
+    ("FEMALE", "Female", [0x43c80000, 0x44af0000, 0x450ac000, 0x4017ae14, 0x3f6b851f, 0x3f800000, 0x00000000, 0x00000000]),
+    ("KID", "Kid", [0x43c80000, 0x44af0000, 0x44fa0000, 0x40400000, 0x3f28f5c3, 0x3f800000, 0x00000000, 0x00000000]),
+    ("ELDERLY", "Elderly", [0x44324000, 0x44bb8000, 0x44e10000, 0x3fb33333, 0x3fb9999a, 0x3f800000, 0x3e3a29c7, 0x00000000]),
+    ("DEEP_VOICE", "Deep Voice", [0x43a9c5ac, 0x44aa4fdf, 0x44ffc000, 0x3edbb56f, 0x3f99c4ca, 0x3f800000, 0x00000000, 0x00000000]),
+    ("FROM_UP_NORTH", "From Up North", [0x43c80000, 0x44af0000, 0x44fa0000, 0x3f800000, 0x3f800000, 0xbe538ef3, 0x00000000, 0x3e87676f]),
+    ("UNSTABLE", "Unstable", [0x43c80000, 0x44af0000, 0x44fa0000, 0x4017ae14, 0x3f6b851f, 0x40200000, 0x00000000, 0x00000000]),
+    ("EMO", "Emo", [0x43c80000, 0x44af0000, 0x44fa0000, 0x3f800000, 0x3f800000, 0x3e4ccccd, 0x00000000, 0x00000000]),
+    ("ELF", "Elf", [0x43c70000, 0x44ae6000, 0x45193000, 0x3f8e147b, 0x3f75c28f, 0x3f800000, 0x00000000, 0x00000000]),
+    ("DWARF", "Dwarf", [0x43930000, 0x44bee000, 0x45007000, 0x3f451eb8, 0x3f7851ec, 0x3f800000, 0x00000000, 0x00000000]),
+    ("DEMON", "Demon", [0x43e28000, 0x44c10000, 0x45228000, 0x3f30a3d7, 0x40000000, 0x3f800000, 0x00000000, 0x00000000]),
+    ("INFILTRATOR", "Infiltrator", [0x43480000, 0x44ab4000, 0x44fa0000, 0x3f9eb852, 0x3f87ae14, 0x3f800000, 0x3e051eb8, 0x00000000]),
+    ("BRUTE", "Brute", [0x43bf8000, 0x44b28000, 0x451f6000, 0x3f266666, 0x3fa7db4d, 0x3f800000, 0x3cf5c28f, 0x00000000]),
+    ("ORC", "Orc", [0x43ea0000, 0x44a52000, 0x45098000, 0x3f28f5c3, 0x3fc00000, 0x3f800000, 0x00000000, 0x00000000]),
+    ("MARINE", "Marine", [0x43c20000, 0x44906000, 0x44e70000, 0x3f4ccccd, 0x3f8a3d71, 0x3f0a3d71, 0x00000000, 0x00000000]),
+    ("CHIPMUNK", "Chipmunk", [0x43c80000, 0x44af0000, 0x44fa0000, 0x3f800000, 0x3f1a043a, 0x3f800000, 0x00000000, 0x00000000]),
+    ("ROBOT", "Robot", [0x43c80000, 0x44af0000, 0x44fa0000, 0x3fb26e98, 0x3f800000, 0xbc070111, 0x00000000, 0x00000000]),
+];
+
+impl VoiceMorphVoice {
+    pub fn all() -> impl Iterator<Item = VoiceMorphVoice> {
+        (0..VOICES.len()).map(VoiceMorphVoice)
+    }
+
+    pub fn from_name(s: &str) -> Option<VoiceMorphVoice> {
+        VOICES
+            .iter()
+            .position(|(n, _, _)| *n == s)
+            .map(VoiceMorphVoice)
+    }
+
+    /// The command-line value ("DEEP_VOICE").
+    pub fn name(self) -> &'static str {
+        VOICES[self.0].0
+    }
+
+    /// The name SBC shows ("Deep Voice").
+    pub fn label(self) -> &'static str {
+        VOICES[self.0].1
+    }
+
+    /// The values for `95 0b`..`95 12`, in that order.
+    pub fn values(self) -> [f32; 8] {
+        VOICES[self.0].2.map(f32::from_bits)
+    }
+}
+
 /// An audio-class unit with a mute and a stereo volume: the playback path, the monitoring mixer and the recording
 /// sources. The number is the entity id (high byte of `wIndex`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
