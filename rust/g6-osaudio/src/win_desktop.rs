@@ -16,7 +16,8 @@ use windows::Win32::System::Registry::{
     RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -110,13 +111,17 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 const RETRY_TIMER: usize = 1;
 const RETRY_MS: u32 = 2000;
 
-/// Adds the icon once. When Explorer won't take it (right after sign-in it may not be ready yet), the retry timer
+/// Adds the icon once (or, when it is there already, updates it). When Explorer won't take it (right after sign-in it may not be ready yet), the retry timer
 /// tries again every [`RETRY_MS`], and "TaskbarCreated" tries at once; the window and its thread stay either way.
 fn add_icon(hwnd: HWND) {
     let added = ICON.with(|i| {
         i.borrow().as_ref().is_some_and(|nid| {
-            // SAFETY: a fully filled NOTIFYICONDATAW for our own window.
-            unsafe { Shell_NotifyIconW(NIM_ADD, nid) }.as_bool()
+            // SAFETY: a fully filled NOTIFYICONDATAW for our own window. An icon of ours that is already there
+            // (NIM_ADD refuses a second one) takes NIM_MODIFY and counts as shown.
+            unsafe {
+                Shell_NotifyIconW(NIM_ADD, nid).as_bool()
+                    || Shell_NotifyIconW(NIM_MODIFY, nid).as_bool()
+            }
         })
     });
     SHOWN.with(|s| {
