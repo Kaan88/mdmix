@@ -544,8 +544,8 @@ set, streamed from the device worker (device-side item 3). This replaces `Why::E
     delivers it with `effect_ended`, and the window shows that reason in a toast.
   - **The window dropping the effect:** whenever it does (a failed read, `effect_ended`, the worker gone), it also
     sends `StopEffect { restore: false }`, so the window and the worker never disagree.
-- **The effect is session-only:** `Model.effect` and `Model.music_wheel` are never cached and nothing is read back.
-  Nothing restarts an effect after the window restarts.
+- **The effect itself is session-only** (`Model.effect`, `Model.music_wheel`, never cached, nothing read back); only its
+  kind and period are kept in the prefs, to start it again (see the decisions below).
 - **Music** reads `worker::Peak`, an atomic holding the louder channel's playback peak. The meter thread writes it,
   and 0 when the meter is stopped or can't be opened. `levels::should_run(page, visible, music)` keeps the meter on
   while Music runs, on any page and when minimised. Those readings ask for no frame unless the Mixer page is on
@@ -597,11 +597,35 @@ because `App` isn't built in tests.
 - how much a status read (a write's read-back, or the 1/3/7 s settle reads) stalls the frames; a read can take
   seconds, and frames pause meanwhile.
 
-**Open decisions:**
-- whether Period should be adjustable (the CLI has `--lighting-effect-period`; the window uses the default);
-- whether the volume ring or turning the light on should also stop an effect (today they don't);
-- whether an effect should survive a restart (today it doesn't, as briefed);
-- whether reads during an effect should be held back so the frames don't stall.
+**Decisions (2026-12-07):**
+- **Period is adjustable** for Pulsate and Cycle: a Speed row with Faster and Slower, which halve and double the
+  period. Each effect starts on the CLI's default (2 s and 6 s; Music keeps 12 s with no control). The CLI's
+  `--lighting-effect-period` takes any finite number above 0 (0 means the default; `g6-cli` `run.rs`, the Python
+  `_seconds`), and has no upper end, so the buttons never cut that range off and refuse a step that would leave it.
+  Choosing another effect resets the period to that effect's default.
+- **Stop conditions are unchanged:** a static colour, Off, closing the window and an unplug stop an effect (the light
+  switched off does, as before). The volume ring and turning the light on do not. A test pins each.
+- **An effect restarts:** the running effect (kind and period) is kept in the app's prefs (`effect`, `effect_period`)
+  and starts again when the app opens and its first read finds the G6. A static colour, Off or the light off clears
+  it; closing the window and an unplug do not. A saved period the CLI would refuse starts nothing.
+- **Quiet reads wait during an effect:** the refresh and settle follow-ups (`Cmd::Read { user: false }` from the desk)
+  are not sent, their give-up waits too, and the window's timer has nothing to wake for. Reads a person asked for and
+  a write's own read-back still go. When the effect stops, what was waiting is read once.
+
+**Run / Not verified (2026-12-07, Windows, cargo):** `cargo fmt --all --check`, `cargo clippy --release --workspace
+--all-targets -- -D warnings` and `cargo test --release --workspace` pass (140 tests in `g6-gui`, 191 in the
+workspace). New tests: the period steps and bounds; the stop table (ring, light on, period, Music's switch leave an
+effect; colour, Off, light off end it); what the prefs remember and clear; the prefs round trip and their refusal of
+bad periods; the restart's run; the Speed buttons live only for Pulsate and Cycle; the follow-ups waiting and one read
+on stop; a write during an effect keeping its read-back. No new command bytes: the frames are still
+`lighting_frame(effect_frame(...))` with another period.
+- Not run: the window, the real G6, a real restart. `App`'s wiring (the restart on the first read, saving the prefs,
+  `hold_reads` called from `sync_meter`) is read-checked only, as `App` isn't built in tests.
+- Not verified: how the buttons look and feel (Faster and Slower are coarse: 2 s goes to 1, 0.5, 0.25 s and so on, and
+  a period near one frame, 1/30 s, is allowed as in the CLI); that the G6 takes the restart soon after it is found;
+  that a skipped refresh's one read on stop does not stall the light.
+- A restart when the G6 is missing at open waits for the first read that finds it; if the user acts first, the
+  saved effect is replaced or cleared by that action.
 
 ## Tests
 

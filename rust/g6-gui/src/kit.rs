@@ -55,6 +55,8 @@ pub enum Why {
     SpeakerSetup,
     /// Music's colour is the Music effect's: there is nothing to change while another effect (or none) runs.
     NeedsMusic,
+    /// The period applies to Pulsate and Cycle only (Music keeps its own).
+    NeedsPeriodEffect,
     /// The command line has no write for this choice.
     NoWrite,
     /// The G6 is away.
@@ -85,6 +87,7 @@ impl Why {
                 "Read only: how SoundBlaster Command writes the speaker setup isn't known yet."
             }
             Why::NeedsMusic => "Needs the Music effect.",
+            Why::NeedsPeriodEffect => "Needs the Pulsate or Cycle effect running.",
             Why::NoWrite => "Read only: the command line has no write for this choice.",
             Why::Away => "The G6 is not connected.",
             Why::NotRead => "Not read from the G6 yet.",

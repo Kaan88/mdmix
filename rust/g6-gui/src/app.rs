@@ -177,12 +177,16 @@ struct App {
     /// When the next frame is due, as the last one said: `None` is "sleep until an event".
     deadline: Option<Instant>,
     drawn_once: bool,
+    /// The effect the prefs remembered, started once the first read finds the G6 (and dropped when the user
+    /// chooses an effect, a colour or the light off before that).
+    resume: Option<(Effect, f64)>,
 }
 
 impl App {
     fn new(prefs: Prefs, worker: Worker, levels: LevelsHandle, cached: Option<Cached>) -> App {
         App {
             page: prefs.page,
+            resume: prefs.effect,
             prefs,
             // The last status read is on screen at once, inert, until this run's first read replaces it.
             model: cached.map_or_else(Model::starting, |c| Model::cached(c.status, c.mixer)),
@@ -277,6 +281,15 @@ impl App {
         if had && self.model.effect.is_none() {
             self.send(Cmd::StopEffect { restore: false });
         }
+        // The app found the G6: the effect that ran when it was last open starts again, once.
+        if read_ok
+            && self.model.conn == Conn::Connected
+            && let Some((e, p)) = self.resume.take()
+        {
+            for cmd in intent::resume_cmds(&mut self.model, e, p) {
+                self.send(cmd);
+            }
+        }
         // A full status read is what the next start opens on.
         if read_ok && self.model.conn == Conn::Connected {
             cache::save(&Cached {
@@ -297,7 +310,10 @@ impl App {
     /// which this window streams itself.
     fn intent(&mut self, s: Setting, v: Val, phase: Phase) {
         // An effect is not one write: the worker streams its frames, and choosing one starts or stops that stream.
-        if matches!(s, Setting::Effect | Setting::MusicWheel) {
+        if matches!(
+            s,
+            Setting::Effect | Setting::EffectPeriod | Setting::MusicWheel
+        ) {
             self.send_effect(s, v);
             return;
         }
@@ -307,6 +323,7 @@ impl App {
                 // the colour already set writes nothing, so the effect puts that colour back itself: stopped without
                 // it, the light would stay on whatever frame went last.
                 let mut stops = self.effect_cmds(s, v);
+                self.remember_effect(s, v);
                 if cmd.is_none() && phase == Phase::Click && s == Setting::Colour {
                     for c in &mut stops {
                         if let Cmd::StopEffect { restore } = c {
@@ -341,8 +358,25 @@ impl App {
         for cmd in self.effect_cmds(s, v) {
             self.send(cmd);
         }
+        self.remember_effect(s, v);
         self.sync_meter();
         self.redraw();
+    }
+
+    /// Keeps the prefs' effect as the user's last choice left it ([`intent::effect_pref_after`]); a change is saved at
+    /// once, as a crash must not forget it. Called after the model took the change.
+    fn remember_effect(&mut self, s: Setting, v: Val) {
+        if matches!(
+            s,
+            Setting::Effect | Setting::EffectPeriod | Setting::Colour | Setting::Lighting
+        ) {
+            self.resume = None;
+        }
+        let now = intent::effect_pref_after(self.prefs.effect, &self.model, s, v);
+        if now != self.prefs.effect {
+            self.prefs.effect = now;
+            self.prefs.save();
+        }
     }
 
     fn send(&mut self, cmd: Cmd) {
@@ -585,6 +619,11 @@ impl App {
     /// minimise/restore, an occlusion, when the effect changes, and after each frame while the window first appears;
     /// it sends nothing when the answer hasn't changed.
     fn sync_meter(&mut self) {
+        // The quiet re-reads wait while an effect streams, and the one they skipped goes when it stops.
+        let running = self.model.effect.is_some();
+        if let Some(read) = self.desk.hold_reads(running, Instant::now()) {
+            self.send(read);
+        }
         let music = self.model.effect == Some(Effect::Music);
         self.levels
             .set_wanted(levels::should_run(self.page, self.meter_seen(), music));

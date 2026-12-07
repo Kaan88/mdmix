@@ -880,7 +880,12 @@ fn lighting(m: &Model) -> Vec<Card<'static>> {
     } else {
         Bind::Off(Why::NeedsMusic)
     };
-    let period = effect.map_or(DASH.to_string(), |e| format!("{} s", e.default_period()));
+    let period = effect.map_or(DASH.to_string(), |e| format!("{} s", m.period_of(e)));
+    let period_bind = if matches!(effect, Some(Effect::Pulsate | Effect::Cycle)) {
+        live(Setting::EffectPeriod)
+    } else {
+        Bind::Off(Why::NeedsPeriodEffect)
+    };
     let quick: Vec<[u8; 3]> = SWATCHES.iter().map(|(_, rgb)| *rgb).collect();
     vec![
         Card::new(
@@ -927,12 +932,18 @@ fn lighting(m: &Model) -> Vec<Card<'static>> {
                 .help("Streamed from this window while it is open; the G6 stores no effect.")
                 .item(),
                 row("Period", value(period))
-                    .help("Seconds for one pulse or colour turn. Set by the effect; the G6 has no period of its own.")
+                    .help("Seconds for one pulse or colour turn. Each effect starts on its own (2, 6 and 12 s); the G6 has no period of its own.")
                     .item(),
+                row(
+                    "Speed",
+                    seg(&intent::PERIOD_LABELS, None, period_bind),
+                )
+                .help("Halves or doubles the period of Pulsate or Cycle (the CLI's --lighting-effect-period takes any number above 0). Kept for the next start.")
+                .item(),
                 toggle_row("Music: cycle colours", Some(m.music_wheel), wheel_bind)
                     .help("Music follows the playback level (Windows), in the wheel's colours or in the colour above.")
                     .item(),
-                Item::Note("Host-side effects: they run while this window is open and stop when it closes or a colour is picked; nothing is read back. Music follows the playback level (Windows).".into()),
+                Item::Note("Host-side effects: they run while this window is open and stop when it closes or a colour (or Off) is chosen; nothing is read back. A running one starts again when the window next opens and finds the G6, until a colour or Off is chosen. While one runs the window skips its quiet re-reads. Music follows the playback level (Windows).".into()),
             ],
         ),
     ]

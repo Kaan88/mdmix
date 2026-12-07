@@ -53,6 +53,9 @@ pub enum Setting {
     Colour,
     /// The lighting effect this window streams to the G6: 0 Off, 1 Pulsate, 2 Cycle, 3 Music.
     Effect,
+    /// The running effect's speed: value 0 halves its period (faster), 1 doubles it (slower). The CLI's
+    /// `--lighting-effect-period` takes any finite number above 0, so no step has an end of its own.
+    EffectPeriod,
     /// Music's colour source: on cycles the colour wheel, off keeps the window's colour.
     MusicWheel,
     VolumeRing,
@@ -157,6 +160,9 @@ pub const SWATCHES: [(&str, [u8; 3]); 8] = [
 /// The Lighting page's effect choices, in the segment's order: Off, then `Effect::ALL` in its order.
 pub const EFFECT_LABELS: [&str; 4] = ["Off", "Pulsate", "Cycle", "Music"];
 
+/// The Period row's two buttons: [`Setting::EffectPeriod`] values 0 and 1.
+pub const PERIOD_LABELS: [&str; 2] = ["Faster", "Slower"];
+
 /// The effect a [`Setting::Effect`] value stands for; `None` is Off (and any other value).
 fn effect_at(v: Val) -> Option<Effect> {
     match v {
@@ -253,6 +259,7 @@ impl Setting {
             S::Lighting,
             S::Colour,
             S::Effect,
+            S::EffectPeriod,
             S::MusicWheel,
             S::VolumeRing,
             S::MasterVolume,
@@ -309,6 +316,7 @@ impl Setting {
             S::Lighting => "Lighting".into(),
             S::Colour => "Lighting colour".into(),
             S::Effect => "Lighting effect".into(),
+            S::EffectPeriod => "Lighting effect period".into(),
             S::MusicWheel => "Music colour cycle".into(),
             S::VolumeRing => "Volume ring light".into(),
             S::MasterVolume => "Master volume".into(),
@@ -357,6 +365,7 @@ impl Setting {
             S::Colour => "--lighting-rgb".into(),
             // The CLI streams the effect from the same flag; Music cycles its colours without --lighting-rgb.
             S::Effect => "--lighting-effect".into(),
+            S::EffectPeriod => "--lighting-effect-period".into(),
             S::MusicWheel => "--lighting-effect music (colour cycle)".into(),
             S::VolumeRing => "--lighting-volume-ring".into(),
             S::MasterVolume
@@ -437,6 +446,8 @@ impl Setting {
             Setting::SmartMode => (k == 1 || k == 2).then_some(Val::Int(k as i64)),
             // Off, Pulsate, Cycle, Music: the effect's index in the segment.
             Setting::Effect => (k < EFFECT_LABELS.len()).then_some(Val::Int(k as i64)),
+            // Faster, Slower.
+            Setting::EffectPeriod => (k < PERIOD_LABELS.len()).then_some(Val::Int(k as i64)),
             Setting::Output => (k < 2).then_some(Val::Int(k as i64)),
             Setting::DecoderMode => (k < 3).then_some(Val::Int(k as i64)),
             Setting::MicBoost => facts::MIC_BOOSTS
@@ -571,7 +582,7 @@ impl Setting {
             S::Lighting => on(s.rgb_enabled),
             S::Colour => colour.map(rgb_val),
             // Kept by the window, not the G6: `current` answers these.
-            S::Effect | S::MusicWheel => None,
+            S::Effect | S::EffectPeriod | S::MusicWheel => None,
             S::VolumeRing => on(s.ring_enabled),
             S::MasterVolume => mixer?.master.volume.map(|v| Val::Int(i64::from(v))),
             S::MasterMute => on(mixer?.master.muted),
@@ -701,6 +712,8 @@ impl Setting {
                 }
             }
             S::Effect => m.effect = effect_at(v),
+            // Kept by `effect_cmds_in`, which also restarts the stream.
+            S::EffectPeriod => {}
             S::MusicWheel => m.music_wheel = on,
             S::VolumeRing => s.ring_enabled = Some(on),
             S::MasterVolume | S::MasterMute => {}
@@ -827,7 +840,7 @@ impl Setting {
             S::Colour => A::LightingRgb(rgb_of(v).ok_or_else(bad)?.map(i64::from)),
             // An effect is streamed by the worker frame by frame, as the CLI's --lighting-effect does: there is no
             // one report (or one flag) that sets it.
-            S::Effect | S::MusicWheel => {
+            S::Effect | S::EffectPeriod | S::MusicWheel => {
                 return Err(format!(
                     "{} runs from this window while it is open; the G6 stores no effect.",
                     self.label()
@@ -937,11 +950,11 @@ fn mixer_close(s: Setting, have: Val, want: Val, m: &Model) -> bool {
 /// colour it shows ([`effect_cmds_in`]); this is the model's own colour, for the tests.
 #[cfg(test)]
 pub fn effect_run(effect: Effect, m: &Model) -> EffectRun {
-    run_in(effect, m.colour, m.music_wheel)
+    run_in(effect, effect.default_period(), m.colour, m.music_wheel)
 }
 
 /// [`effect_run`] for the colour the window shows, which may still be pending.
-fn run_in(effect: Effect, colour: Option<[u8; 3]>, music_wheel: bool) -> EffectRun {
+fn run_in(effect: Effect, period: f64, colour: Option<[u8; 3]>, music_wheel: bool) -> EffectRun {
     let rgb = colour.map(|[r, g, b]| (r, g, b));
     let rgb = match effect {
         // Pulsate falls back to red inside the frame (`g6_proto::effects::effect_frame`).
@@ -952,7 +965,7 @@ fn run_in(effect: Effect, colour: Option<[u8; 3]>, music_wheel: bool) -> EffectR
     };
     EffectRun {
         effect,
-        period: effect.default_period(),
+        period,
         rgb,
         restore: colour.unwrap_or(RESTORE_DEFAULT),
     }
@@ -1003,11 +1016,38 @@ pub fn effect_cmds_in(m: &mut Model, colour: Option<[u8; 3]>, s: Setting, v: Val
                     return Vec::new();
                 }
                 m.effect = Some(effect);
+                // Another effect starts on its own default, as the CLI does without --lighting-effect-period.
+                m.effect_period = None;
                 // The effect lights the LED, so the Lighting switch shows On while it runs.
                 m.status.rgb_enabled = Some(true);
-                vec![Cmd::Effect(run_in(effect, colour, m.music_wheel))]
+                vec![Cmd::Effect(run_in(
+                    effect,
+                    effect.default_period(),
+                    colour,
+                    m.music_wheel,
+                ))]
             }
         },
+        // Faster or slower: Pulsate and Cycle only (Music keeps its own period), and only while one runs. The
+        // period halves or doubles, so any value the CLI takes (finite, above 0) can be reached and none is cut
+        // off; a step that would leave that range is refused.
+        S::EffectPeriod => {
+            let (Some(effect @ (Effect::Pulsate | Effect::Cycle)), Val::Int(k)) = (m.effect, v)
+            else {
+                return Vec::new();
+            };
+            let now = m.period_of(effect);
+            let next = match k {
+                0 => now / 2.0,
+                1 => now * 2.0,
+                _ => return Vec::new(),
+            };
+            if !crate::prefs::valid_period(next) {
+                return Vec::new();
+            }
+            m.effect_period = Some(next);
+            vec![Cmd::Effect(run_in(effect, next, colour, m.music_wheel))]
+        }
         // Music's colour source: restarting Music makes the frames follow the new choice at once.
         S::MusicWheel => {
             let Val::On(on) = v else {
@@ -1018,12 +1058,48 @@ pub fn effect_cmds_in(m: &mut Model, colour: Option<[u8; 3]>, s: Setting, v: Val
             }
             m.music_wheel = on;
             if m.effect == Some(Effect::Music) {
-                vec![Cmd::Effect(run_in(Effect::Music, colour, on))]
+                vec![Cmd::Effect(run_in(
+                    Effect::Music,
+                    m.period_of(Effect::Music),
+                    colour,
+                    on,
+                ))]
             } else {
                 Vec::new()
             }
         }
         _ => Vec::new(),
+    }
+}
+
+/// Starts again the effect the last run left in the prefs, when the app opens and finds the G6: the model shows it
+/// running and the worker gets the run. The period is the saved one, the colour the one the window has (none after a
+/// restart, so Pulsate is red and the restore colour the CLI's red, as for a first choice).
+pub fn resume_cmds(m: &mut Model, effect: Effect, period: f64) -> Vec<Cmd> {
+    if m.effect.is_some() || !crate::prefs::valid_period(period) {
+        return Vec::new();
+    }
+    m.effect = Some(effect);
+    m.effect_period = Some(period);
+    m.status.rgb_enabled = Some(true);
+    vec![Cmd::Effect(run_in(effect, period, m.colour, m.music_wheel))]
+}
+
+/// What the prefs remember after the user changed `s` to `v` (`m` is the model after `effect_cmds_in`): the running
+/// effect after a choice of effect or period; nothing after a static colour, Off, or the light switched off, which
+/// are what end an effect. Anything else (the volume ring, the light switched on, Music's colour source, a read
+/// that found the G6 gone) leaves `old` as it was.
+pub fn effect_pref_after(
+    old: Option<(Effect, f64)>,
+    m: &Model,
+    s: Setting,
+    v: Val,
+) -> Option<(Effect, f64)> {
+    match s {
+        Setting::Colour => None,
+        Setting::Lighting if v == Val::On(false) => None,
+        Setting::Effect | Setting::EffectPeriod => m.effect.map(|e| (e, m.period_of(e))),
+        _ => old,
     }
 }
 
@@ -1436,5 +1512,161 @@ mod tests {
         }
         assert_eq!(Setting::Effect.text(Val::Int(2)), "Cycle");
         assert_eq!(Setting::Effect.text(Val::Int(0)), "Off");
+    }
+
+    /// Item 1: Faster halves and Slower doubles the period of Pulsate and Cycle, from the CLI's own default, and the
+    /// run goes to the worker with it. Music, and no effect at all, take no period.
+    #[test]
+    fn faster_and_slower_halve_and_double_the_period_from_the_cli_s_default() {
+        let mut m = Sample::Busy.model();
+        m.effect = None;
+        m.colour = Some([1, 2, 3]);
+        for (k, effect, default) in [(1, Effect::Pulsate, 2.0), (2, Effect::Cycle, 6.0)] {
+            effect_cmds(&mut m, Setting::Effect, Val::Int(k));
+            assert_eq!(m.period_of(effect), default);
+            let cmds = effect_cmds(&mut m, Setting::EffectPeriod, Val::Int(0));
+            assert_eq!(cmds.len(), 1);
+            let Cmd::Effect(run) = cmds[0] else {
+                panic!("not a run")
+            };
+            assert_eq!((run.effect, run.period), (effect, default / 2.0));
+            assert_eq!(m.effect_period, Some(default / 2.0));
+            for want in [default, default * 2.0, default * 4.0] {
+                let Cmd::Effect(run) = effect_cmds(&mut m, Setting::EffectPeriod, Val::Int(1))[0]
+                else {
+                    panic!("not a run")
+                };
+                assert_eq!(run.period, want);
+            }
+            // A different effect starts on its own default again.
+            effect_cmds(
+                &mut m,
+                Setting::Effect,
+                Val::Int(if k == 1 { 2 } else { 1 }),
+            );
+            assert_eq!(m.effect_period, None);
+        }
+        // Music keeps 12 s, and with nothing running there is nothing to change.
+        effect_cmds(&mut m, Setting::Effect, Val::Int(3));
+        assert!(effect_cmds(&mut m, Setting::EffectPeriod, Val::Int(0)).is_empty());
+        assert_eq!(m.period_of(Effect::Music), 12.0);
+        m.effect = None;
+        assert!(effect_cmds(&mut m, Setting::EffectPeriod, Val::Int(1)).is_empty());
+        // The range is the CLI's: finite and above 0. A step out of it is refused and nothing moves.
+        m.effect = Some(Effect::Cycle);
+        m.effect_period = Some(f64::MAX);
+        assert!(effect_cmds(&mut m, Setting::EffectPeriod, Val::Int(1)).is_empty());
+        assert_eq!(m.effect_period, Some(f64::MAX));
+        m.effect_period = Some(f64::from_bits(1));
+        assert!(effect_cmds(&mut m, Setting::EffectPeriod, Val::Int(0)).is_empty());
+        assert_eq!(
+            Setting::EffectPeriod.flag().unwrap(),
+            "--lighting-effect-period"
+        );
+    }
+
+    /// Item 2: only a static colour, Off (and the light switched off, as before) end an effect. The volume ring,
+    /// the light switched on, the period, Music's colour source and a click on the same effect leave it running.
+    #[test]
+    fn only_a_static_colour_and_off_stop_an_effect() {
+        let stops = |m: &Model| m.effect.is_none();
+        for (s, v, ends) in [
+            (Setting::VolumeRing, Val::On(true), false),
+            (Setting::VolumeRing, Val::On(false), false),
+            (Setting::Lighting, Val::On(true), false),
+            (Setting::EffectPeriod, Val::Int(0), false),
+            (Setting::MusicWheel, Val::On(false), false),
+            (Setting::Effect, Val::Int(1), false),
+            (Setting::Colour, rgb_val([4, 5, 6]), true),
+            (Setting::Effect, Val::Int(0), true),
+            (Setting::Lighting, Val::On(false), true),
+        ] {
+            let mut m = Sample::Busy.model();
+            m.effect = Some(Effect::Pulsate);
+            m.colour = Some([1, 2, 3]);
+            let cmds = effect_cmds(&mut m, s, v);
+            assert_eq!(stops(&m), ends, "{s:?} {v:?}");
+            let stop = cmds.iter().any(|c| matches!(c, Cmd::StopEffect { .. }));
+            assert_eq!(stop, ends, "{s:?} {v:?}");
+        }
+        // Other settings never touch the effect.
+        for s in Setting::all() {
+            if matches!(s, Setting::Colour | Setting::Lighting | Setting::Effect) {
+                continue;
+            }
+            let mut m = Sample::Busy.model();
+            m.effect = Some(Effect::Cycle);
+            effect_cmds(&mut m, s, Val::On(true));
+            assert_eq!(m.effect, Some(Effect::Cycle), "{s:?}");
+        }
+    }
+
+    /// Item 3: what the prefs remember. A choice or period change keeps the running effect; a static colour, Off and
+    /// the light off clear it; the ring, the light on and Music's colour source leave it as it was.
+    #[test]
+    fn the_prefs_remember_the_running_effect_until_a_colour_or_off() {
+        let mut m = Sample::Busy.model();
+        m.effect = None;
+        let mut pref = None;
+        let act = |m: &mut Model, pref: &mut Option<(Effect, f64)>, s, v| {
+            effect_cmds(m, s, v);
+            *pref = effect_pref_after(*pref, m, s, v);
+        };
+        act(&mut m, &mut pref, Setting::Effect, Val::Int(1));
+        assert_eq!(pref, Some((Effect::Pulsate, 2.0)));
+        act(&mut m, &mut pref, Setting::EffectPeriod, Val::Int(0));
+        assert_eq!(pref, Some((Effect::Pulsate, 1.0)));
+        act(&mut m, &mut pref, Setting::VolumeRing, Val::On(false));
+        act(&mut m, &mut pref, Setting::Lighting, Val::On(true));
+        act(&mut m, &mut pref, Setting::MusicWheel, Val::On(false));
+        assert_eq!(pref, Some((Effect::Pulsate, 1.0)));
+        act(&mut m, &mut pref, Setting::Effect, Val::Int(2));
+        assert_eq!(pref, Some((Effect::Cycle, 6.0)));
+        act(&mut m, &mut pref, Setting::Effect, Val::Int(0));
+        assert_eq!(pref, None);
+        act(&mut m, &mut pref, Setting::Effect, Val::Int(3));
+        assert_eq!(pref, Some((Effect::Music, 12.0)));
+        act(&mut m, &mut pref, Setting::Colour, rgb_val([1, 2, 3]));
+        assert_eq!(pref, None);
+        act(&mut m, &mut pref, Setting::Effect, Val::Int(1));
+        act(&mut m, &mut pref, Setting::Lighting, Val::On(false));
+        assert_eq!(pref, None);
+        // An unplug takes the effect out of the model (App does that in `effect_after_read`), not out of the prefs:
+        // no setting is changed, so nothing is asked.
+        pref = Some((Effect::Cycle, 3.0));
+        m.effect = None;
+        assert_eq!(
+            effect_pref_after(pref, &m, Setting::VolumeRing, Val::On(true)),
+            pref
+        );
+    }
+
+    /// Item 3: opening on a G6 starts the remembered effect, with its kind and period, lit; a model that already runs
+    /// one, or a period the CLI would refuse, starts nothing.
+    #[test]
+    fn a_remembered_effect_starts_again_with_its_period() {
+        let mut m = Sample::Live.model();
+        assert_eq!(m.effect, None);
+        m.status.rgb_enabled = Some(false);
+        let cmds = resume_cmds(&mut m, Effect::Pulsate, 0.5);
+        assert_eq!(
+            cmds,
+            [Cmd::Effect(EffectRun {
+                effect: Effect::Pulsate,
+                period: 0.5,
+                rgb: None,
+                restore: RESTORE_DEFAULT,
+            })]
+        );
+        assert_eq!(m.effect, Some(Effect::Pulsate));
+        assert_eq!(m.period_of(Effect::Pulsate), 0.5);
+        assert_eq!(m.status.rgb_enabled, Some(true));
+        assert!(resume_cmds(&mut m, Effect::Cycle, 6.0).is_empty());
+        assert_eq!(m.effect, Some(Effect::Pulsate));
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut m = Sample::Live.model();
+            assert!(resume_cmds(&mut m, Effect::Cycle, bad).is_empty(), "{bad}");
+            assert_eq!(m.effect, None);
+        }
     }
 }

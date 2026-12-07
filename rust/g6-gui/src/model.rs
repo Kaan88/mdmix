@@ -215,11 +215,19 @@ pub struct Model {
     /// The lighting effect this window is streaming to the G6, if any. The G6 stores no effect, so this is the
     /// session's own: it never comes from a status read and never goes into the cache.
     pub effect: Option<Effect>,
+    /// The running effect's period in seconds when one was set from the Lighting page; `None` is the effect's own
+    /// default (the CLI's, `Effect::default_period`). Reset by choosing another effect.
+    pub effect_period: Option<f64>,
     /// Music's colour: true cycles the wheel, false keeps this window's colour.
     pub music_wheel: bool,
 }
 
 impl Model {
+    /// The period the effect `e` runs with: the one set from the page, else its default.
+    pub fn period_of(&self, e: Effect) -> f64 {
+        self.effect_period.unwrap_or_else(|| e.default_period())
+    }
+
     /// Before the first read.
     pub fn starting() -> Model {
         Model {
@@ -231,6 +239,7 @@ impl Model {
             stale: false,
             colour: None,
             effect: None,
+            effect_period: None,
             music_wheel: true,
         }
     }
@@ -248,6 +257,7 @@ impl Model {
             stale: false,
             colour: None,
             effect: None,
+            effect_period: None,
             music_wheel: true,
         }
     }
@@ -263,6 +273,7 @@ impl Model {
             stale: false,
             colour: None,
             effect: None,
+            effect_period: None,
             music_wheel: true,
         }
     }

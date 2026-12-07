@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use g6_proto::effects::Effect;
 use mdshared_app::backdrop::Backdrop;
 use mdshared_app::settings;
 use mdshared_ui::corners::Corners;
@@ -80,6 +81,9 @@ pub struct Prefs {
     pub pos: Option<(i32, i32)>,
     /// The window was maximized when it closed.
     pub maximized: bool,
+    /// The lighting effect that was running (kind and period in seconds), started again when the app opens and
+    /// finds the G6. A static colour or Off clears it; closing the window or unplugging the G6 does not.
+    pub effect: Option<(Effect, f64)>,
 }
 
 impl Default for Prefs {
@@ -93,6 +97,7 @@ impl Default for Prefs {
             size: None,
             pos: None,
             maximized: false,
+            effect: None,
         }
     }
 }
@@ -102,6 +107,7 @@ impl Prefs {
         let mut p = Prefs::default();
         let (mut w, mut h) = (None, None);
         let (mut x, mut y) = (None, None);
+        let (mut effect, mut period) = (None, None);
         for (k, v) in settings::pairs(text) {
             let v = v.trim();
             match k {
@@ -116,8 +122,14 @@ impl Prefs {
                 "x" => x = v.parse().ok(),
                 "y" => y = v.parse().ok(),
                 "maximized" => p.maximized = v == "true",
+                "effect" => effect = Effect::from_name(v).ok(),
+                "effect_period" => period = v.parse::<f64>().ok(),
                 _ => {}
             }
+        }
+        // The CLI refuses a period that isn't a finite number above 0; a file that says otherwise starts nothing.
+        if let (Some(e), Some(s)) = (effect, period) {
+            p.effect = Some((e, s)).filter(|&(_, s)| valid_period(s));
         }
         if let (Some(x), Some(y)) = (x, y) {
             p.pos =
@@ -146,6 +158,10 @@ impl Prefs {
         }
         if self.maximized {
             w.line("maximized", "true");
+        }
+        if let Some((e, s)) = self.effect {
+            w.line("effect", e.name());
+            w.line("effect_period", &s.to_string());
         }
         w.finish()
     }
@@ -178,6 +194,12 @@ impl Prefs {
             }
         }
     }
+}
+
+/// What the CLI accepts for `--lighting-effect-period`: finite and above 0 (its 0 means the default, which a
+/// saved period never is).
+pub fn valid_period(s: f64) -> bool {
+    s.is_finite() && s > 0.0
 }
 
 /// The smallest window, in logical px: the sidebar and a page narrow enough to be read.
@@ -221,8 +243,35 @@ backdrop=off
             size: Some((1000, 700)),
             pos: Some((-1200, 40)),
             maximized: true,
+            effect: Some((Effect::Cycle, 1.5)),
         };
         assert_eq!(Prefs::parse(&p.to_text()), p);
+    }
+
+    #[test]
+    fn a_saved_effect_needs_a_kind_and_a_period_the_cli_would_take() {
+        let got = |e: &str| Prefs::parse(&format!("[g6-gui]\n{e}\n")).effect;
+        assert_eq!(
+            got("effect=pulsate\neffect_period=0.5"),
+            Some((Effect::Pulsate, 0.5))
+        );
+        assert_eq!(
+            got("effect=music\neffect_period=12"),
+            Some((Effect::Music, 12.0))
+        );
+        for bad in [
+            "effect=pulsate",
+            "effect_period=2",
+            "effect=strobe\neffect_period=2",
+            "effect=cycle\neffect_period=0",
+            "effect=cycle\neffect_period=-1",
+            "effect=cycle\neffect_period=nan",
+            "effect=cycle\neffect_period=inf",
+            "effect=cycle\neffect_period=x",
+        ] {
+            assert_eq!(got(bad), None, "{bad}");
+        }
+        assert!(!Prefs::default().to_text().contains("effect"));
     }
 
     #[test]

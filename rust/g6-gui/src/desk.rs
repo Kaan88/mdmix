@@ -93,6 +93,9 @@ pub struct Desk {
     refresh_at: Option<Instant>,
     /// How many of those reads in a row have come back still leaving something out.
     refreshes: u8,
+    /// A lighting effect is streaming: the quiet follow-up reads (`follow_up`) wait, since a status read stalls the
+    /// frames. A write's own read-back is not one of them and still goes.
+    hold: bool,
 }
 
 /// How many quiet reads a status that leaves values out gets before the kept values are left as they are.
@@ -436,6 +439,9 @@ impl Desk {
     /// When a follow-up read (or the give-up) is due, for the window's timer. `None` when nothing is settling, so an
     /// idle window waits for an event.
     pub fn settle_due(&self) -> Option<Instant> {
+        if self.hold {
+            return None;
+        }
         let mut due: Option<Instant> = self.refresh_at;
         for st in self.settling.values() {
             if let Some(at) = SETTLE_AT.get(usize::from(st.reads)) {
@@ -448,8 +454,34 @@ impl Desk {
         due
     }
 
+    /// Whether the follow-up reads wait: true while a lighting effect runs. Going on, nothing is dropped, only
+    /// waited out; going off, what was waiting is read once, now (`Some(Read)`), and a setting still unanswered
+    /// carries on with its follow-up schedule from that read, so one skipped refresh costs one read.
+    pub fn hold_reads(&mut self, hold: bool, now: Instant) -> Option<Cmd> {
+        if self.hold == hold {
+            return None;
+        }
+        self.hold = hold;
+        if hold {
+            return None;
+        }
+        let refresh = self.refresh_at.take().is_some();
+        if refresh {
+            self.refreshes += 1;
+        }
+        let waiting = refresh || !self.settling.is_empty();
+        for st in self.settling.values_mut() {
+            st.start = now;
+            st.reads = 1;
+        }
+        waiting.then_some(Cmd::Read { user: false })
+    }
+
     /// The follow-up read when one is due now: one read serves every setting that is waiting. `None` before its time.
     pub fn follow_up(&mut self, now: Instant) -> Option<Cmd> {
+        if self.hold {
+            return None;
+        }
         let mut due = false;
         if self.refresh_at.is_some_and(|at| now >= at) {
             self.refresh_at = None;
@@ -470,6 +502,10 @@ impl Desk {
     /// The G6 stayed silent past the last follow-up: drop the pending value and say so once. What the device last
     /// reported stays on screen; when it never reported one, the value that was asked for stands.
     pub fn timed_out(&mut self, m: &mut Model, now: Instant) -> Option<Toast> {
+        // The follow-ups that would have answered it are waiting too: giving up now would be unfair to the G6.
+        if self.hold {
+            return None;
+        }
         let due: Vec<Setting> = self
             .settling
             .iter()
@@ -757,6 +793,72 @@ mod tests {
         // A full answer ends it.
         desk.reconcile(&mut m, read(full), at);
         assert!(!m.stale && desk.settle_due().is_none());
+    }
+
+    /// Item 4: while an effect streams, neither the refresh nor the settle follow-ups ask for a read, and the window's
+    /// timer has nothing to wake for. When it stops, one quiet read goes, once; a read the user asked for, and a write's
+    /// own read-back, are not follow-ups and are not held.
+    #[test]
+    fn follow_up_reads_wait_for_an_effect_and_one_goes_when_it_stops() {
+        let t0 = Instant::now();
+        let mut m = Sample::Busy.model();
+        let mut desk = Desk::default();
+        let full = m.status.clone();
+        let partial = DeviceStatus {
+            decoder_mode: None,
+            ..full.clone()
+        };
+        let read = |status: DeviceStatus| ReadResult {
+            user: false,
+            status: Ok(status),
+            mixer: None,
+            writes: Vec::new(),
+            effect_ended: None,
+        };
+        // The effect runs, then a read leaves a value out: a refresh is scheduled but never asked for.
+        assert_eq!(desk.hold_reads(true, t0), None);
+        desk.reconcile(&mut m, read(partial), t0);
+        assert!(m.stale);
+        assert_eq!(desk.settle_due(), None);
+        let late = t0 + Duration::from_secs(600);
+        assert_eq!(desk.follow_up(late), None);
+        assert_eq!(desk.hold_reads(true, late), None);
+        // It stops: exactly one quiet read, and none after.
+        assert_eq!(
+            desk.hold_reads(false, late),
+            Some(Cmd::Read { user: false })
+        );
+        assert_eq!(desk.hold_reads(false, late), None);
+        assert_eq!(desk.follow_up(late), None);
+        assert_eq!(desk.settle_due(), None);
+        // Nothing was waiting: stopping asks for nothing.
+        let mut idle = Desk::default();
+        assert_eq!(idle.hold_reads(true, t0), None);
+        assert_eq!(idle.hold_reads(false, t0), None);
+        // The read that answers in full ends the refreshing, as without an effect.
+        desk.reconcile(&mut m, read(full), late);
+        assert!(!m.stale && desk.settle_due().is_none());
+    }
+
+    /// Item 4: a write sent during an effect still gets its read-back (the turn's own), and its pending value is
+    /// neither dropped nor given up on while the follow-ups wait; the effect stopping resumes it from one read.
+    #[test]
+    fn a_write_during_an_effect_keeps_its_read_back_and_waits_for_its_follow_ups() {
+        let mut rig = Rig::new();
+        rig.desk.hold_reads(true, rig.t);
+        let c = rig.act(Setting::EffectLevel(0), Val::Int(62), Phase::Click);
+        let Some(Cmd::Write(_)) = &c else {
+            panic!("no write: {c:?}")
+        };
+        rig.run(c.into_iter().collect());
+        assert_eq!(rig.dev.writes, [(Setting::EffectLevel(0), Val::Int(62))]);
+        assert_eq!(Setting::EffectLevel(0).current(&rig.m), Some(Val::Int(62)));
+        // Nothing is asked for later, and the 8 s give-up waits too.
+        let later = rig.t + Duration::from_secs(60);
+        assert_eq!(rig.desk.follow_up(later), None);
+        assert_eq!(rig.desk.settle_due(), None);
+        let mut m = rig.m.clone();
+        assert_eq!(rig.desk.timed_out(&mut m, later), None);
     }
 
     #[test]
@@ -1221,14 +1323,19 @@ mod tests {
 
     #[test]
     fn every_setting_has_a_live_control_and_the_rest_say_why_not() {
-        let m = Sample::Busy.model();
+        // Music runs in the busy sample (its colour switch is live); the period's buttons need Pulsate or Cycle.
+        let busy = Sample::Busy.model();
+        let mut pulsing = Sample::Busy.model();
+        pulsing.effect = Some(g6_proto::effects::Effect::Pulsate);
         let mut live = std::collections::HashSet::new();
         let mut why = std::collections::HashSet::new();
-        for page in Page::ALL {
-            for (h, _) in frame_of(&m, page).hits.iter() {
-                live.extend(setting_of(h));
-                if let Hit::Inert(w) = h {
-                    why.insert(w);
+        for m in [&busy, &pulsing] {
+            for page in Page::ALL {
+                for (h, _) in frame_of(m, page).hits.iter() {
+                    live.extend(setting_of(h));
+                    if let Hit::Inert(w) = h {
+                        why.insert(w);
+                    }
                 }
             }
         }
@@ -1304,6 +1411,34 @@ mod tests {
         );
         assert_eq!(Setting::Effect.current(&idle), Some(Val::Int(0)));
 
+        // The period buttons are live only for Pulsate and Cycle; Music and Off say what they need.
+        for (effect, live) in [
+            (Some(g6_proto::effects::Effect::Pulsate), true),
+            (Some(g6_proto::effects::Effect::Cycle), true),
+            (Some(g6_proto::effects::Effect::Music), false),
+            (None, false),
+        ] {
+            let mut m = Sample::Busy.model();
+            m.effect = effect;
+            let out = frame_of(&m, Page::Lighting);
+            for k in 0..2 {
+                assert_eq!(
+                    out.hits
+                        .iter()
+                        .any(|(h, _)| h == Hit::Set(Setting::EffectPeriod, Val::Int(k))),
+                    live,
+                    "{effect:?} {k}"
+                );
+            }
+            assert_eq!(
+                out.hits
+                    .iter()
+                    .any(|(h, _)| h == Hit::Inert(Why::NeedsPeriodEffect)),
+                !live,
+                "{effect:?}"
+            );
+        }
+
         // Away or still reading: the segment writes nothing, as every other device control.
         for (conn, why) in [
             (Conn::Away("No G6 could be found.".into()), Why::Away),
@@ -1319,7 +1454,10 @@ mod tests {
             assert!(
                 !out.hits.iter().any(|(h, _)| matches!(
                     h,
-                    Hit::Set(Setting::Effect, _) | Hit::Set(Setting::MusicWheel, _)
+                    Hit::Set(
+                        Setting::Effect | Setting::EffectPeriod | Setting::MusicWheel,
+                        _
+                    )
                 )),
                 "{why:?}"
             );
