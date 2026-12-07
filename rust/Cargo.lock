@@ -1153,6 +1153,7 @@ dependencies = [
 name = "g6-osaudio"
 version = "0.5.0"
 dependencies = [
+ "mdshared-app",
  "windows",
  "windows-core",
 ]

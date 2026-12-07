@@ -22,6 +22,12 @@ pub struct Tray {
 }
 
 impl Tray {
+    /// The icon's hidden window (a number), which takes a second start's hand-over and shows the app's window.
+    #[cfg(windows)]
+    pub fn hwnd(&self) -> isize {
+        self.inner.hwnd()
+    }
+
     /// Puts an icon in the notification area: `ico` is an .ico file's bytes (its first image is used), `tip` the
     /// hover text. `on_event` is called on the icon's own thread. `None` when the icon can't be made or on a
     /// platform without one.
@@ -50,22 +56,10 @@ impl Drop for Tray {
     }
 }
 
-/// The named mutex one running window holds (the installer's `AppMutex` waits for it to go).
-pub const INSTANCE_MUTEX: &str = "mdmix-g6-gui";
-
-/// Claims [`INSTANCE_MUTEX`] for this process's lifetime. False when another copy holds it: that copy has then
-/// been asked to come to the front (its tray icon's Open, or its window raised), and this one should end.
-pub fn claim_single_instance(window_title: &str) -> bool {
-    #[cfg(windows)]
-    {
-        crate::win_desktop::claim_single_instance(window_title)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = window_title;
-        true
-    }
-}
+/// The application id of `mdshared_app::single_mutex`: one running copy per session holds the mutex
+/// `Local\mdshared-single.mdmix-g6-gui.mutex` (the installer's `AppMutex` waits for it to go), and a second start
+/// hands over to the first in a `WM_COPYDATA` of this id.
+pub const INSTANCE_ID: &str = "mdmix-g6-gui";
 
 /// The name of the "Start with Windows" entry.
 pub const AUTOSTART_NAME: &str = "mdmix G6";
