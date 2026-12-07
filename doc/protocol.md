@@ -194,7 +194,7 @@ and the eight values back with the existing query and matches them to a voice (`
 (nothing written before it) was confirmed against SBC on the real G6 on 2026-12-07: it answered `95 0a` =
 `00 00 80 3f` (on) and the Neutral values while SBC showed Voice Morph on with Neutral. SBC can turn Voice Morph
 back on by itself after it was turned off. The exact F32 bytes of every voice are in
-`g6-proto::model::VoiceMorphVoice` and its test. SBC sends no name: the names below are **inferred by order**. In
+`g6-proto::model::VoiceMorphVoice` and its test. SBC sends no name: the names below were inferred by order and **confirmed** on 2026-12-07 (Robot picked in SBC, `g6 --status` read `ROBOT`). In
 `mit-e` the owner picked the voices top to bottom from Male, then Neutral, then turned Voice Morph off, so blocks
 1..17 are Male..Robot and block 18 is Neutral (17 blocks for the 17 names after Neutral). CLI values are the names in
 upper case with `_` (`DEEP_VOICE`, `FROM_UP_NORTH`).
@@ -316,7 +316,6 @@ audio-class units and the speaker layout). Still open:
    meaningful. mdmix sends none of it until this is known.
 5. Whether switching "Apply headphone virtualisation to Line Out" (`5a 39 03 00 0a <on>`) makes SBC re-send the
    SBX switches and the EQ, as the output switch does. mdmix sends the switch alone.
-6. Voice Morph: whether the voice names match the blocks as inferred by order.
 
 ## Open code questions
 
