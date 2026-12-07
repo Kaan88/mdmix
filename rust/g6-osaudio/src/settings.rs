@@ -122,6 +122,38 @@ pub fn format_settings_rows(s: &OsSettings) -> Vec<(String, String)> {
     rows
 }
 
+/// The speaker setups the G6's speaker layout options pick in Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeakerSetup {
+    Stereo,
+    FivePointOne,
+    SevenPointOne,
+}
+
+impl SpeakerSetup {
+    /// The KSAUDIO_SPEAKER_* channel mask Windows' "Configure speakers" dialog stores for it (5.1 and 7.1 as the
+    /// "surround" masks recent Windows versions use).
+    pub fn mask(self) -> u32 {
+        match self {
+            SpeakerSetup::Stereo => 0x3,
+            SpeakerSetup::FivePointOne => 0x60F,
+            SpeakerSetup::SevenPointOne => 0x63F,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SpeakerSetup::Stereo => "Stereo",
+            SpeakerSetup::FivePointOne => "5.1",
+            SpeakerSetup::SevenPointOne => "7.1",
+        }
+    }
+
+    pub fn channels(self) -> u16 {
+        self.mask().count_ones() as u16
+    }
+}
+
 #[cfg(not(windows))]
 const NOT_AVAILABLE: &str = "Windows' sound settings can't be changed on this platform.";
 
@@ -150,6 +182,22 @@ pub fn set_balance(flow: Flow, endpoint: Option<&str>, balance: i64) -> Result<(
     #[cfg(not(windows))]
     {
         let _ = (flow, endpoint, balance);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
+/// Sets the speaker setup of the G6 playback endpoint, as Windows' "Configure speakers" dialog does: the
+/// endpoint's `PKEY_AudioEndpoint_PhysicalSpeakers` mask and its shared-mode device format (channel count and mask),
+/// both through `IPolicyConfig` (`SetPropertyValue`, `SetDeviceFormat`). `--status` reads it back as the mixer's
+/// speaker layout.
+pub fn set_speaker_setup(setup: SpeakerSetup) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        crate::win_settings::set_speaker_setup(setup)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = setup;
         Err(NOT_AVAILABLE.into())
     }
 }
@@ -212,6 +260,22 @@ mod tests {
             ..OsSettings::default()
         };
         assert_eq!(format_settings_rows(&s)[0].1, "Speakers -20, Line In +0");
+    }
+
+    #[test]
+    fn speaker_setups_match_the_layout_names() {
+        for s in [
+            SpeakerSetup::Stereo,
+            SpeakerSetup::FivePointOne,
+            SpeakerSetup::SevenPointOne,
+        ] {
+            assert_eq!(
+                crate::speaker_layout(Some(s.mask())).as_deref(),
+                Some(s.name())
+            );
+        }
+        assert_eq!(SpeakerSetup::SevenPointOne.channels(), 8);
+        assert_eq!(SpeakerSetup::FivePointOne.channels(), 6);
     }
 
     #[test]

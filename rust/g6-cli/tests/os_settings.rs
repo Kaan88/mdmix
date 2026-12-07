@@ -6,10 +6,10 @@ use std::path::PathBuf;
 
 use g6_cli::env::Env;
 use g6_cli::run::main_with;
-use g6_cli::transport::Transport;
+use g6_cli::transport::{RecordingTransport, Transport};
 use g6_cli::{CliError, Io};
 use g6_osaudio::Flow;
-use g6_osaudio::settings::{DefaultRole, EndpointDefaults, OsSettings};
+use g6_osaudio::settings::{DefaultRole, EndpointDefaults, OsSettings, SpeakerSetup};
 use g6_proto::status::DeviceStatus;
 
 /// Records every OS call; any G6 access fails the test.
@@ -17,6 +17,8 @@ use g6_proto::status::DeviceStatus;
 struct FakeOs {
     calls: Vec<String>,
     fail: bool,
+    /// The G6 for the command lines that also write to it.
+    device: Option<RecordingTransport>,
 }
 
 impl FakeOs {
@@ -36,7 +38,10 @@ impl Env for FakeOs {
         _debug: bool,
         _out: &mut dyn Write,
     ) -> Result<Box<dyn Transport>, CliError> {
-        panic!("a Windows setting opens no G6")
+        match &self.device {
+            Some(d) => Ok(Box::new(d.clone())),
+            None => panic!("a Windows setting opens no G6"),
+        }
     }
     fn read_status(&mut self) -> Result<DeviceStatus, CliError> {
         Ok(DeviceStatus::default())
@@ -65,6 +70,10 @@ impl Env for FakeOs {
     ) -> Result<(), String> {
         self.calls
             .push(format!("balance {flow:?} {endpoint:?} {balance}"));
+        self.result()
+    }
+    fn set_speaker_setup(&mut self, setup: SpeakerSetup) -> Result<(), String> {
+        self.calls.push(format!("speakers {}", setup.name()));
         self.result()
     }
     fn toggle_state_path(&self) -> PathBuf {
@@ -198,4 +207,31 @@ fn balance_flags_set_each_endpoint() {
         "dry run: would set the Windows balance of Line In to +5
 "
     );
+}
+
+#[test]
+fn speaker_layout_sets_the_windows_speaker_setup() {
+    // a speaker layout goes through the G6 path, which opens the device (and sends it nothing)
+    let rec = RecordingTransport::default();
+    let mut env = FakeOs {
+        device: Some(rec.clone()),
+        ..FakeOs::default()
+    };
+    let (r, out) = run(&["--dry-run", "--playback-speakers-to-7-1"], &mut env);
+    assert!(r.is_ok());
+    assert!(env.calls.is_empty());
+    assert!(
+        out.contains(
+            "dry run: would set the Windows speaker setup of the G6 playback endpoint to 7.1"
+        ),
+        "{out}"
+    );
+    let (r, out) = run(&["--playback-headphones-to-5-1"], &mut env);
+    assert!(r.is_ok(), "{out}");
+    assert_eq!(env.calls, ["speakers 5.1"]);
+    assert!(out.contains("Windows: speaker setup set to 5.1"));
+    assert!(rec.log.borrow().hid.is_empty());
+    env.fail = true;
+    let (r, _) = run(&["--playback-speakers-to-stereo"], &mut env);
+    assert!(r.is_err());
 }

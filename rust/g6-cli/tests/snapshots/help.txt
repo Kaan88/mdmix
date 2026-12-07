@@ -31,17 +31,17 @@ Playback volume and speaker layout:
       --playback-volume-channels <{Both|Left|Right}>
           Channels that --playback-volume applies to (default: both).
       --playback-speakers-to-stereo
-          Use stereo on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
+          Use stereo on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
       --playback-speakers-to-5-1
-          Use 5.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
+          Use 5.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
       --playback-speakers-to-7-1
-          Use 7.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
+          Use 7.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
       --playback-headphones-to-stereo
-          Use stereo on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
+          Use stereo on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
       --playback-headphones-to-5-1
-          Use 5.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
+          Use 5.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
       --playback-headphones-to-7-1
-          Use 7.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
+          Use 7.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
 
 Decoder:
       --decoder-mode <{Normal|Full|Night}>  Choose the decoder mode.

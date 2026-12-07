@@ -205,22 +205,22 @@ pub struct Cli {
           default_value = "Both", hide_possible_values = true, hide_default_value = true,
           help = "Channels that --playback-volume applies to (default: both).")]
     pub playback_volume_channels: String,
-    #[arg(long, help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue, help = "Use stereo on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).")]
+    #[arg(long, help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue, help = "Use stereo on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.")]
     pub playback_speakers_to_stereo: bool,
     #[arg(long = "playback-speakers-to-5-1", help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Use 5.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).")]
+          help = "Use 5.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.")]
     pub playback_speakers_to_5_1: bool,
     #[arg(long = "playback-speakers-to-7-1", help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Use 7.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).")]
+          help = "Use 7.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.")]
     pub playback_speakers_to_7_1: bool,
     #[arg(long, help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Use stereo on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).")]
+          help = "Use stereo on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.")]
     pub playback_headphones_to_stereo: bool,
     #[arg(long = "playback-headphones-to-5-1", help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Use 5.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).")]
+          help = "Use 5.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.")]
     pub playback_headphones_to_5_1: bool,
     #[arg(long = "playback-headphones-to-7-1", help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Use 7.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).")]
+          help = "Use 7.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.")]
     pub playback_headphones_to_7_1: bool,
 
     // Decoder

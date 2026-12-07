@@ -13,9 +13,20 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::core::{GUID, HSTRING, PCWSTR};
 
 use crate::Flow;
-use crate::settings::{DefaultRole, EndpointDefaults, OsSettings, balance_levels, balance_of};
+use crate::settings::{
+    DefaultRole, EndpointDefaults, OsSettings, SpeakerSetup, balance_levels, balance_of,
+};
 use crate::win::{ComGuard, core_error, device_id, endpoint_of, enumerator, flow_of, g6_devices};
+use std::ffi::c_void;
+
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::{
+    PKEY_AudioEndpoint_PhysicalSpeakers, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+};
+use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::core::BOOL;
 
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
@@ -199,6 +210,82 @@ pub fn set_balance(
             .map_err(|e| format!("Windows did not take the balance: {e}"))?;
     }
     Ok(())
+}
+
+/// A copy of `format` with `channels` channels and `mask`, the block size and byte rate to match. Only an
+/// extensible format can carry a channel mask; anything else is refused.
+fn with_channels(format: &WAVEFORMATEXTENSIBLE, channels: u16, mask: u32) -> WAVEFORMATEXTENSIBLE {
+    let mut f = *format;
+    let bytes = f.Format.wBitsPerSample / 8;
+    f.Format.nChannels = channels;
+    f.Format.nBlockAlign = channels * bytes;
+    f.Format.nAvgBytesPerSec = f.Format.nSamplesPerSec * u32::from(f.Format.nBlockAlign);
+    f.dwChannelMask = mask;
+    f
+}
+
+pub fn set_speaker_setup(setup: SpeakerSetup) -> std::result::Result<(), String> {
+    let _com = ComGuard::new();
+    let dev = endpoint_of(eRender, None)?;
+    let id = HSTRING::from(device_id(&dev).map_err(core_error)?);
+    let pid = PCWSTR(id.as_ptr());
+    let policy = policy_config()?;
+    let mut value = PROPVARIANT::from(setup.mask());
+    // SAFETY: `id` outlives the calls; `value` is a VT_UI4 variant we own (no allocation to clear); the formats
+    // Windows hands back are CoTaskMem blocks read as WAVEFORMATEXTENSIBLE only when their tag and size say so,
+    // copied, and freed once.
+    unsafe {
+        policy
+            .SetPropertyValue(
+                pid,
+                BOOL(0),
+                &PKEY_AudioEndpoint_PhysicalSpeakers,
+                &mut value,
+            )
+            .ok()
+            .map_err(|e| format!("Windows did not take the speaker setup: {e}"))?;
+        let mut device: *mut WAVEFORMATEX = std::ptr::null_mut();
+        policy
+            .GetDeviceFormat(pid, BOOL(0), &mut device)
+            .ok()
+            .map_err(|e| format!("Windows did not report the device format: {e}"))?;
+        let mut mix: *mut WAVEFORMATEX = std::ptr::null_mut();
+        let got_mix = policy.GetMixFormat(pid, &mut mix).ok();
+        let read = |p: *mut WAVEFORMATEX| -> Option<WAVEFORMATEXTENSIBLE> {
+            if p.is_null() {
+                return None;
+            }
+            let f = &*p;
+            (u32::from(f.wFormatTag) == WAVE_FORMAT_EXTENSIBLE
+                && usize::from(f.cbSize) + std::mem::size_of::<WAVEFORMATEX>()
+                    >= std::mem::size_of::<WAVEFORMATEXTENSIBLE>())
+            .then(|| std::ptr::read_unaligned(p.cast::<WAVEFORMATEXTENSIBLE>()))
+        };
+        let (dev_fmt, mix_fmt) = (read(device), read(mix));
+        CoTaskMemFree(Some(device as *const c_void));
+        if got_mix.is_ok() {
+            CoTaskMemFree(Some(mix as *const c_void));
+        }
+        let (Some(dev_fmt), Some(mix_fmt)) = (dev_fmt, mix_fmt) else {
+            return Err("The speaker setup is stored, but the G6's device format is not an extensible one, so its                         channel count was left alone."
+                .into());
+        };
+        let mut new_dev = with_channels(&dev_fmt, setup.channels(), setup.mask());
+        let mut new_mix = with_channels(&mix_fmt, setup.channels(), setup.mask());
+        policy
+            .SetDeviceFormat(
+                pid,
+                (&mut new_dev as *mut WAVEFORMATEXTENSIBLE).cast(),
+                (&mut new_mix as *mut WAVEFORMATEXTENSIBLE).cast(),
+            )
+            .ok()
+            .map_err(|e| {
+                format!(
+                    "The speaker setup is stored, but Windows did not take a {}-channel device format: {e}",
+                    setup.channels()
+                )
+            })
+    }
 }
 
 pub fn read_settings() -> OsSettings {

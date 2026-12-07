@@ -3,9 +3,11 @@
 
 use crate::args::Cli;
 use crate::env::Env;
+use crate::env::OS_NOT_AVAILABLE;
 use crate::{CliError, Io};
 use g6_osaudio::Flow;
-use g6_osaudio::settings::DefaultRole;
+use g6_osaudio::settings::{DefaultRole, SpeakerSetup};
+use g6_proto::plan::Action;
 
 fn done(r: Result<(), String>) -> Result<(), CliError> {
     r.map_err(CliError::Msg)
@@ -63,6 +65,41 @@ pub fn apply_os_settings(cli: &Cli, env: &mut dyn Env, io: &mut Io) -> Result<()
             done(env.set_balance(flow, endpoint, b))?;
             writeln!(io.out, "Windows: balance of {name} set to {b:+}")?;
         }
+    }
+    Ok(())
+}
+
+/// A speaker layout option: nothing goes to the G6 (SBC sends nothing either); Windows' speaker setup of the G6
+/// playback endpoint is set instead. Where there is no Windows that is said and the run goes on, as before.
+pub fn apply_speaker_layout(
+    action: &Action,
+    dry_run: bool,
+    env: &mut dyn Env,
+    io: &mut Io,
+) -> Result<(), CliError> {
+    use Action as A;
+    let setup = match action {
+        A::SpeakersToStereo | A::HeadphonesToStereo => SpeakerSetup::Stereo,
+        A::SpeakersTo5_1 | A::HeadphonesTo5_1 => SpeakerSetup::FivePointOne,
+        A::SpeakersTo7_1 | A::HeadphonesTo7_1 => SpeakerSetup::SevenPointOne,
+        _ => return Ok(()),
+    };
+    let name = setup.name();
+    writeln!(io.out, "speaker layout: nothing is sent to the G6")?;
+    if dry_run {
+        writeln!(
+            io.out,
+            "dry run: would set the Windows speaker setup of the G6 playback endpoint to {name}"
+        )?;
+        return Ok(());
+    }
+    match env.set_speaker_setup(setup) {
+        Ok(()) => writeln!(io.out, "Windows: speaker setup set to {name}")?,
+        Err(e) if e == OS_NOT_AVAILABLE => writeln!(
+            io.out,
+            "speaker layout: {e} Set it in the OS sound settings."
+        )?,
+        Err(e) => return Err(CliError::Msg(e)),
     }
     Ok(())
 }

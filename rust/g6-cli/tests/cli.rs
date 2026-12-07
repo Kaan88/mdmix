@@ -1294,7 +1294,8 @@ fn a_speaker_layout_says_it_sends_nothing() {
     let (sent, out) = real_run(&["--playback-speakers-to-5-1"], &tmp, live_exchanges());
     assert!(sent.is_empty());
     assert!(
-        out.contains("speaker layout: nothing is sent to the G6"),
+        out.contains("speaker layout: nothing is sent to the G6")
+            && out.contains("Windows' sound settings are not available here."),
         "{out}"
     );
 }

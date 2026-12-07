@@ -11,7 +11,7 @@ use crate::CliError;
 use crate::hid_transport::HidTransport;
 use crate::transport::{DryRunTransport, Transport};
 use g6_device::{Hid, Lookup, STATUS_NOT_FOUND, detect_error};
-use g6_osaudio::settings::{DefaultRole, OsSettings};
+use g6_osaudio::settings::{DefaultRole, OsSettings, SpeakerSetup};
 use g6_osaudio::{Flow, Mixer};
 use g6_proto::status::DeviceStatus;
 
@@ -52,6 +52,11 @@ pub trait Env {
         balance: i64,
     ) -> Result<(), String> {
         let _ = (flow, endpoint, balance);
+        Err(OS_NOT_AVAILABLE.into())
+    }
+    /// The speaker layout options: the Windows speaker setup of the G6 playback endpoint.
+    fn set_speaker_setup(&mut self, setup: SpeakerSetup) -> Result<(), String> {
+        let _ = setup;
         Err(OS_NOT_AVAILABLE.into())
     }
     /// Where `--toggle-output` remembers the last state.
@@ -183,6 +188,10 @@ impl Env for SystemEnv {
         balance: i64,
     ) -> Result<(), String> {
         g6_osaudio::settings::set_balance(flow, endpoint, balance)
+    }
+
+    fn set_speaker_setup(&mut self, setup: SpeakerSetup) -> Result<(), String> {
+        g6_osaudio::settings::set_speaker_setup(setup)
     }
 
     fn toggle_state_path(&self) -> PathBuf {
