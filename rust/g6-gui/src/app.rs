@@ -103,7 +103,7 @@ pub fn run(page: Option<Page>) -> i32 {
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("g6-gui: no event loop: {e}");
+            crate::log::report(&format!("no event loop: {e}"));
             return 1;
         }
     };
@@ -131,13 +131,16 @@ pub fn run(page: Option<Page>) -> i32 {
     // The first read starts at once, before the window exists: the window opens while it runs.
     app.ask_read(false);
     if let Err(e) = event_loop.run_app(&mut app) {
-        eprintln!("g6-gui: {e}");
+        crate::log::report(&e.to_string());
         return 1;
     }
-    0
+    // A window or surface that could not be made ended the loop without an error of its own.
+    i32::from(app.failed)
 }
 
 struct App {
+    /// Set when the window or its surface could not be made: `run` then returns non-zero.
+    failed: bool,
     prefs: Prefs,
     model: Model,
     worker: Worker,
@@ -203,6 +206,7 @@ struct App {
 impl App {
     fn new(prefs: Prefs, worker: Worker, levels: LevelsHandle, cached: Option<Cached>) -> App {
         App {
+            failed: false,
             page: prefs.page,
             resume: prefs.effect,
             #[cfg(test)]
@@ -1508,7 +1512,8 @@ impl ApplicationHandler<UserEvent> for App {
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Rc::new(w),
             Err(e) => {
-                eprintln!("g6-gui: no window: {e}");
+                crate::log::report(&format!("no window: {e}"));
+                self.failed = true;
                 event_loop.exit();
                 return;
             }
@@ -1523,7 +1528,8 @@ impl ApplicationHandler<UserEvent> for App {
         match surface {
             Ok(s) => self.surface = Some(s),
             Err(e) => {
-                eprintln!("g6-gui: no surface: {e}");
+                crate::log::report(&format!("no surface: {e}"));
+                self.failed = true;
                 event_loop.exit();
                 return;
             }

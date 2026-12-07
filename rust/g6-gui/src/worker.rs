@@ -478,7 +478,7 @@ impl Worker {
                 let _ = done_tx.send(());
             });
         if let Err(e) = spawned {
-            eprintln!("g6-gui: the device worker did not start: {e}");
+            crate::log::report(&format!("the device worker did not start: {e}"));
         }
         Worker {
             tx: Some(tx),

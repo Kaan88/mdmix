@@ -46,27 +46,75 @@ $meta = $json | ConvertFrom-Json
 $ver = ($meta.packages | Where-Object name -eq "g6-gui" | Select-Object -First 1).version
 $Bin = Join-Path $meta.target_directory "$Target/release"
 
-# THIRD-PARTY-LICENSES.txt from cargo metadata: every package in the Windows target's graph except our own.
-$ids = @{}
-foreach ($n in $meta.resolve.nodes) { $ids[$n.id] = $true }
+# THIRD-PARTY-LICENSES.txt from cargo metadata: every package g6-cli and g6-gui reach on the Windows target through
+# normal and build dependencies (not dev-dependencies, not g6-testui), with each package's licence text. No local path
+# is written into the file.
+$pkg = @{}
+foreach ($p in $meta.packages) { $pkg[$p.id] = $p }
+$node = @{}
+foreach ($n in $meta.resolve.nodes) { $node[$n.id] = $n }
 $ours = @{}
 foreach ($id in $meta.workspace_members) { $ours[$id] = $true }
-$toolkit = "Kaan88/markdown-shared-rs"
-$rows = $meta.packages | Where-Object { $ids.ContainsKey($_.id) -and -not $ours.ContainsKey($_.id) } |
-    Sort-Object name, version | ForEach-Object {
-        $lic = $_.license
-        if ($_.repository -and $_.repository -like "*$toolkit*") { $lic = "MIT (per the toolkit's repository LICENSE)" }
-        if (-not $lic) { $lic = "(none declared; see $($_.manifest_path))" }
-        $repo = if ($_.repository) { $_.repository } else { "(no repository given)" }
-        "{0} {1}`n  license:    {2}`n  repository: {3}`n" -f $_.name, $_.version, $lic, $repo
+$seen = @{}
+$todo = New-Object System.Collections.Stack
+foreach ($id in $meta.workspace_members) { if ($pkg[$id].name -in "g6-cli", "g6-gui") { $todo.Push($id) } }
+while ($todo.Count) {
+    $id = $todo.Pop()
+    if ($seen.ContainsKey($id)) { continue }
+    $seen[$id] = $true
+    foreach ($d in $node[$id].deps) {
+        if ($d.dep_kinds | Where-Object { -not $_.kind -or $_.kind -eq "build" }) { $todo.Push($d.pkg) }
     }
-$licenses = "Third-party crates linked into the Windows build (from cargo metadata, $Target).`n`n" + ($rows -join "`n")
+}
+function Find-LicenceText($p) {
+    $dir = Split-Path -Parent $p.manifest_path
+    $dirs = @($dir)
+    # A crate of a git repository keeps its licence at the repository root, a level or two up.
+    if ($p.source -like "git+*") { $dirs += (Split-Path -Parent $dir); $dirs += (Split-Path -Parent (Split-Path -Parent $dir)) }
+    foreach ($d in $dirs) {
+        $files = @()
+        if ($p.license_file) { $files += Get-Item -LiteralPath (Join-Path $dir $p.license_file) -ErrorAction SilentlyContinue }
+        $files += Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)' }
+        if ($files) { return ($files | Select-Object -Unique | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n" }
+    }
+    return $null
+}
+$list = New-Object System.Text.StringBuilder
+$byText = @{}
+$noText = @()
+foreach ($p in ($seen.Keys | ForEach-Object { $pkg[$_] } | Where-Object { -not $ours.ContainsKey($_.id) } | Sort-Object name, version)) {
+    $lic = $p.license
+    if ($p.source -like "git+https://github.com/Kaan88/markdown-shared-rs*") { $lic = "MIT (per the toolkit repository's LICENSE)" }
+    if (-not $lic) { $lic = "(none declared)" }
+    $repo = if ($p.repository) { $p.repository } elseif ($p.source -like "git+*") { ($p.source -replace '^git\+', '' -replace '[?#].*$', '') } else { "(no repository given)" }
+    [void]$list.AppendLine("$($p.name) $($p.version)`n  license:    $lic`n  repository: $repo`n")
+    $text = Find-LicenceText $p
+    if ($text) {
+        $key = $text.Trim()
+        if (-not $byText.ContainsKey($key)) { $byText[$key] = New-Object System.Collections.ArrayList }
+        [void]$byText[$key].Add("$($p.name) $($p.version)")
+    } else { $noText += "$($p.name) $($p.version) ($lic)" }
+}
+$licenses = "Third-party crates linked into the Windows build (from cargo metadata, $Target), then the licence texts" +
+    " shipped with them. Identical texts are given once.`n`n" + $list.ToString()
+if ($noText) {
+    $licenses += "`nNo licence file was found for these (their SPDX identifier is above; see https://spdx.org/licenses/):`n  " + ($noText -join "`n  ") + "`n"
+}
+foreach ($k in ($byText.Keys | Sort-Object { $byText[$_][0] })) {
+    $licenses += "`n" + ("=" * 78) + "`nLicence text used by: " + ($byText[$k] -join ", ") + "`n" + ("=" * 78) + "`n$k`n"
+}
 
 $Name = "mdmix-$ver-windows-x64"
 $Stage = Join-Path $Out $Name
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
-foreach ($f in "g6.exe", "g6-gui.exe") { Copy-Item -LiteralPath (Join-Path $Bin $f) -Destination $Stage }
+foreach ($f in "g6.exe", "g6-gui.exe") {
+    # The C runtime must be linked in (rust/.cargo/config.toml): an import of vcruntime140.dll means it was not.
+    $bytes = [System.IO.File]::ReadAllBytes((Join-Path $Bin $f))
+    if ([System.Text.Encoding]::ASCII.GetString($bytes) -match '(?i)vcruntime140') { throw "$f imports vcruntime140.dll: the static CRT setting did not apply" }
+    Copy-Item -LiteralPath (Join-Path $Bin $f) -Destination $Stage
+}
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination $Stage
 Set-Content -LiteralPath (Join-Path $Stage "THIRD-PARTY-LICENSES.txt") -Value $licenses -Encoding UTF8
 $sha = Get-ChildItem -LiteralPath $Stage -Filter *.exe | ForEach-Object {

@@ -14,7 +14,7 @@ From this repository (`CLAUDE.md`, `doc/rust-port.md`):
 
 - Every click and tap writes to the device at once, as SoundBlaster Command does. There is no dry run in the GUI.
   `--dry-run` stays a CLI flag.
-- Only command bytes the Python code already sends, checked against `tests/vectors/`. No guessed bytes.
+- Only command bytes the original Python code sent (now removed, in the git history), checked against `tests/vectors/`. No guessed bytes.
 - Device writes during development happen only with the user's permission, one change at a time, read back and
   restored. Reads are always fine.
 - The Linux claim/release and the audio-service reload never run on their own. The GUI's Linux USB path asks first.
@@ -40,7 +40,7 @@ From markdown-shared-rs (`docs/PLAN.md`, `docs/CI.md`, `docs/next/*`):
 
 ## Shape
 
-One Cargo workspace in this repository (`rust/`), next to the Python package:
+One Cargo workspace in this repository (`rust/`), (the Python package that stood next to it was removed on 2026-12-07; see G11):
 
 | Crate | Holds | Depends on |
 |---|---|---|
@@ -721,8 +721,7 @@ The profile was already `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`,
 opens; the cost is that `--help`, argument errors and the `--shots` summary print nowhere in a release build (the PNGs are
 still written). Sizes: g6.exe 1.41 MB, g6-gui.exe 4.51 MB.
 **Not done:** an icon and version resource (decided 2026-12-07: none for now; it would need `winres`/`embed-resource` or an `rc.exe` step plus an
-`.ico` that does not exist yet); code signing; the Linux build; **the README now leads with the Rust build and keeps the Python GUI as a short legacy section; Python code is untouched
-and `src/g6_cli/gui/` is not retired**. Not verified: the GUI exe
+`.ico` that does not exist yet); code signing; the Linux build; the Python GUI was retired the same day (see the follow-up below). Not verified: the GUI exe
 launched (not started, to stay away from the device).
 
 **G11 follow-up (2026-12-07): Python removed.** `src/g6_cli` (CLI and GUI), the Python tests, `pyproject.toml`,

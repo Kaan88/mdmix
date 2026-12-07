@@ -65,8 +65,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                log::append(&e.to_string());
-                eprintln!("g6-gui: {e}");
+                log::report(&e.to_string());
                 ExitCode::FAILURE
             }
         },
@@ -76,8 +75,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                log::append(&e.to_string());
-                eprintln!("g6-gui: {e}");
+                log::report(&e.to_string());
                 ExitCode::FAILURE
             }
         },

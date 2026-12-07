@@ -241,3 +241,16 @@ impl Transport for HidTransport {
         self.hid.query(&self.path, payload).ok().flatten()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::UDEV_RULE;
+    use g6_device::{PRODUCT_ID, VENDOR_ID};
+
+    #[test]
+    fn udev_rule_names_the_g6_and_grants_the_user() {
+        assert!(UDEV_RULE.contains(&format!("idVendor}}==\"{VENDOR_ID:04x}\"")));
+        assert!(UDEV_RULE.contains(&format!("idProduct}}==\"{PRODUCT_ID:04x}\"")));
+        assert!(UDEV_RULE.contains("uaccess"));
+    }
+}

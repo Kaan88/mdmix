@@ -1,5 +1,8 @@
 # GUI mockups for the Rust rewrite
 
+> Historical: the mockups are frozen, and the "Python GUI/app" and `src/g6_cli/...` mentions below refer to the Python
+> version removed on 2026-12-07 (git history).
+
 One static mockup of the G6 control app in the look of `mdshared-ui`
 ([markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs)): `01-sbc-sidebar.html`. `index.html` introduces it.
 
@@ -177,98 +180,7 @@ The status line is the toolkit's toast, kept to one short line.
 
 ## Editing
 
-`01-sbc-sidebar.html` is generated. Sources are in `_src/`: `base.css` and `base.js` (look, state, controls and the
-content of the pages) and `01-sbc-sidebar.html` (the window, the sidebar and the Signal chain page), listed in
-`VARIANTS` of `build.py`. Rebuild with
-
-```shell
-python doc/mockups/_src/build.py
-```
-
-The script reads the 43 EQ presets from `src/g6_cli/g6_spec/eq_presets.py` by parsing the file; it imports and runs
-nothing of `g6_cli`.
-
-## Usability pass
-
-A review of the mockup as a user would meet it: headless Chrome at 1280 and 380 px, light and dark, each backdrop,
-every page clicked through, plus scripted checks of contrast (sampled from the rendered pixels), names, tab order and
-hit areas. Findings are ranked by how much they would hurt in use.
-
-### Found and changed
-
-| # | Finding | Change |
-|---|---|---|
-| 1 | **No way back from a change.** Every click writes to the device, and nothing undid one. "Flat" or a preset wiped a hand-made EQ curve; a profile changed many settings in one click. | The status line has **Undo** (also Ctrl+Z). It restores the settings from before the change, one step per control. |
-| 2 | **A volume could jump.** A press anywhere on a volume track sent that level (34 to 100 in one click), on the master and on every fader; End did the same from the keyboard. | A volume's knob is dragged from where it is; a press beside it moves one step of 10. End is not bound on volumes. Effect levels and EQ bands keep press-to-set. |
-| 3 | **The master volume was locked while muted**, so it could not be turned down before unmuting. | It stays adjustable; the slider is drawn quiet and the value reads "Muted". |
-| 4 | **A caption acted as a button.** In the Mixer's lower row a click on the word "Output" switched the output to Speakers (a `<label>` round a group of buttons activates the first one). | Captions of groups are plain text. Only a switch keeps a clickable label. |
-| 5 | **Side effects were silent.** Direct mode turned SBX and Scout Mode off without a word; Scout Mode and SBX replaced each other the same way. Direct mode and SPDIF-Out Direct were not modelled as excluding each other. | The status line names them ("Direct mode on · SBX off, SPDIF-Out Direct off"), the help lines say it beforehand, and the exclusion is modelled. The output switch says what it now plays at ("Output: Headphones, volume 34"). |
-| 6 | **The G6 away looked like the G6 present.** Controls stayed live, each try sprang back after 350 ms, and the only standing sign was a dot turning red. | A banner with "Try again", "Not connected" in words in the header, device controls disabled. A refused write is its own case with its own text ("Writes fail" in the bottom bar). |
-| 7 | **Disabled was only a look.** Dimmed controls kept their place in the tab order (13 on the SBX page under Direct mode) and were not announced as unavailable. With SBX merely off, the five effect cards were dimmed with no reason given. | Controls under a switched-off parent are really disabled. A second notice explains "SBX is off" (or Scout Mode being on) with a "Turn on SBX" button, next to the Direct mode one. Period and "Music: cycle colours" say what they need. |
-| 8 | **The Signal chain scrolled sideways** as soon as the page area was narrower than the playback lane, and at 380 px showed two and a half stages. | Stages share the lane's width; under 730 px of page width the lanes turn into columns. Checked at 380, 600, 1000 and 1280 px. |
-| 9 | **Nothing had a name for a screen reader.** No slider, switch, dropdown or group of segments had one (24 unnamed controls on the Mixer page); mute buttons were the letter "M"; the SBX / SCOUT / DIRECT badges showed their state by colour only. | Every control is named from its row, card or strip ("Line In monitoring volume", "Mute mic recording"). Sliders have `aria-orientation` and `aria-valuetext` ("+3 dB"); badges read "SBX on"; meters, lamps and icons are hidden from it; the page list uses `aria-current="page"`; errors are an alert, confirmations a polite status. |
-| 10 | **Narrow layout.** At 380 px: six of the eight pages were off-screen in a strip that scrolled sideways with no hint; the EQ preset row squeezed its label to "P…"; the EQ curve's labels were scaled to about 5 px; the mixer scrolled sideways. | The page list is a grid of all eight pages under short names (the full name stays the accessible one). Wide controls go under their label. The EQ curve is drawn at its real width. The mixer's groups wrap. No sideways scrolling is left at 380 px. |
-| 11 | **Contrast.** EQ axis labels 3.1:1 (`faint` used for text). Over a backdrop the sidebar and title-bar text in `muted` fell to 1.8–3.4:1. | Text uses `muted` at least (5.5:1 dark, 6.5:1 light on cards). Over a backdrop the chrome writes its secondary text in the full text colour. All text passes 4.5:1 with the backdrop Off and with Mica in both themes, and with Acrylic in light. One case is left, see below. |
-| 12 | **Small targets.** Switches were 40 × 20, small segments 20 high, swatches 22, the Direct mode button on the chain 20. | The drawings keep the toolkit's sizes; the areas that take the pointer are at least 24 × 24. With a coarse pointer (touch) rows and controls grow to 32–44 px. |
-| 13 | **Focus.** The ring was a `box-shadow`, so it replaced a control's own shadow (the swatches lost their edge). The settings dialog did not hold the focus: Tab went on into the window behind it. Opening a page from a stage dropped the focus. | The ring is an outline of the same geometry; on a slider it is on the knob. The dialog takes the focus, keeps it, closes on Escape and gives it back. A stage hands the focus to the page's back button and gets it back. |
-| 14 | **Sliders by keyboard** had arrows and Page keys only. | Arrows one step, Page keys a tenth of the range, Home the minimum, End the maximum (not on volumes). The ten EQ sliders are the keyboard's way to the curve; the curve's points stay pointer-only. |
-| 15 | **The status line was noisy and stood outside the window.** It fired "Applying" up to 12 times a second during a drag, into a live region; it read "Applied --flag value" rather than what changed. | One line per change, in words, inside the window. Only its Undo button takes the pointer, so it never blocks a control under it. |
-| 16 | **Names.** The page was "Acoustic Engine", its switch "SBX Acoustic Engine", its badge "SBX", its stage "Acoustic Engine". On Playback and decoder the volume sat inside the "Speaker setup" card. | "SBX Acoustic Engine" for the page, "SBX" for the switch, badge and stage. Playback and decoder opens with an Output card: output, volume and mute, then the speaker setup per output with the playing one marked "In use". "M" is "Mute". Line Out virtualization says which output it concerns. The EQ says that a preset has one curve per output and which one is shown. |
-
-### Left as it is
-
-- **Which page opens first: SBX Acoustic Engine.** Output, volume and speaker setup are in the header on every page,
-  SBX is the first page and the EQ preset one click away, as in Sound Blaster Command. The Signal chain explains the
-  state (why SBX is bypassed, where the sound goes) but puts every setting one click further away, so it is the
-  better second stop than the first. Worth doing in the Rust build: reopen the page that was open last.
-- **No confirmation before an output switch and no ramp of the volume.** Both would add a step between the click and
-  the device, against the rule that every change applies at once. Undo and the "volume 34" in the status line are
-  the guard. A short fade inside the write (down, switch, up) would not be a step for the user; that is a decision
-  for the Rust build and needs a test on the device.
-- **Dark theme with Acrylic over a bright wallpaper: 3.5–4.3:1** for the title-bar and sidebar text, under AA, even
-  in the full text colour. It comes from the backdrop (62 % of the key colour here, an estimate), and the backdrop
-  switches stay as the toolkit has them. To be measured on Windows 11; if it holds, the fix belongs in the toolkit
-  (a stronger veil for the dark palette).
-- **Edges of unselected controls** (segment frame 1.2:1, slider track 2.3:1 against a card) are toolkit colours.
-  State is carried by the accent fill and the knob, which pass 3:1.
-- **The focus ring is 1.5 px**, the toolkit's. Visible in both themes; thinner than the 2 px of WCAG 2.4.13 (AAA).
-- **Segments are buttons, not a radio group.** Arrow keys in a radio group select as they move, which here would
-  write every step to the device. Tab and Enter or Space make each write a deliberate one.
-- **Two ways to the appearance settings** (the title-bar button's dialog and the Settings page). The dialog is the
-  toolkit's; the button's tooltip now says what it opens.
-- **"Microphone"** stays the page's name although Sound Blaster Command calls it Recording: the plain word is easier
-  to find, and "Recording" is already a group of the Mixer.
-- **Dropdowns apply each item passed with the arrow keys** (the browser's `<select>`), so walking the Profile list
-  loads profiles on the way. Undo goes back to the start of the walk. The toolkit's dropdown opens a menu and
-  commits on Enter; check that it stays so.
-- **Two playback mutes on the Mixer** ("Mute mix" for `--mixer-playback-mute`, Mute on the strip for
-  `--playback-mute`). Both flags exist; what the first does differently is not written down anywhere in the repo.
-- **The Profile dropdown is not shown under 760 px**; the Settings page has the list.
-- **Speaker setup** stays Windows-only, **Direct mode** stays drawn as bypassing only SBX, and the sample state still
-  opens with Direct mode on, so the first page starts dimmed with its notice.
-
-## Checked
-
-Headless Chrome 1280 × 800 and 380 × 760, driven over the DevTools protocol with real mouse and key events.
-
-- **Click-through, no JavaScript error:** every enabled button, switch, segment, dropdown, slider (drag and keys) and
-  EQ point of every page, twice over (291 controls at 1280 px, 311 at 380 px). All 8 pages from the page list; each of
-  the 12 stages opens its page, the focus goes to the back button and returns to the stage.
-- **Behaviour, 260 checks, all pass:** a change applies at once; the status line names it and its side effects; Undo
-  and Ctrl+Z restore (output, Direct mode with SPDIF-Out Direct and SBX together, a drag to its start, "Flat" back to
-  the custom curve); a press on a volume track moves 34 to 44, not to the pointer; End leaves a volume alone; a
-  click on a caption changes nothing; the volume stays adjustable while muted; the notices and the disabled state on
-  the SBX page under Direct mode, SBX off and Scout Mode; a refused write springs back with its error; with the G6
-  away the device controls are disabled and the appearance settings still work; the dialog keeps the focus and
-  returns it; all values of Theme, Window backdrop and Window corners reach the page; Tab lands only on enabled
-  controls, each with a ring; the window fits and nothing scrolls sideways.
-- **Audits:** no control without a name, no pointer area under 24 × 24, no disabled control in the tab order, on any
-  page at either width. Text contrast from the rendered pixels in both themes with Off, Mica and Acrylic over the
-  three wallpapers: all at 4.5:1 or more except dark with Acrylic over the bright wallpaper (above).
-- **Screenshots looked at:** all pages at both widths, light and dark, the three backdrops, the Signal chain at 380,
-  600, 1000 and 1280 px, the G6 away, a refused write, the status line with Undo, a focused slider, and the touch
-  sizes under touch emulation.
-
-Not checked: a real screen reader (only the roles, names and states it would read), Windows high-contrast mode,
-200 % text size, real touch input, Firefox and Safari, and the real Mica and Acrylic of Windows 11 (the mockup
-imitates them in CSS with estimated tints).
+The mockups are **frozen** (2026-12-07): `01-sbc-sidebar.html` was generated by a Python script (`_src/build.py`) that
+was removed with the rest of the Python code (it is in the git history, with the EQ preset source it read). `_src/`
+keeps the sources it was built from. Edit the HTML file by hand if a mockup must change; the running app
+(`rust/g6-gui`) is now the reference for the look.

@@ -18,7 +18,7 @@ powershell -File tools/release.ps1     # builds, then writes dist/mdmix-<version
 ```
 
 The zip holds `g6.exe` (command line, `g6 --help`, `g6 --status`; `--dry-run` shows the bytes without sending them) and
-`g6-gui.exe` (the control panel, no console window). Nothing is installed. Linux and macOS builds come later.
+`g6-gui.exe` (the control panel, no console window). Nothing is installed. Linux and macOS builds come later; for Linux, see [doc/linux.md](doc/linux.md).
 Build notes and what is checked are in [rust/README.md](rust/README.md) and [doc/gui-plan.md](doc/gui-plan.md).
 
 The earlier Python version (CLI and GUI) was removed from the tree; it stays in the git history, before the commit

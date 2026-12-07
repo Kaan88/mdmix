@@ -176,7 +176,7 @@ impl LevelsHandle {
         {
             Ok(j) => Some(j),
             Err(e) => {
-                eprintln!("g6-gui: the meter thread did not start: {e}");
+                crate::log::report(&format!("the meter thread did not start: {e}"));
                 None
             }
         };

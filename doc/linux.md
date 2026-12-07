@@ -1,0 +1,33 @@
+# Linux setup
+
+Written back from the removed Python guide (git history, `doc/python.md`) for step G10. The Rust `g6` reads and writes
+the HID settings on Linux; **the USB Audio Control commands (volumes, mutes, speaker layout) and `--claim-and-release`
+are not ported to Rust yet** (they stop with an error). Treat the second half as the plan for G10, not as working.
+
+## USB access for your user
+
+```shell
+echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="041e", ATTRS{idProduct}=="3256", TAG+="uaccess"' \
+  | sudo tee /etc/udev/rules.d/50-soundblaster-x-g6.rules
+sudo udevadm trigger
+```
+
+This is the rule `g6` prints when it cannot open the device. Then install libusb:
+
+```shell
+sudo apt-get install -y libusb-1.0-0
+```
+
+Optional, so that reloading the audio services needs no password prompt (for G10; the Rust CLI does not run it yet):
+
+```shell
+echo "$USER ALL=(ALL:ALL) NOPASSWD: /usr/sbin/alsa force-reload" | sudo tee /etc/sudoers.d/50-soundblaster-x-g6
+```
+
+## Audio commands (G10, not yet in Rust)
+
+Volume, mute, mixer and speaker-layout commands go through the USB Audio Control interface, which the kernel's
+`snd_usb_audio` owns. The Python version, for such a command, did: stop PipeWire, `modprobe -r snd_usb_audio`, run the
+command, `modprobe snd_usb_audio`, start PipeWire; or `g6 --claim-and-release <command> --reload-audio-services`, which
+detaches the driver for the command and reloads ALSA after. Both cut system audio for a moment, so they must always be an
+explicit opt-in and never run unattended.
