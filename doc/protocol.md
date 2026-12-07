@@ -81,7 +81,7 @@ Three switches share the form `5a 3903 00 <flag> <on:1>` followed by the commit 
 Read: SBC sends the query `5a 3901 01` and gets `5a 3905 01 <A> <B> ...`, where (byte A, byte B): A bit `0x20` = Direct mode, B bit
 `0x20` = S/PDIF-out Direct mode, B bit `0x04` = headphone virtualisation to Line Out, B bit `0x40` set = volume ring
 light **off**. Direct mode, S/PDIF-out Direct mode and the
-writes for them are **to confirm by capture** (no capture here has them; bit B `0x20` was never seen set).
+writes for them are **to confirm by capture** (no owner capture has them; bit B `0x20` was never seen set; the frozen `tests/vectors/status_live.json` has one answer with Direct on, `5a 39 05 01 20 40 00 04`, A = `0x20`).
 
 DAC filter: write `5a 6c03 00 <code> 00...` then `5a 6c01 01 00`. Read: query `5a 6c01 01`, answer
 `5a 6c03 01 <code>`. Codes: `01` Fast roll-off / minimum phase and `02` Slow roll-off / minimum phase were seen only in readback
@@ -146,10 +146,10 @@ Group `01 95`, F32 values with the same data / commit pair (`12 07`, `11 03`):
 
 Mic boost is its own family: write `5a 3c04 00 00 02 <dB as a 4-byte little-endian integer>` then `5a 3c02 01 00`, with dB one of 0, 10, 20, 30;
 read: query `5a 3c02 01`, answer `5a 3c04 01 00 02 <dB>`. Only the 0 dB answer (`5a 3c04 01 00 02 00`) is in the owner's startup
-captures; no boost write and no non-zero readback has been captured here.
+and session-c captures; no boost write and no non-zero readback has been captured here.
 
 Mic EQ presets are eight F32 gains written to ids `14`..`1b`; the presets (1..10 and dm1) are in the code table
-`g6-proto::tables::MIC_EQ_PRESETS`. Only PRESET_1's gains appear in the owner's captures (read in `g6-sbc-startup-a` and `g6-sbc-startup-b`); presets
+`g6-proto::tables::MIC_EQ_PRESETS`. Only PRESET_1's gains appear in the owner's captures (written and read in `g6-sbc-startup-a` and `g6-sbc-startup-b`); presets
 2..10 and dm1 are **to confirm by capture**.
 
 ### Lighting
@@ -157,12 +157,12 @@ Mic EQ presets are eight F32 gains written to ids `14`..`1b`; the presets (1..10
 - Off: `5a 3a02 06 00`.
 - Volume ring (LED indicator): `5a 3903 00 0e <flag>` where the device takes `00` for on and `01` for off, then
   `5a 3901 01 00`.
-- On, with a static colour (the code's sequence; the static-colour write itself was not seen in the captures): three times the sequence `5a 3a02 06 01`, `5a 3a06 04 00 03 01 00 01 00`,
+- On, with a static colour (the code's sequence; in `g6-sbc-session-c` at the Solo marker, 1795480345.238, SBC sends one coloured group ending `5a 3a 09 0a 00 03 01 01 ff 00 00 ff`, brightness `ff`, red, after about 0.35 s of zero-brightness groups): three times the sequence `5a 3a02 06 01`, `5a 3a06 04 00 03 01 00 01 00`,
   `5a 3a09 0a 00 03 01 01 <brightness> <blue> <green> <red>`. The colour report's brightness byte is `ff` at full
   brightness.
 - Effects (pulsate, cycle, music reactive) are done by the host: it streams colour reports (mdmix at `FRAME_INTERVAL_S`, about 30 frames per
   second; SBC sends the three-report group about every 15.6 ms, roughly 64 per second: 642 frames in 10.1 s, of
-  which the colour changes only about 20 times a second while pulsating); the G6 stores no effect.
+  which the colour changes about 19 times a second while pulsating at the default speed, about 57 at the fastest and about 24 at the slower one); the G6 stores no effect.
 - Read: on/off only. SBC asks `5a 3a 01 07` and gets `5a 3a02 07 <on>`; for the ring it asks `5a 3a 01 10` and gets
   `5a 3a02 10 <on>`. Whether the colour can be read is unresolved: SBC's startup sends `5a 3a 06 0b 01 00 01 01 01`
   (listed in `doc/queries-startup.txt`), but the answer has not been decoded as a colour.
@@ -195,19 +195,19 @@ All use a SET_CUR (`bRequest 0x01`) with `bmRequestType 0x21` (host to device, c
   really changes, is **to confirm by capture**.
 
 `g6-sbc-startup-b` and `g6-sbc-session-c` do contain UAC2 requests, but only for the sample rate (unit `0f`, 48 kHz as
-`80 bb 00 00`) and the clock selector (unit `11`, value `01`). None of the owner's captures contains a volume or mute
-request, so every unit ID and curve in this section comes from the code alone and is **to confirm by capture**.
+`80 bb 00 00`) and the clock selector (unit `11`, value `01`). None of the owner's captures contains an audio-class volume or mute
+request (each of the two has 11 SET_CUR/GET_CUR on units `0f` and `11` only), so every unit ID and curve in this section comes from the code alone and is **to confirm by capture**.
 
 The Rust port does not send these requests itself: the HID transport and the worker refuse them
-(`hid_transport.rs:17`, `worker.rs:185`). The builders only feed dry-run output and tests. On Windows the GUI reads and
+(`HidTransport::send_usb`, `worker.rs:185`). The builders only feed dry-run output and tests. On Windows the GUI reads and
 sets volumes through Core Audio (`g6-osaudio`).
 
 ## Readback
 
 - The HID side is described above: `g6-proto::status` holds the queries and parsers and
-  `g6-proto::status::collect_status` asks for everything in a fixed order (see that function for the exact
-  sequence; roughly firmware, output, mode flags, decoder, DAC filter, RGB, ring if the flags gave none, the SBX / EQ /
-  recording parameters, mic boost, processing mode).
+  `g6-proto::status::collect_status` asks for everything in a fixed order: firmware, output, mode flags,
+  decoder, DAC filter, RGB, ring (only if the flags gave none), then SBX, Smart Volume mode, EQ, mic boost, processing
+  mode, and last the recording parameters and mic EQ gains.
 - The device also sends reports nobody asked for (seen as `5a 11 32 08...`, `5a 11 0e`/`14`/`1a...`, `5a 26 0b...` and
   `5a 6e 02 01`). A read that takes the first report that arrives (single-report reads, and `parse_output`, which
   checks no prefix) can pick one of these up instead of its answer.
@@ -243,6 +243,8 @@ The code carries these facts, but no capture in this repository shows them: the 
 ## Open code questions
 
 These are questions about the Rust code, not facts about the device:
+
+- `rust/g6-proto/src/lighting.rs:46` says SBC sends the colour group three times; in `g6-sbc-session-c` SBC sent it once.
 
 - mdmix sends readback queries that SBC never sends: `5a 02 0a 39 81 00` (mode flags), `5a 02 0a 3a 00 06 01 00` and
   `5a 3a 02 07 01` (RGB), `5a 02 0a 3a 00 0e 01 00` and `5a 3a 02 10 01` (ring). SBC's equivalents are `5a 39 01 01`

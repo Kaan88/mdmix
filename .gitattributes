@@ -1,13 +1,13 @@
-# Text files are stored with LF line endings.
-* text=auto
-
-# Binary data: never converted, never diffed as text.
+# Line endings: text files are kept as LF inside the repository
+* text=auto eol=lf
+# ---
+# Capture and image formats: no conversion, no merging, no text diff
 *.pcap    binary
 *.pcapng  binary
 *.hex     binary
-*.png     binary
-*.ico     binary
-
-# Fixed line endings: Unix shell scripts use LF, PowerShell scripts use CRLF.
-*.sh   text eol=lf
-*.ps1  text eol=crlf
+*.png     -text -diff -merge
+*.ico     -text -diff -merge
+# ---
+# Scripts: shell stays LF, PowerShell is CRLF
+*.sh   eol=lf text
+*.ps1  eol=crlf text
