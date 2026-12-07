@@ -673,7 +673,10 @@ fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'static>> {
     let s = &m.status;
     let mx = m.mixer.clone();
     let strip_of = |f: &dyn Fn(&MixerView) -> Strip| mx.as_ref().map(f);
-    let mon: Vec<MixStrip> = (0..4)
+    // SBC's order: Monitoring Line In, External Mic, SPDIF In; Recording External Mic, SPDIF In, What U Hear, Line In.
+    // The plain "Mic" endpoint, which SBC doesn't list, comes last in each.
+    let mon: Vec<MixStrip> = [0usize, 1, 2, 3]
+        .into_iter()
         .map(|i| {
             let st = strip_of(&|v| v.monitoring[i]);
             // The fader has a position only where Windows reports the part's range; then its level can be set.
@@ -689,7 +692,8 @@ fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'static>> {
             (MONITORING[i].to_string(), st, level, mute)
         })
         .collect();
-    let rec: Vec<MixStrip> = (0..5)
+    let rec: Vec<MixStrip> = [1usize, 2, 3, 0, 4]
+        .into_iter()
         .map(|i| {
             let st = strip_of(&|v| v.recording[i]);
             let vol =
@@ -729,9 +733,9 @@ fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'static>> {
         }))
     };
     vec![
-        group("Monitoring", mon, None, false, None),
-        group("Recording sources", rec, None, false, None),
         group("Playback", master, Some(mix_muted), true, level),
+        group("Monitoring", mon, None, false, None),
+        group("Recording", rec, None, false, None),
         Card::new(
             "",
             vec![
