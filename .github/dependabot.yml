@@ -5,6 +5,13 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # Dependencies are pinned exactly on purpose; a major version is moved by hand, with its changes read.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # The windows crates are 0.x, so each release counts as a minor bump; they move with the toolkit's pin.
+      - dependency-name: "windows*"
+        update-types: ["version-update:semver-minor"]
     groups:
       cargo-minor-patch:
         update-types:
