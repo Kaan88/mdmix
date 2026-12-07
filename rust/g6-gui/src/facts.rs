@@ -174,6 +174,52 @@ pub fn eq_preset_name(s: &DeviceStatus) -> Option<&'static str> {
     })
 }
 
+/// A profile id as SBC shows it: "AdventureAndAction" -> "Adventure And Action" (an all-caps run stays together:
+/// "FPS", "RDR2").
+pub fn profile_label(id: &str) -> String {
+    let chars: Vec<char> = id.chars().collect();
+    let mut out = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|j| chars[j]);
+        let next = chars.get(i + 1);
+        let starts_word = c.is_uppercase()
+            && prev.is_some_and(|p| {
+                p.is_lowercase() || (p.is_uppercase() && next.is_some_and(|n| n.is_lowercase()))
+            });
+        if starts_word {
+            out.push(' ');
+        }
+        out.push(*c);
+    }
+    out
+}
+
+/// The SBC SBX profile (index into `sbx_profiles::profile_ids`) whose settings for the current output are the ones
+/// on the device: the five effects' switches and levels, the Smart Volume mode, Scout Mode and SBX.
+pub fn sbx_profile_index(s: &DeviceStatus) -> Option<usize> {
+    (0..g6_proto::sbx_profiles::profile_ids().count())
+        .find(|i| sbx_profile_is_on(s, *i) == Some(true))
+}
+
+/// Whether profile `i` (for the output in use) is what the device has; `None` when the status doesn't say.
+pub fn sbx_profile_is_on(s: &DeviceStatus, i: usize) -> Option<bool> {
+    let output = output_of(s)?;
+    let effects = s.sbx?;
+    let mode = s.smart_volume_mode.as_deref()?;
+    let (sbx, scout) = (s.sbx_enabled?, s.scout_mode?);
+    let id = g6_proto::sbx_profiles::profile_ids().nth(i)?;
+    let p = g6_proto::sbx_profiles::sbx_profile(id, output).ok()?;
+    Some(
+        p.sbx == sbx
+            && p.scout_mode == scout
+            && p.smart_volume_mode.name() == mode
+            && p.effects
+                .iter()
+                .zip(effects)
+                .all(|((on, level), e)| e.enabled == Some(*on) && e.level == Some(*level)),
+    )
+}
+
 pub fn band_labels() -> [String; 10] {
     std::array::from_fn(|i| {
         let f = EQ_BAND_LABELS[i];

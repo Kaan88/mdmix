@@ -247,6 +247,7 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
                 f: Box::new(move |p, env, r| sbx_dials(p, env, r, &dials, effects_off)),
             }))
             .then(Part::Items(vec![
+                profile_row(m),
                 row(
                     "Smart Volume mode",
                     seg_sm(&facts::SMART_MODES, sel, live(Setting::SmartMode)),
@@ -261,6 +262,25 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
             .off(bypassed),
     );
     out
+}
+
+/// SBC's SBX profiles (Gaming, Music, Movie, ...) as a dropdown: the one whose settings are on the G6 for the
+/// output in use, or "Custom".
+fn profile_row(m: &Model) -> Item {
+    let s = &m.status;
+    let text = match (s.sbx.is_some(), Setting::SbxProfile.current(m)) {
+        (false, _) => DASH.to_string(),
+        (true, Some(v)) => Setting::SbxProfile.text(v),
+        (true, None) => "Custom".to_string(),
+    };
+    let bind = if facts::output_of(s).is_some() {
+        live(Setting::SbxProfile)
+    } else {
+        Bind::Off(Why::NoOutput)
+    };
+    row("Profile", dd(text, &[], bind))
+        .help("Sets the five effects, the Smart Volume mode, Scout Mode and SBX as the profile has them for the output in use.")
+        .item()
 }
 
 /// The height of the row of SBX dials: the dial, its switch and its name.

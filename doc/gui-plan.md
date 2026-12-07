@@ -61,7 +61,7 @@ The pages follow SBC's grouping (from the owner's SBC screenshots), in this app'
 
 - Sidebar order: Playback (the first page, and the one a new install opens on), SBX Acoustic Engine, Equalizer, Recording (`Page::Microphone`, key `mic`), Mixer,
   Lighting; then Signal chain and Settings after the rule. There is no separate Scout Mode or Decoder page.
-- SBX: a Scout Mode card with its own switch (a sound mode beside SBX; each turns the other off), then the
+- SBX: a Profile dropdown (SBC's 31 SBX profiles, `--sbx-profile` for the output in use; shows the profile whose settings are on the G6, else "Custom") in the Acoustic Engine card. A Scout Mode card with its own switch (a sound mode beside SBX; each turns the other off), then the
   Acoustic Engine card with the SBX master switch in its header and one row of five dials (Surround, Crystalizer,
   Bass, Smart Vol, Dialog+; `g6-gui/src/dial.rs`), each with its effect switch and name under it, then the Smart
   Volume mode (Normal / Loud / Night) as a segmented row. A dial is a slider underneath (same `Setting`, same flag,

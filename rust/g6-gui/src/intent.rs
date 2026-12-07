@@ -51,6 +51,8 @@ pub enum Setting {
     MicSmartVolume,
     MicEq,
     MicEqPreset,
+    /// One of SBC's SBX profiles (an index into `sbx_profiles::profile_ids`), written as `--sbx-profile`.
+    SbxProfile,
     /// The Voice Morph switch (`95 0a`).
     VoiceMorph,
     /// The Voice Morph voice: an index into `VoiceMorphVoice::all()`.
@@ -291,6 +293,7 @@ impl Setting {
         }
         v.extend([
             S::SmartMode,
+            S::SbxProfile,
             S::Output,
             S::DirectMode,
             S::SpdifDirect,
@@ -380,6 +383,7 @@ impl Setting {
                 format!("SBX {}", EFFECT_NAMES[usize::from(i).min(4)])
             }
             S::SmartMode => "Smart Volume mode".into(),
+            S::SbxProfile => "SBX profile".into(),
             S::Output => "Output".into(),
             S::DirectMode => "Direct mode".into(),
             S::SpdifDirect => "SPDIF-Out Direct".into(),
@@ -431,6 +435,7 @@ impl Setting {
             S::EffectOn(i) => EFFECT_FLAGS[usize::from(i).min(4)].into(),
             S::EffectLevel(i) => format!("{}-value", EFFECT_FLAGS[usize::from(i).min(4)]),
             S::SmartMode => "--sbx-smart-volume-special-value".into(),
+            S::SbxProfile => "--sbx-profile".into(),
             S::Output => "--set-output".into(),
             S::DirectMode => "--playback-direct-mode".into(),
             S::SpdifDirect => "--playback-spdif-out-direct-mode".into(),
@@ -474,7 +479,7 @@ impl Setting {
     pub fn undoable(self) -> bool {
         !matches!(
             self,
-            Setting::Output | Setting::DirectMode | Setting::EqPreset
+            Setting::Output | Setting::DirectMode | Setting::EqPreset | Setting::SbxProfile
         )
     }
 
@@ -603,6 +608,10 @@ impl Setting {
                 .enumerate()
                 .map(|(i, f)| (f.label().to_string(), Val::Int(i as i64)))
                 .collect(),
+            Setting::SbxProfile => g6_proto::sbx_profiles::profile_ids()
+                .enumerate()
+                .map(|(i, id)| (facts::profile_label(id), Val::Int(i as i64)))
+                .collect(),
             Setting::EqPreset => eq_presets::preset_ids()
                 .enumerate()
                 .map(|(i, id)| (id.to_string(), Val::Int(i as i64)))
@@ -641,7 +650,10 @@ impl Setting {
             (S::SmartMode, Val::Int(n)) => pick(&facts::SMART_MODES, n),
             (S::Output, Val::Int(n)) => pick(&facts::OUTPUTS, n),
             (S::DecoderMode, Val::Int(n)) => pick(&facts::DECODER_MODES, n),
-            (S::DacFilter | S::EqPreset | S::MicEqPreset | S::VoiceMorphVoice, Val::Int(n)) => self
+            (
+                S::DacFilter | S::EqPreset | S::SbxProfile | S::MicEqPreset | S::VoiceMorphVoice,
+                Val::Int(n),
+            ) => self
                 .options()
                 .into_iter()
                 .find(|(_, o)| *o == Val::Int(n))
@@ -689,6 +701,7 @@ impl Setting {
                 &facts::SMART_MODES,
                 s.smart_volume_mode.as_deref(),
             )),
+            S::SbxProfile => index(facts::sbx_profile_index(s)),
             S::Output => index(facts::output_index(s)),
             S::DirectMode => on(s.direct_mode),
             S::SpdifDirect => on(s.spdif_direct),
@@ -776,6 +789,12 @@ impl Setting {
                 close(pre, have_pre) && bands.iter().zip(have).all(|((_, a), b)| close(*a, b)),
             );
         }
+        if self == Setting::SbxProfile {
+            // Profiles can share settings: the one asked for counts as there when its settings are.
+            let Val::Int(i) = v else { return None };
+            facts::sbx_profile_is_on(&m.heard, 0)?;
+            return facts::sbx_profile_is_on(&m.status, usize::try_from(i).ok()?);
+        }
         if self.unreadable() {
             return None;
         }
@@ -822,6 +841,22 @@ impl Setting {
                     let mut all = s.sbx.unwrap_or_default();
                     all[SbxControl::SmartVolume.index()].level = Some(50);
                     s.sbx = Some(all);
+                }
+            }
+            S::SbxProfile => {
+                let id = g6_proto::sbx_profiles::profile_ids().nth(idx);
+                if let (Some(out), Some(id)) = (facts::output_of(s), id)
+                    && let Ok(p) = g6_proto::sbx_profiles::sbx_profile(id, out)
+                {
+                    let mut all = s.sbx.unwrap_or_default();
+                    for (e, (on, level)) in all.iter_mut().zip(p.effects) {
+                        e.enabled = Some(on);
+                        e.level = Some(level);
+                    }
+                    s.sbx = Some(all);
+                    s.smart_volume_mode = Some(p.smart_volume_mode.name().to_string());
+                    s.sbx_enabled = Some(p.sbx);
+                    s.scout_mode = Some(p.scout_mode);
                 }
             }
             S::Output => s.output = facts::OUTPUTS.get(idx).map(|n| n.to_string()),
@@ -966,6 +1001,15 @@ impl Setting {
                     .and_then(|n| SmartVolumeMode::from_name(n))
                     .ok_or_else(bad)?,
             ),
+            S::SbxProfile => {
+                let id = idx(v)
+                    .and_then(|i| g6_proto::sbx_profiles::profile_ids().nth(i))
+                    .ok_or_else(bad)?;
+                // The settings for the output in use, named, as `--sbx-profile ID --sbx-profile-output OUT` writes.
+                let out = facts::output_of(&m.status)
+                    .ok_or("The output isn't known, so the profile's settings can't be chosen.")?;
+                A::SbxProfile(id.to_string(), Some(out))
+            }
             S::Output => A::SetOutput(match idx(v) {
                 Some(0) => Output::Speakers,
                 Some(1) => Output::Headphones,
@@ -1361,6 +1405,12 @@ pub fn argv(s: Setting, v: Val, m: &Model) -> Result<Vec<String>, String> {
                 out.name().into(),
             ]
         }
+        A::SbxProfile(id, Some(out)) => vec![
+            "--sbx-profile".into(),
+            id,
+            "--sbx-profile-output".into(),
+            out.name().into(),
+        ],
         A::MicEqPreset(p) => flag(&own, &[p.name().into()]),
         A::VoiceMorphVoice(voice) => flag(&own, &[voice.name().into()]),
         A::SmartVolumeMode(m) => flag(&own, &[m.name().into()]),
@@ -1599,7 +1649,7 @@ mod tests {
                 let mut m = Sample::Busy.model();
                 m.colour = Some([255, 0, 0]);
                 s.put(v, &mut m);
-                if s == Setting::EqPreset {
+                if s == Setting::EqPreset || s == Setting::SbxProfile {
                     assert_eq!(s.confirmed(v, &m), Some(true), "{s:?} {v:?}");
                 } else if !s.unreadable() {
                     assert_eq!(s.current(&m), Some(v), "{s:?} {v:?}");
