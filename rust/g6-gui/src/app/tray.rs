@@ -212,6 +212,20 @@ impl App {
         self.redraw();
     }
 
+    /// Follows the window's minimised state; a fresh minimise hides the window into the icon when the prefs say so
+    /// (minimise to tray or menu bar): it leaves the taskbar or the Dock, and the icon brings it back.
+    pub(super) fn check_minimized(&mut self) {
+        let Some(w) = self.window.clone() else {
+            return;
+        };
+        let was = self.minimized;
+        self.minimized = w.is_minimized() == Some(true);
+        if self.minimized && !was && self.prefs.minimize_hides(self.icon_shown()) {
+            self.prefs.save();
+            w.set_visible(false);
+        }
+    }
+
     /// Closing: with the icon on, the window only hides; otherwise the app ends.
     pub(super) fn close_or_hide(&mut self, event_loop: &ActiveEventLoop) {
         // A flag that missed Explorer taking the icon late is asked again before closing quits.

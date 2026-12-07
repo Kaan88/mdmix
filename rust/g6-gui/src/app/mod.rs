@@ -856,20 +856,17 @@ impl ApplicationHandler<UserEvent> for App {
                 self.size = (s.width, s.height);
                 if let Some(w) = &self.window {
                     self.maximized = w.is_maximized();
-                    let was = self.minimized;
-                    self.minimized = w.is_minimized() == Some(true);
-                    // Minimize to tray: the window leaves the taskbar; the icon brings it back.
-                    if self.minimized && !was && self.prefs.minimize_hides(self.icon_shown()) {
-                        self.prefs.save();
-                        w.set_visible(false);
-                    }
                 }
+                self.check_minimized();
                 // A minimised window polls no level; a restored one starts again.
                 self.sync_meter();
                 self.redraw();
             }
             WindowEvent::Occluded(o) => {
                 self.occluded = o;
+                // macOS tells of a minimise (into the Dock) only by the window being covered.
+                #[cfg(target_os = "macos")]
+                self.check_minimized();
                 self.sync_meter();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {

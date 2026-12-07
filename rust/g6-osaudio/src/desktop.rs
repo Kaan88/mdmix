@@ -138,12 +138,21 @@ pub fn classify_autostart(value: Option<String>, exe: &std::path::Path) -> Autos
 
 /// Adds the "Start with Windows" entry, running `command` (the program, quoted, and its arguments), or removes it
 /// for `None`.
+///
+/// macOS: the hook for "Open at login". It answers "not available yet" until the toolkit's login-item module
+/// lands; then it registers the app there, [`autostart_state`] reads it back, and g6-gui's `Os::MACOS.autostart`
+/// turns on to show the row.
 pub fn set_autostart(command: Option<&str>) -> Result<(), String> {
     #[cfg(windows)]
     {
         crate::win_desktop::set_autostart(command)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = command;
+        Err("Open at login is not available yet.".into())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = command;
         Err("Starting with the system is only set up on Windows.".into())

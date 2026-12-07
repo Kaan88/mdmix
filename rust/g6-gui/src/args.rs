@@ -14,7 +14,8 @@ g6-gui: the Sound BlasterX G6 control panel (steps G2 to G4: reads the device an
 USAGE
   g6-gui [--page <page>] [--tray]
       Open the window. --page picks the page to start on (sbx, eq, playback, mixer, mic, lighting, chain, system).
-      --tray starts in the notification area with the window hidden (what \"Start with Windows\" runs).
+      --tray starts with the window hidden in the notification area (Windows) or the menu bar (macOS); it is what
+      \"Start with Windows\" runs.
 
   g6-gui --shot <page> <light|dark> [options]
       Render one page to a PNG without a window and without a device, from a fixed device state.
@@ -22,7 +23,8 @@ USAGE
                                                      reading: before the first read; cached: the last status, inert
         --backdrop <off|mica|acrylic> the frosted chrome over a sample wallpaper (default mica, the app's default)
         --desk                       the desktop round the window, with its corners and shadow
-        --dialog <appearance|device|windows> the settings dialog over the page
+        --dialog <appearance|device|windows|macos> the settings dialog over the page (windows and macos: the
+                                     desktop page, in this system's words)
         --picker                     the Lighting page's colour picker open over it
         --gear <0-5>                 the Windows settings of that endpoint open (0 playback, then Line In,
                                      External Mic, SPDIF In, What U Hear, Mic)
@@ -181,7 +183,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                         s.dialog = Some(match v.to_ascii_lowercase().as_str() {
                             "appearance" => 0,
                             "device" => 1,
-                            "windows" => 2,
+                            "windows" | "macos" => 2,
                             _ => return Err(format!("unknown dialog page {v:?}")),
                         })
                     }
