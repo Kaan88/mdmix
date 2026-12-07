@@ -13,8 +13,16 @@ pub const SPEAKER_BITS: [(u32, &str, &str); 8] = [
     (0x400, "SR", "side right"),
 ];
 
+/// The front-of-centre pair of the legacy 7.1 mask (`KSAUDIO_SPEAKER_7POINT1`, 0xFF), named for the speaker test of
+/// such a setup but not offered as a channel of its own (the G6's setups don't use them).
+pub const LEGACY_SPEAKER_BITS: [(u32, &str, &str); 2] = [
+    (0x40, "FLC", "front left of centre"),
+    (0x80, "FRC", "front right of centre"),
+];
+
 /// The named channels of `mask`, in the order they sit in a frame (bit order), as (index in frame, short name,
-/// long name). Bits not in [`SPEAKER_BITS`] still take a frame slot but get no name.
+/// long name). Bits in neither [`SPEAKER_BITS`] nor [`LEGACY_SPEAKER_BITS`] still take a frame slot but get no
+/// name.
 pub fn channels_of_mask(mask: u32) -> Vec<(usize, &'static str, &'static str)> {
     let mut out = Vec::new();
     let mut index = 0;
@@ -23,7 +31,11 @@ pub fn channels_of_mask(mask: u32) -> Vec<(usize, &'static str, &'static str)> {
         if mask & b == 0 {
             continue;
         }
-        if let Some((_, short, long)) = SPEAKER_BITS.iter().find(|(m, _, _)| *m == b) {
+        if let Some((_, short, long)) = SPEAKER_BITS
+            .iter()
+            .chain(&LEGACY_SPEAKER_BITS)
+            .find(|(m, _, _)| *m == b)
+        {
             out.push((index, *short, *long));
         }
         index += 1;
@@ -171,6 +183,12 @@ mod tests {
         assert_eq!(names(0x60F), ["FL", "FR", "C", "LFE", "SL", "SR"]);
         // 5.1 surround: the side channels sit right after LFE in the frame
         assert_eq!(channels_of_mask(0x60F)[4].0, 4);
+        // the legacy 7.1 mask names its front-of-centre pair instead of skipping it
+        assert_eq!(
+            names(0xFF),
+            ["FL", "FR", "C", "LFE", "BL", "BR", "FLC", "FRC"]
+        );
+        assert_eq!(channels_of_mask(0xFF)[7].0, 7);
     }
 
     #[test]
