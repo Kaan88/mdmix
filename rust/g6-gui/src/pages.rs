@@ -65,15 +65,29 @@ fn quality_row(m: &Model, s: Setting, label: &str) -> Option<Item> {
     let text = s.current(m).map_or(DASH.to_string(), |v| s.text(v));
     let options: Vec<String> = s.options_in(m).into_iter().map(|(l, _)| l).collect();
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
-    let bind = match found {
-        Some((fc, _)) if !fc.supported.is_empty() => live(s),
-        _ => Bind::Off(Why::NoEndpoint),
+    let bind = match quality_bind(found.map(|(fc, _)| fc), s) {
+        Ok(s) => live(s),
+        Err(why) => Bind::Off(why),
     };
     Some(
         row(label, dd(text, &options, bind))
             .help("Windows' default format for this endpoint (shared mode).")
             .item(),
     )
+}
+
+/// What an "Audio Quality" dropdown can do: choose among the probed list, or say why it can't (the endpoint missing,
+/// the probe still to come, refused, or empty).
+fn quality_bind(fc: Option<&g6_osaudio::FormatChoices>, s: Setting) -> Result<Setting, Why> {
+    use g6_osaudio::{Probe, ProbeError};
+    let fc = fc.ok_or(Why::NoEndpoint)?;
+    match fc.probe {
+        Probe::Refused(ProbeError::ExclusiveNotAllowed) => Err(Why::ExclusiveNotAllowed),
+        Probe::Refused(ProbeError::DeviceInUse) => Err(Why::DeviceInUse),
+        Probe::NotYet => Err(Why::FormatsPending),
+        Probe::Done if fc.supported.is_empty() => Err(Why::NoFormats),
+        Probe::Done => Ok(s),
+    }
 }
 
 fn toggle_row(label: &str, on: Option<bool>, bind: Bind) -> kit::RowSpec {
@@ -1546,6 +1560,45 @@ mod tests {
                 .all(|q| (q.1 - pts[3].1).abs() < 1e-3)
         );
         assert_eq!(smooth_curve(&pts[..1], steps), pts[..1]);
+    }
+
+    #[test]
+    fn audio_quality_says_why_it_cant_be_chosen() {
+        use g6_osaudio::{DeviceFormat, FormatChoices, Probe, ProbeError};
+        let s = Setting::PlaybackQuality;
+        let cur = DeviceFormat::pcm(2, 24, 32, 48_000);
+        let fc = |probe, supported: Vec<DeviceFormat>| FormatChoices {
+            current: Some(cur),
+            supported,
+            probe,
+        };
+        assert_eq!(quality_bind(None, s), Err(Why::NoEndpoint));
+        assert_eq!(
+            quality_bind(Some(&fc(Probe::NotYet, vec![cur])), s),
+            Err(Why::FormatsPending)
+        );
+        assert_eq!(
+            quality_bind(
+                Some(&fc(
+                    Probe::Refused(ProbeError::ExclusiveNotAllowed),
+                    vec![cur]
+                )),
+                s
+            ),
+            Err(Why::ExclusiveNotAllowed)
+        );
+        assert_eq!(
+            quality_bind(
+                Some(&fc(Probe::Refused(ProbeError::DeviceInUse), vec![cur])),
+                s
+            ),
+            Err(Why::DeviceInUse)
+        );
+        assert_eq!(
+            quality_bind(Some(&fc(Probe::Done, vec![])), s),
+            Err(Why::NoFormats)
+        );
+        assert_eq!(quality_bind(Some(&fc(Probe::Done, vec![cur])), s), Ok(s));
     }
 
     #[test]

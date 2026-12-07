@@ -144,6 +144,7 @@ fn busy_formats(channels: u16, mask: u32) -> g6_osaudio::FormatChoices {
     g6_osaudio::FormatChoices {
         current: Some(f(24, 32, 48_000)),
         supported,
+        probe: g6_osaudio::Probe::Done,
     }
 }
 

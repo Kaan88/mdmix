@@ -15,6 +15,8 @@
 
 #![deny(unsafe_code)]
 
+use std::time::{Duration, Instant};
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win;
@@ -423,6 +425,28 @@ pub struct DeviceFormat {
 pub struct FormatChoices {
     pub current: Option<DeviceFormat>,
     pub supported: Vec<DeviceFormat>,
+    /// Whether `supported` is a probe's answer.
+    pub probe: Probe,
+}
+
+/// Where the list of an endpoint's formats stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Probe {
+    /// Not probed yet: the list has the current format alone.
+    #[default]
+    NotYet,
+    Done,
+    /// Windows wouldn't say which formats the endpoint takes.
+    Refused(ProbeError),
+}
+
+/// Why an endpoint's formats couldn't be asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeError {
+    /// The endpoint's "Allow applications to take exclusive control" is off.
+    ExclusiveNotAllowed,
+    /// Another application holds the endpoint in exclusive mode.
+    DeviceInUse,
 }
 
 /// The sample rates tried for the list.
@@ -587,31 +611,131 @@ pub fn format_channels(flow: Flow, current: Option<&DeviceFormat>) -> Vec<u16> {
     }
 }
 
-/// Whether the list must be probed again for an endpoint now at `now`: there is none yet, or the channels or speaker
-/// mask it was probed for changed (a playback list is made for the speaker setup's channel count).
-pub fn needs_probe(known: Option<&FormatChoices>, now: Option<&DeviceFormat>) -> bool {
-    let Some(k) = known.filter(|k| !k.supported.is_empty()) else {
-        return true;
-    };
-    let shape = |f: Option<&DeviceFormat>| f.map(|f| (f.channels, f.mask));
-    shape(k.current.as_ref()) != shape(now)
+/// How long a probed list is trusted before it is probed again.
+pub const PROBE_MAX_AGE: Duration = Duration::from_secs(10 * 60);
+
+/// What one probe of an endpoint's list found, kept by endpoint id ([`FormatCache`]).
+#[derive(Clone, Debug, PartialEq)]
+struct Probed {
+    id: String,
+    /// The playback channels and mask it was made for; `None` for a recording endpoint, whose list doesn't depend on
+    /// its format.
+    shape: Option<(u16, u32)>,
+    at: Instant,
+    supported: Vec<DeviceFormat>,
+    probe: Probe,
+}
+
+/// The probed lists, one per endpoint id. A probe counts as done even when it found nothing or was refused: it is
+/// made again only when its endpoint's shape changed, it is older than [`PROBE_MAX_AGE`], or the cache was cleared
+/// (the G6 went away and came back).
+#[derive(Clone, Debug, Default)]
+pub struct FormatCache(Vec<Probed>);
+
+/// The shape a list is made for: a playback endpoint's channels and mask, nothing for a recording one.
+fn probe_shape(flow: Flow, current: Option<&DeviceFormat>) -> Option<(u16, u32)> {
+    match flow {
+        Flow::Playback => current.map(|f| (f.channels, f.mask)),
+        Flow::Recording => None,
+    }
+}
+
+impl FormatCache {
+    /// The list kept for endpoint `id`, if it still holds for `current` at `now`.
+    pub fn fresh(
+        &self,
+        id: &str,
+        flow: Flow,
+        current: Option<&DeviceFormat>,
+        now: Instant,
+    ) -> Option<(&[DeviceFormat], Probe)> {
+        self.0
+            .iter()
+            .find(|p| p.id == id)
+            .filter(|p| p.shape == probe_shape(flow, current))
+            .filter(|p| now.saturating_duration_since(p.at) < PROBE_MAX_AGE)
+            .map(|p| (p.supported.as_slice(), p.probe))
+    }
+
+    /// Keeps what a probe of `id` found.
+    pub fn remember(
+        &mut self,
+        id: &str,
+        flow: Flow,
+        current: Option<&DeviceFormat>,
+        now: Instant,
+        supported: Vec<DeviceFormat>,
+        probe: Probe,
+    ) {
+        self.0.retain(|p| p.id != id);
+        self.0.push(Probed {
+            id: id.to_string(),
+            shape: probe_shape(flow, current),
+            at: now,
+            supported,
+            probe,
+        });
+    }
+
+    /// Forgets every list: the next read probes again.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// The choices shown: the probed list, with the current format added when the list lacks it (Windows uses it, so it
+/// is a choice whatever the probe said).
+pub fn choices(
+    current: Option<DeviceFormat>,
+    supported: &[DeviceFormat],
+    probe: Probe,
+) -> FormatChoices {
+    let mut list = supported.to_vec();
+    if let Some(c) = current
+        && !list.iter().any(|f| f.same_choice(&c))
+    {
+        list = supported_list(list.into_iter().chain(Some(c)));
+    }
+    FormatChoices {
+        current,
+        supported: list,
+        probe,
+    }
+}
+
+/// `AUDCLNT_E_UNSUPPORTED_FORMAT`, `AUDCLNT_E_DEVICE_IN_USE`, `AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED`.
+pub const AUDCLNT_E_UNSUPPORTED_FORMAT: i32 = 0x8889_0008_u32 as i32;
+pub const AUDCLNT_E_DEVICE_IN_USE: i32 = 0x8889_000A_u32 as i32;
+pub const AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED: i32 = 0x8889_000E_u32 as i32;
+
+/// What one exclusive-mode `IsFormatSupported` answer says: taken, not taken, or that the endpoint can't be asked.
+pub fn probe_answer(hr: i32) -> Result<bool, ProbeError> {
+    match hr {
+        0 => Ok(true),
+        AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED => Err(ProbeError::ExclusiveNotAllowed),
+        AUDCLNT_E_DEVICE_IN_USE => Err(ProbeError::DeviceInUse),
+        // S_FALSE, AUDCLNT_E_UNSUPPORTED_FORMAT and anything else: this format is not one it takes.
+        _ => Ok(false),
+    }
 }
 
 /// The default format of a G6 endpoint and the formats it takes; `endpoint` as for [`set_endpoint_volume`].
-/// The list from `known` is kept unless [`needs_probe`] says otherwise, so a poll costs one property read.
+/// A list `cache` holds for the endpoint is used as it is, so a read costs one property read; otherwise it is
+/// probed when `probe` is true, and with `probe` false only the current format is listed ([`Probe::NotYet`]).
 /// `None` off Windows or when Core Audio fails.
 pub fn read_formats(
     flow: Flow,
     endpoint: Option<&str>,
-    known: Option<&FormatChoices>,
+    cache: &mut FormatCache,
+    probe: bool,
 ) -> Option<FormatChoices> {
     #[cfg(windows)]
     {
-        win::read_formats(flow, endpoint, known)
+        win::read_formats(flow, endpoint, cache, probe)
     }
     #[cfg(not(windows))]
     {
-        let _ = (flow, endpoint, known);
+        let _ = (flow, endpoint, cache, probe);
         None
     }
 }
@@ -978,24 +1102,77 @@ mod tests {
     }
 
     #[test]
-    fn the_list_is_probed_again_only_for_a_new_shape() {
+    fn a_probe_is_kept_by_endpoint_until_its_shape_or_age_changes() {
         let st = DeviceFormat::pcm(2, 24, 32, 48_000);
-        let known = FormatChoices {
-            current: Some(st),
-            supported: vec![st],
-        };
-        assert!(needs_probe(None, Some(&st)));
-        assert!(needs_probe(Some(&FormatChoices::default()), Some(&st)));
+        let t = Instant::now();
+        let mut c = FormatCache::default();
+        assert!(c.fresh("a", Flow::Playback, Some(&st), t).is_none());
+        // An empty or refused probe is a probe all the same.
+        c.remember("a", Flow::Playback, Some(&st), t, vec![], Probe::Done);
+        c.remember(
+            "b",
+            Flow::Recording,
+            Some(&st),
+            t,
+            vec![],
+            Probe::Refused(ProbeError::DeviceInUse),
+        );
+        assert_eq!(
+            c.fresh("a", Flow::Playback, Some(&st), t),
+            Some((&[][..], Probe::Done))
+        );
         // Another rate or depth: the same list.
-        assert!(!needs_probe(
-            Some(&known),
-            Some(&DeviceFormat::pcm(2, 16, 16, 96_000))
-        ));
-        // 5.1 now: probed again.
-        assert!(needs_probe(
-            Some(&known),
-            Some(&DeviceFormat::pcm(6, 24, 32, 48_000))
-        ));
+        let other = DeviceFormat::pcm(2, 16, 16, 96_000);
+        assert!(c.fresh("a", Flow::Playback, Some(&other), t).is_some());
+        // 5.1 now: probed again; a recording endpoint isn't probed again for its channels.
+        let six = DeviceFormat::pcm(6, 24, 32, 48_000);
+        assert!(c.fresh("a", Flow::Playback, Some(&six), t).is_none());
+        let mono = DeviceFormat::pcm(1, 16, 16, 48_000);
+        assert_eq!(
+            c.fresh("b", Flow::Recording, Some(&mono), t).map(|x| x.1),
+            Some(Probe::Refused(ProbeError::DeviceInUse))
+        );
+        // Another endpoint, an old probe, a cleared cache: probed again.
+        assert!(c.fresh("c", Flow::Playback, Some(&st), t).is_none());
+        assert!(
+            c.fresh("a", Flow::Playback, Some(&st), t + PROBE_MAX_AGE)
+                .is_none()
+        );
+        c.clear();
+        assert!(c.fresh("a", Flow::Playback, Some(&st), t).is_none());
+    }
+
+    #[test]
+    fn the_current_format_is_always_a_choice() {
+        let cur = DeviceFormat::pcm(2, 24, 32, 48_000);
+        let got = choices(
+            Some(cur),
+            &[],
+            Probe::Refused(ProbeError::ExclusiveNotAllowed),
+        );
+        assert_eq!(got.supported, [cur]);
+        let list = [
+            DeviceFormat::pcm(2, 16, 16, 44_100),
+            DeviceFormat::pcm(2, 24, 24, 48_000),
+        ];
+        // Listed already (in another container): not added twice.
+        assert_eq!(choices(Some(cur), &list, Probe::Done).supported, list);
+        assert_eq!(choices(None, &[], Probe::Done).supported, []);
+    }
+
+    #[test]
+    fn a_probe_answer_says_why_it_failed() {
+        assert_eq!(probe_answer(0), Ok(true));
+        assert_eq!(probe_answer(1), Ok(false));
+        assert_eq!(probe_answer(AUDCLNT_E_UNSUPPORTED_FORMAT), Ok(false));
+        assert_eq!(
+            probe_answer(AUDCLNT_E_DEVICE_IN_USE),
+            Err(ProbeError::DeviceInUse)
+        );
+        assert_eq!(
+            probe_answer(AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED),
+            Err(ProbeError::ExclusiveNotAllowed)
+        );
     }
 
     #[cfg(not(windows))]
@@ -1007,7 +1184,7 @@ mod tests {
         assert!(set_endpoint_mute(Flow::Recording, None, true).is_err());
         assert!(set_monitoring_mute("Line In", true).is_err());
         assert!(set_monitoring_level("Line In", -6.0).is_err());
-        assert!(read_formats(Flow::Playback, None, None).is_none());
+        assert!(read_formats(Flow::Playback, None, &mut FormatCache::default(), true).is_none());
         assert!(
             set_device_format(Flow::Playback, None, DeviceFormat::pcm(2, 16, 16, 48_000)).is_err()
         );

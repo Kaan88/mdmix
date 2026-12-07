@@ -76,6 +76,14 @@ pub enum Why {
     NoColour,
     /// The preset's curve depends on the output, which isn't known.
     NoOutput,
+    /// The endpoint's formats are still being asked for.
+    FormatsPending,
+    /// Windows lists no format for the endpoint.
+    NoFormats,
+    /// The endpoint doesn't allow exclusive mode, so Windows won't say which formats it takes.
+    ExclusiveNotAllowed,
+    /// Another application holds the endpoint in exclusive mode.
+    DeviceInUse,
     /// A Voice Morph voice is picked only while Voice Morph is on.
     NeedsVoiceMorph,
 }
@@ -104,6 +112,14 @@ impl Why {
                 "The G6 can't be asked which colour it had: pick a colour below to turn the light on."
             }
             Why::NoOutput => "The output isn't known, so the preset's curve can't be chosen.",
+            Why::FormatsPending => "Asking Windows which formats this endpoint takes…",
+            Why::NoFormats => "Windows lists no format for this endpoint.",
+            Why::ExclusiveNotAllowed => {
+                "Windows won't list this endpoint's formats: \"Allow applications to take exclusive control\" is off in its Advanced properties."
+            }
+            Why::DeviceInUse => {
+                "Windows won't list this endpoint's formats: another application is using it in exclusive mode."
+            }
             Why::NeedsVoiceMorph => "Needs Voice Morph.",
         }
     }

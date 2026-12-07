@@ -31,8 +31,8 @@ use windows::Win32::System::Variant::{VT_BLOB, VT_LPWSTR, VT_UI4};
 use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Result};
 
 use crate::{
-    DeviceFormat, EndpointVolume, Flow, FormatChoices, LevelRange, TopologyControl, build_mixer,
-    is_g6_endpoint, monitoring_label, round_percent, round2,
+    DeviceFormat, EndpointVolume, Flow, FormatCache, FormatChoices, LevelRange, Probe,
+    TopologyControl, build_mixer, is_g6_endpoint, monitoring_label, round_percent, round2,
 };
 
 /// Joins the calling thread to the MTA and leaves it again on drop (only when this guard joined it). The raw-pointer
@@ -502,21 +502,24 @@ fn current_format(dev: &IMMDevice) -> Option<DeviceFormat> {
     }
 }
 
-/// `read_formats`: the current format and the PCM formats the endpoint takes in exclusive mode (query only; no stream
-/// is opened).
+/// `read_formats`: the current format and, unless `cache` holds them, the PCM formats the endpoint takes in exclusive
+/// mode (query only; no stream is opened). The probe stops at the first answer that says the endpoint can't be asked.
 pub fn read_formats(
     flow: Flow,
     short: Option<&str>,
-    known: Option<&FormatChoices>,
+    cache: &mut FormatCache,
+    probe: bool,
 ) -> Option<FormatChoices> {
     let _com = ComGuard::new();
     let dev = endpoint_of(flow_of(flow), short).ok()?;
+    let id = device_id(&dev).ok()?;
     let current = current_format(&dev);
-    if let Some(k) = known.filter(|_| !crate::needs_probe(known, current.as_ref())) {
-        return Some(FormatChoices {
-            current,
-            supported: k.supported.clone(),
-        });
+    let now = std::time::Instant::now();
+    if let Some((list, state)) = cache.fresh(&id, flow, current.as_ref(), now) {
+        return Some(crate::choices(current, list, state));
+    }
+    if !probe {
+        return Some(crate::choices(current, &[], Probe::NotYet));
     }
     // SAFETY: Activate gives this thread its own reference to the endpoint's audio client.
     let client: IAudioClient = unsafe { dev.Activate(CLSCTX_ALL, None) }.ok()?;
@@ -525,24 +528,31 @@ pub fn read_formats(
         Flow::Playback => current.map(|c| c.mask),
         Flow::Recording => None,
     };
-    let taken = crate::format_candidates(&channels, mask)
-        .into_iter()
-        .filter(|f| {
-            let wf = wave_format(f, false);
-            // SAFETY: `wf` lives across the call; exclusive mode gives no closest match, so none is asked for.
-            let hr = unsafe {
-                client.IsFormatSupported(
-                    AUDCLNT_SHAREMODE_EXCLUSIVE,
-                    (&raw const wf).cast::<WAVEFORMATEX>(),
-                    None,
-                )
-            };
-            hr == HRESULT(0)
-        });
-    Some(FormatChoices {
-        supported: crate::supported_list(taken.collect::<Vec<_>>()),
-        current,
-    })
+    let mut taken = Vec::new();
+    let mut state = Probe::Done;
+    for f in crate::format_candidates(&channels, mask) {
+        let wf = wave_format(&f, false);
+        // SAFETY: `wf` lives across the call; exclusive mode gives no closest match, so none is asked for.
+        let hr = unsafe {
+            client.IsFormatSupported(
+                AUDCLNT_SHAREMODE_EXCLUSIVE,
+                (&raw const wf).cast::<WAVEFORMATEX>(),
+                None,
+            )
+        };
+        match crate::probe_answer(hr.0) {
+            Ok(true) => taken.push(f),
+            Ok(false) => {}
+            Err(e) => {
+                state = Probe::Refused(e);
+                taken.clear();
+                break;
+            }
+        }
+    }
+    let supported = crate::supported_list(taken);
+    cache.remember(&id, flow, current.as_ref(), now, supported.clone(), state);
+    Some(crate::choices(current, &supported, state))
 }
 
 /// `CPolicyConfigClient` and the Windows 7+ `IPolicyConfig` (undocumented; the interface Windows' own sound panel
