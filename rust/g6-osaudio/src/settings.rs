@@ -198,6 +198,7 @@ impl SpeakerSetup {
 
 /// The reads and writes a speaker setup change makes on one playback endpoint; Windows' `IPolicyConfig` in
 /// `win_settings.rs`, fakes in the tests. `Format` is the endpoint's device and mix format pair.
+#[cfg_attr(not(windows), allow(dead_code, reason = "used by win_settings.rs"))]
 pub(crate) trait SpeakerEndpoint {
     type Format: Copy;
     /// The device and mix formats now, `Err` when they can't be read or can't carry a channel mask.
@@ -213,6 +214,7 @@ pub(crate) trait SpeakerEndpoint {
 }
 
 /// What a speaker setup mask reads as, for messages.
+#[cfg_attr(not(windows), allow(dead_code, reason = "used by win_settings.rs"))]
 fn layout_name(mask: Option<u32>) -> String {
     crate::speaker_layout(mask).unwrap_or_else(|| "an unreadable setup".into())
 }
@@ -222,6 +224,7 @@ fn layout_name(mask: Option<u32>) -> String {
 /// an endpoint without an FX property store for the mix format), so every outcome is read back. The format first,
 /// then `PhysicalSpeakers`; a refused mask that isn't already in place puts the old format back. `Ok` means the
 /// device format now carries the setup's mask; every `Err` says what Windows has now.
+#[cfg_attr(not(windows), allow(dead_code, reason = "used by win_settings.rs"))]
 pub(crate) fn apply_speaker_setup<E: SpeakerEndpoint>(
     ep: &mut E,
     setup: SpeakerSetup,

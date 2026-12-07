@@ -169,6 +169,7 @@ const WINDOW_TITLE: &str = "SoundBlaster X G6";
 /// The notification-area icon (a glyph on transparent, hand-tuned at 16 and 32 px).
 const TRAY_ICON: &[u8] = include_bytes!("../../assets/mdmix-tray.ico");
 /// The app's icon: the window's title, the taskbar and Alt+Tab.
+#[cfg(windows)]
 const APP_ICON: &[u8] = include_bytes!("../../assets/mdmix.ico");
 
 /// Adds or removes the "Start with Windows" entry, which runs this program with `--tray`. The tests write nothing.
@@ -444,10 +445,10 @@ impl App {
             return;
         };
         #[cfg(windows)]
-        #[cfg(windows)]
         if let Some(h) = hwnd(&window) {
             g6_osaudio::desktop::set_window_icon(h, APP_ICON);
         }
+        #[cfg(windows)]
         let mut sys = frost::WindowSystem(hwnd(&window));
         #[cfg(not(windows))]
         let mut sys = frost::BlurSystem(&window);

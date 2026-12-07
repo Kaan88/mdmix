@@ -1167,11 +1167,30 @@ fn every_setting_has_a_live_control_and_the_rest_say_why_not() {
         }
     }
     for s in Setting::all() {
-        assert!(live.contains(&s), "{s:?} has no control");
+        // Elsewhere an endpoint's Windows settings (behind its gear) and the speaker setup have no control yet.
+        let windows_only = matches!(
+            s,
+            Setting::PlaybackQuality
+                | Setting::RecordingQuality(_)
+                | Setting::SpeakerSetup
+                | Setting::Balance(_)
+                | Setting::DefaultDevice(_)
+                | Setting::DefaultComm(_)
+        );
+        if cfg!(windows) || !windows_only {
+            assert!(live.contains(&s), "{s:?} has no control");
+        } else {
+            assert!(!live.contains(&s), "{s:?} has a control off Windows");
+        }
     }
-    // Windows' volumes and mutes and the speaker setup stay read only.
-    for w in [Why::Windows, Why::SpeakerSetup, Why::AlreadyDefault] {
-        assert!(why.contains(&w), "{w:?}");
+    // Windows' volumes and mutes and the speaker setup stay read only; only Windows has endpoint defaults to show.
+    let whys: &[Why] = if cfg!(windows) {
+        &[Why::Windows, Why::SpeakerSetup, Why::AlreadyDefault]
+    } else {
+        &[Why::Windows, Why::SpeakerSetup]
+    };
+    for w in whys {
+        assert!(why.contains(w), "{w:?}");
     }
 }
 
@@ -1201,8 +1220,14 @@ fn the_test_sounds_and_saved_lighting_have_their_buttons() {
             _ => None,
         })
         .collect();
-    assert_eq!(speakers, ["FL", "FR", "C", "LFE", "SL", "SR"]);
-    assert!(play.contains(&Job::SpeakerTest(ALL_SPEAKERS)));
+    // The speaker test plays through Windows; elsewhere it has no buttons yet.
+    if cfg!(windows) {
+        assert_eq!(speakers, ["FL", "FR", "C", "LFE", "SL", "SR"]);
+        assert!(play.contains(&Job::SpeakerTest(ALL_SPEAKERS)));
+    } else {
+        assert!(speakers.is_empty());
+        assert!(!play.contains(&Job::SpeakerTest(ALL_SPEAKERS)));
+    }
     assert!(runs(&m, Page::Microphone).contains(&Job::VoiceTest));
     m.saved
         .save_profile(g6_device::lighting_store::LightingProfile {
