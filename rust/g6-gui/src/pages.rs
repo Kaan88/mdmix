@@ -270,11 +270,11 @@ fn eq_curve(
     let pal = env.pal;
     let dim = if off { dimmed(&pal, pal.popup) } else { pal };
     let line = if off { dim.muted } else { pal.accent };
-    let area = Rect::new(r.x + 34.0, r.y + 8.0, r.w - 34.0 - 4.0, r.h - 16.0);
+    let area = eq_plot(r);
     p.frame(area, 6.0, pal.field, pal.popup_line);
     let px = p.px().max(1.0);
     for db in [-12.0, -6.0, 0.0, 6.0, 12.0] {
-        let y = area.bottom() - 4.0 - db_frac(db) * (area.h - 8.0);
+        let y = handle_y(area, db);
         let c = if db == 0.0 {
             pal.popup_line
         } else {
@@ -292,11 +292,8 @@ fn eq_curve(
         .iter()
         .enumerate()
         .map(|(i, b)| {
-            let x = area.x + 20.0 + (area.w - 40.0) * i as f32 / 9.0;
-            b.map(|v| {
-                let v = v + pre.unwrap_or(0.0);
-                (x, area.bottom() - 4.0 - db_frac(v) * (area.h - 8.0))
-            })
+            let x = handle_x(area, i);
+            b.map(|v| (x, handle_y(area, v + pre.unwrap_or(0.0))))
         })
         .collect();
     let old = p.clip(area.inset(1.0));
@@ -305,15 +302,70 @@ fn eq_curve(
             segment(p, *a, *b, 1.0, line);
         }
     }
-    for pt in pts.iter().flatten() {
+    for (i, pt) in pts.iter().enumerate() {
+        let Some(pt) = pt else { continue };
+        let held = env.held(live(Setting::EqBand(i as u8)));
+        let (ring, dot) = if held { (7.0, 5.5) } else { (5.5, 4.0) };
         p.rbox(
-            Rect::new(pt.0 - 5.5, pt.1 - 5.5, 11.0, 11.0),
-            5.5,
+            Rect::new(pt.0 - ring, pt.1 - ring, ring * 2.0, ring * 2.0),
+            ring,
             pal.field,
         );
-        p.rbox(Rect::new(pt.0 - 4.0, pt.1 - 4.0, 8.0, 8.0), 4.0, line);
+        p.rbox(
+            Rect::new(pt.0 - dot, pt.1 - dot, dot * 2.0, dot * 2.0),
+            dot,
+            line,
+        );
     }
     p.restore(old);
+    // Each band's handle can be dragged up and down: its column is the region, and the press takes it only near
+    // the handle (see `App::grab_handle`).
+    for (i, b) in bands.iter().enumerate() {
+        if b.is_none() {
+            continue;
+        }
+        if let Ok(s) = env.gate(live(Setting::EqBand(i as u8))) {
+            env.hits.add(Hit::Handle(s), handle_column(area, i));
+        }
+    }
+}
+
+/// The plot of the curve inside the card's drawing rectangle.
+pub fn eq_plot(r: Rect) -> Rect {
+    Rect::new(r.x + 34.0, r.y + 8.0, r.w - 34.0 - 4.0, r.h - 16.0)
+}
+
+/// How far the handles' centres stand in from the plot's top and bottom.
+pub const HANDLE_INSET: f32 = 4.0;
+
+fn handle_x(area: Rect, band: usize) -> f32 {
+    area.x + 20.0 + (area.w - 40.0) * band as f32 / 9.0
+}
+
+/// The height of a handle at `db` (the band plus the preamp), clamped to the plot's range.
+pub fn handle_y(area: Rect, db: f64) -> f32 {
+    area.bottom() - HANDLE_INSET - db_frac(db) * (area.h - 2.0 * HANDLE_INSET)
+}
+
+/// The region of a band's handle: the plot's full height around the handle's x. Its top and height are the plot's,
+/// which [`handle_track`] reads back.
+pub fn handle_column(area: Rect, band: usize) -> Rect {
+    let x = handle_x(area, band);
+    Rect::new(x - 12.0, area.y, 24.0, area.h)
+}
+
+/// The rectangle for the toolkit's upright slider (whose thumb is 18 px, so its rectangle is 9 px longer than the
+/// handle's travel at each end) that maps a pointer height in `column` to the band's own dB: the handles show band
+/// plus preamp, so the travel is moved by the preamp's share of the range.
+pub fn handle_track(column: Rect, pre: f64) -> Rect {
+    let travel = column.h - 2.0 * HANDLE_INSET;
+    let shift = (pre / (EQ_DB_MAX - EQ_DB_MIN)) as f32 * travel;
+    Rect::new(
+        column.x,
+        column.y + HANDLE_INSET - 9.0 - shift,
+        column.w,
+        travel + 18.0,
+    )
 }
 
 /// A line segment of width `2 * half`, as a filled quad.
@@ -1526,6 +1578,50 @@ const TOGGLE_SMALL: (f32, f32) = (34.0, 18.0);
 
 #[cfg(test)]
 mod tests {
+    use mdshared_ui::slider::Slider;
+
+    fn band_at(pre: f64, start: f64, y: f32) -> Val {
+        let col = handle_column(eq_plot(Rect::new(0.0, 0.0, 600.0, 150.0)), 4);
+        let sl = Slider::new(EQ_DB_MIN as f32, EQ_DB_MAX as f32, start as f32)
+            .step(0.5)
+            .vertical();
+        Setting::EqBand(4).val_of(sl.value_at(handle_track(col, pre), col.cx(), y))
+    }
+
+    /// A pointer on a handle gives the band's own dB back, the preamp's offset taken out.
+    #[test]
+    fn a_handle_maps_its_height_to_the_band_db() {
+        let area = eq_plot(Rect::new(0.0, 0.0, 600.0, 150.0));
+        for pre in [0.0, 3.0, -4.5] {
+            for db in [-12.0, -7.5, 0.0, 2.5, 6.0, 12.0] {
+                let y = handle_y(area, db + pre);
+                // Where the handle is drawn clamps at the plot's ends; inside it the mapping is exact.
+                if (EQ_DB_MIN..=EQ_DB_MAX).contains(&(db + pre)) {
+                    assert_eq!(
+                        band_at(pre, 0.0, y),
+                        Val::Int((db * 10.0) as i64),
+                        "pre {pre} db {db}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_handle_drag_clamps_and_rounds_to_half_a_db() {
+        let area = eq_plot(Rect::new(0.0, 0.0, 600.0, 150.0));
+        // Far above and below the plot: the ends of the range.
+        assert_eq!(band_at(0.0, 0.0, -500.0), Val::Int(120));
+        assert_eq!(band_at(0.0, 0.0, 900.0), Val::Int(-120));
+        assert_eq!(band_at(5.0, 0.0, -500.0), Val::Int(120));
+        // Between two steps the value lands on a step: 0.1 dB above a handle at +3 is still +3, 0.3 dB above is +3.5.
+        let per_db = (area.h - 2.0 * HANDLE_INSET) / 24.0;
+        let y = handle_y(area, 3.0);
+        assert_eq!(band_at(0.0, 0.0, y - 0.1 * per_db), Val::Int(30));
+        assert_eq!(band_at(0.0, 0.0, y - 0.3 * per_db), Val::Int(35));
+        assert_eq!(band_at(0.0, 0.0, y + 0.3 * per_db), Val::Int(25));
+    }
+
     use super::*;
     use crate::sample::Sample;
 

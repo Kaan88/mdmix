@@ -966,6 +966,60 @@ mod tests {
         assert_eq!(s.current(&rig.m), Some(Val::Int(99)));
     }
 
+    /// Dragging a handle on the curve goes through the toolkit's slider over `handle_track` and the same desk as the
+    /// band's slider: one write at once, then at most one per 80 ms with the newest value, and the release sends the
+    /// last.
+    #[test]
+    fn a_handle_drag_coalesces_writes() {
+        use crate::pages::{eq_plot, handle_column, handle_track, handle_y};
+        use mdshared_ui::gfx::Rect;
+        use mdshared_ui::slider::Slider;
+        let mut rig = Rig::new();
+        let s = Setting::EqBand(3);
+        let pre = rig.m.status.eq_preamp_db.unwrap_or(0.0);
+        let now = s.current(&rig.m).expect("a band read");
+        let area = eq_plot(Rect::new(0.0, 0.0, 600.0, 150.0));
+        let col = handle_column(area, 3);
+        let track = handle_track(col, pre);
+        let mut sl = Slider::new(-12.0, 12.0, s.unit_of(now))
+            .step(0.5)
+            .vertical();
+        let from = handle_y(area, f64::from(s.unit_of(now)) + pre);
+        assert!(sl.press(track, col.cx(), from));
+        let mut cmds: Vec<Cmd> = rig
+            .act(s, s.val_of(sl.value()), Phase::Drag)
+            .into_iter()
+            .collect();
+        assert_eq!(cmds.len(), 1, "the first move goes at once");
+        // 100 moves up the plot, 4 ms apart.
+        for i in 1..=100 {
+            let y = from - i as f32 * 0.5;
+            if sl.drag(track, col.cx(), y) {
+                cmds.extend(rig.act(s, s.val_of(sl.value()), Phase::Drag));
+            }
+            rig.later(4);
+            cmds.extend(rig.desk.tick(&rig.m, rig.t));
+        }
+        let during = cmds.len();
+        assert!((2..=6).contains(&during), "{during} writes");
+        sl.release();
+        let last = s.val_of(sl.value());
+        cmds.extend(rig.act(s, last, Phase::Release));
+        rig.run(cmds);
+        assert_eq!(rig.dev.writes.last(), Some(&(s, last)));
+        assert!(rig.desk.pending.is_empty());
+        assert_eq!(s.current(&rig.m), Some(last));
+    }
+
+    #[test]
+    fn the_curve_has_a_handle_per_band_read() {
+        let out = frame_of(&Sample::Busy.model(), Page::Equalizer);
+        let n = (0..10u8)
+            .filter(|i| out.hits.rect_of(Hit::Handle(Setting::EqBand(*i))).is_some())
+            .count();
+        assert_eq!(n, 10);
+    }
+
     #[test]
     fn a_waiting_drag_value_is_sent_when_its_time_comes() {
         let mut rig = Rig::new();
@@ -1312,7 +1366,7 @@ mod tests {
     /// The setting a region writes, if it writes one.
     fn setting_of(h: Hit) -> Option<Setting> {
         match h {
-            Hit::Set(s, _) | Hit::Slide(s) | Hit::Open(s) => Some(s),
+            Hit::Set(s, _) | Hit::Slide(s) | Hit::Handle(s) | Hit::Open(s) => Some(s),
             _ => None,
         }
     }

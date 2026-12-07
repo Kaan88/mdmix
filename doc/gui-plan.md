@@ -291,7 +291,7 @@ G6:** no write in this step went to a device; everything below was checked again
   switch's own EQ rewrite (the CLI's `--set-output` sends 28 to 30 reports). Nothing was clicked in a window: the
   pointer capture, the dropdown lists (the toolkit's `menu`, Esc, arrows, Enter, the wheel), Ctrl+Z and the timer that
   sends a waiting drag value were only exercised through their parts in tests. No keyboard nudge for sliders. The
-  EQ curve's handles aren't draggable; the band sliders under it are.
+  EQ curve's handles aren't draggable (G5 changes that, below); the band sliders under it are.
 
 ## Motion (step G3, written 2026-11-24)
 
@@ -666,3 +666,19 @@ Answering each needs one read-back test with the user's permission. Until then t
 Answered on the real G6 (2026-11-24, test UI): turning off the last SBX effect makes the G6 turn SBX off itself,
 and SBC shows the same. The SBX switch shows the read-back; this is an expected side effect, not a refusal, so it
 must not spring back or show an error.
+
+### G5: Run / Not verified (2026-12-07, Windows)
+
+**Built:** the ten band handles on the EQ curve are draggable (`Hit::Handle`, `pages::handle_column/handle_track`,
+`App::grab_handle`). A press within 14 px of a handle takes it; the pointer's height goes through the toolkit's upright
+slider over a track shifted by the preamp (the curve draws band plus preamp, the write is the band alone, in 0.5 dB
+steps, clamped to the range). From there it is the band slider's own path: `Capture`, `Desk::intent` with
+`Phase::Drag`/`Release` (one write per 80 ms, newest wins), read-back, spring-back on refusal, Undo, and the same
+gating (away, reading, no status). No new write, command bytes or throttle. The preamp has no handle: it moves the
+whole curve, so its slider (the "Pre" column) stays its control. New tests: handle height to dB (with preamp offsets),
+clamping and half-dB rounding, a handle drag coalescing writes through the desk and the fake device, ten handles drawn.
+
+**Not verified:** nothing was dragged in a real window, and nothing was written to the G6; the handle's held look, the
+cursor over a handle (no resize cursor yet) and the feel of the 14 px reach are unchecked. With a preamp that pushes a
+band past the plot's ends the handle is drawn clamped but the slider thinks it is further out, so a press on it may jump
+the band by the clamped amount.

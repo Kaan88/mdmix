@@ -34,6 +34,8 @@ pub enum Hit {
     Set(Setting, Val),
     /// A slider of this setting: pressed, it is taken hold of and dragged.
     Slide(Setting),
+    /// An EQ band's handle on the curve: pressed near the handle, it is taken hold of and dragged up and down.
+    Handle(Setting),
     /// A dropdown of this setting: a click opens its choices.
     Open(Setting),
     /// A device control the window doesn't change: the pointer says so and a tip says why.

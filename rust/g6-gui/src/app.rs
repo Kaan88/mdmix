@@ -58,6 +58,9 @@ struct Capture {
     slider: Slider,
 }
 
+/// How far from an EQ handle's centre a press still takes it.
+const HANDLE_REACH: f32 = 14.0;
+
 /// The rectangle the toolkit's slider is given for a slider the kit drew in `r`: the kit's knob travels 7 px in from
 /// the ends, the toolkit's half its 18 px thumb, so the toolkit's rectangle is 2 px longer at each end.
 fn travel_rect(vertical: bool, r: Rect) -> Rect {
@@ -428,13 +431,34 @@ impl App {
     fn grab(&mut self, s: Setting, r: Rect, x: f32, y: f32) {
         let shown = self.desk.shown(&self.model);
         let vertical = vertical(s, r);
-        let Some(mut slider) = s
+        let Some(slider) = s
             .current(&shown)
             .and_then(|v| slider_for(s, v, &shown, vertical))
         else {
             return;
         };
         let track = travel_rect(vertical, r);
+        self.take(s, track, slider, x, y);
+    }
+
+    /// Takes hold of a band's handle on the EQ curve, when the press is within reach of it: the same capture, drag
+    /// throttle and Undo as the band's slider, with the pointer's height mapped through the preamp's offset.
+    fn grab_handle(&mut self, s: Setting, column: Rect, x: f32, y: f32) {
+        let shown = self.desk.shown(&self.model);
+        let pre = shown.status.eq_preamp_db.unwrap_or(0.0);
+        let Some(v) = s.current(&shown) else { return };
+        let Some(slider) = slider_for(s, v, &shown, true) else {
+            return;
+        };
+        let at = crate::pages::handle_y(column, f64::from(s.unit_of(v)) + pre);
+        if (y - at).abs() > HANDLE_REACH {
+            return;
+        }
+        self.take(s, crate::pages::handle_track(column, pre), slider, x, y);
+    }
+
+    /// The press of a slider in `track`: it takes the pointer, and the value it lands on is sent.
+    fn take(&mut self, s: Setting, track: Rect, mut slider: Slider, x: f32, y: f32) {
         if !slider.press(track, x, y) {
             return;
         }
@@ -921,6 +945,10 @@ impl App {
             self.grab(s, r, x, y);
             return;
         }
+        if let Some((Hit::Handle(s), r)) = self.hits.at_rect(x, y) {
+            self.grab_handle(s, r, x, y);
+            return;
+        }
         match self.hits.at(x, y) {
             Some(Hit::Drag) => {
                 if clicks >= 2 {
@@ -1016,7 +1044,7 @@ impl App {
             Hit::Open(Setting::Colour) => self.open_picker(),
             Hit::Open(s) => self.open_menu(s),
             // A slider is taken on the press (`grab`), not on a click.
-            Hit::Slide(_) | Hit::Drag | Hit::Inert(_) | Hit::Blocked => {}
+            Hit::Slide(_) | Hit::Handle(_) | Hit::Drag | Hit::Inert(_) | Hit::Blocked => {}
         }
         self.redraw();
         false
