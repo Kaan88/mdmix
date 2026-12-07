@@ -595,10 +595,9 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
         .help("Dynamic range compression for Dolby Digital input.")
         .item(),
     ];
-    if m.direct() && (s.decoder_mode.is_none() || s.dac_filter.is_none()) {
+    if m.direct() && s.decoder_mode.is_none() {
         decoder.push(Item::Note(
-            "The G6 reports no decoder mode or filter while Direct mode is on, so none is shown."
-                .into(),
+            "The G6 reports no decoder mode while Direct mode is on, so none is shown.".into(),
         ));
     }
     vec![
@@ -657,7 +656,14 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
                 )
                 .help("For Line Out: the Speakers output.")
                 .item(),
-            ],
+            ]
+            .into_iter()
+            .chain((m.direct() && s.dac_filter.is_none()).then(|| {
+                Item::Note(
+                    "The G6 reports no filter while Direct mode is on, so none is shown.".into(),
+                )
+            }))
+            .collect(),
         )
         .span(),
         Card::new("Decoder", decoder).span(),
