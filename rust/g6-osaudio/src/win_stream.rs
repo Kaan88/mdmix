@@ -79,8 +79,12 @@ fn open(dev: &IMMDevice) -> R<Stream> {
     }
 }
 
-/// Plays interleaved `frames` to the end, then waits for the buffer to drain.
-fn play(s: &Stream, frames: &[f32]) -> R<()> {
+/// The speaker test's answer when it was stopped part way.
+pub const CANCELLED: &str = crate::settings::SPEAKER_TEST_CANCELLED;
+
+/// Plays interleaved `frames` to the end, then waits for the buffer to drain. `stop` is asked every tick: when it
+/// says so the stream stops at once with [`CANCELLED`].
+fn play(s: &Stream, frames: &[f32], stop: &dyn Fn() -> bool) -> R<()> {
     let total = frames.len() / s.channels.max(1);
     let deadline = Instant::now() + Duration::from_secs_f64(total as f64 / f64::from(s.rate) + 3.0);
     // SAFETY: COM calls on interfaces this thread owns. GetBuffer hands a writable block of `n` frames of the
@@ -91,6 +95,9 @@ fn play(s: &Stream, frames: &[f32]) -> R<()> {
         s.client.Start().map_err(core_error)?;
         let mut pos = 0usize;
         let result = loop {
+            if stop() {
+                break Err(CANCELLED.to_string());
+            }
             if Instant::now() > deadline {
                 break Err("The G6 stopped taking sound.".to_string());
             }
@@ -169,7 +176,11 @@ fn record(s: &Stream, seconds: f64) -> R<Vec<f32>> {
 /// Noise level of the speaker test: about -10 dBFS before the Windows volume.
 const TEST_LEVEL: f32 = 0.3;
 
-pub fn speaker_test(channel: Option<&str>, report: &mut dyn FnMut(&str)) -> R<()> {
+pub fn speaker_test(
+    channel: Option<&str>,
+    report: &mut dyn FnMut(&str),
+    stop: &dyn Fn() -> bool,
+) -> R<()> {
     let _com = ComGuard::new();
     let dev = endpoint_of(eRender, None)?;
     let s = open(&dev)?;
@@ -195,7 +206,10 @@ pub fn speaker_test(channel: Option<&str>, report: &mut dyn FnMut(&str)) -> R<()
         let mut noise = test_noise(s.rate, 1.0, TEST_LEVEL, short == "LFE");
         // a short pause after each channel, so they don't run together
         noise.extend(std::iter::repeat_n(0.0, s.rate as usize * 3 / 10));
-        play(&s, &place(&noise, s.channels, &[index]))?;
+        if stop() {
+            return Err(CANCELLED.into());
+        }
+        play(&s, &place(&noise, s.channels, &[index]), stop)?;
     }
     Ok(())
 }
@@ -224,5 +238,5 @@ pub fn voice_test(seconds: f64, report: &mut dyn FnMut(&str)) -> R<()> {
         fronts
     };
     report("playing it back on the G6");
-    play(&out, &place(&mono, out.channels, &fronts))
+    play(&out, &place(&mono, out.channels, &fronts), &|| false)
 }

@@ -132,6 +132,21 @@ fn saved_lighting_jobs_change_the_store_and_apply_writes_the_light() {
     assert!(!app.sounding);
 }
 
+#[test]
+fn a_speaker_test_press_while_it_plays_stops_it() {
+    use std::sync::atomic::Ordering;
+    let (mut app, _rx) = test_app();
+    app.sounding = true;
+    app.speaker_testing = true;
+    app.run_job(Job::SpeakerTest(crate::kit::ALL_SPEAKERS));
+    assert!(app.sound_stop.load(Ordering::SeqCst));
+    // a voice test playing is not stopped by it
+    app.speaker_testing = false;
+    app.sound_stop = Default::default();
+    app.run_job(Job::SpeakerTest(0));
+    assert!(!app.sound_stop.load(Ordering::SeqCst));
+}
+
 /// One frame at 1100 x 720, so the hits (and the dialog's layout) are there to press.
 fn draw_now(app: &mut App) {
     draw_scrolled(app, 0.0);

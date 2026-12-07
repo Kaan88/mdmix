@@ -80,13 +80,23 @@ impl App {
         match job {
             Job::SpeakerTest(_) | Job::VoiceTest => {
                 if self.sounding {
-                    self.say(Toast::plain("A test sound is still playing."));
+                    // A speaker test press while the speaker test plays stops it.
+                    if self.speaker_testing && matches!(job, Job::SpeakerTest(_)) {
+                        self.sound_stop
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                        self.say(Toast::plain("Stopping the speaker test…"));
+                    } else {
+                        self.say(Toast::plain("A test sound is still playing."));
+                    }
                     return;
                 }
                 let Some(proxy) = self.jobs.clone() else {
                     return;
                 };
                 self.sounding = true;
+                self.speaker_testing = matches!(job, Job::SpeakerTest(_));
+                self.sound_stop = Default::default();
+                let stop = std::sync::Arc::clone(&self.sound_stop);
                 let task = move || -> String {
                     let mut steps = Vec::new();
                     let r = match job {
@@ -94,9 +104,11 @@ impl App {
                             let channel = g6_osaudio::signal::SPEAKER_BITS
                                 .get(usize::from(k))
                                 .map(|(_, short, _)| *short);
-                            g6_osaudio::settings::speaker_test(channel, &mut |s| {
-                                steps.push(s.to_string())
-                            })
+                            g6_osaudio::settings::speaker_test_until(
+                                channel,
+                                &mut |s| steps.push(s.to_string()),
+                                &|| stop.load(std::sync::atomic::Ordering::SeqCst),
+                            )
                         }
                         _ => g6_osaudio::settings::voice_test(3.0, &mut |s| {
                             steps.push(s.to_string())
@@ -120,13 +132,16 @@ impl App {
                     });
                 if spawned.is_err() {
                     self.sounding = false;
+                    self.speaker_testing = false;
                     self.say(Toast::plain("The test sound could not start."));
                 } else if matches!(job, Job::VoiceTest) {
                     self.say(Toast::plain(
                         "Recording 3 s from the External Mic, then playing it back…",
                     ));
                 } else {
-                    self.say(Toast::plain("Playing the speaker test…"));
+                    self.say(Toast::plain(
+                        "Playing the speaker test… (press a speaker test again to stop it)",
+                    ));
                 }
             }
             Job::SaveSwatch | Job::RemoveSwatch => {

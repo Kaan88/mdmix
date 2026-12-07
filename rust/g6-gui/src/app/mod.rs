@@ -323,6 +323,10 @@ struct App {
     jobs: Option<winit::event_loop::EventLoopProxy<UserEvent>>,
     /// A test sound is playing: another waits for it.
     sounding: bool,
+    /// The sound playing is the speaker test, which a second press of a speaker test stops.
+    speaker_testing: bool,
+    /// Asks the running speaker test to stop; a fresh flag for each test.
+    sound_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The notification-area icon, while it is on.
     tray: Option<g6_osaudio::desktop::Tray>,
     /// Started with `--tray`: the window stays hidden until the icon shows it.
@@ -381,6 +385,8 @@ impl App {
             drawn_once: false,
             jobs: None,
             sounding: false,
+            speaker_testing: false,
+            sound_stop: Default::default(),
             tray: None,
             start_hidden: false,
             #[cfg(windows)]
@@ -609,6 +615,9 @@ impl App {
     }
 
     fn quit(&mut self, event_loop: &ActiveEventLoop) {
+        // A speaker test still playing stops with the window.
+        self.sound_stop
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         // A minimised window reports a size of 0 or the icon's: only a normal window's size is kept, and only if it
         // is one the window can have.
         // A maximized window keeps the size and place it had before, and opens maximized again.
@@ -785,6 +794,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Job(text) => {
                 self.sounding = false;
+                self.speaker_testing = false;
                 self.say(Toast::plain(text));
                 self.redraw();
             }

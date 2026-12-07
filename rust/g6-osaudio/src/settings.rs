@@ -332,16 +332,29 @@ pub fn set_speaker_setup(setup: SpeakerSetup) -> Result<(), String> {
 /// endpoint's own format and speaker setup). `channel` is a short name from [`crate::signal::SPEAKER_BITS`] ("FL",
 /// "SR", ...) or `None` for every channel of the setup; about 1.3 s per channel. `report` hears each step.
 pub fn speaker_test(channel: Option<&str>, report: &mut dyn FnMut(&str)) -> Result<(), String> {
+    speaker_test_until(channel, report, &|| false)
+}
+
+/// [`speaker_test`] that stops as soon as `stop` says so (asked every few milliseconds), with
+/// [`SPEAKER_TEST_CANCELLED`] as the error.
+pub fn speaker_test_until(
+    channel: Option<&str>,
+    report: &mut dyn FnMut(&str),
+    stop: &dyn Fn() -> bool,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
-        crate::win_stream::speaker_test(channel, report)
+        crate::win_stream::speaker_test(channel, report, stop)
     }
     #[cfg(not(windows))]
     {
-        let _ = (channel, report);
+        let _ = (channel, report, stop);
         Err(NOT_AVAILABLE.into())
     }
 }
+
+/// What a stopped speaker test answers.
+pub const SPEAKER_TEST_CANCELLED: &str = "The speaker test was stopped.";
 
 /// The voice test (SBC's Voice Morph "Test"): records `seconds` from the G6's External Mic and plays it back on the
 /// G6 playback endpoint, front left and right. The G6 applies its microphone effects (Voice Morph among them) on
