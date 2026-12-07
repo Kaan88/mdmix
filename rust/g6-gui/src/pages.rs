@@ -589,15 +589,10 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
     let filter = unreported(facts::filter_label(s));
     let mut decoder = vec![
         row(
-            "Dynamic range",
+            "Dolby DRC",
             seg(&facts::DECODER_MODES, dec, live(Setting::DecoderMode)),
         )
-        .help("For Dolby Digital input.")
-        .item(),
-        row(
-            "DAC filter",
-            dd(filter, &facts::filter_labels(), live(Setting::DacFilter)),
-        )
+        .help("Dynamic range compression for Dolby Digital input.")
         .item(),
     ];
     if m.direct() && (s.decoder_mode.is_none() || s.dac_filter.is_none()) {
@@ -635,20 +630,26 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
                 Item::Note(layout_note(m)),
             ],
         ),
-        Card::new("Decoder", decoder),
         Card::new(
             "Signal path",
             vec![
-                toggle_row("Direct mode", s.direct_mode, live(Setting::DirectMode))
-                    .help(DIRECT_HELP)
-                    .item(),
-                toggle_row(
-                    "SPDIF-Out Direct",
-                    s.spdif_direct,
-                    live(Setting::SpdifDirect),
-                )
-                .help("Passes the stream to the optical output untouched. Turns off Direct mode.")
-                .item(),
+                Item::Inline(vec![
+                    (
+                        "Direct Mode".into(),
+                        Ctl::Toggle(s.direct_mode, live(Setting::DirectMode)),
+                    ),
+                    (
+                        "SPDIF-Out Direct Mode".into(),
+                        Ctl::Toggle(s.spdif_direct, live(Setting::SpdifDirect)),
+                    ),
+                ]),
+                Item::Note(format!(
+                    "Direct Mode: {DIRECT_HELP} SPDIF-Out Direct Mode passes the stream to the optical output untouched and turns off Direct Mode."
+                )),
+                Item::Inline(vec![(
+                    "Filters".into(),
+                    dd(filter, &facts::filter_labels(), live(Setting::DacFilter)),
+                )]),
                 toggle_row(
                     "Headphone virtualization to Line Out",
                     s.line_out_headphone_virtualization,
@@ -659,6 +660,7 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
             ],
         )
         .span(),
+        Card::new("Decoder", decoder).span(),
     ]
 }
 
