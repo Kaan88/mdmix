@@ -208,9 +208,10 @@ fn percent(v: Option<f64>) -> Option<i64> {
     v.and_then(|v| round_even(v * 100.0))
 }
 
-/// The noise reduction level as a percentage.
+/// The noise reduction level as a percentage: the G6 keeps 0..100 % as 0.0..0.5 (see
+/// [`crate::commands::noise_reduction_level`]).
 fn nr_percent(v: Option<f64>) -> Option<i64> {
-    percent(v)
+    v.and_then(|v| round_even(v * 200.0))
 }
 
 fn smart_volume_mode_text(v: f64) -> String {
@@ -318,6 +319,19 @@ mod tests {
             parse_mode_flags(&hid(&[0x5a, 0x39, 0x09, 0x02, 0x20, 0x64, 0x02, 0x04])),
             None
         );
+    }
+
+    #[test]
+    fn noise_reduction_level_reads_back_in_percent() {
+        // g6-sbc-mit-a: 100 % is written and read back as 0.5, 20 % as 0.1
+        for (raw, pct) in [(0.5f32, 100), (0.1, 20), (0.4, 80), (0.0, 0)] {
+            let v = f32::to_le_bytes(raw);
+            let r = hid(&[
+                0x5a, 0x11, 0x08, 0x01, 0x00, 0x95, 0x05, v[0], v[1], v[2], v[3],
+            ]);
+            let read = parse_param(&r, params::NOISE_REDUCTION_LEVEL);
+            assert_eq!(nr_percent(read), Some(pct));
+        }
     }
 
     #[test]
