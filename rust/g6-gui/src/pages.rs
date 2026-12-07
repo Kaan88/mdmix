@@ -1010,7 +1010,8 @@ fn speaker_diagram(
             (speaker_angle(short), rad)
         };
         let t = a.to_radians();
-        let (x, y) = (c.0 + d * t.sin(), c.1 - d * t.cos());
+        // spread sideways, so the front three don't touch
+        let (x, y) = (c.0 + d * 1.8 * t.sin(), c.1 - d * t.cos());
         let b = Rect::new(x - 22.0, y - 13.0, 44.0, 26.0);
         if can {
             env.button(p, &pal, b, short, Hit::Run(Job::SpeakerTest(*k)));
