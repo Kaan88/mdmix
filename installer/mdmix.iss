@@ -6,7 +6,8 @@
 ;   HKCU\Software\Microsoft\Windows\CurrentVersion\Run  "mdmix G6" = "\"<exe>\" --tray"
 ; It is written to HKCU even in an all-users (admin) install, on purpose: the app's setting can only change HKCU,
 ; and an HKLM value would start mdmix for every user with no way to turn it off from the app. In admin mode it is
-; therefore the installing admin's account that gets it.
+; therefore the installing admin's account that gets it. Setup and the uninstaller remove the value only while it
+; points at this install's g6-gui.exe (RunValueIsOurs), so a value for another copy is left alone.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -88,12 +89,49 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#RunValue}"; \
-  ValueData: """{app}\{#AppExe}"" --tray"; Flags: uninsdeletevalue; Tasks: autostart
+  ValueData: """{app}\{#AppExe}"" --tray"; Tasks: autostart
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+const RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+
+// True if the HKCU Run value "mdmix G6" starts Exe (the path in quotes, compared case-insensitively).
+function RunValueIsOurs(const Exe: String): Boolean;
+var V: String; P: Integer;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKEY_CURRENT_USER, RunKey, '{#RunValue}', V) then exit;
+  V := Trim(V);
+  if Copy(V, 1, 1) = '"' then begin
+    Delete(V, 1, 1);
+    P := Pos('"', V);
+    if P = 0 then exit;
+    V := Copy(V, 1, P - 1);
+  end else begin
+    P := Pos(' ', V);
+    if P > 0 then V := Copy(V, 1, P - 1);
+  end;
+  Result := CompareText(V, Exe) = 0;
+end;
+
+// Deletes the Run value, set by Setup or by the app's own setting, if it starts this install's exe.
+procedure RemoveOurRunValue;
+begin
+  if RunValueIsOurs(ExpandConstant('{app}\{#AppExe}')) then
+    if not RegDeleteValue(HKEY_CURRENT_USER, RunKey, '{#RunValue}') then
+      Log('Could not delete the Run value {#RunValue}');
+end;
+
+// Upgrade: if the app's own setting (or an earlier Setup) has mdmix starting with Windows, keep the task ticked.
+procedure InitializeWizard;
+begin
+  if WizardForm.PrevAppDir <> '' then
+    if RunValueIsOurs(AddBackslash(WizardForm.PrevAppDir) + '{#AppExe}') then
+      WizardSelectTasks('autostart');
+end;
+
 // PATH: the user's PATH (HKCU\Environment) in a per-user install, the machine PATH in an all-users one.
 function PathRoot: Integer;
 begin
@@ -146,14 +184,17 @@ begin
   if CurStep = ssPostInstall then begin
     if WizardIsTaskSelected('addtopath') then AddToPath(ExpandConstant('{app}'))
     else RemoveFromPath(ExpandConstant('{app}'));
+    if not WizardIsTaskSelected('autostart') then RemoveOurRunValue;
   end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var Data: String;
 begin
-  if CurUninstallStep = usUninstall then
+  if CurUninstallStep = usUninstall then begin
     RemoveFromPath(ExpandConstant('{app}'));
+    RemoveOurRunValue;
+  end;
   if CurUninstallStep = usPostUninstall then begin
     // Settings, status cache and log. Kept unless the user says otherwise (silent uninstall keeps them).
     Data := ExpandConstant('{localappdata}\g6-gui');
