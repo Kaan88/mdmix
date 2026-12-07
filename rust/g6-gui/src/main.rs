@@ -5,8 +5,9 @@
 //! renders a page to a PNG with no window and no device.
 
 #![forbid(unsafe_code)]
-// A release build on Windows is a GUI program: no console window opens behind it. (So `--help`, a bad argument and
-// the `--shots` summary print nowhere there; `--shots` still writes its PNGs. Debug builds keep the console.)
+// A release build on Windows is a GUI program: no console window opens behind it. Its stdout and stderr go nowhere
+// unless redirected (`--shots` still writes its PNGs; from PowerShell use `Start-Process -Wait`, or a debug build, to
+// see the text). A panic or a startup failure is appended to `g6-gui.log` (see `log`).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
@@ -22,6 +23,7 @@ mod icons;
 mod intent;
 mod kit;
 mod levels;
+mod log;
 mod model;
 mod pages;
 mod pick;
@@ -39,6 +41,7 @@ use args::Mode;
 const SHOT_DIR: &str = "target/g6-gui-shots";
 
 fn main() -> ExitCode {
+    log::install_panic_hook();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match args::parse(&argv) {
         Err(e) => {
@@ -49,13 +52,20 @@ fn main() -> ExitCode {
             print!("{}", args::USAGE);
             ExitCode::SUCCESS
         }
-        Ok(Mode::Run { page }) => ExitCode::from(u8::try_from(app::run(page)).unwrap_or(1)),
+        Ok(Mode::Run { page }) => {
+            let code = app::run(page);
+            if code != 0 {
+                log::append(&format!("the window ended with exit code {code}"));
+            }
+            ExitCode::from(u8::try_from(code).unwrap_or(1))
+        }
         Ok(Mode::Shot(a)) => match shot::write(&a, Path::new(SHOT_DIR)) {
             Ok(path) => {
                 println!("{}", path.display());
                 ExitCode::SUCCESS
             }
             Err(e) => {
+                log::append(&format!("{e}"));
                 eprintln!("g6-gui: {e}");
                 ExitCode::FAILURE
             }
@@ -66,6 +76,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
+                log::append(&format!("{e}"));
                 eprintln!("g6-gui: {e}");
                 ExitCode::FAILURE
             }
