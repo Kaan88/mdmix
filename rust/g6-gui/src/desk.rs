@@ -1800,6 +1800,7 @@ mod tests {
         let meters = Meters::none();
         let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
         let input = FrameIn {
+            gear: None,
             model: m,
             prefs: &prefs,
             pal: mdshared_ui::theme::LIGHT,

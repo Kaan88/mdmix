@@ -24,6 +24,8 @@ USAGE
         --desk                       the desktop round the window, with its corners and shadow
         --dialog <appearance|device> the settings dialog over the page
         --picker                     the Lighting page's colour picker open over it
+        --gear <0-5>                 the Windows settings of that endpoint open (0 playback, then Line In,
+                                     External Mic, SPDIF In, What U Hear, Mic)
         --out <file.png>             default: target/g6-gui-shots/<name>.png
         --size <WxH>                 logical px (default 1180x780)
         --scale <n>                  device pixels per logical px (default 1)
@@ -49,6 +51,8 @@ pub struct ShotArgs {
     pub scale: f32,
     /// Desktop round the window, with its rounded corners and shadow, as the mockup shows it.
     pub desk: bool,
+    /// The endpoint whose gear is open (`model::OS_ENDPOINTS`).
+    pub gear: Option<u8>,
 }
 
 impl ShotArgs {
@@ -64,6 +68,7 @@ impl ShotArgs {
             size: (1180, 780),
             scale: 1.0,
             desk: false,
+            gear: None,
         }
     }
 
@@ -155,7 +160,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                     .picker = true
             }
             "--shots" => shots = Some(PathBuf::from(value(&mut it, a)?)),
-            "--backdrop" | "--sample" | "--dialog" | "--out" | "--size" | "--scale" => {
+            "--backdrop" | "--sample" | "--dialog" | "--out" | "--size" | "--scale" | "--gear" => {
                 let v = value(&mut it, a)?;
                 let s = shot
                     .as_mut()
@@ -177,6 +182,16 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                         })
                     }
                     "--out" => s.out = Some(PathBuf::from(v)),
+                    "--gear" => {
+                        s.gear = Some(
+                            v.parse::<u8>()
+                                .ok()
+                                .filter(|&i| usize::from(i) < crate::model::OS_ENDPOINTS)
+                                .ok_or_else(|| {
+                                    format!("--gear is an endpoint 0 to 5, not {v:?}")
+                                })?,
+                        )
+                    }
                     "--size" => s.size = parse_size(&v)?,
                     _ => {
                         s.scale = v

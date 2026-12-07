@@ -241,6 +241,8 @@ struct App {
     focus: Option<Focus>,
     /// The chain stage the page was opened from: the page shows the "Signal chain" button, which goes back to it.
     from_stage: Option<(Page, u8)>,
+    /// The endpoint whose gear is open on the page.
+    gear: Option<u8>,
     /// `hits` is the drawn page's: a page switch makes them stale until the next frame, and the keys then neither
     /// walk the Tab order nor drop a focus they can't find.
     hits_fresh: bool,
@@ -312,6 +314,7 @@ impl App {
             capture: None,
             focus: None,
             from_stage: None,
+            gear: None,
             hits_fresh: false,
             levels,
             meters: Meters::none(),
@@ -1041,6 +1044,7 @@ impl App {
             self.fx.begin_page(&p, self.view);
             self.drop_focus();
             self.from_stage = None;
+            self.gear = None;
             self.hits_fresh = false;
             self.page = page;
             let (content, view) = (self.max_scroll + self.view.h, self.view.h);
@@ -1079,6 +1083,7 @@ impl App {
         // The pending values are drawn over the device's until their read-back comes.
         let shown = self.desk.shown(&self.model);
         let input = FrameIn {
+            gear: self.gear,
             model: &shown,
             prefs: &self.prefs,
             pal,
@@ -1447,6 +1452,8 @@ impl App {
             | Hit::Inert(_)
             | Hit::Blocked => {}
             Hit::Run(job) => self.run_job(job),
+            Hit::Gear(i) => self.gear = if self.gear == Some(i) { None } else { Some(i) },
+            Hit::Label => {}
         }
         self.redraw();
         false
@@ -2281,6 +2288,7 @@ mod tests {
         let mut gfx = Gfx::new();
         let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
         let input = FrameIn {
+            gear: None,
             model: &shown,
             prefs: &app.prefs,
             pal,

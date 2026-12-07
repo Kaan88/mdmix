@@ -51,6 +51,11 @@ pub enum Hit {
     Blocked,
     /// A one-off job the window runs: a test sound, or a change to its saved lighting.
     Run(Job),
+    /// An endpoint's gear (an index into `model::OS_ENDPOINTS`): opens or closes its Windows settings (Audio Quality,
+    /// balance, the two defaults) under its row, as SBC's per-endpoint settings button.
+    Gear(u8),
+    /// A row's label: nothing to click, it only carries the row's tip.
+    Label,
 }
 
 /// What a [`Hit::Run`] does. None of it is a G6 setting: the tests play sound through Windows, the saved lighting
@@ -208,7 +213,7 @@ impl Focus {
 pub struct Hits(
     Vec<(Hit, Rect)>,
     Vec<(Hit, Rect)>,
-    Vec<(Rect, &'static str)>,
+    Vec<(Rect, String)>,
     /// What Tab reaches (the sliders and the focusable buttons), whole and in drawing order.
     Vec<(Hit, Rect)>,
     /// The sliders drawn as dials (`crate::dial`): dragged up and down from where they stand.
@@ -219,7 +224,7 @@ impl Hit {
     /// Whether a click on the region does anything: the title row drags the window, a read-only control is inert,
     /// and what the open colour picker covers is not there to be hit.
     pub fn acts(self) -> bool {
-        !matches!(self, Hit::Drag | Hit::Inert(_) | Hit::Blocked)
+        !matches!(self, Hit::Drag | Hit::Inert(_) | Hit::Blocked | Hit::Label)
     }
 }
 
@@ -277,18 +282,18 @@ impl Hits {
     }
 
     /// A tip for the control whose region is `r` (shown while it is the one under the pointer).
-    pub fn add_tip(&mut self, r: Rect, text: &'static str) {
-        self.2.push((r, text));
+    pub fn add_tip(&mut self, r: Rect, text: impl Into<String>) {
+        self.2.push((r, text.into()));
     }
 
     /// The tip for the region at the point, if its top region is one that has a tip.
-    pub fn tip_at(&self, x: f32, y: f32) -> Option<(Rect, &'static str)> {
+    pub fn tip_at(&self, x: f32, y: f32) -> Option<(Rect, &str)> {
         let (_, top) = self.at_rect(x, y)?;
         self.2
             .iter()
             .rev()
             .find(|(r, _)| *r == top && r.contains(x, y))
-            .copied()
+            .map(|(r, t)| (*r, t.as_str()))
     }
 
     /// How many regions there are; a mark for `clip_from`.
@@ -1047,6 +1052,9 @@ pub struct RowSpec {
     /// A mute drawn as a speaker icon right before the control (SBC's way: the mute beside its slider): whether it
     /// is muted, and the setting a click writes.
     pub mute: Option<(Option<bool>, Bind)>,
+    /// A gear after the control that opens the Windows settings of this endpoint (`model::OS_ENDPOINTS`), and
+    /// whether they are open.
+    pub gear: Option<(u8, bool)>,
 }
 
 #[derive(Clone, Debug)]
@@ -1091,6 +1099,7 @@ pub fn row(label: &str, ctl: Ctl) -> RowSpec {
         child: false,
         badge: None,
         mute: None,
+        gear: None,
     }
 }
 
@@ -1106,6 +1115,11 @@ impl RowSpec {
     /// The row's mute, as a speaker icon before its control.
     pub fn mute(mut self, muted: Option<bool>, bind: Bind) -> RowSpec {
         self.mute = Some((muted, bind));
+        self
+    }
+    /// The gear of endpoint `i`, `open` while its settings show under the row.
+    pub fn gear(mut self, i: u8, open: bool) -> RowSpec {
+        self.gear = Some((i, open));
         self
     }
     pub fn badge(mut self, text: &str, tone: Tone) -> RowSpec {
@@ -1273,7 +1287,6 @@ const CARD_HEAD_LINE: f32 = 47.0;
 pub const CARD_FOOT: f32 = 8.0;
 pub const GRID_GAP: f32 = 12.0;
 pub const COL_MIN: f32 = 280.0;
-const HELP_LINE: f32 = 14.0;
 const CTL_GAP: f32 = 12.0;
 const RACK_H: f32 = 340.0;
 const RACK_HEAD: f32 = 34.0;
@@ -1350,13 +1363,16 @@ pub const LABEL_COL: f32 = 220.0;
 /// The room a row's mute icon takes before its control.
 pub const MUTE_W: f32 = 30.0;
 
-/// How much lower a row's help starts in the label-column layout, where the control shares the label's line.
-const COL_HELP_DROP: f32 = 4.0;
-
 /// The widest a slider gets in the label-column layout.
 const COL_SLIDER_W: f32 = 300.0;
 
-/// Where a row puts its label, help and control.
+/// The height of a row: comfortable room above and below a 28 px control.
+pub const ROW_H: f32 = 40.0;
+
+/// The room a row's gear takes after its control.
+pub const GEAR_W: f32 = 34.0;
+
+/// Where a row puts its label and control. A row's help is its label's tip, not a line under it.
 struct RowLay {
     h: f32,
     /// The control goes under the label (it does not fit beside it).
@@ -1366,7 +1382,6 @@ struct RowLay {
     ctl_y: f32,
     /// In the label-column layout: where the control begins, from the row's left (after the mute icon).
     ctl_x: Option<f32>,
-    lines: Vec<String>,
     label_cy: f32,
 }
 
@@ -1379,27 +1394,14 @@ fn badge_room(p: &mut Painter, r: &RowSpec) -> f32 {
     r.badge.as_ref().map_or(0.0, |(t, _)| badge_w(p, t) + 8.0)
 }
 
-/// The mockup's row: the label takes the room it needs on one line and the control the rest; a control that cannot
-/// shrink to what is left, or a help text that would run past two lines beside it, goes under the label.
+/// SBC's row: a label column with the control right after it (after a longer label, a gap); a control that cannot
+/// shrink to what is left beside the label goes under it.
 fn layout_row(p: &mut Painter, r: &RowSpec, inner_w: f32) -> RowLay {
     let inner_w = inner_w.min(ROW_MAX_W);
     let indent = if r.child { 16.0 } else { 0.0 };
-    let avail = inner_w - indent;
+    let gear = if r.gear.is_some() { GEAR_W } else { 0.0 };
+    let avail = inner_w - indent - gear;
     let (want, min) = ctl_want(p, &r.ctl, avail);
-    let help = |p: &mut Painter, w: f32| {
-        if r.help.is_empty() {
-            Vec::new()
-        } else {
-            wrap(p, Face::Ui, SIZE_SMALL, &r.help, w.max(40.0))
-        }
-    };
-    let help_h = |n: usize| {
-        if n == 0 {
-            0.0
-        } else {
-            26.0 + HELP_LINE * n as f32
-        }
-    };
     if r.label.is_empty() {
         // A control with no label (an effect's level) has the whole row.
         let w = match r.ctl {
@@ -1407,13 +1409,12 @@ fn layout_row(p: &mut Painter, r: &RowSpec, inner_w: f32) -> RowLay {
             _ => want.min(avail),
         };
         return RowLay {
-            h: 34.0,
+            h: ROW_H,
             stacked: false,
             ctl_w: w,
             ctl_y: 0.0,
             ctl_x: None,
-            lines: Vec::new(),
-            label_cy: 17.0,
+            label_cy: ROW_H / 2.0,
         };
     }
     let label_w = label_w_of(p, r);
@@ -1431,68 +1432,28 @@ fn layout_row(p: &mut Painter, r: &RowSpec, inner_w: f32) -> RowLay {
             Ctl::Slider { .. } => want.min(COL_SLIDER_W).min(room),
             _ => want.min(room),
         };
-        // the help runs under the label and the control, across the row
-        let lines = help(p, avail);
-        let h = if lines.is_empty() {
-            34.0
-        } else {
-            help_h(lines.len()).max(40.0) + COL_HELP_DROP
-        };
         return RowLay {
-            h,
+            h: ROW_H,
             stacked: false,
             ctl_w: cw,
             ctl_y: 0.0,
             ctl_x: Some(col + lead),
-            label_cy: if lines.is_empty() { h / 2.0 } else { 13.0 },
-            lines,
+            label_cy: ROW_H / 2.0,
         };
     }
-    let room = avail - label_w - CTL_GAP - lead;
-    let inline = if want <= room {
-        Some(want)
-    } else if min <= room {
-        Some(room)
-    } else {
-        None
-    };
-    if let Some(cw) = inline {
-        let lines = help(p, avail - cw - CTL_GAP);
-        if lines.len() <= 2 {
-            let h = if lines.is_empty() {
-                34.0
-            } else {
-                help_h(lines.len()).max(40.0)
-            };
-            return RowLay {
-                h,
-                stacked: false,
-                ctl_w: cw,
-                ctl_y: 0.0,
-                ctl_x: None,
-                label_cy: if lines.is_empty() { h / 2.0 } else { 13.0 },
-                lines,
-            };
-        }
-    }
-    let lines = help(p, avail);
-    let head = if lines.is_empty() {
-        28.0
-    } else {
-        help_h(lines.len()) - 2.0
-    };
+    // Too narrow for the label and the control on one line: the control goes under the label.
+    let head = 28.0;
     let ctl_h = ctl_height(&r.ctl).max(28.0);
     RowLay {
-        h: head + ctl_h + 6.0,
+        h: head + ctl_h + 10.0,
         stacked: true,
         ctl_w: match r.ctl {
-            Ctl::Slider { .. } | Ctl::Dropdown { .. } => avail,
-            _ => want.min(avail),
+            Ctl::Slider { .. } | Ctl::Dropdown { .. } => avail - lead,
+            _ => want.min(avail - lead),
         },
         ctl_y: head,
         ctl_x: None,
-        label_cy: if lines.is_empty() { 15.0 } else { 13.0 },
-        lines,
+        label_cy: 16.0,
     }
 }
 
@@ -1706,6 +1667,33 @@ fn draw_ctl(
     }
 }
 
+/// An endpoint's gear: a click shows or hides its Windows settings under the row.
+fn draw_gear(p: &mut Painter, env: &mut Env, r: Rect, i: u8, open: bool) {
+    let pal = env.pal;
+    let hit = Hit::Gear(i);
+    if open {
+        p.rbox(r, 4.0, mix(pal.accent, pal.popup, 0.8));
+    } else if env.is_hover(hit) {
+        p.rbox(r, 4.0, mix(pal.text, pal.popup, 0.9));
+    }
+    p.icon(
+        crate::icons::GEAR,
+        15.0,
+        r.cx(),
+        r.cy(),
+        if open { pal.accent } else { pal.text },
+    );
+    env.hits.add_focusable(hit, r);
+    env.hits.add_tip(
+        r,
+        if open {
+            "Hide this input's Windows settings."
+        } else {
+            "Audio Quality, balance and default device (Windows)."
+        },
+    );
+}
+
 /// A mute as a speaker icon (crossed out while muted); a click asks for the other state.
 fn draw_mute(p: &mut Painter, env: &mut Env, r: Rect, muted: Option<bool>, bind: Bind) {
     let pal = env.pal;
@@ -1756,10 +1744,16 @@ fn draw_items(
                 let row_area = Rect::new(area.x, area.y, area.w.min(ROW_MAX_W), area.h);
                 let indent = if r.child { 16.0 } else { 0.0 };
                 let lx = area.x + indent;
-                let avail = row_area.w - indent;
+                let gear_w = if r.gear.is_some() { GEAR_W } else { 0.0 };
+                let avail = row_area.w - indent - gear_w;
+                let lead = if r.mute.is_some() || matches!(r.ctl, Ctl::Slider { .. }) {
+                    MUTE_W
+                } else {
+                    0.0
+                };
                 if r.child {
                     p.fill(
-                        Rect::new(area.x + 5.0, y + 2.0, p.px().max(1.0), lay.h - 4.0),
+                        Rect::new(area.x + 5.0, y + 4.0, p.px().max(1.0), lay.h - 8.0),
                         pal.popup_line,
                     );
                 }
@@ -1768,43 +1762,32 @@ fn draw_items(
                     let max = if lay.stacked {
                         avail
                     } else if let Some(cx) = lay.ctl_x {
-                        cx - CTL_GAP
+                        cx - lead - CTL_GAP
                     } else {
-                        // A whole pixel of slack: the measured label must not come out a hair over its room.
-                        (avail - lay.ctl_w - CTL_GAP).max(label_w_of(p, r) + 1.0)
+                        avail
                     };
                     let used = p.text(Face::Ui, SIZE_LABEL, lx, label_cy, &r.label, pal.text, max);
                     if let Some((t, tone)) = &r.badge {
                         badge(p, pal, lx + used + 8.0, label_cy, t, *tone);
                     }
-                }
-                for (i, l) in lay.lines.iter().enumerate() {
-                    p.text(
-                        Face::Ui,
-                        SIZE_SMALL,
-                        lx,
-                        y + 29.0
-                            + if lay.ctl_x.is_some() {
-                                COL_HELP_DROP
-                            } else {
-                                0.0
-                            }
-                            + HELP_LINE * i as f32,
-                        l,
-                        pal.muted,
-                        avail,
-                    );
+                    // The row's help is the label's tip.
+                    if !r.help.is_empty() {
+                        let lr = Rect::new(lx, label_cy - 10.0, used.max(1.0), 20.0);
+                        env.hits.add(Hit::Label, lr);
+                        env.hits.add_tip(lr, r.help.clone());
+                    }
                 }
                 let ctl_r = if lay.stacked {
-                    Rect::new(lx, y + lay.ctl_y, avail, lay.h - lay.ctl_y - 6.0)
+                    Rect::new(
+                        lx + lead,
+                        y + lay.ctl_y,
+                        lay.ctl_w,
+                        lay.h - lay.ctl_y - 10.0,
+                    )
                 } else if let Some(cx) = lay.ctl_x {
-                    // on the label's line: the help, if any, runs under both
-                    let h = if lay.lines.is_empty() { lay.h } else { 26.0 };
-                    Rect::new(lx + cx, y, lay.ctl_w, h)
-                } else if r.label.is_empty() {
-                    Rect::new(lx, y, lay.ctl_w, lay.h)
+                    Rect::new(lx + cx, y, lay.ctl_w, lay.h)
                 } else {
-                    Rect::new(row_area.right() - lay.ctl_w, y, lay.ctl_w, lay.h)
+                    Rect::new(lx, y, lay.ctl_w, lay.h)
                 };
                 if let Some((muted, bind)) = r.mute {
                     let ir = Rect::new(
@@ -1815,7 +1798,19 @@ fn draw_items(
                     );
                     draw_mute(p, env, ir, muted, bind);
                 }
-                draw_ctl(p, env, ground, pal, &r.ctl, ctl_r, lay.stacked);
+                draw_ctl(
+                    p,
+                    env,
+                    ground,
+                    pal,
+                    &r.ctl,
+                    ctl_r,
+                    lay.stacked || lay.ctl_x.is_some(),
+                );
+                if let Some((i, open)) = r.gear {
+                    let gr = Rect::new(ctl_r.right() + 6.0, ctl_r.cy() - 14.0, 28.0, 28.0);
+                    draw_gear(p, env, gr, i, open);
+                }
                 y += lay.h;
             }
             Item::Sub(t) => {

@@ -65,6 +65,8 @@ pub fn tip_over(hits: &Hits, x: f32, y: f32) -> Option<Over<Rect>> {
 pub struct FrameIn<'a> {
     pub model: &'a Model,
     pub prefs: &'a Prefs,
+    /// The endpoint whose gear is open (its Windows settings shown under its row).
+    pub gear: Option<u8>,
     pub pal: mdshared_ui::theme::Palette,
     pub page: Page,
     /// Logical window size.
@@ -465,49 +467,6 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
     );
     y += 28.0 + 10.0;
 
-    // Speaker setup: Windows' setting of the output in use, on one line with its label. One that isn't stereo, 5.1 or
-    // 7.1 is said in the label and nothing is chosen.
-    let layout = m.mixer.as_ref().and_then(|v| v.speaker_layout.as_deref());
-    let chosen = m.mixer.as_ref().and_then(|v| v.layout_index());
-    let caption = match (layout, chosen) {
-        (Some(l), None) => format!("Speaker setup · {l}"),
-        _ => "Speaker setup".to_string(),
-    };
-    let sw = kit::seg_width(p, &facts::LAYOUTS, true).ceil();
-    // The label shares the line with the control when it fits beside it; otherwise it has a line above.
-    let beside = p.measure(Face::Ui, 12.0, &caption) <= inner - sw - 8.0;
-    if !beside {
-        p.text(Face::Ui, 12.0, x, y + 8.0, &caption, pal.muted, inner);
-        y += 18.0;
-    }
-    let lay_r = Rect::new(x + inner - sw, y, sw, kit::SEG_H_SM);
-    if beside {
-        p.text(
-            Face::Ui,
-            12.0,
-            x,
-            y + kit::SEG_H_SM / 2.0,
-            &caption,
-            pal.muted,
-            inner - sw - 8.0,
-        );
-    }
-    kit::draw_seg_with(
-        p,
-        &live,
-        Some((&mut *env.anim, Id::new("side-layout"))),
-        lay_r,
-        &facts::LAYOUTS,
-        chosen,
-        None,
-        kit::SegKind {
-            small: true,
-            fill: false,
-        },
-    );
-    env.hits.add(Hit::Inert(Why::SpeakerSetup), lay_r);
-    y += kit::SEG_H_SM + 10.0;
-
     // The pages: 34 high, 2 apart, the current one on the `on` fill with the accent mark. The mark and its fill slide
     // from the page that was current to the one that is (167 ms), kept relative to the list so a sidebar that
     // reflows (the speaker caption wrapping) does not set them sliding; hover fades in and out (83 ms).
@@ -724,7 +683,14 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
     let used = if page == Page::Chain {
         crate::chain::draw_chain(p, env, Rect::new(x, y, w, 0.0))
     } else {
-        let cards = pages::cards(page, input.model, input.prefs, input.meters, input.now);
+        let cards = pages::cards(
+            page,
+            input.model,
+            input.prefs,
+            input.meters,
+            input.now,
+            input.gear,
+        );
         kit::flow(p, env, Rect::new(x, y, w, 0.0), &cards)
     };
     let content = (start + used + 24.0) - (view.y - input.scroll);
@@ -794,6 +760,7 @@ mod tests {
         let mut gfx = Gfx::new();
         let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
         let input = FrameIn {
+            gear: None,
             model: &model,
             prefs: &prefs,
             pal,
@@ -829,6 +796,7 @@ mod tests {
                 let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
                 let meters = Meters::none();
                 let input = FrameIn {
+                    gear: None,
                     model: &model,
                     prefs: &prefs,
                     pal,
@@ -1007,6 +975,7 @@ mod tests {
         let meters = Meters::none();
         let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
         let input = FrameIn {
+            gear: None,
             model: &model,
             prefs: &prefs,
             pal: LIGHT,
@@ -1113,6 +1082,7 @@ mod tests {
             self.fx.anim.begin_frame(now);
             let meters = Meters::none();
             let input = FrameIn {
+                gear: None,
                 model: &self.model,
                 prefs: &self.prefs,
                 pal: LIGHT,

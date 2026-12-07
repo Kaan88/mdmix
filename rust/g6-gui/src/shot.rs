@@ -59,6 +59,7 @@ pub fn render(args: &ShotArgs) -> Bitmap {
         Sample::Live | Sample::Away | Sample::Reading | Sample::Cached => Meters::none(),
     };
     let input = FrameIn {
+        gear: args.gear,
         model: &model,
         prefs: &prefs,
         pal,

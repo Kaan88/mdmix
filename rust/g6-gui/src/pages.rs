@@ -77,6 +77,7 @@ fn quality_row(m: &Model, s: Setting, label: &str) -> Option<Item> {
     Some(
         row(label, dd(text, &options, bind))
             .help("Windows' default format for this endpoint (shared mode).")
+            .child()
             .item(),
     )
 }
@@ -162,13 +163,14 @@ pub fn cards(
     prefs: &Prefs,
     meters: &Meters,
     now: Instant,
+    gear: Option<u8>,
 ) -> Vec<Card<'static>> {
     match page {
         Page::Sbx => sbx(m),
         Page::Equalizer => equalizer(m),
-        Page::Playback => playback(m),
+        Page::Playback => playback(m, gear),
         Page::Mixer => mixer(m, meters, now),
-        Page::Microphone => microphone(m),
+        Page::Microphone => microphone(m, gear),
         Page::Lighting => lighting(m),
         Page::Settings => settings(m, prefs),
         Page::Chain => Vec::new(),
@@ -234,11 +236,6 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
         })
         .collect();
     let sel = facts::index_of(&facts::SMART_MODES, s.smart_volume_mode.as_deref());
-    let helps: String = EFFECTS
-        .iter()
-        .map(|(_, name, help)| format!("{name}: {help}"))
-        .collect::<Vec<_>>()
-        .join(" ");
     out.push(
         Card::new("Acoustic Engine", vec![])
             .head(s.sbx_enabled, live(Setting::Sbx))
@@ -254,9 +251,6 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
                 )
                 .help("The command line writes Loud and Night; Normal is read only.")
                 .item(),
-                Item::Note(format!(
-                    "The switch above is SBX, the master switch for the five effects; it turns Scout Mode off. {helps} Drag a dial up or down, or use the arrow keys, Page Up/Down, Home and End."
-                )),
             ]))
             .span()
             .off(bypassed),
@@ -264,22 +258,46 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
     out
 }
 
-/// Windows' settings of an endpoint of `model::OS_ENDPOINTS` beside its volume: the left/right balance, and the
-/// "Set Default" pair (default device, default communication device), each a switch that is on where the endpoint
-/// has that role.
-fn endpoint_rows(m: &Model, i: u8, with_name: bool) -> Vec<Item> {
-    let mx = m.mixer.as_ref();
-    let name = crate::model::os_endpoint(i).2;
-    let label = |what: &str| {
-        if with_name {
-            format!("{name} {what}")
-        } else {
-            let mut c = what.chars();
-            c.next()
-                .map(|f| f.to_uppercase().chain(c).collect())
-                .unwrap_or_default()
-        }
+/// Whether Windows gave anything of endpoint `i` (`model::OS_ENDPOINTS`) that its gear would show: an endpoint it
+/// doesn't expose has no gear rather than a panel of dashes.
+fn has_endpoint_settings(m: &Model, i: u8) -> bool {
+    let Some(mx) = m.mixer.as_ref().filter(|_| cfg!(windows)) else {
+        return false;
     };
+    let k = usize::from(i);
+    mx.balance[k].is_some()
+        || mx.defaults[k].is_some()
+        || quality_setting(i).is_some_and(|s| s.formats(Some(mx)).is_some())
+}
+
+/// The "Audio Quality" of endpoint `i`, where SBC has one.
+fn quality_setting(i: u8) -> Option<Setting> {
+    match i {
+        0 => Some(Setting::PlaybackQuality),
+        n if crate::model::QUALITY_INPUTS.contains(&(n - 1)) => {
+            Some(Setting::RecordingQuality(n - 1))
+        }
+        _ => None,
+    }
+}
+
+/// A row with the gear of endpoint `i` when Windows exposes it, followed (while the gear is open) by its settings.
+fn with_gear(m: &Model, r: kit::RowSpec, i: u8, open: Option<u8>) -> Vec<Item> {
+    if !has_endpoint_settings(m, i) {
+        return vec![r.item()];
+    }
+    let is_open = open == Some(i);
+    let mut out = vec![r.gear(i, is_open).item()];
+    if is_open {
+        out.extend(endpoint_settings(m, i));
+    }
+    out
+}
+
+/// SBC's settings of an endpoint, behind its gear: Audio Quality, the left/right balance, and the "Set Default"
+/// pair (default device, default communication device), each a switch that is on where the endpoint has that role.
+fn endpoint_settings(m: &Model, i: u8) -> Vec<Item> {
+    let mx = m.mixer.as_ref();
     let k = usize::from(i);
     let bal = mx.and_then(|x| x.balance[k]);
     let defaults = mx.and_then(|x| x.defaults[k]);
@@ -296,33 +314,49 @@ fn endpoint_rows(m: &Model, i: u8, with_name: bool) -> Vec<Item> {
         Some(true) => Bind::Off(Why::AlreadyDefault),
         _ => gate(on.is_some(), s),
     };
-    vec![
-        row(
-            &label("balance"),
-            Ctl::Slider {
-                frac: bal.map(|b| ((b + 100) as f32 / 200.0).clamp(0.0, 1.0)),
-                reading: bal.map_or(DASH.into(), facts::balance_text),
-                from_middle: true,
-                bind: gate(bal.is_some(), Setting::Balance(i)),
-            },
-        )
-        .help("Windows' left/right balance of this endpoint.")
-        .item(),
-        toggle_row(
-            &label("default device"),
-            defaults.map(|d| d.0),
-            role(defaults.map(|d| d.0), Setting::DefaultDevice(i)),
-        )
-        .help("Windows' default device of this direction (Set as Default Device).")
-        .item(),
-        toggle_row(
-            &label("default communication device"),
-            defaults.map(|d| d.1),
-            role(defaults.map(|d| d.1), Setting::DefaultComm(i)),
-        )
-        .help("Windows' default communication device (Set as Default Communication Device).")
-        .item(),
-    ]
+    let mut out: Vec<Item> = quality_setting(i)
+        .and_then(|s| quality_row(m, s, "Audio Quality"))
+        .into_iter()
+        .collect();
+    if bal.is_some() {
+        out.push(
+            row(
+                "Balance",
+                Ctl::Slider {
+                    frac: bal.map(|b| ((b + 100) as f32 / 200.0).clamp(0.0, 1.0)),
+                    reading: bal.map_or(DASH.into(), facts::balance_text),
+                    from_middle: true,
+                    bind: gate(bal.is_some(), Setting::Balance(i)),
+                },
+            )
+            .help("Windows' left/right balance of this endpoint.")
+            .child()
+            .item(),
+        );
+    }
+    if defaults.is_some() {
+        out.push(
+            toggle_row(
+                "Set as Default Device",
+                defaults.map(|d| d.0),
+                role(defaults.map(|d| d.0), Setting::DefaultDevice(i)),
+            )
+            .help("Windows' default device of this direction.")
+            .child()
+            .item(),
+        );
+        out.push(
+            toggle_row(
+                "Set as Default Communication Device",
+                defaults.map(|d| d.1),
+                role(defaults.map(|d| d.1), Setting::DefaultComm(i)),
+            )
+            .help("Windows' default communication device of this direction.")
+            .child()
+            .item(),
+        );
+    }
+    out
 }
 
 /// SBC's SBX profiles (Gaming, Music, Movie, ...) as a dropdown: the one whose settings are on the G6 for the
@@ -382,7 +416,15 @@ fn sbx_dials(
         env.toggle(p, &pal, sw, *on);
         let hit = env.toggle_hit(*on, live(Setting::EffectOn(*i)));
         env.hits.add(hit, sw);
+        // What the effect does is the tip of its name and its switch, not a paragraph under the dials.
+        let (_, full, help) = EFFECTS[usize::from(*i)];
+        let tip = format!("{full}: {help} Drag the dial up or down, or use the arrow keys.");
+        env.hits.add_tip(sw, tip.clone());
         let label = Rect::new(cx - col_w / 2.0, sw.bottom() + 6.0, col_w, 18.0);
+        let name_w = p.measure(Face::Ui, kit::SIZE_LABEL, name).ceil() + 2.0;
+        let name_r = Rect::new(cx - name_w / 2.0, label.y, name_w, label.h);
+        env.hits.add(Hit::Label, name_r);
+        env.hits.add_tip(name_r, tip);
         p.text_center(
             Face::Ui,
             kit::SIZE_LABEL,
@@ -783,7 +825,7 @@ fn layout_note(m: &Model) -> String {
 
 // ---- Playback and decoder ----------------------------------------------------------------------
 
-fn playback(m: &Model) -> Vec<Card<'static>> {
+fn playback(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
     let s = &m.status;
     let out_idx = facts::output_index(s);
     // Windows' speaker setup belongs to the output in use; the other output's isn't read.
@@ -846,6 +888,10 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
                 )
                 .help("Keeps the volume.")
                 .item(),
+            ]
+            .into_iter()
+            .chain(with_gear(
+                m,
                 row(
                     "Volume",
                     Ctl::Slider {
@@ -857,12 +903,10 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
                         bind: vol_bind,
                     },
                 )
-                .mute(master.and_then(|x| x.muted), mute_bind)
-                .item(),
-            ]
-            .into_iter()
-            .chain(quality_row(m, Setting::PlaybackQuality, "Audio Quality"))
-            .chain(endpoint_rows(m, 0, false))
+                .mute(master.and_then(|x| x.muted), mute_bind),
+                0,
+                gear,
+            ))
             .chain([
                 Item::Sub("Speaker setup".into()),
                 layout_row(0),
@@ -1017,7 +1061,7 @@ fn speaker_diagram(
         if can {
             env.button(p, &pal, b, short, Hit::Run(Job::SpeakerTest(*k)));
             env.hits.add(Hit::Run(Job::SpeakerTest(*k)), b);
-            env.hits.add_tip(b, long);
+            env.hits.add_tip(b, *long);
         } else {
             p.rbox(b, 6.0, mix(pal.text, pal.popup, 0.85));
             let w = p.measure(Face::Ui, 12.0, short);
@@ -1129,13 +1173,6 @@ fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'static>> {
                     "Windows gave no mixer, so every strip shows —. Levels and mutes are Windows' own (Core Audio).".into()
                 }),
             ],
-        )
-        .span(),
-        Card::new(
-            "Balance and default devices",
-            (0..crate::model::OS_ENDPOINTS as u8)
-                .flat_map(|i| endpoint_rows(m, i, true))
-                .collect(),
         )
         .span(),
     ]
@@ -1308,7 +1345,7 @@ fn db_slider(st: Option<Strip>, bind: Bind) -> Ctl {
 
 // ---- Microphone --------------------------------------------------------------------------------
 
-fn microphone(m: &Model) -> Vec<Card<'static>> {
+fn microphone(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
     let s = &m.status;
     let rec = s.recording.unwrap_or_default();
     let mic_eq = rec.mic_eq;
@@ -1350,39 +1387,40 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
     // The other inputs SBC lists under Recording: their Windows recording volumes and mutes (the same controls as
     // the Mixer's Recording strips).
     let mut other_input = Vec::new();
-    for i in [2usize, 3, 0] {
+    // The plain "Mic" endpoint, which SBC doesn't list, only where Windows has it.
+    for i in [2usize, 3, 0, 4] {
         let st = m.mixer.as_ref().map(|v| v.recording[i]);
+        if i == 4 && st.and_then(|s| s.volume).is_none() {
+            continue;
+        }
         let vol = mixer_volume_bind(st.and_then(|s| s.volume), Setting::RecordingVolume(i as u8));
         let mute = mixer_mute_bind(st.and_then(|s| s.muted), Setting::RecordingMute(i as u8));
-        other_input.push(
-            row(&format!("{} volume", RECORDING[i]), strip_slider(st, vol))
-                .mute(st.and_then(|s| s.muted), mute)
-                .item(),
-        );
-        other_input.extend(quality_row(
+        other_input.extend(with_gear(
             m,
-            Setting::RecordingQuality(i as u8),
-            &format!("{} audio quality", RECORDING[i]),
+            row(RECORDING[i], strip_slider(st, vol)).mute(st.and_then(|s| s.muted), mute),
+            i as u8 + 1,
+            gear,
         ));
-        other_input.extend(endpoint_rows(m, i as u8 + 1, true));
     }
     vec![
         Card::new(
             "Microphone",
             vec![
+            ]
+            .into_iter()
+            .chain(with_gear(
+                m,
                 row("Mic recording volume", strip_slider(rec_mic, rec_vol))
-                    .mute(rec_mic.and_then(|s| s.muted), rec_mute)
-                    .item(),
+                    .mute(rec_mic.and_then(|s| s.muted), rec_mute),
+                2,
+                gear,
+            ))
+            .chain([
                 row("Microphone boost (dB)", seg(&facts::MIC_BOOSTS, facts::mic_boost_index(s), live(Setting::MicBoost))).item(),
                 row("Mic monitoring volume", db_slider(mon_mic, mon_level))
                     .mute(mon_mic.and_then(|s| s.muted), mon_mute)
+                    .help("Plays the microphone back on the output (Windows' External Mic monitoring).")
                     .item(),
-            ]
-            .into_iter()
-            .chain(quality_row(m, Setting::RecordingQuality(1), "Audio Quality"))
-            .chain(endpoint_rows(m, 2, false))
-            .chain([
-                Item::Note("Monitoring plays the microphone back on the output. Volumes and mutes are Windows' (the External Mic) and are written from here; they show — when Windows gave none, and the monitoring fader appears only where Windows reports the level range.".into()),
             ])
             .collect(),
         ),
