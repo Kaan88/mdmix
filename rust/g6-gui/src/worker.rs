@@ -27,6 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use g6_device::{DeviceError, Handle, Hid, Lookup, STATUS_NOT_FOUND};
+use g6_proto::commands::DirectOffResend;
 use g6_proto::commands::colour_frame;
 use g6_proto::effects::{
     Effect, FRAME_INTERVAL_S, LevelFollower, MUSIC_FLOOR_DB, Rgb, effect_frame, level_to_brightness,
@@ -174,11 +175,23 @@ pub trait Device {
 
 /// The window has no toggle and names the output of every preset, so neither question is asked; an output switch
 /// writes back what the worker found kept for the output it goes to.
-struct NoHost(Option<OutputSettings>);
+struct NoHost(Before);
+
+/// What the worker read before a write that needs it.
+#[derive(Default)]
+struct Before {
+    /// For an output switch: what to write back on the output switched to.
+    restore: Option<OutputSettings>,
+    /// For Direct mode going off: the switches to write again after it.
+    resend: Option<DirectOffResend>,
+}
 
 impl Host for NoHost {
     fn output_restore(&mut self, _target: Output) -> Result<Option<OutputSettings>, ProtoError> {
-        Ok(self.0.take())
+        Ok(self.0.restore.take())
+    }
+    fn direct_off_resend(&mut self) -> Result<Option<DirectOffResend>, ProtoError> {
+        Ok(self.0.resend.take())
     }
 
     fn toggle_target(&mut self) -> Result<Output, ProtoError> {
@@ -191,16 +204,13 @@ impl Host for NoHost {
 
 /// The reports of a write, as the CLI builds them. Only HID: there is no USB Audio Control write in the Rust port.
 pub fn reports_of(action: &Action) -> Result<Vec<HidReport>, String> {
-    reports_with(action, None)
+    reports_with(action, Before::default())
 }
 
-/// [`reports_of`], with the settings an output switch writes back after itself.
-fn reports_with(
-    action: &Action,
-    restore: Option<OutputSettings>,
-) -> Result<Vec<HidReport>, String> {
+/// [`reports_of`], with what the G6 was read to hold before the write.
+fn reports_with(action: &Action, before: Before) -> Result<Vec<HidReport>, String> {
     let mut out = Vec::new();
-    for b in action.batches(&mut NoHost(restore)).map_err(|e| e.0)? {
+    for b in action.batches(&mut NoHost(before)).map_err(|e| e.0)? {
         match b {
             Batch::Hid(r) => out.extend(r),
             Batch::Usb(_) => {
@@ -214,6 +224,22 @@ fn reports_with(
     Ok(out)
 }
 
+/// The read some writes need first: an output switch keeps the settings of the output it leaves and writes back
+/// those kept for the one it enters; Direct mode going off writes the switches again, as SBC does.
+fn read_before(dev: &mut dyn Device, action: &Action) -> Before {
+    match action {
+        Action::SetOutput(to) => Before {
+            restore: dev.read().ok().and_then(|s| dev.output_memory(&s, *to)),
+            resend: None,
+        },
+        Action::DirectMode(false) | Action::SpdifOutDirectMode(true) => Before {
+            restore: None,
+            resend: dev.read().ok().map(|s| DirectOffResend::from_status(&s)),
+        },
+        _ => Before::default(),
+    }
+}
+
 /// One turn: the writes in order, then the status read.
 pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
     let writes = q
@@ -224,15 +250,8 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
             val: w.val,
             result: match &w.target {
                 Target::Hid(action) => {
-                    let restore = match action {
-                        // the settings of the output being left, read right before it is left
-                        Action::SetOutput(to) => dev
-                            .read()
-                            .ok()
-                            .and_then(|before| dev.output_memory(&before, *to)),
-                        _ => None,
-                    };
-                    reports_with(action, restore).and_then(|r| dev.send(w, &r))
+                    let before = read_before(dev, action);
+                    reports_with(action, before).and_then(|r| dev.send(w, &r))
                 }
                 Target::Os(os) => dev.os_write(w, os),
             },
@@ -774,6 +793,27 @@ mod tests {
                 ..OutputSettings::default()
             })
         }
+    }
+
+    #[test]
+    fn direct_mode_off_writes_the_switches_again() {
+        let mut dev = Remembers {
+            sent: Vec::new(),
+            asked: None,
+        };
+        let mut q = Queue::default();
+        q.add(Cmd::Write(Write {
+            setting: Setting::DirectMode,
+            val: Val::On(false),
+            target: Target::Hid(Action::DirectMode(false)),
+        }));
+        serve(&mut dev, &q);
+        let mut want = g6_proto::commands::direct_mode(false);
+        want.extend(g6_proto::commands::direct_off_resend(
+            &DirectOffResend::from_status(&sample::live_status()),
+        ));
+        assert_eq!(dev.sent, want);
+        assert!(dev.sent.len() > 4);
     }
 
     #[test]

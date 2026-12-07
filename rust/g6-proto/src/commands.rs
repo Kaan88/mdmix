@@ -52,6 +52,49 @@ pub fn spdif_direct(on: bool) -> Vec<HidReport> {
     flag(Flag::SpdifDirect, on)
 }
 
+/// The switches SBC writes again right after Direct mode goes off, from the state it keeps (`g6-sbc-mit-a`,
+/// "Direct mode off" and "S/PDIF-out Direct on"; `g6-sbc-mit-b`, "Direct mode off"). `None` is not known.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct DirectOffResend {
+    pub eq: Option<bool>,
+    pub echo_cancellation: Option<bool>,
+    pub noise_reduction: Option<bool>,
+    pub mic_smart_volume: Option<bool>,
+    pub mic_eq: Option<bool>,
+}
+
+impl DirectOffResend {
+    pub fn from_status(s: &crate::status::DeviceStatus) -> DirectOffResend {
+        let rec = s.recording.unwrap_or_default();
+        DirectOffResend {
+            eq: s.eq_enabled,
+            echo_cancellation: rec.acoustic_echo_cancellation,
+            noise_reduction: rec.noise_reduction,
+            mic_smart_volume: rec.smart_volume,
+            mic_eq: rec.mic_eq,
+        }
+    }
+}
+
+/// The re-send in SBC's order: 96 09, 95 00, 95 04, 95 2c, 95 13, then 95 0a = 0.0, the only value it was ever
+/// seen with (its meaning is unknown). A switch that is not known is skipped.
+pub fn direct_off_resend(v: &DirectOffResend) -> Vec<HidReport> {
+    let known = [
+        (params::EQ, v.eq),
+        (params::ECHO_CANCELLATION, v.echo_cancellation),
+        (params::NOISE_REDUCTION, v.noise_reduction),
+        (params::MIC_SMART_VOLUME, v.mic_smart_volume),
+        (params::MIC_EQ, v.mic_eq),
+    ];
+    let mut out: Vec<HidReport> = known
+        .into_iter()
+        .filter_map(|(p, on)| on.map(|on| params::write_switch(p, on)))
+        .flatten()
+        .collect();
+    out.extend(params::write(params::RECORDING_0A, 0.0));
+    out
+}
+
 pub fn line_out_virtualization(on: bool) -> Vec<HidReport> {
     flag(Flag::LineOutVirtualization, on)
 }
@@ -306,6 +349,42 @@ mod tests {
         // ff ff 8d 67: blue ff, green 8d, red 67
         let c = static_colour(0x67, 0x8d, 0xff).unwrap();
         assert_eq!(trimmed_hex(&c[2]), "5a3a090a00030101ffff8d67");
+    }
+
+    #[test]
+    fn direct_off_resend_as_captured() {
+        // g6-sbc-mit-a, 1796634242.793: after 5a 39 03 00 05 00 and 5a 39 01 01, every switch at 0.0
+        let off = DirectOffResend {
+            eq: Some(false),
+            echo_cancellation: Some(false),
+            noise_reduction: Some(false),
+            mic_smart_volume: Some(false),
+            mic_eq: Some(false),
+        };
+        let ids: Vec<(u8, u8)> = direct_off_resend(&off)
+            .iter()
+            .step_by(2)
+            .map(|r| (r[4], r[5]))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                (0x96, 0x09),
+                (0x95, 0x00),
+                (0x95, 0x04),
+                (0x95, 0x2c),
+                (0x95, 0x13),
+                (0x95, 0x0a)
+            ]
+        );
+        assert!(
+            direct_off_resend(&off)
+                .iter()
+                .step_by(2)
+                .all(|r| r[6..10] == [0; 4])
+        );
+        // nothing known: only the 95 0a write
+        assert_eq!(direct_off_resend(&DirectOffResend::default()).len(), 2);
     }
 
     #[test]

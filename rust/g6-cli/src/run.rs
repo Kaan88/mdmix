@@ -10,6 +10,7 @@ use crate::pyval::decode_text_file;
 use crate::status_fmt::format_status_with_mixer;
 use crate::transport::Transport;
 use crate::{CliError, Io, os_error_text};
+use g6_proto::commands::DirectOffResend;
 use g6_proto::commands::{colour_frame, static_colour};
 use g6_proto::effects::{
     Effect, FRAME_INTERVAL_S, LevelFollower, MUSIC_FLOOR_DB, effect_frame, level_to_brightness,
@@ -257,6 +258,22 @@ impl Host for CliHost<'_> {
 
     fn output_restore(&mut self, target: Output) -> Result<Option<OutputSettings>, ProtoError> {
         self.output_memory(target).map_err(ProtoError)
+    }
+
+    fn direct_off_resend(&mut self) -> Result<Option<DirectOffResend>, ProtoError> {
+        if self.dry_run {
+            writeln!(
+                self.out,
+                "dry run: the G6 is not read, so the switches SBC writes again after Direct mode goes off are not sent"
+            )
+            .map_err(|e| ProtoError(e.to_string()))?;
+            return Ok(None);
+        }
+        let status = self
+            .env
+            .read_status()
+            .map_err(|e| ProtoError(e.to_string()))?;
+        Ok(Some(DirectOffResend::from_status(&status)))
     }
 
     fn current_output(&mut self) -> Output {

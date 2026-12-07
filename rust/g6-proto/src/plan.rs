@@ -142,6 +142,11 @@ pub trait Host {
         let _ = target;
         Ok(None)
     }
+    /// Right before Direct mode goes off: the switches to write again after it, as SBC does, or `None` to send
+    /// the switch alone.
+    fn direct_off_resend(&mut self) -> Result<Option<cmd::DirectOffResend>, ProtoError> {
+        Ok(None)
+    }
 }
 
 impl Request {
@@ -256,6 +261,16 @@ fn output_switch(o: Output, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoErro
     Ok(hid(r))
 }
 
+/// Direct mode off, then the switches SBC writes again after it.
+fn direct_off(host: &mut dyn Host) -> Result<Vec<HidReport>, ProtoError> {
+    let resend = host.direct_off_resend()?;
+    let mut r = cmd::direct_mode(false);
+    if let Some(v) = resend {
+        r.extend(cmd::direct_off_resend(&v));
+    }
+    Ok(r)
+}
+
 impl Action {
     /// The batches this action sends, in order.
     pub fn batches(&self, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoError> {
@@ -276,8 +291,15 @@ impl Action {
             // SBC changes the layout on the computer's side only; the G6 gets nothing but a re-send of the playback
             // volume it already has (g6-sbc-mit-a, "Speaker config"), so there is nothing to send
             | A::HeadphonesTo7_1 => Vec::new(),
-            A::DirectMode(on) => hid(cmd::direct_mode(*on)),
-            A::SpdifOutDirectMode(on) => hid(cmd::spdif_direct(*on)),
+            A::DirectMode(true) => hid(cmd::direct_mode(true)),
+            A::DirectMode(false) => hid(direct_off(host)?),
+            // the two Direct modes exclude each other: SBC switches Direct mode off right after
+            A::SpdifOutDirectMode(true) => {
+                let mut r = cmd::spdif_direct(true);
+                r.extend(direct_off(host)?);
+                hid(r)
+            }
+            A::SpdifOutDirectMode(false) => hid(cmd::spdif_direct(false)),
             A::DacFilter(f) => hid(cmd::dac_filter(*f)),
             A::DecoderMode(m) => hid(cmd::decoder(*m)),
             A::LightingDisable => hid(cmd::lighting_off()),
