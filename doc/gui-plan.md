@@ -317,21 +317,28 @@ tests and shots, not by resizing the live window.
   setting alone, since its hit carries the value the next click writes. `Hits::add_focusable` records a chain stage,
   a stage's switch, the Direct mode pill and the back button whole (like a slider's rect); `Hits::focus_order` is
   every slider and focusable in drawing order, each once (sidebar slider still last). Tab / Shift+Tab go through it
-  (`App::focus_next`, scrolled into view as before); Enter / Space on a button call `activate_hit` with the hit the
-  last frame drew, the click's path (`Hit::Set` -> `App::intent`, `Phase::Click`); Escape lets any focus go. Inert
+  (`App::focus_next`, scrolled into view as before); Enter / Space on a button call `activate_hit`, the click's path
+  (`Hit::Set` -> `App::intent`, `Phase::Click`), once per press: key repeats are swallowed (`KeyEvent::repeat`), so a
+  held key doesn't flip a switch per repeat or ping-pong pages, and a held Enter that closed the dialog or a menu
+  presses nothing. A stage and the back button map straight to their hits (no frame needed); a switch must be drawn
+  live, and writes the opposite of the value shown at the press (`desk.shown`, pending included). Between a page
+  switch and its first frame the hits are stale (`hits_fresh`): Tab doesn't walk the old order and no focus is
+  dropped then. Escape lets any focus go. Inert
   regions are not focusable, and after each frame a button focus whose region is gone or inert (G6 away / not read,
   gated) is dropped (`App::settle_focus`); a slider's focus keeps its own rules. The slider gesture rules are
   untouched: `release_keys` / `end_gesture` act only on a `Focus::Slide`, and every focus move still ends the gesture
   first. A page opened from a stage (click or Enter) has a "Signal chain" button (`Hit::Back`, the BACK glyph, left of
-  the title on the header line, first in the Tab order) with the keyboard on it; pressing it returns to the chain with
-  the keyboard on that stage. A page reached any other way has no back button. Rings: `Env::button_ring`, the slider's
+  the title on the header line, first in the Tab order; the title gets what is left of the width) with the keyboard
+  on it, ringed only when the keyboard opened the page; pressing it returns to the chain with the keyboard on that
+  stage. A page reached any other way has no back button. Rings: `Env::button_ring`, the slider's
   accent ring drawn behind the stage, switch, pill or back button. Tests: Tab order and wrap on the chain, Enter and
   Space writing what a click writes (one write, the focus following the flipped switch), hand-over on open and back
-  (keys and pointer), focus dropped on a gated switch and kept on a stage.
+  (keys and pointer), focus dropped on a gated switch and kept on a stage, held Space/Enter acting once, keys before
+  the next frame, the switch value taken at the press, the back ring only after keys, and the back button and title
+  fitting at the narrowest window (760 px, every page, both themes; a unit test, not a shot).
   **Unverified:** nothing was run in a window or on a G6: the ring's look on stages and switches (light, dark,
-  Mica/Acrylic), the back button's look and its fit beside a long title at narrow widths (no shot draws it; `shot.rs`
-  has no back-button option), that a pointer click on a stage leaving a visible ring on the back button feels right,
-  and Space/Enter key repeat (each repeat is another click). Other pages' buttons (segments, dropdowns, sidebar
+  Mica/Acrylic), the back button's look (no shot draws it; `shot.rs` has no back-button option), and that winit marks
+  key repeats with `repeat` on every platform. Other pages' buttons (segments, dropdowns, sidebar
   entries) are not in the Tab order yet.
 - **Keyboard nudge (branch `f/slider-keys`):** a slider has the keyboard after a press on it, or Tab / Shift+Tab (next
   or previous slider of the page in drawing order, scrolled into view); Escape, a press elsewhere or a page switch

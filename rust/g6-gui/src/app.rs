@@ -176,6 +176,11 @@ struct App {
     focus: Option<Focus>,
     /// The chain stage the page was opened from: the page shows the "Signal chain" button, which goes back to it.
     from_stage: Option<(Page, u8)>,
+    /// The back button's focus is ringed: the stage was opened by the keyboard (a click keeps the focus unringed).
+    back_ring: bool,
+    /// `hits` is the drawn page's: a page switch makes them stale until the next frame, and the keys then neither
+    /// walk the Tab order nor drop a focus they can't find.
+    hits_fresh: bool,
     /// The live playback meter's thread, and the ballistics of the two channels it feeds.
     levels: LevelsHandle,
     meters: Meters,
@@ -232,6 +237,8 @@ impl App {
             capture: None,
             focus: None,
             from_stage: None,
+            back_ring: false,
+            hits_fresh: false,
             levels,
             meters: Meters::none(),
             minimized: false,
@@ -703,6 +710,7 @@ impl App {
             self.fx.begin_page(&p, self.view);
             self.drop_focus();
             self.from_stage = None;
+            self.hits_fresh = false;
             self.page = page;
             let (content, view) = (self.max_scroll + self.view.h, self.view.h);
             self.scroll.jump_to(0.0, content, view);
@@ -756,7 +764,7 @@ impl App {
             now,
             pressed: self.pressed,
             dragging: self.capture.as_ref().map(|c| c.setting),
-            focus: self.focus,
+            focus: self.ringed_focus(),
             back: self.from_stage.is_some(),
             frosted: self.frost.key().is_some(),
             meters: &self.meters,
@@ -777,6 +785,7 @@ impl App {
             })
             .collect();
         self.hits = out.hits;
+        self.hits_fresh = true;
         self.settle_focus();
         // The page may have moved under a pointer that didn't: its shape follows what is under it now.
         if let Some((x, y)) = self.pointer {
@@ -1064,6 +1073,7 @@ impl App {
                     self.from_stage = Some((page, id));
                     self.release_keys();
                     self.focus = Some(Focus::Back);
+                    self.back_ring = false;
                 }
             }
             Hit::Back => {
@@ -1181,7 +1191,7 @@ impl App {
     /// value last, read back, undone in one step). Tab and Shift+Tab move the focus to the next slider on the page and
     /// Escape lets it go. True when the key was used. Nothing is used with Ctrl or Alt held, or while a slider is
     /// held by the pointer.
-    fn slider_key(&mut self, name: Option<&keys::KeyName>) -> bool {
+    fn slider_key(&mut self, name: Option<&keys::KeyName>, repeat: bool) -> bool {
         use keys::KeyName as K;
         let Some(name) = name else { return false };
         // A slider held by the pointer keeps the page still, as the wheel does.
@@ -1214,18 +1224,31 @@ impl App {
         if self.model.conn != Conn::Connected && matches!(self.focus, Some(Focus::Slide(_))) {
             self.focus = None;
         }
-        // A button that has the keyboard: Enter and Space press it, as a click on it does.
+        // A button that has the keyboard: Enter and Space press it, as a click on it does, once per press (a held
+        // key's repeats are swallowed, so a switch doesn't flip-flop and a stage doesn't ping-pong pages).
         if let Some(f) = self.focus.filter(|f| !matches!(f, Focus::Slide(_))) {
-            let Some((hit, _)) = self.hits.focused(f) else {
-                // Gone or gated since: the focus goes with it.
-                self.focus = None;
+            if !matches!(name, K::Enter | K::Space) {
                 return false;
-            };
-            if matches!(name, K::Enter | K::Space) {
-                self.activate_hit(hit);
+            }
+            if repeat {
                 return true;
             }
-            return false;
+            return match self.focus_hit(f) {
+                Some(hit) => {
+                    self.activate_hit(hit);
+                    // Opened by the keyboard: the back button's focus shows.
+                    if self.focus == Some(Focus::Back) {
+                        self.back_ring = true;
+                    }
+                    true
+                }
+                // Gone or gated on the drawn page: the focus goes with it. On stale hits it waits for the frame.
+                None if self.hits_fresh => {
+                    self.focus = None;
+                    false
+                }
+                None => true,
+            };
         }
         let focus = match self.focus {
             Some(Focus::Slide(s)) if self.hits.slides().any(|(h, _)| h == s) => Some(s),
@@ -1277,6 +1300,31 @@ impl App {
         self.focus = None;
     }
 
+    /// What Enter or Space on a focused button does now. A stage and the back button need no frame (they are never
+    /// gated); a switch must be drawn live on the current page, and writes the opposite of the value shown now.
+    fn focus_hit(&self, f: Focus) -> Option<Hit> {
+        match f {
+            Focus::Stage(page, id) => Some(Hit::Stage(page, id)),
+            Focus::Back => self.from_stage.map(|_| Hit::Back),
+            Focus::Switch(s) => {
+                if !self.hits_fresh {
+                    return None;
+                }
+                self.hits.focused(f)?;
+                match s.current(&self.desk.shown(&self.model)) {
+                    Some(Val::On(v)) => Some(Hit::Set(s, Val::On(!v))),
+                    _ => None,
+                }
+            }
+            Focus::Slide(_) => None,
+        }
+    }
+
+    /// The focus as the frame rings it: the back button's only when the keyboard opened the page.
+    fn ringed_focus(&self) -> Option<Focus> {
+        self.focus.filter(|f| *f != Focus::Back || self.back_ring)
+    }
+
     /// After a frame: a button that has the keyboard and was not drawn as one that acts (gone, or gated while the G6
     /// is away or not read) loses it. A slider's focus is left to the keys, which keep its gesture's rules.
     fn settle_focus(&mut self) {
@@ -1292,6 +1340,10 @@ impl App {
     /// stage or switch, the back button; the sidebar's slider last), scrolling it into view. False when the page has
     /// none, so Tab does nothing else.
     fn focus_next(&mut self, back: bool) -> bool {
+        // The page just switched: its controls aren't drawn yet, and the old page's order is not this one's.
+        if !self.hits_fresh {
+            return true;
+        }
         let order = self.hits.focus_order();
         if order.is_empty() {
             return false;
@@ -1379,7 +1431,7 @@ impl App {
             self.redraw();
             return;
         }
-        if self.slider_key(name.as_ref()) {
+        if self.slider_key(name.as_ref(), event.repeat) {
             return;
         }
         match (name, self.mods.ctrl) {
@@ -1789,12 +1841,13 @@ mod tests {
             now: Instant::now(),
             pressed: None,
             dragging: None,
-            focus: app.focus,
+            focus: app.ringed_focus(),
             back: app.from_stage.is_some(),
             frosted: false,
             meters: &app.meters,
         };
         app.hits = draw_frame(&mut p, &input, app.dialog.as_mut(), &mut app.fx).hits;
+        app.hits_fresh = true;
         app.settle_focus();
     }
 
@@ -1885,19 +1938,22 @@ mod tests {
         let Some(Val::Int(was)) = s.current(&shown) else {
             panic!("a read value");
         };
-        assert!(!app.slider_key(Some(&K::Right)), "no focus: not ours");
+        assert!(
+            !app.slider_key(Some(&K::Right), false),
+            "no focus: not ours"
+        );
         app.focus = Some(Focus::Slide(s));
         app.mods.ctrl = true;
-        assert!(!app.slider_key(Some(&K::Right)), "Ctrl is not ours");
+        assert!(!app.slider_key(Some(&K::Right), false), "Ctrl is not ours");
         app.mods.ctrl = false;
-        assert!(app.slider_key(Some(&K::Left)));
+        assert!(app.slider_key(Some(&K::Left), false));
         let Ok(Cmd::Write(w)) = rx.try_recv() else {
             panic!("the first key writes");
         };
         assert_eq!((w.setting, w.val), (s, Val::Int(was - 1)));
         // Two more at once: they build on the value shown and wait for their time.
-        assert!(app.slider_key(Some(&K::Left)));
-        assert!(app.slider_key(Some(&K::Left)));
+        assert!(app.slider_key(Some(&K::Left), false));
+        assert!(app.slider_key(Some(&K::Left), false));
         assert!(rx.try_recv().is_err());
         assert_eq!(
             s.current(&app.desk.shown(&app.model)),
@@ -1909,8 +1965,8 @@ mod tests {
         };
         assert_eq!(w.val, Val::Int(was - 3));
         // Escape lets the slider go, and the keys are the page's again.
-        assert!(app.slider_key(Some(&K::Escape)));
-        assert!(!app.slider_key(Some(&K::Left)));
+        assert!(app.slider_key(Some(&K::Escape), false));
+        assert!(!app.slider_key(Some(&K::Left), false));
     }
 
     /// A first read that finds the G6: what `read_done` gets back from the worker.
@@ -2077,7 +2133,7 @@ mod tests {
         assert_eq!(app.focus, Some(order[order.len() - 2]));
         // The Tab key itself takes the same path.
         app.focus = None;
-        assert!(app.slider_key(Some(&keys::KeyName::Tab)));
+        assert!(app.slider_key(Some(&keys::KeyName::Tab), false));
         assert_eq!(app.focus, Some(order[0]));
     }
 
@@ -2102,7 +2158,7 @@ mod tests {
 
             let (mut keyed, krx) = chain_app();
             keyed.focus = Some(Focus::Switch(Setting::Sbx));
-            assert!(keyed.slider_key(Some(&key)));
+            assert!(keyed.slider_key(Some(&key), false));
             let Ok(Cmd::Write(by_key)) = krx.try_recv() else {
                 panic!("{key:?} writes");
             };
@@ -2132,7 +2188,7 @@ mod tests {
         let (mut app, rx) = chain_app();
         let stage = Focus::Stage(Page::Sbx, 2);
         app.focus = Some(stage);
-        assert!(app.slider_key(Some(&K::Enter)));
+        assert!(app.slider_key(Some(&K::Enter), false));
         assert_eq!(app.page, Page::Sbx);
         assert_eq!(app.focus, Some(Focus::Back));
         draw_now(&mut app);
@@ -2144,7 +2200,7 @@ mod tests {
             "first in the Tab order"
         );
         assert_eq!(app.focus, Some(Focus::Back));
-        assert!(app.slider_key(Some(&K::Space)));
+        assert!(app.slider_key(Some(&K::Space), false));
         assert_eq!(app.page, Page::Chain);
         assert_eq!(app.focus, Some(stage));
         draw_now(&mut app);
@@ -2179,7 +2235,10 @@ mod tests {
         draw_now(&mut app);
         assert_eq!(app.focus, None, "dropped by the frame that drew it inert");
         app.focus = Some(Focus::Switch(Setting::Eq));
-        assert!(!app.slider_key(Some(&K::Enter)), "gated: not pressed");
+        assert!(
+            !app.slider_key(Some(&K::Enter), false),
+            "gated: not pressed"
+        );
         assert_eq!(app.focus, None);
         assert!(app.hits.focused(Focus::Switch(Setting::Eq)).is_none());
         assert!(
@@ -2196,8 +2255,107 @@ mod tests {
         assert_eq!(app.focus, Some(Focus::Stage(Page::Sbx, 2)));
         assert!(rx.try_recv().is_err());
         // Escape lets a button go, as it lets a slider go.
-        assert!(app.slider_key(Some(&K::Escape)));
+        assert!(app.slider_key(Some(&K::Escape), false));
         assert_eq!(app.focus, None);
+    }
+
+    /// A held key's repeats press nothing: Space held on a switch writes once, Enter held on a stage opens it once
+    /// (no ping-pong back through the back button), and the repeats are still the focus's, not the page's.
+    #[test]
+    fn held_enter_or_space_presses_a_button_once() {
+        use keys::KeyName as K;
+        let (mut app, rx) = chain_app();
+        app.focus = Some(Focus::Switch(Setting::Sbx));
+        assert!(app.slider_key(Some(&K::Space), false));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Write(_))));
+        for _ in 0..5 {
+            draw_now(&mut app);
+            assert!(
+                app.slider_key(Some(&K::Space), true),
+                "the repeat is swallowed"
+            );
+        }
+        assert!(rx.try_recv().is_err(), "one write for one press");
+
+        let (mut app, _rx) = chain_app();
+        app.focus = Some(Focus::Stage(Page::Sbx, 2));
+        assert!(app.slider_key(Some(&K::Enter), false));
+        for _ in 0..5 {
+            draw_now(&mut app);
+            assert!(app.slider_key(Some(&K::Enter), true));
+        }
+        assert_eq!((app.page, app.focus), (Page::Sbx, Some(Focus::Back)));
+    }
+
+    /// Keys before the next frame: the hand-over needs no frame (Enter on the back button right after a stage opened
+    /// goes back), Tab doesn't walk the old page's order, and a switch's focus isn't dropped on stale hits.
+    #[test]
+    fn keys_before_the_next_frame_keep_the_hand_over() {
+        use keys::KeyName as K;
+        let (mut app, rx) = chain_app();
+        let stage = Focus::Stage(Page::Sbx, 2);
+        app.focus = Some(stage);
+        assert!(app.slider_key(Some(&K::Enter), false));
+        assert_eq!(app.focus, Some(Focus::Back));
+        assert!(
+            app.slider_key(Some(&K::Tab), false),
+            "Tab waits for the page"
+        );
+        assert_eq!(
+            app.focus,
+            Some(Focus::Back),
+            "not walked through the chain's order"
+        );
+        assert!(app.slider_key(Some(&K::Enter), false));
+        assert_eq!((app.page, app.focus), (Page::Chain, Some(stage)));
+        // Stale hits: a switch focused now is neither pressed nor dropped; the frame then makes it live.
+        app.focus = Some(Focus::Switch(Setting::Sbx));
+        assert!(app.slider_key(Some(&K::Space), false));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(app.focus, Some(Focus::Switch(Setting::Sbx)));
+        draw_now(&mut app);
+        assert!(app.slider_key(Some(&K::Space), false));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Write(_))));
+    }
+
+    /// Enter or Space on a switch writes the opposite of the value shown at that moment (a pending one included),
+    /// not what the last frame's hit asked for.
+    #[test]
+    fn a_keyed_switch_writes_the_opposite_of_what_is_shown_now() {
+        use keys::KeyName as K;
+        let (mut app, rx) = chain_app();
+        app.focus = Some(Focus::Switch(Setting::Eq));
+        let Some(Val::On(was)) = Setting::Eq.current(&app.desk.shown(&app.model)) else {
+            panic!("read");
+        };
+        assert!(app.slider_key(Some(&K::Enter), false));
+        let Ok(Cmd::Write(w)) = rx.try_recv() else {
+            panic!("a write")
+        };
+        assert_eq!((w.setting, w.val), (Setting::Eq, Val::On(!was)));
+        // No frame in between: the second press flips what is shown now (the pending value), back to `was`.
+        assert!(app.slider_key(Some(&K::Enter), false));
+        assert_eq!(
+            Setting::Eq.current(&app.desk.shown(&app.model)),
+            Some(Val::On(was))
+        );
+    }
+
+    /// The back button's focus is ringed only when the keyboard opened the page; a click keeps the focus unringed.
+    #[test]
+    fn the_back_button_is_ringed_only_when_the_keyboard_opened_the_page() {
+        use keys::KeyName as K;
+        let (mut app, _rx) = chain_app();
+        app.focus = Some(Focus::Stage(Page::Sbx, 2));
+        assert!(app.slider_key(Some(&K::Enter), false));
+        assert_eq!(app.ringed_focus(), Some(Focus::Back));
+        app.activate_hit(Hit::Back);
+        draw_now(&mut app);
+        let (_, r) = app.hits.focused(Focus::Stage(Page::Sbx, 2)).unwrap();
+        app.pressed_at(r.x + 8.0, r.y + 8.0);
+        app.released_at(r.x + 8.0, r.y + 8.0);
+        assert_eq!(app.focus, Some(Focus::Back));
+        assert_eq!(app.ringed_focus(), None);
     }
 
     #[test]

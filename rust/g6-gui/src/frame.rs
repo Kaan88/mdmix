@@ -663,7 +663,7 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
         cy,
         page.title(),
         pal.text,
-        w,
+        (w - back_w).max(0.0),
     );
     let tags = pages::tags(page, input.model);
     let tags_w: f32 = tags
@@ -813,6 +813,52 @@ mod tests {
         };
         let out = draw_frame(&mut p, &input, None, &mut Fx::still());
         (bmp, out)
+    }
+
+    /// A page opened from a chain stage at the narrowest window: the back button is in the page's padding box, on
+    /// the title's line, and the title starts after it with what is left of the width, for every page and both themes.
+    #[test]
+    fn the_back_button_fits_beside_the_title_at_the_narrowest_window() {
+        let size = (crate::prefs::MIN.0 as f32, crate::prefs::MIN.1 as f32);
+        for pal in [LIGHT, DARK] {
+            for page in Page::ALL {
+                let model = Sample::Live.model();
+                let prefs = Prefs::default();
+                let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
+                let mut gfx = Gfx::new();
+                let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+                let meters = Meters::none();
+                let input = FrameIn {
+                    model: &model,
+                    prefs: &prefs,
+                    pal,
+                    page,
+                    size,
+                    scroll: 0.0,
+                    maximized: false,
+                    hover: None,
+                    pointer: None,
+                    now: Instant::now(),
+                    pressed: None,
+                    dragging: None,
+                    focus: Some(Focus::Back),
+                    back: true,
+                    frosted: false,
+                    meters: &meters,
+                };
+                let out = draw_frame(&mut p, &input, None, &mut Fx::still());
+                let b = out.hits.rect_of(Hit::Back).expect("a back button");
+                let x = out.view.x + PAD;
+                let room = out.view.right() - PAD;
+                assert!(b.x >= x - 0.5 && b.right() < room, "{page:?} {b:?}");
+                let tw = p.measure(Face::Semibold, kit::SIZE_H2, page.title());
+                assert!(
+                    b.right() + 12.0 + tw <= room,
+                    "{page:?}: the title fits after it"
+                );
+                assert_eq!(out.hits.focus_order()[0].0, Focus::Back, "{page:?}");
+            }
+        }
     }
 
     /// The Mixer's Playback strip draws a level with its held peak when there is a source, and a flat track that says
