@@ -216,8 +216,8 @@ fn stripped_hex(r: &HidReport) -> String {
     hex(&r[..end])
 }
 
-/// Runs one recorded case; returns what didn't match.
-fn replay(case: &Value, tmp: &TempDir) -> Option<String> {
+/// Runs one recorded case; returns what didn't match, and the case as this code sends it.
+fn replay(case: &Value, tmp: &TempDir) -> (Option<String>, Value) {
     let args = strings(&case["argv"]);
     let toggle = tmp.0.join("toggle");
     // the vectors assume the toggle state says Speakers was set last
@@ -230,14 +230,14 @@ fn replay(case: &Value, tmp: &TempDir) -> Option<String> {
     };
     let o = run(&dry(&args), &mut env);
     if let Err(e) = o.result {
-        return Some(format!("{args:?}: failed: {e}\n{}", o.err));
+        return (
+            Some(format!("{args:?}: failed: {e}\n{}", o.err)),
+            case.clone(),
+        );
     }
     let log = rec.log.borrow();
     let hid: Vec<String> = log.hid.iter().map(stripped_hex).collect();
     let want_hid = strings(&case["hid"]);
-    if hid != want_hid {
-        return Some(format!("{args:?}: HID\n got  {hid:?}\n want {want_hid:?}"));
-    }
     let usb: Vec<Vec<String>> = log
         .usb
         .iter()
@@ -272,20 +272,93 @@ fn replay(case: &Value, tmp: &TempDir) -> Option<String> {
                 .collect()
         })
         .unwrap_or_default();
-    if usb != want_usb {
-        return Some(format!("{args:?}: USB\n got  {usb:?}\n want {want_usb:?}"));
+    let mut got = serde_json::json!({"argv": case["argv"], "hid": hid});
+    if !usb.is_empty() {
+        got["usb"] = usb
+            .iter()
+            .map(|u| {
+                keys.iter()
+                    .zip(u)
+                    .map(|(k, v)| ((*k).to_string(), Value::from(v.as_str())))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into()
+            })
+            .collect::<Vec<Value>>()
+            .into();
     }
-    None
+    let problem = if hid != want_hid {
+        Some(format!("{args:?}: HID\n got  {hid:?}\n want {want_hid:?}"))
+    } else if usb != want_usb {
+        Some(format!("{args:?}: USB\n got  {usb:?}\n want {want_usb:?}"))
+    } else {
+        None
+    };
+    (problem, got)
 }
 
-/// Every recorded command line, run through the parser and a recording transport, sends the recorded bytes.
+/// writes.json as text: one-space indent, keys in the file's own order.
+fn vectors_text(note: &str, cases: &[Value]) -> String {
+    let q = |s: &str| Value::from(s).to_string();
+    let list = |items: Vec<String>, pad: &str| {
+        if items.is_empty() {
+            "[]".to_string()
+        } else {
+            format!("[\n{pad} {}\n{pad}]", items.join(&format!(",\n{pad} ")))
+        }
+    };
+    let keys = [
+        "bmRequestType",
+        "bRequest",
+        "wValue",
+        "wIndex",
+        "wLength",
+        "data",
+    ];
+    let mut out = Vec::new();
+    for c in cases {
+        let strs = |k: &str, pad: &str| list(strings(&c[k]).iter().map(|x| q(x)).collect(), pad);
+        let mut fields = vec![
+            format!("   \"argv\": {}", strs("argv", "   ")),
+            format!("   \"hid\": {}", strs("hid", "   ")),
+        ];
+        if let Some(usb) = c["usb"].as_array() {
+            let reqs = usb
+                .iter()
+                .map(|u| {
+                    let f: Vec<String> = keys
+                        .iter()
+                        .map(|k| format!("     {}: {}", q(k), q(u[*k].as_str().unwrap())))
+                        .collect();
+                    format!("{{\n{}\n    }}", f.join(",\n"))
+                })
+                .collect();
+            fields.push(format!("   \"usb\": {}", list(reqs, "   ")));
+        }
+        out.push(format!("{{\n{}\n  }}", fields.join(",\n")));
+    }
+    format!(
+        "{{\n \"note\": {},\n \"cases\": {}\n}}\n",
+        q(note),
+        list(out, " ")
+    )
+}
+
+/// Every recorded command line, run through the parser and a recording transport, sends the recorded bytes. With
+/// `UPDATE_VECTORS=1` the file is written from what the code sends instead; read the diff before committing it.
 #[test]
 fn every_write_vector() {
     let v = writes_vectors();
-    let cases = v["cases"].as_array().unwrap();
+    let cases = v["cases"].as_array().unwrap().clone();
     assert!(cases.len() > 200, "writes.json looks truncated");
     let tmp = TempDir::new("writes");
-    let failures: Vec<String> = cases.iter().filter_map(|c| replay(c, &tmp)).collect();
+    let results: Vec<_> = cases.iter().map(|c| replay(c, &tmp)).collect();
+    if std::env::var_os("UPDATE_VECTORS").is_some() {
+        let got: Vec<Value> = results.into_iter().map(|(_, got)| got).collect();
+        let text = vectors_text(v["note"].as_str().unwrap(), &got);
+        std::fs::write(manifest().join("../../tests/vectors/writes.json"), text).unwrap();
+        return;
+    }
+    let failures: Vec<String> = results.into_iter().filter_map(|(p, _)| p).collect();
     assert!(
         failures.is_empty(),
         "{} of {} cases differ:\n{}",
@@ -933,7 +1006,7 @@ fn lighting_effect_writes() {
     let cases = data("effect_writes.json");
     assert_eq!(cases.len(), 6);
     let tmp = TempDir::new("effects");
-    let failures: Vec<String> = cases.iter().filter_map(|c| replay(c, &tmp)).collect();
+    let failures: Vec<String> = cases.iter().filter_map(|c| replay(c, &tmp).0).collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
