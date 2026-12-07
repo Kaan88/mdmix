@@ -1,6 +1,6 @@
 //! The device worker: a thread that owns the HID handle, sends writes and reads the whole status back.
 //!
-//! A status read is up to 46 queries, and each one waits up to 500 ms for an answer, so it never runs on the UI
+//! A status read is up to 55 queries, and each one waits up to 500 ms for an answer, so it never runs on the UI
 //! thread. Commands that pile up while one runs are merged ([`Queue`]): reads are one read, and a newer write for a
 //! setting replaces the one still waiting. Every turn of the loop sends the waiting writes in order, then reads the
 //! whole status (and the mixer from Windows, `g6_osaudio::read_mixer`), and hands back one [`ReadResult`]. The mixer

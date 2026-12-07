@@ -318,7 +318,7 @@ G6:** no write in this step went to a device; everything below was checked again
   shows it away; Undo re-sends the old value; the mixer strips, the speaker setup and the effects stay inert; nothing
   writes while the G6 is away or not read.
 - **Not verified:** any write on the real G6, and so everything about the device's side: the read-back after each
-  write (the worker reads the whole status, about 46 queries, after every turn; while dragging that may make the
+  write (the worker reads the whole status, about 55 queries, after every turn; while dragging that may make the
   turns slower than 80 ms, which the merging absorbs), the 80 ms figure, what Direct mode off restores, an output
   switch's own EQ rewrite (the CLI's `--set-output` sends 28 to 30 reports). Nothing was clicked in a window: the
   pointer capture, the dropdown lists (the toolkit's `menu`, Esc, arrows, Enter, the wheel), Ctrl+Z and the timer that
