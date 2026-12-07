@@ -1,3 +1,4 @@
 #!/bin/bash
-# Print the device state (read-only); add --json for JSON
+# Prints the current device state. Reads only, changes nothing.
+# Usage: shell/status.sh [--json]
 exec "$(dirname "$0")/g6.sh" --status "$@"

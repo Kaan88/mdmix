@@ -1,3 +1,4 @@
 #!/bin/bash
-# Switch output to speakers
+# Sends sound to the speakers output.
+# Usage: shell/set-output-speakers.sh
 exec "$(dirname "$0")/g6.sh" --set-output Speakers

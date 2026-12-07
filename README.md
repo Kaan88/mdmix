@@ -85,7 +85,7 @@ risk.
   git history), was the reference the Rust version was tested against: `tests/vectors/` records exactly what it sent,
   and is kept as frozen data.
 - Design and plans: the [GUI mockup](doc/mockups/01-sbc-sidebar.html), the [GUI plan](doc/gui-plan.md), the
-  [Rust port plan](doc/rust-port.md) and the [USB protocol notes](doc/usb-spec.md).
+  [Rust port plan](doc/rust-port.md) and the [USB protocol notes](doc/protocol.md).
 
 ## Licence
 
