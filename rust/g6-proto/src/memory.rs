@@ -11,7 +11,7 @@ use crate::model::{ModeSwitch, Output, SbxFeature};
 use crate::numtext::{float_text, parse_float};
 use crate::params;
 use crate::status::DeviceStatus;
-use crate::wire::HidReport;
+use crate::wire::{HidReport, ProtoError};
 
 /// One output's settings; `None` is a value that could not be read, and is not written back.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -31,8 +31,11 @@ impl OutputSettings {
             sbx: SbxFeature::ALL.map(|f| s.sbx_effect(f).and_then(|e| e.enabled)),
             sbx_master: s.sbx_enabled,
             eq: s.eq_enabled,
-            eq_preamp_db: s.eq_preamp_db,
-            eq_bands_db: s.eq_bands_db.unwrap_or_default(),
+            eq_preamp_db: s.eq_preamp_db.filter(|db| in_range(*db)),
+            eq_bands_db: s
+                .eq_bands_db
+                .unwrap_or_default()
+                .map(|db| db.filter(|db| in_range(*db))),
         }
     }
 
@@ -41,9 +44,16 @@ impl OutputSettings {
     }
 }
 
+/// Whether a gain is one the EQ writes take ([`commands::eq_preamp`], [`commands::eq_band`]).
+fn in_range(db: f64) -> bool {
+    (params::EQ_GAIN_MIN_DB..=params::EQ_GAIN_MAX_DB).contains(&db)
+}
+
 /// What SBC writes after an output switch, in its order: the SBX switches (Surround, Crystalizer, Bass, Smart
 /// Volume, Dialog+), the SBX master with its register read, the preamp and the ten bands, then the EQ switch twice.
-pub fn restore(s: &OutputSettings) -> Vec<HidReport> {
+///
+/// The gains go through the EQ writes' range check, so a value out of range is refused, never sent.
+pub fn restore(s: &OutputSettings) -> Result<Vec<HidReport>, ProtoError> {
     let mut out = Vec::new();
     for f in SbxFeature::RESEND_ORDER {
         if let Some(on) = s.sbx[f.index()] {
@@ -53,11 +63,12 @@ pub fn restore(s: &OutputSettings) -> Vec<HidReport> {
     if let Some(on) = s.sbx_master {
         out.extend(commands::mode_switch(ModeSwitch::Sbx, on));
     }
-    let curve = std::iter::once((params::EQ_PREAMP, s.eq_preamp_db))
-        .chain(params::EQ_BANDS.into_iter().zip(s.eq_bands_db));
-    for (p, db) in curve {
+    if let Some(db) = s.eq_preamp_db {
+        out.extend(commands::eq_preamp(db)?);
+    }
+    for (label, db) in params::EQ_BAND_LABELS.into_iter().zip(s.eq_bands_db) {
         if let Some(db) = db {
-            out.extend(params::write(p, db as f32));
+            out.extend(commands::eq_band(label, db)?);
         }
     }
     if let Some(on) = s.eq {
@@ -65,7 +76,7 @@ pub fn restore(s: &OutputSettings) -> Vec<HidReport> {
             out.extend(params::write_switch(params::EQ, on));
         }
     }
-    out
+    Ok(out)
 }
 
 /// The settings kept for both outputs, and the output the last switch went to.
@@ -174,7 +185,7 @@ fn parse_line(line: &str) -> Option<(Output, OutputSettings)> {
         if w == "-" {
             Some(None)
         } else {
-            parse_float(w).filter(|x| x.is_finite()).map(Some)
+            parse_float(w).filter(|x| in_range(*x)).map(Some)
         }
     };
     let mut s = OutputSettings::default();
@@ -268,7 +279,7 @@ mod tests {
             ("9609", "00000000"),
             ("9609", "00000000"),
         ]));
-        assert_eq!(hexes(&restore(&s)), want);
+        assert_eq!(hexes(&restore(&s).unwrap()), want);
     }
 
     #[test]
@@ -301,17 +312,17 @@ mod tests {
         let flat: Vec<(&str, &str)> = flat.iter().map(|id| (id.as_str(), "00000000")).collect();
         want.extend(params_of(&flat));
         want.extend(params_of(&[("9609", "0000803f"), ("9609", "0000803f")]));
-        assert_eq!(hexes(&restore(&s)), want);
+        assert_eq!(hexes(&restore(&s).unwrap()), want);
     }
 
     #[test]
     fn unknown_values_are_not_written() {
-        assert!(restore(&OutputSettings::default()).is_empty());
+        assert!(restore(&OutputSettings::default()).unwrap().is_empty());
         let s = OutputSettings {
             eq: Some(true),
             ..OutputSettings::default()
         };
-        assert_eq!(restore(&s).len(), 4);
+        assert_eq!(restore(&s).unwrap().len(), 4);
     }
 
     #[test]
@@ -351,6 +362,28 @@ mod tests {
         assert_eq!(m.headphones.unwrap().eq, Some(true));
         let round = Memory::from_text(&m.to_text());
         assert_eq!(round, m);
+    }
+
+    #[test]
+    fn out_of_range_gains_are_refused() {
+        let s = OutputSettings {
+            eq_bands_db: [Some(30.0); 10],
+            ..OutputSettings::default()
+        };
+        assert!(restore(&s).is_err());
+        let read = DeviceStatus {
+            eq_preamp_db: Some(-99.0),
+            eq_bands_db: Some([Some(2.0); 10]),
+            ..DeviceStatus::default()
+        };
+        let kept = OutputSettings::from_status(&read);
+        assert_eq!(kept.eq_preamp_db, None);
+        assert_eq!(kept.eq_bands_db, [Some(2.0); 10]);
+        // a gain the EQ would refuse drops the whole line
+        let ok = "Speakers sbx=-,-,-,-,- master=- eq=1 preamp=-1.5 bands=-,-,-,-,-,-,-,-,-,-";
+        assert!(Memory::from_text(ok).speakers.is_some());
+        let bad = ok.replace("preamp=-1.5", "preamp=-40.0");
+        assert_eq!(Memory::from_text(&bad).speakers, None);
     }
 
     #[test]

@@ -257,7 +257,7 @@ fn output_switch(o: Output, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoErro
     let restore = host.output_restore(o)?;
     let mut r = cmd::select_output(o);
     if let Some(s) = restore {
-        r.extend(memory::restore(&s));
+        r.extend(memory::restore(&s)?);
     }
     Ok(hid(r))
 }
