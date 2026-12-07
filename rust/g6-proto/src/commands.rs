@@ -309,6 +309,14 @@ mod tests {
     }
 
     #[test]
+    fn preset_4_leaves_band_18_alone() {
+        // g6-sbc-mit-a, "Mic EQ preset 4": seven bands, no 95 18
+        let p = MicEqPreset::from_name("PRESET_4").unwrap();
+        let ids: Vec<u8> = mic_eq_preset(p).iter().step_by(2).map(|r| r[5]).collect();
+        assert_eq!(ids, [0x14, 0x15, 0x16, 0x17, 0x19, 0x1a, 0x1b]);
+    }
+
+    #[test]
     fn volume_refuses_steps_off_the_curve() {
         assert!(volume(AudioUnit::RecordMic, 55, Channels::Both).is_err());
         assert!(volume(AudioUnit::RecordMic, 101, Channels::Both).is_err());

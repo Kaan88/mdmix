@@ -315,7 +315,20 @@ const MIC_EQ: [(&str, [Option<f32>; 8]); 11] = {
         ("PRESET_1", g([-3.0, -4.0, 0.0, 2.0, 3.0, -3.0, 4.0, 5.0])),
         ("PRESET_2", g([-3.0, -4.0, 0.0, 2.0, 4.0, -2.0, 2.0, 4.0])),
         ("PRESET_3", g([-2.0, -3.0, 3.0, 4.0, 4.0, -4.0, 3.0, 2.0])),
-        ("PRESET_4", g([-3.0, -5.0, 0.0, 4.0, 0.0, -3.0, 0.0, 0.0])),
+        // SBC leaves band 95 18 as it was (g6-sbc-mit-a, "Mic EQ preset 4")
+        (
+            "PRESET_4",
+            [
+                Some(-3.0),
+                Some(-5.0),
+                Some(0.0),
+                Some(4.0),
+                None,
+                Some(-3.0),
+                Some(0.0),
+                Some(0.0),
+            ],
+        ),
         ("PRESET_5", g([-2.0, -3.0, 2.0, 4.0, 4.0, 0.0, -3.0, 2.0])),
         ("PRESET_6", g([-5.0, -4.0, -2.0, 0.0, 3.0, 4.0, 6.0, 7.0])),
         ("PRESET_7", g([0.0, 3.0, -2.0, -4.0, -4.0, -2.0, 5.0, 7.0])),
@@ -347,10 +360,9 @@ impl MicEqPreset {
         MIC_EQ[self.0].1
     }
 
-    /// The gains the device holds after the preset, in dB. A band the preset leaves alone counts as 0 dB, the value
-    /// every capture shows for it.
-    pub fn gains(self) -> [f64; 8] {
-        self.writes().map(|g| f64::from(g.unwrap_or(0.0)))
+    /// The gains the device holds after the preset, in dB; `None` for a band the preset leaves as it was.
+    pub fn gains(self) -> [Option<f64>; 8] {
+        self.writes().map(|g| g.map(f64::from))
     }
 }
 

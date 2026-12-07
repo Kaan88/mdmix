@@ -180,9 +180,12 @@ pub fn parse_processing_mode(r: &HidReport) -> Option<ProcessingModes> {
     })
 }
 
-/// A preset's gains in dB, to two decimals.
-pub fn mic_eq_preset_gains(p: MicEqPreset) -> [f64; 8] {
-    p.gains().map(|g| round_decimals(g, 2))
+/// Whether the eight gains (dB, two decimals) are what `p` leaves; a band the preset doesn't write matches anything.
+fn is_preset(p: MicEqPreset, gains: &[f64; 8]) -> bool {
+    p.gains()
+        .iter()
+        .zip(gains)
+        .all(|(want, have)| want.is_none_or(|w| round_decimals(w, 2) == *have))
 }
 
 /// The preset the eight gains belong to, or the gains themselves ("1.5 -2.25 0 ..."); `None` if one is unknown.
@@ -191,12 +194,10 @@ pub fn match_mic_eq_preset(gains: &[Option<f64>; 8]) -> Option<String> {
     for (out, v) in g.iter_mut().zip(gains) {
         *out = round_decimals((*v)?, 2);
     }
-    Some(
-        match MicEqPreset::all().find(|p| mic_eq_preset_gains(*p) == g) {
-            Some(p) => p.name().to_string(),
-            None => g.iter().map(|x| short_g(*x)).collect::<Vec<_>>().join(" "),
-        },
-    )
+    Some(match MicEqPreset::all().find(|p| is_preset(*p, &g)) {
+        Some(p) => p.name().to_string(),
+        None => g.iter().map(|x| short_g(*x)).collect::<Vec<_>>().join(" "),
+    })
 }
 
 fn switch(v: Option<f64>) -> Option<bool> {
@@ -332,6 +333,15 @@ mod tests {
             let read = parse_param(&r, params::NOISE_REDUCTION_LEVEL);
             assert_eq!(nr_percent(read), Some(pct));
         }
+    }
+
+    #[test]
+    fn preset_4_matches_whatever_band_18_holds() {
+        // g6-sbc-mit-a: preset 3 left 95 18 at 4.0 and preset 4 did not write it
+        let g = [-3.0, -5.0, 0.0, 4.0, 4.0, -3.0, 0.0, 0.0].map(Some);
+        assert_eq!(match_mic_eq_preset(&g).as_deref(), Some("PRESET_4"));
+        let g = [-3.0, -4.0, 0.0, 2.0, 3.0, -3.0, 4.0, 5.0].map(Some);
+        assert_eq!(match_mic_eq_preset(&g).as_deref(), Some("PRESET_1"));
     }
 
     #[test]
