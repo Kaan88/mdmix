@@ -31,6 +31,17 @@ pub struct Os {
     pub mute_mix: bool,
     /// The Settings dialog's page of desktop options (start at sign-in, the tray icon).
     pub desktop_page: bool,
+    /// The icon the window hides into is in the menu bar (macOS), not the notification area: the desktop page's
+    /// words follow.
+    pub menu_bar: bool,
+    /// Starting at sign-in can be set from the desktop page. macOS: not yet, the row is left out until the toolkit's
+    /// login-item module lands (the hook: `g6_osaudio::desktop::set_autostart` and `autostart_state`).
+    pub autostart: bool,
+    /// The window draws its own frame: the minimise, maximise and close buttons at the title row's right and the band
+    /// round its edge that resizes it (Windows, and Linux for now). macOS keeps the system's frame, its title bar
+    /// transparent under the title row (`mdshared_ui::window::identify`): the traffic lights at the row's left, the
+    /// resizing and the shadow are the system's.
+    pub own_caption_buttons: bool,
 }
 
 impl Os {
@@ -47,10 +58,14 @@ impl Os {
         selected_input_only: false,
         mute_mix: true,
         desktop_page: true,
+        menu_bar: false,
+        autostart: true,
+        own_caption_buttons: true,
     };
 
     /// macOS: one stereo device each way, its inputs as data sources of which one is selected; no monitoring
-    /// controls, meter or test sounds (the owner's choice, 2026-12-07). The desktop page waits for the menu-bar item.
+    /// controls, meter or test sounds (the owner's choice, 2026-12-07). The desktop page has the menu-bar item's
+    /// options; opening at login waits for the toolkit.
     pub const MACOS: Os = Os {
         name: "macOS",
         api: Some("Core Audio"),
@@ -63,7 +78,10 @@ impl Os {
         meter: false,
         selected_input_only: true,
         mute_mix: false,
-        desktop_page: false,
+        desktop_page: true,
+        menu_bar: true,
+        autostart: false,
+        own_caption_buttons: false,
     };
 
     /// Linux before its backend (`doc/linux.md`): none of the system's settings yet. A backend turns on here what
@@ -87,6 +105,9 @@ impl Os {
         selected_input_only: false,
         mute_mix: false,
         desktop_page: false,
+        menu_bar: false,
+        autostart: false,
+        own_caption_buttons: true,
     };
 
     /// This system's.

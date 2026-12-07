@@ -22,7 +22,8 @@ USAGE
                                                      reading: before the first read; cached: the last status, inert
         --backdrop <off|mica|acrylic> the frosted chrome over a sample wallpaper (default mica, the app's default)
         --desk                       the desktop round the window, with its corners and shadow
-        --dialog <appearance|device|windows> the settings dialog over the page
+        --dialog <appearance|device|windows|macos> the settings dialog over the page (windows and macos: the
+                                     desktop page, in this system's words)
         --picker                     the Lighting page's colour picker open over it
         --gear <0-5>                 the Windows settings of that endpoint open (0 playback, then Line In,
                                      External Mic, SPDIF In, What U Hear, Mic)
@@ -35,6 +36,23 @@ USAGE
 
   g6-gui --help
 ";
+
+/// The `--tray` line of [`USAGE`], as Windows reads it, and as macOS does.
+const TRAY_WINDOWS: &str = "--tray starts in the notification area with the window hidden (what \"Start with Windows\" runs).";
+const TRAY_MACOS: &str = "--tray starts with the window hidden in the menu bar (from the app bundle; started by its path, the window opens).";
+
+/// The help, in this system's words.
+pub fn usage() -> String {
+    usage_for(cfg!(target_os = "macos"))
+}
+
+fn usage_for(macos: bool) -> String {
+    if macos {
+        USAGE.replace(TRAY_WINDOWS, TRAY_MACOS)
+    } else {
+        USAGE.to_string()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShotArgs {
@@ -181,7 +199,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                         s.dialog = Some(match v.to_ascii_lowercase().as_str() {
                             "appearance" => 0,
                             "device" => 1,
-                            "windows" => 2,
+                            "windows" | "macos" => 2,
                             _ => return Err(format!("unknown dialog page {v:?}")),
                         })
                     }
@@ -231,6 +249,15 @@ fn parse_size(v: &str) -> Result<(u32, u32), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows' help is the text as it was; macOS's speaks of the menu bar and not of "Start with Windows".
+    #[test]
+    fn the_help_speaks_of_the_system_it_runs_on() {
+        assert_eq!(usage_for(false), USAGE);
+        assert!(USAGE.contains(TRAY_WINDOWS));
+        let mac = usage_for(true);
+        assert!(mac.contains("menu bar") && !mac.contains("Start with Windows"));
+    }
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()

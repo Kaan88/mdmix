@@ -248,11 +248,18 @@ pub fn draw_frame(
 fn draw_title(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
     let pal = chrome_pal(&env.pal, input.frosted);
     p.fill(r, pal.title);
-    // The mark: a ring with a dot.
-    p.rbox(Rect::new(14.0, 12.0, 16.0, 16.0), 8.0, pal.accent);
-    p.rbox(Rect::new(16.5, 14.5, 11.0, 11.0), 5.5, pal.title);
-    p.rbox(Rect::new(19.0, 17.0, 6.0, 6.0), 3.0, pal.muted);
-    let mut x = 40.0;
+    let own = input.model.os.own_caption_buttons;
+    let mut x = if own {
+        // The mark: a ring with a dot.
+        p.rbox(Rect::new(14.0, 12.0, 16.0, 16.0), 8.0, pal.accent);
+        p.rbox(Rect::new(16.5, 14.5, 11.0, 11.0), 5.5, pal.title);
+        p.rbox(Rect::new(19.0, 17.0, 6.0, 6.0), 3.0, pal.muted);
+        40.0
+    } else {
+        // The system's three buttons are at the row's left: the name starts after them, where the toolkit starts a
+        // tab strip on a Mac, without the mark.
+        chrome::TABS_LEFT
+    };
     x += p.text(
         Face::Semibold,
         12.5,
@@ -287,12 +294,18 @@ fn draw_title(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         widgets::badge(p, &pal, x, r.cy(), "Not connected", Tone::Warn);
     }
 
-    // Caption buttons from the right: close, maximise, minimise.
-    for (n, kind, hit) in [
-        (0, WinButton::Close, Hit::Close),
-        (1, WinButton::Max, Hit::Max),
-        (2, WinButton::Min, Hit::Min),
-    ] {
+    // Caption buttons from the right: close, maximise, minimise (where the window draws its own).
+    let buttons = if own {
+        [
+            (0, WinButton::Close, Hit::Close),
+            (1, WinButton::Max, Hit::Max),
+            (2, WinButton::Min, Hit::Min),
+        ]
+        .as_slice()
+    } else {
+        &[]
+    };
+    for &(n, kind, hit) in buttons {
         let b = chrome::win_button_rect(r.right(), n);
         chrome::draw_win_button_animated(
             p,
@@ -307,8 +320,13 @@ fn draw_title(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         );
         env.hits.add(hit, b);
     }
-    // The settings button, left of them.
-    let b = Rect::new(r.right() - 3.0 * chrome::WIN_BTN_W - 38.0, 5.0, 32.0, 30.0);
+    // The settings button, left of them, or at the right edge.
+    let right = if own {
+        r.right() - 3.0 * chrome::WIN_BTN_W - 6.0
+    } else {
+        r.right() - 8.0
+    };
+    let b = Rect::new(right - 32.0, 5.0, 32.0, 30.0);
     widgets::icon_button(p, env, &pal, b, glyph::SLIDERS, false, Hit::Settings);
     env.hits.add(Hit::Settings, b);
 }

@@ -1,10 +1,95 @@
 //! The notification-area icon and the one-instance hand-over: starting the icon, showing and hiding the window
 //! from it, and what its menu asks for.
+//!
+//! On Windows (and Linux, where it is not made yet) the icon is `g6_osaudio::desktop::Tray`. On macOS it is the
+//! toolkit's menu-bar item (`mdshared_ui::tray`) with a one-colour template image; its clicks and menu come back as
+//! the same [`TrayEvent`](g6_osaudio::desktop::TrayEvent)s ([`menu_bar::event`]), so what they do is the same.
 
 use super::*;
 
+/// The icon the window hides into: the notification-area icon of g6-osaudio, or the menu-bar item on macOS.
+#[cfg(not(target_os = "macos"))]
+pub(super) type TrayIcon = g6_osaudio::desktop::Tray;
+#[cfg(target_os = "macos")]
+pub(super) type TrayIcon = mdshared_ui::tray::Tray;
+
+/// The menu-bar item's parts that need no AppKit: its menu, what its clicks ask for, and its picture. Tested on every
+/// system; used on macOS.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) mod menu_bar {
+    use g6_osaudio::desktop::TrayEvent;
+    use mdshared_text::image::{self, Image, Limits};
+    use mdshared_ui::menu::Item;
+    use mdshared_ui::tray::Event;
+
+    const SPEAKERS: u32 = 1;
+    const HEADPHONES: u32 = 2;
+    const OPEN: u32 = 3;
+    const QUIT: u32 = 4;
+
+    /// The name the item's place in the menu bar is kept under.
+    pub const ID: &str = "mdmix-g6-gui";
+
+    /// The template glyph at 18 and 36 px (one and two pixels a point): the tray artwork's shape, of which the
+    /// system reads only the alpha. Made from `assets/mdmix-tray-1024.png` with
+    /// `sips -z 18 18` and `sips -z 36 36`.
+    const GLYPH_18: &[u8] = include_bytes!("../../assets/macos/menu-bar-18.png");
+    const GLYPH_36: &[u8] = include_bytes!("../../assets/macos/menu-bar-36.png");
+
+    /// The menu, as the Windows icon's: the two outputs, then Open and Quit.
+    pub fn items() -> Vec<Item<u32>> {
+        vec![
+            Item::new(SPEAKERS, "Speakers"),
+            Item::new(HEADPHONES, "Headphones"),
+            Item::new(OPEN, "Open").sep(),
+            Item::new(QUIT, "Quit"),
+        ]
+    }
+
+    /// What a click on the item or a choice in its menu asks the window to do: a click shows or hides the window,
+    /// as the Windows icon's left click does. A middle click does nothing.
+    pub fn event(e: Event) -> Option<TrayEvent> {
+        match e {
+            Event::Clicked => Some(TrayEvent::Toggle),
+            Event::MiddleClicked => None,
+            Event::Chosen(SPEAKERS) => Some(TrayEvent::Output(0)),
+            Event::Chosen(HEADPHONES) => Some(TrayEvent::Output(1)),
+            Event::Chosen(OPEN) => Some(TrayEvent::Open),
+            Event::Chosen(QUIT) => Some(TrayEvent::Quit),
+            Event::Chosen(_) => None,
+        }
+    }
+
+    /// The glyph's pictures, smallest first; empty if they don't decode (they are the build's own, so only a broken
+    /// build).
+    pub fn glyphs() -> Vec<Image> {
+        [GLYPH_18, GLYPH_36]
+            .into_iter()
+            .filter_map(|png| image::decode(png, Limits::new(64, 64 * 64)).ok())
+            .collect()
+    }
+}
+
 /// How long a hidden start waits for Explorer to take the icon before it shows the window.
 const TRAY_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether `exe` runs from an app bundle (`<name>.app/Contents/MacOS/<exe>`). Only a bundle is sent the Dock's reopen,
+/// so on macOS the window hides into the menu bar only then: a copy started by its path keeps its window, whatever
+/// the prefs say, since a menu-bar item crowded out of the bar would leave it no way back.
+pub(super) fn in_app_bundle(exe: &std::path::Path) -> bool {
+    let named = |p: Option<&std::path::Path>, name: &str| {
+        p.and_then(std::path::Path::file_name)
+            .is_some_and(|n| n == name)
+    };
+    let macos = exe.parent();
+    let contents = macos.and_then(std::path::Path::parent);
+    let app = contents.and_then(std::path::Path::parent);
+    named(macos, "MacOS")
+        && named(contents, "Contents")
+        && app
+            .and_then(std::path::Path::extension)
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+}
 
 /// At the end of the grace period: a window still hidden by `--tray` shows when the icon isn't in the tray, so it
 /// can't be left with nothing to bring it back.
@@ -15,9 +100,101 @@ pub(super) fn grace_shows(start_hidden: bool, icon_shown: bool) -> bool {
 impl App {
     /// Whether the icon is in the notification area now: the window may only hide into it then.
     pub(super) fn icon_shown(&self) -> bool {
-        self.tray
-            .as_ref()
-            .is_some_and(g6_osaudio::desktop::Tray::icon_shown)
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.tray.as_ref().is_some_and(TrayIcon::icon_shown)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.may_hide() && self.tray.as_ref().is_some_and(TrayIcon::is_shown)
+        }
+    }
+
+    /// Whether the window may hide at all (close to, minimise to, start hidden): on macOS only from an app bundle
+    /// ([`in_app_bundle`]), whose Dock icon brings it back even when the menu bar has no room for the item.
+    pub(super) fn may_hide(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.bundled
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            true
+        }
+    }
+
+    /// Hides the window into the icon. macOS: a full-screen window leaves full screen first (a hidden one would
+    /// leave an empty Space behind).
+    pub(super) fn hide_window(&self) {
+        if let Some(w) = &self.window {
+            #[cfg(target_os = "macos")]
+            if w.fullscreen().is_some() {
+                w.set_fullscreen(None);
+            }
+            w.set_visible(false);
+        }
+    }
+
+    /// [`App::icon_shown`] after asking the system again (Windows: Explorer may have taken the icon late).
+    fn icon_rechecked(&self) -> bool {
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.tray.as_ref().is_some_and(TrayIcon::recheck)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.icon_shown()
+        }
+    }
+
+    /// Makes the icon: Windows' in the notification area, which reports its own events.
+    #[cfg(not(target_os = "macos"))]
+    fn make_tray(proxy: winit::event_loop::EventLoopProxy<UserEvent>) -> Option<TrayIcon> {
+        g6_osaudio::desktop::Tray::start(TRAY_ICON, crate::APP_NAME, move |e| {
+            let _ = proxy.send_event(UserEvent::Tray(e));
+        })
+    }
+
+    /// Makes the menu-bar item (on the main thread: the loop is running), with its template glyph and menu. Its
+    /// clicks wake the loop with [`UserEvent::MenuBar`], which takes them from the item.
+    #[cfg(target_os = "macos")]
+    fn make_tray(proxy: winit::event_loop::EventLoopProxy<UserEvent>) -> Option<TrayIcon> {
+        use mdshared_ui::tray::{Identity, Tray};
+        let glyphs = menu_bar::glyphs();
+        let largest = glyphs.last()?;
+        let made = Tray::new(
+            &Identity {
+                name: crate::APP_NAME,
+                id: menu_bar::ID,
+            },
+            largest,
+            move || {
+                let _ = proxy.send_event(UserEvent::MenuBar);
+            },
+        );
+        let mut tray = match made {
+            Ok(t) => t,
+            Err(e) => {
+                crate::log::report(&format!("the menu-bar item could not be made: {e}"));
+                return None;
+            }
+        };
+        if let Err(e) = tray.set_template_icon(&glyphs) {
+            crate::log::append(&format!("the menu-bar glyph stays in colour: {e}"));
+        }
+        if let Err(e) = tray.set_menu(&menu_bar::items()) {
+            crate::log::append(&format!("the menu-bar item has no menu: {e}"));
+        }
+        Some(tray)
+    }
+
+    /// The menu-bar item asked for something: what it asks is done as the Windows icon's events are.
+    #[cfg(target_os = "macos")]
+    pub(super) fn menu_bar_events(&mut self, event_loop: &ActiveEventLoop) {
+        let events = self.tray.as_ref().map(TrayIcon::events).unwrap_or_default();
+        for e in events.into_iter().filter_map(menu_bar::event) {
+            self.tray_event(event_loop, e);
+        }
     }
 
     /// Puts the icon in the notification area (once). Its clicks come back as [`UserEvent::Tray`].
@@ -28,9 +205,7 @@ impl App {
         let Some(proxy) = self.jobs.clone() else {
             return;
         };
-        self.tray = g6_osaudio::desktop::Tray::start(TRAY_ICON, crate::APP_NAME, move |e| {
-            let _ = proxy.send_event(UserEvent::Tray(e));
-        });
+        self.tray = Self::make_tray(proxy);
         self.publish_window();
         if self.tray.is_some() && self.start_hidden {
             let proxy = self.jobs.clone();
@@ -42,7 +217,11 @@ impl App {
             });
         }
         if self.tray.is_none() {
-            crate::log::report("the notification-area icon could not be made");
+            crate::log::report(crate::os::Os::says(
+                "the notification-area icon could not be made",
+                "the menu-bar item could not be made",
+                "no notification-area icon on this system",
+            ));
             // Nothing to bring a hidden window back with: show it.
             if self.start_hidden {
                 self.show_window();
@@ -69,27 +248,63 @@ impl App {
     pub(super) fn show_window(&mut self) {
         self.start_hidden = false;
         if let Some(w) = &self.window {
-            w.set_visible(true);
-            w.set_minimized(false);
-            w.focus_window();
+            // macOS: out of the Dock before it is shown and focused; a focus the system doesn't give at once is asked
+            // again when the window is back (`App::refocus`).
+            #[cfg(target_os = "macos")]
+            {
+                w.set_minimized(false);
+                w.set_visible(true);
+                w.focus_window();
+                self.want_focus = true;
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                w.set_visible(true);
+                w.set_minimized(false);
+                w.focus_window();
+            }
         }
         self.redraw();
+    }
+
+    /// macOS: a window shown from the menu bar that didn't get the focus yet asks for it again (after its restore
+    /// from the Dock, say). Called on its Resized and Occluded events; its Focused event ends the asking.
+    #[cfg(target_os = "macos")]
+    pub(super) fn refocus(&mut self) {
+        if !self.want_focus {
+            return;
+        }
+        if self.focused {
+            self.want_focus = false;
+        } else if let Some(w) = &self.window
+            && w.is_visible() == Some(true)
+            && w.is_minimized() != Some(true)
+        {
+            w.focus_window();
+        }
+    }
+
+    /// Follows the window's minimised state; a fresh minimise hides the window into the icon when the prefs say so
+    /// (minimise to tray or menu bar): it leaves the taskbar or the Dock, and the icon brings it back.
+    pub(super) fn check_minimized(&mut self) {
+        let Some(w) = self.window.clone() else {
+            return;
+        };
+        let was = self.minimized;
+        self.minimized = w.is_minimized() == Some(true);
+        if self.minimized && !was && self.prefs.minimize_hides(self.icon_shown()) {
+            self.prefs.save();
+            self.hide_window();
+        }
     }
 
     /// Closing: with the icon on, the window only hides; otherwise the app ends.
     pub(super) fn close_or_hide(&mut self, event_loop: &ActiveEventLoop) {
         // A flag that missed Explorer taking the icon late is asked again before closing quits.
-        let shown = self.icon_shown()
-            || (self.prefs.close_to_tray
-                && self
-                    .tray
-                    .as_ref()
-                    .is_some_and(g6_osaudio::desktop::Tray::recheck));
+        let shown = self.icon_shown() || (self.prefs.close_to_tray && self.icon_rechecked());
         if self.prefs.close_hides(shown) {
             self.prefs.save();
-            if let Some(w) = &self.window {
-                w.set_visible(false);
-            }
+            self.hide_window();
         } else {
             if self.prefs.close_to_tray && self.prefs.tray {
                 crate::log::append(&format!(
@@ -114,10 +329,10 @@ impl App {
         match e {
             T::Toggle => {
                 let shown = self.window.as_ref().and_then(|w| w.is_visible()) == Some(true);
-                if shown && !self.start_hidden {
-                    if let Some(w) = &self.window {
-                        w.set_visible(false);
-                    }
+                // macOS: a click hides only the window in front and focused; one behind others comes forward.
+                let in_front = cfg!(not(target_os = "macos")) || self.focused;
+                if shown && !self.start_hidden && in_front {
+                    self.hide_window();
                 } else {
                     self.show_window();
                 }
@@ -143,5 +358,76 @@ mod grace_tests {
         assert!(grace_shows(true, false));
         assert!(!grace_shows(true, true));
         assert!(!grace_shows(false, false));
+    }
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::in_app_bundle;
+    use std::path::Path;
+
+    #[test]
+    fn only_an_exe_in_an_app_bundle_counts() {
+        assert!(in_app_bundle(Path::new(
+            "/Applications/mdmix.app/Contents/MacOS/mdmix"
+        )));
+        assert!(in_app_bundle(Path::new(
+            "/Users/k/x/Mdmix.APP/Contents/MacOS/g6"
+        )));
+        for p in [
+            "/Users/k/mdmix/rust/target/debug/g6-gui",
+            "/Applications/mdmix.app/Contents/Resources/mdmix",
+            "/Applications/mdmix/Contents/MacOS/mdmix",
+            "/Contents/MacOS/mdmix",
+            "mdmix",
+            "",
+        ] {
+            assert!(!in_app_bundle(Path::new(p)), "{p}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod menu_bar_tests {
+    use super::menu_bar::{event, glyphs, items};
+    use g6_osaudio::desktop::TrayEvent;
+    use mdshared_ui::tray::Event;
+
+    /// The menu-bar item's menu is the Windows icon's, and each of its items asks for what the Windows one does.
+    #[test]
+    fn the_menu_bar_menu_is_the_tray_menu() {
+        let menu = items();
+        let labels: Vec<&str> = menu.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["Speakers", "Headphones", "Open", "Quit"]);
+        assert!(menu[2].separator_before);
+        let asked: Vec<_> = menu.iter().map(|i| event(Event::Chosen(i.id))).collect();
+        assert_eq!(
+            asked,
+            [
+                Some(TrayEvent::Output(0)),
+                Some(TrayEvent::Output(1)),
+                Some(TrayEvent::Open),
+                Some(TrayEvent::Quit)
+            ]
+        );
+        assert_eq!(event(Event::Clicked), Some(TrayEvent::Toggle));
+        assert_eq!(event(Event::MiddleClicked), None);
+        assert_eq!(event(Event::Chosen(99)), None);
+    }
+
+    /// The template glyph decodes at both sizes, has a shape, and leaves its edge clear.
+    #[test]
+    fn the_menu_bar_glyph_is_18_and_36_px_with_a_shape() {
+        let g = glyphs();
+        assert_eq!(
+            g.iter().map(|i| (i.width, i.height)).collect::<Vec<_>>(),
+            [(18, 18), (36, 36)]
+        );
+        for i in &g {
+            let alpha: Vec<u8> = i.rgba.chunks(4).map(|p| p[3]).collect();
+            assert!(alpha.iter().filter(|&&a| a > 128).count() > (i.width * i.height / 8) as usize);
+            let w = i.width as usize;
+            assert!((0..w).all(|x| alpha[x] == 0), "the top row is clear");
+        }
     }
 }

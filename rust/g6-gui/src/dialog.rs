@@ -1,5 +1,5 @@
-//! The Settings dialog: the toolkit's paged form with Appearance, Device and Windows (Start with Windows, the
-//! notification-area icon).
+//! The Settings dialog: the toolkit's paged form with Appearance, Device and the system's desktop page: "Windows"
+//! (Start with Windows, the notification-area icon) or "macOS" (the menu-bar item).
 
 use mdshared_app::backdrop::Backdrop;
 use mdshared_ui::corners::{self, Corners};
@@ -24,6 +24,49 @@ pub const MIN_TRAY: u32 = 23;
 pub const START_MIN: u32 = 24;
 
 const OFF_ON: [&str; 2] = ["Off", "On"];
+
+/// The desktop page's words, in the system's own.
+struct DesktopWords {
+    page: &'static str,
+    autostart: &'static str,
+    autostart_help: &'static str,
+    start_min: &'static str,
+    start_min_help: &'static str,
+    tray: &'static str,
+    close: &'static str,
+    close_help: &'static str,
+    min: &'static str,
+    min_help: &'static str,
+    needs_icon: &'static str,
+}
+
+const WINDOWS_WORDS: DesktopWords = DesktopWords {
+    page: "Windows",
+    autostart: "Start with Windows",
+    autostart_help: "Runs the app at sign-in, with the icon in the notification area.",
+    start_min: "Start minimized",
+    start_min_help: "At sign-in, stay in the notification area instead of opening the window.",
+    tray: "Icon in the notification area",
+    close: "Close to tray",
+    close_help: "Closing the window hides it there; off, closing quits.",
+    min: "Minimize to tray",
+    min_help: "Minimizing hides the window there instead of the taskbar.",
+    needs_icon: "Needs the icon in the notification area.",
+};
+
+const MACOS_WORDS: DesktopWords = DesktopWords {
+    page: "macOS",
+    autostart: "Open at login",
+    autostart_help: "Opens the app at login, with the window hidden in the menu bar.",
+    start_min: "Start hidden",
+    start_min_help: "Started in the background, stay in the menu bar instead of opening the window.",
+    tray: "Show in menu bar",
+    close: "Close to menu bar",
+    close_help: "Closing the window hides it there; off, closing quits.",
+    min: "Minimise to menu bar",
+    min_help: "Minimising hides the window there instead of the Dock.",
+    needs_icon: "Needs the menu-bar item.",
+};
 
 pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
     let appearance = Page::new(
@@ -82,72 +125,75 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
     let autostart = std::env::current_exe()
         .map(|exe| g6_osaudio::desktop::autostart_state(&exe))
         .unwrap_or(Autostart::Off);
+    let words = if model.os.menu_bar {
+        &MACOS_WORDS
+    } else {
+        &WINDOWS_WORDS
+    };
     let autostart_help = match &autostart {
         Autostart::Stale(cmd) => {
             format!("Another copy starts at sign-in ({cmd}). Turn on to start this one.")
         }
-        _ => "Runs the app at sign-in, with the icon in the notification area.".to_string(),
+        _ => words.autostart_help.to_string(),
     };
     let needs_icon = |item: Item| {
         if prefs.tray {
             item
         } else {
-            item.disabled("Needs the icon in the notification area.")
+            item.disabled(words.needs_icon)
         }
     };
-    let windows = Page::new(
-        "Windows",
-        vec![
-            Item::new(
-                Row::choice(
-                    AUTOSTART,
-                    "Start with Windows",
-                    &OFF_ON,
-                    usize::from(autostart == Autostart::Ours),
-                )
-                .help(&autostart_help),
-            ),
-            Item::new(
-                Row::choice(
-                    START_MIN,
-                    "Start minimized",
-                    &OFF_ON,
-                    usize::from(prefs.start_minimized),
-                )
-                .help("At sign-in, stay in the notification area instead of opening the window."),
-            ),
-            Item::new(
-                Row::choice(
-                    TRAY,
-                    "Icon in the notification area",
-                    &OFF_ON,
-                    usize::from(prefs.tray),
-                )
+    let mut items = Vec::new();
+    // Left out where starting at sign-in can't be set yet (macOS: until the toolkit's login-item module), and with it
+    // starting hidden, which only such a start does.
+    if model.os.autostart {
+        items.push(Item::new(
+            Row::choice(
+                AUTOSTART,
+                words.autostart,
+                &OFF_ON,
+                usize::from(autostart == Autostart::Ours),
+            )
+            .help(&autostart_help),
+        ));
+        items.push(Item::new(
+            Row::choice(
+                START_MIN,
+                words.start_min,
+                &OFF_ON,
+                usize::from(prefs.start_minimized),
+            )
+            .help(words.start_min_help),
+        ));
+    }
+    items.extend([
+        Item::new(
+            Row::choice(TRAY, words.tray, &OFF_ON, usize::from(prefs.tray))
                 .help("The app and a running lighting effect keep going there until Quit."),
-            ),
-            needs_icon(Item::new(
-                Row::choice(
-                    CLOSE_TRAY,
-                    "Close to tray",
-                    &OFF_ON,
-                    usize::from(prefs.close_to_tray),
-                )
-                .help("Closing the window hides it there; off, closing quits."),
-            )),
-            needs_icon(Item::new(
-                Row::choice(
-                    MIN_TRAY,
-                    "Minimize to tray",
-                    &OFF_ON,
-                    usize::from(prefs.minimize_to_tray),
-                )
-                .help("Minimizing hides the window there instead of the taskbar."),
-            )),
-        ],
-    );
-    // The desktop page only where its options work (macOS gets its own with the menu-bar item).
+        ),
+        needs_icon(Item::new(
+            Row::choice(
+                CLOSE_TRAY,
+                words.close,
+                &OFF_ON,
+                usize::from(prefs.close_to_tray),
+            )
+            .help(words.close_help),
+        )),
+        needs_icon(Item::new(
+            Row::choice(
+                MIN_TRAY,
+                words.min,
+                &OFF_ON,
+                usize::from(prefs.minimize_to_tray),
+            )
+            .help(words.min_help),
+        )),
+    ]);
+    let desktop = Page::new(words.page, items);
+    // The desktop page only where its options work.
     if model.os.desktop_page {
-        vec![appearance, device, windows]
+        vec![appearance, device, desktop]
     } else {
         vec![appearance, device]
     }
@@ -200,12 +246,45 @@ mod tests {
         for id in [CLOSE_TRAY, MIN_TRAY, START_MIN] {
             assert_eq!(f.page_of(id), Some(2));
         }
-        // Without its desktop options the dialog has no page for them.
+        // macOS has its own page, in its words, without opening at login until that can be set.
         m.os = crate::os::Os::MACOS;
+        let f = form(&Prefs::default(), &m);
+        assert_eq!(f.page_names(), ["Appearance", "Device", "macOS"]);
+        for id in [AUTOSTART, START_MIN] {
+            assert_eq!(f.page_of(id), None);
+        }
+        for id in [TRAY, CLOSE_TRAY, MIN_TRAY] {
+            assert_eq!(f.page_of(id), Some(2));
+        }
+        // Without its desktop options the dialog has no page for them.
+        m.os = crate::os::Os::LINUX;
         let f = form(&Prefs::default(), &m);
         assert_eq!(f.page_names(), ["Appearance", "Device"]);
         assert_eq!(f.page_of(AUTOSTART), None);
         assert_eq!(f.page_of(THEME), Some(0));
+    }
+
+    /// The macOS page speaks of the menu bar, never of the tray or Windows.
+    #[test]
+    fn the_macos_page_speaks_of_the_menu_bar() {
+        let w = &MACOS_WORDS;
+        let all = [
+            w.page,
+            w.autostart,
+            w.autostart_help,
+            w.start_min,
+            w.start_min_help,
+            w.tray,
+            w.close,
+            w.close_help,
+            w.min,
+            w.min_help,
+            w.needs_icon,
+        ]
+        .join(" ");
+        for bad in ["tray", "Windows", "notification", "taskbar", "sign-in"] {
+            assert!(!all.contains(bad), "{bad:?} in the macOS words");
+        }
     }
 
     /// The dialog in motion, drawn where nothing moves (a shot, a test), is the plain draw pixel for pixel: its
