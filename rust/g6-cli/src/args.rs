@@ -120,7 +120,7 @@ fn eq_preset_help() -> String {
 
 fn sbx_profile_help() -> String {
     format!(
- "Load one of SBC's SBX profiles: the five SBX effects' switches and levels, the Smart Volume mode, Scout Mode and the SBX switch, e.g. \"Gaming\" or \"adventure and action\". The other --sbx-* options in the same command are applied afterwards. The settings for the output currently in use are taken, as read from the G6. Profiles: {}.",
+        "Load one of SBC's SBX profiles: the five SBX effects' switches and levels, the Smart Volume mode, Scout Mode and the SBX switch, e.g. \"Gaming\" or \"adventure and action\". The other --sbx-* options in the same command are applied afterwards. The settings for the output currently in use are taken, as read from the G6. Profiles: {}.",
         profile_ids().collect::<Vec<_>>().join(", ")
     )
 }
