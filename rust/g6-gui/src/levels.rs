@@ -224,45 +224,69 @@ impl LevelsHandle {
 /// `Stop`. An open that fails is retried every [`RETRY`] while it is still wanted, so plugging the G6 in shows the
 /// meter without leaving the page. Every reading goes into `peak` too (0 when nothing is read), which Music plays by.
 fn run(rx: Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>, peak: Peak) {
-    poll(rx, proxy, &peak);
+    poll(
+        &rx,
+        g6_osaudio::open_output_meter,
+        |e| proxy.send_event(UserEvent::Levels(e)).is_ok(),
+        &peak,
+        RETRY,
+    );
     // The window is gone: no level is being read any more, so Music must not play the last one for ever.
     peak.set(0.0);
 }
 
-fn poll(rx: Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>, peak: &Peak) {
+/// What the polling reads: the OS meter, or a fake in the tests.
+trait Source {
+    fn peaks(&self) -> Result<[f64; 2], String>;
+}
+
+impl Source for g6_osaudio::OutputMeter {
+    fn peaks(&self) -> Result<[f64; 2], String> {
+        g6_osaudio::OutputMeter::peaks(self)
+    }
+}
+
+/// The loop. `send` returns false once the window is gone. A reading that fails (the endpoint went away, or the
+/// default endpoint changed under the meter) drops the meter, says so and opens it again at once, while still
+/// wanted: no page change is needed to get the meter back.
+fn poll<M: Source>(
+    rx: &Receiver<Cmd>,
+    mut open: impl FnMut() -> Option<M>,
+    mut send: impl FnMut(MeterEvent) -> bool,
+    peak: &Peak,
+    retry: Duration,
+) {
     // The meter's COM pointers live on this thread, for as long as the meter is open.
-    let mut meter: Option<g6_osaudio::OutputMeter> = None;
+    let mut meter: Option<M> = None;
+    // Set after a failed reading: the meter is still wanted, so it is opened again without waiting for a Start.
+    let mut reopen = false;
     loop {
         if meter.is_none() {
-            // Stopped: wait for a start without opening anything.
-            match rx.recv() {
-                Ok(Cmd::Start) => {}
-                Ok(Cmd::Stop) => continue,
-                Err(_) => return,
+            if !std::mem::take(&mut reopen) {
+                // Stopped: wait for a start without opening anything.
+                match rx.recv() {
+                    Ok(Cmd::Start) => {}
+                    Ok(Cmd::Stop) => continue,
+                    Err(_) => return,
+                }
             }
             // Open, and while it can't be opened say so and try again: the G6 may be plugged in while the page is
             // open. A Stop during that wait leaves the thread stopped, waiting for the next Start.
             loop {
-                match g6_osaudio::open_output_meter() {
+                match open() {
                     Some(m) => {
                         meter = Some(m);
-                        if proxy
-                            .send_event(UserEvent::Levels(MeterEvent::Opened))
-                            .is_err()
-                        {
+                        if !send(MeterEvent::Opened) {
                             return;
                         }
                         break;
                     }
                     None => {
                         peak.set(0.0);
-                        if proxy
-                            .send_event(UserEvent::Levels(MeterEvent::Unavailable))
-                            .is_err()
-                        {
+                        if !send(MeterEvent::Unavailable) {
                             return;
                         }
-                        match rx.recv_timeout(RETRY) {
+                        match rx.recv_timeout(retry) {
                             Ok(Cmd::Stop) => break,
                             Ok(Cmd::Start) | Err(RecvTimeoutError::Timeout) => continue,
                             Err(RecvTimeoutError::Disconnected) => return,
@@ -277,25 +301,33 @@ fn poll(rx: Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>, peak: &Peak) {
                 // Dropping the meter here leaves COM's apartment before the thread does anything else with it.
                 meter = None;
                 peak.set(0.0);
-                if proxy
-                    .send_event(UserEvent::Levels(MeterEvent::Unavailable))
-                    .is_err()
-                {
+                if !send(MeterEvent::Unavailable) {
                     return;
                 }
             }
             Ok(Cmd::Start) => {}
             Err(RecvTimeoutError::Timeout) => {
                 let Some(m) = &meter else { continue };
-                let [left, right] = m.peaks().unwrap_or([0.0, 0.0]);
-                // Music plays the louder of the two: a peak either channel reaches is what is heard.
-                peak.set(left.max(right) as f32);
-                let event = MeterEvent::Peaks {
-                    left: left as f32,
-                    right: right as f32,
-                };
-                if proxy.send_event(UserEvent::Levels(event)).is_err() {
-                    return;
+                match m.peaks() {
+                    Ok([left, right]) => {
+                        // Music plays the louder of the two: a peak either channel reaches is what is heard.
+                        peak.set(left.max(right) as f32);
+                        let event = MeterEvent::Peaks {
+                            left: left as f32,
+                            right: right as f32,
+                        };
+                        if !send(event) {
+                            return;
+                        }
+                    }
+                    Err(_) => {
+                        meter = None;
+                        peak.set(0.0);
+                        reopen = true;
+                        if !send(MeterEvent::Unavailable) {
+                            return;
+                        }
+                    }
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return,
@@ -306,6 +338,84 @@ fn poll(rx: Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>, peak: &Peak) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A meter that reads `left` readings, then fails.
+    struct Fake(std::cell::Cell<u32>);
+
+    impl Source for Fake {
+        fn peaks(&self) -> Result<[f64; 2], String> {
+            let n = self.0.get();
+            if n == 0 {
+                return Err("gone".into());
+            }
+            self.0.set(n - 1);
+            Ok([0.5, 0.25])
+        }
+    }
+
+    #[test]
+    fn a_failed_reading_reopens_the_meter_without_a_new_start() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Cmd::Start).unwrap();
+        let peak = Peak::default();
+        let mut opens = 0;
+        let mut events = Vec::new();
+        poll(
+            &rx,
+            || {
+                opens += 1;
+                Some(Fake(std::cell::Cell::new(1)))
+            },
+            |e| {
+                events.push(e);
+                // stop once the second meter has read
+                events
+                    .iter()
+                    .filter(|e| matches!(e, MeterEvent::Peaks { .. }))
+                    .count()
+                    < 2
+            },
+            &peak,
+            Duration::from_millis(1),
+        );
+        assert_eq!(opens, 2);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                MeterEvent::Opened,
+                MeterEvent::Peaks { .. },
+                MeterEvent::Unavailable,
+                MeterEvent::Opened,
+                MeterEvent::Peaks { .. },
+            ]
+        ));
+        drop(tx);
+    }
+
+    #[test]
+    fn a_failed_reading_sets_the_peak_to_zero() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Cmd::Start).unwrap();
+        let peak = Peak::default();
+        peak.set(0.9);
+        let mut seen = Vec::new();
+        poll(
+            &rx,
+            || Some(Fake(std::cell::Cell::new(0))),
+            |e| {
+                seen.push(e);
+                seen.len() < 2
+            },
+            &peak,
+            Duration::from_millis(1),
+        );
+        assert!(matches!(
+            seen.as_slice(),
+            [MeterEvent::Opened, MeterEvent::Unavailable]
+        ));
+        assert_eq!(peak.get(), 0.0);
+        drop(tx);
+    }
 
     #[test]
     fn the_meter_runs_on_the_mixer_page_of_a_visible_window() {
