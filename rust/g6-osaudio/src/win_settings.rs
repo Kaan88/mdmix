@@ -253,15 +253,7 @@ pub fn set_speaker_setup(setup: SpeakerSetup) -> std::result::Result<(), String>
     // Windows hands back are CoTaskMem blocks read as WAVEFORMATEXTENSIBLE only when their tag and size say so,
     // copied, and freed once.
     unsafe {
-        policy
-            .SetPropertyValue(
-                pid,
-                BOOL(0),
-                &PKEY_AudioEndpoint_PhysicalSpeakers,
-                &mut value,
-            )
-            .ok()
-            .map_err(|e| format!("Windows did not take the speaker setup: {e}"))?;
+        // Read both formats first: nothing is written unless the channel count can be changed too.
         let mut device: *mut WAVEFORMATEX = std::ptr::null_mut();
         policy
             .GetDeviceFormat(pid, BOOL(0), &mut device)
@@ -284,12 +276,12 @@ pub fn set_speaker_setup(setup: SpeakerSetup) -> std::result::Result<(), String>
         if got_mix.is_ok() {
             CoTaskMemFree(Some(mix as *const c_void));
         }
-        let (Some(dev_fmt), Some(mix_fmt)) = (dev_fmt, mix_fmt) else {
-            return Err("The speaker setup is stored, but the G6's device format is not an extensible one, so its                         channel count was left alone."
-                .into());
+        let (Some(mut old_dev), Some(mut old_mix)) = (dev_fmt, mix_fmt) else {
+            return Err("The G6's device format is not an extensible one, so its speaker setup was left alone.".into());
         };
-        let mut new_dev = with_channels(&dev_fmt, setup.channels(), setup.mask());
-        let mut new_mix = with_channels(&mix_fmt, setup.channels(), setup.mask());
+        // The format first: when Windows refuses the channel count, nothing has changed.
+        let mut new_dev = with_channels(&old_dev, setup.channels(), setup.mask());
+        let mut new_mix = with_channels(&old_mix, setup.channels(), setup.mask());
         policy
             .SetDeviceFormat(
                 pid,
@@ -299,10 +291,37 @@ pub fn set_speaker_setup(setup: SpeakerSetup) -> std::result::Result<(), String>
             .ok()
             .map_err(|e| {
                 format!(
-                    "The speaker setup is stored, but Windows did not take a {}-channel device format: {e}",
+                    "Windows did not take a {}-channel device format, so the speaker setup was left alone: {e}",
                     setup.channels()
                 )
-            })
+            })?;
+        if let Err(e) = policy
+            .SetPropertyValue(
+                pid,
+                BOOL(0),
+                &PKEY_AudioEndpoint_PhysicalSpeakers,
+                &mut value,
+            )
+            .ok()
+        {
+            // Put the old format back, so the setup and the format agree again.
+            let back = policy
+                .SetDeviceFormat(
+                    pid,
+                    (&mut old_dev as *mut WAVEFORMATEXTENSIBLE).cast(),
+                    (&mut old_mix as *mut WAVEFORMATEXTENSIBLE).cast(),
+                )
+                .ok();
+            return Err(match back {
+                Ok(()) => {
+                    format!("Windows did not take the speaker setup (the format was put back): {e}")
+                }
+                Err(b) => format!(
+                    "Windows did not take the speaker setup, and the old format could not be put back ({b}): {e}"
+                ),
+            });
+        }
+        Ok(())
     }
 }
 

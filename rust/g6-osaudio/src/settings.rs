@@ -188,7 +188,9 @@ pub fn set_balance(flow: Flow, endpoint: Option<&str>, balance: i64) -> Result<(
 
 /// Sets the speaker setup of the G6 playback endpoint, as Windows' "Configure speakers" dialog does: the
 /// endpoint's `PKEY_AudioEndpoint_PhysicalSpeakers` mask and its shared-mode device format (channel count and mask),
-/// both through `IPolicyConfig` (`SetPropertyValue`, `SetDeviceFormat`). `--status` reads it back as the mixer's
+/// both through `IPolicyConfig`: the format first (`SetDeviceFormat`), the mask only once that is taken (and the
+/// old format put back if the mask is refused); nothing is written when the format is not an extensible one.
+/// `--status` reads it back as the mixer's
 /// speaker layout.
 pub fn set_speaker_setup(setup: SpeakerSetup) -> Result<(), String> {
     #[cfg(windows)]
