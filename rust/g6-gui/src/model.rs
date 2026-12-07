@@ -8,7 +8,8 @@ use g6_proto::status::DeviceStatus;
 
 use crate::{facts, icons};
 
-/// The pages of the sidebar, in the order of the mockup. `Chain` and `Settings` come after a rule.
+/// The pages of the sidebar, in Sound Blaster Command's order (SBX, Equalizer, Playback, Recording, Mixer,
+/// Lighting). `Microphone` is the Recording page. `Chain` and `Settings` come after a rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     Sbx,
@@ -26,8 +27,8 @@ impl Page {
         Page::Sbx,
         Page::Equalizer,
         Page::Playback,
-        Page::Mixer,
         Page::Microphone,
+        Page::Mixer,
         Page::Lighting,
         Page::Chain,
         Page::Settings,
@@ -37,9 +38,9 @@ impl Page {
         match self {
             Page::Sbx => "SBX Acoustic Engine",
             Page::Equalizer => "Equalizer",
-            Page::Playback => "Playback and decoder",
+            Page::Playback => "Playback",
             Page::Mixer => "Mixer",
-            Page::Microphone => "Microphone",
+            Page::Microphone => "Recording",
             Page::Lighting => "Lighting",
             Page::Chain => "Signal chain",
             Page::Settings => "Settings",
@@ -51,10 +52,10 @@ impl Page {
         match self {
             Page::Sbx => "Surround, Crystalizer, Bass, Smart Volume and Dialog+, and Scout Mode.",
             Page::Equalizer => "10 bands, ±12 dB.",
-            Page::Playback => "Output, volume, speaker setup, decoder, DAC filter and Direct mode.",
+            Page::Playback => "Output, Direct mode, DAC filter and decoder.",
             Page::Mixer => "Levels, faders and mutes for monitoring, recording and playback.",
             Page::Microphone => {
-                "Mic boost, recording and monitoring volume, noise reduction, echo cancellation, Smart Volume and Mic EQ."
+                "The microphone (volume, boost, monitoring, Voice Clarity) and the other inputs."
             }
             Page::Lighting => "RGB colour, volume ring and effects.",
             Page::Chain => "The path of the sound. A stage opens its page.",
