@@ -1,0 +1,14 @@
+1796634117.1	start: SBC idle, Direct mode on, headphones
+1796634127.066	mic boost: 10, 20, 30, back to 0 dB, ~3 s apart
+1796634159.459	voice clarity on, then noise reduction checkbox on
+1796634187.585	playback page: DAC filter, each option in list order, start = Fast Roll Off Minimum Phase
+1796634227.792	SPDIF-out direct on, then off; then Direct mode off (stays off for SBX/voice steps)
+1796634250.956	recording: voice clarity on, noise reduction on
+1796634273.414	noise reduction level: ~20 (done), 40, 60, 80, 100, back to 0, ~3 s apart
+1796634339.066	mic EQ checkbox on (preset 1), then presets in list order
+1796634419.626	decoder page: each mode, then back to the starting one
+1796634449.154	SBX page: smart volume switch on, Night, Loud, back to normal, switch off (SBX master off)
+1796634561.794	mixer: per strip, 5 s gap between strips, order: playback speakers, mon line in, mon ext mic, mon spdif in, rec ext mic, rec spdif in, rec what u hear, rec line in. Each strip: mute icon twice (3 s apart), then slider Left x10 then Right x10 (0.5 s apart)
+1796634783.419	EQ page: EQ on, pick a non-flat preset; then output switch speakers->headphones->speakers on Playback; then EQ back to flat and off
+1796634831.204	speaker layout via Speakers settings gear: each layout, back to Stereo
+1796634926.578	end: speaker dialog Done, Direct mode back on

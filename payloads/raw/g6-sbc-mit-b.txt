@@ -1,0 +1,1952 @@
+g6-sbc-mit-b: Sound Blaster Command (SBC) driving the G6, decoded
+================================================================
+
+Source: payloads/raw/g6-sbc-mit-b.pcap (USBPcap, G6 only), 12:18:34-12:23:18 local, no markers. Blocks were
+split by the gaps in the traffic and matched to the block list given by the user (SBC clicks ~3 s apart, blocks
+~10 s apart). Notation is the same as in g6-sbc-mit-a.txt: "> 5a .." = HID report SBC wrote (to its declared
+length), "<   .." = G6 answer on IN 0x85 (or AudioControl interrupt on 0x84), "> UAC ..." = audio-class control
+transfer, volume data converted to dB. The "5a 02 0a 12" ack after each parameter write and duplicated answers
+are left out. No mdmix status reads appear in this capture.
+
+SBC behaviours the user pointed out, and what the bytes say
+- Turning Smart Volume off also turned the SBX master off in SBC's UI. On the wire SBC wrote ONLY
+  96 04 = 0.0; the G6 itself cleared the SBX bit (unsolicited 5a 26 0b 08 ff ff, mask 00) and pushed 96 00 = 0.0.
+  The user's "SBX off" click afterwards wrote nothing. So the automatic master-off is done by the G6 firmware
+  (SBC just mirrors the mask), not by an SBC write. (Capture a shows the same at 1796634509.972.)
+- Turning the last recording effect off switched Voice Clarity off: again no write -- the G6 clears mode bit
+  0x04 by itself when AEC (95 00) or recording Smart Volume (95 2c) goes off, and sets it when one goes on.
+  Voice Clarity on/off clicks wrote nothing at all.
+- Custom speaker type, then Desktop: no traffic (as expected).
+- mdmix: it has no automatic master logic and needs none for these cases -- --sbx-smart-volume Disabled sends
+  only 96 04 = 0.0 (+ commit) and --recording-voice-clarity-aec/-smart-volume Disabled only 95 00 / 95 2c
+  = 0.0 (+ commit), byte-identical to SBC; the G6 then drops the master bits by itself. What mdmix's status
+  shows afterwards depends on reading the mode register (5a 26 03 08 ff ff), which it does.
+
+
+PER-STEP TRAFFIC
+================
+
+--- Before block 1: audio stream start/stop only (SET_INTERFACE alt 1/0 on interface 1, clock source 0x10 / selector 0x11 GET+SET_CUR). Not a user action in SBC; the G6 is in Direct mode (selector 02).
+    window 1796635119 .. 1796635261
+
+1796635119.725  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0001 wIndex=0001 data=
+1796635119.728  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0000 wIndex=0001 data=
+1796635119.730  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=1000 wLength=4  <   80bb0000
+1796635119.732  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0100 wIndex=1000 data=80bb0000
+1796635119.733  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=1100 wLength=1  <   02
+1796635119.735  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0100 wIndex=1100 data=02
+1796635119.735  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0001 wIndex=0001 data=
+1796635134.725  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0000 wIndex=0001 data=
+1796635146.341  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0001 wIndex=0001 data=
+1796635146.344  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0000 wIndex=0001 data=
+1796635146.347  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=1000 wLength=4  <   80bb0000
+1796635146.349  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0100 wIndex=1000 data=80bb0000
+1796635146.350  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=1100 wLength=1  <   02
+1796635146.352  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0100 wIndex=1100 data=02
+1796635146.352  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0001 wIndex=0001 data=
+1796635162.969  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0000 wIndex=0001 data=
+1796635169.949  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0001 wIndex=0001 data=
+1796635169.952  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0000 wIndex=0001 data=
+1796635169.954  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=1000 wLength=4  <   80bb0000
+1796635169.955  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0100 wIndex=1000 data=80bb0000
+1796635169.957  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=1100 wLength=1  <   02
+1796635169.959  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0100 wIndex=1100 data=02
+1796635169.959  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0001 wIndex=0001 data=
+1796635186.145  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0000 wIndex=0001 data=
+1796635210.401  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0001 wIndex=0001 data=
+1796635210.404  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0000 wIndex=0001 data=
+1796635210.406  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=1000 wLength=4  <   80bb0000
+1796635210.408  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0100 wIndex=1000 data=80bb0000
+1796635210.410  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=1100 wLength=1  <   02
+1796635210.411  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0100 wIndex=1100 data=02
+1796635210.411  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0001 wIndex=0001 data=
+1796635226.564  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0000 wIndex=0001 data=
+
+--- Direct mode off (not in the block list, done first): same re-apply block as in capture a (96 09, 95 00, 95 04, 95 2c, 95 13, 95 0a = 0.0)
+    window 1796635261 .. 1796635264
+
+1796635261.342  > 5a 39 03 00 05 00
+1796635261.342  <   5a 02 0a 39 00 05
+1796635261.342  > 5a 39 01 01
+1796635261.342  <   5a 39 05 01 00 40 00 04
+1796635261.343  <   5a 1a 02 02
+1796635261.343  <   5a 11 32 08 00 96 01 00 00 00 3f 96 03 00 00 00 3f 96 05 a4 70 3d 3f 96 06 00 00 00 00 96 07 00 00 00 00 96 08 00 00 00 3f 96 09 00 00 00 00 96 0a 00 00 00 00
+1796635261.344  <   5a 11 32 08 00 96 0b 00 00 00 00 96 0c 00 00 00 00 96 0d 00 00 00 40 96 0e 00 00 20 40 96 0f 00 00 c0 3f 96 10 00 00 20 40 96 11 00 00 00 00 96 12 00 00 20 c0
+1796635261.346  <   5a 11 32 08 00 96 13 00 00 80 bf 96 14 00 00 c0 bf 96 17 00 00 a0 42 96 18 00 00 00 00 96 19 00 00 00 3f 96 70 00 00 00 00 96 71 00 00 00 00 96 72 00 00 00 00
+1796635261.348  <   5a 11 32 08 00 95 00 00 00 00 00 95 04 00 00 00 00 95 05 00 00 00 00 95 0a 00 00 00 00 95 0b 00 00 c8 43 95 0c 00 00 af 44 95 0d 00 00 fa 44 95 0e 00 00 80 3f
+1796635261.350  <   5a 11 32 08 00 95 0f 00 00 80 3f 95 10 00 00 80 3f 95 11 00 00 00 00 95 12 00 00 00 00 95 13 00 00 00 00 95 14 00 00 40 c0 95 15 00 00 80 c0 95 16 00 00 00 00
+1796635261.353  <   5a 11 32 08 00 95 17 00 00 00 40 95 18 00 00 40 40 95 19 00 00 40 c0 95 1a 00 00 80 40 95 1b 00 00 a0 40 95 1c 00 00 00 00 95 1d 00 00 00 00 95 1e 00 00 00 00
+1796635261.355  <   5a 11 32 08 00 95 1f 00 00 00 00 95 20 00 00 00 00 95 21 00 00 00 00 95 22 00 00 00 00 95 23 00 00 00 00 95 24 00 00 00 00 95 25 00 00 00 00 95 26 00 00 00 00
+1796635261.357  <   5a 39 05 01 00 40 00 04
+1796635261.358  <   (AudioControl interrupt, ep 0x84) 00 01 00 01 00 11
+1796635261.362  > 5a 12 07 01 96 09 00 00 00 00
+1796635261.366  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=1100 wLength=1  <   01
+1796635261.372  <   5a 11 32 08 00 95 27 00 00 00 00 95 28 00 00 00 00 95 29 00 00 00 00 95 2a 00 00 00 00 95 2b 00 00 00 00 95 2c 00 00 00 00 95 2d 00 00 00 00 97 02 00 00 00 40
+1796635261.372  > 5a 11 03 01 96 09
+1796635261.376  <   5a 11 08 01 00 96 09 00 00 00 00
+1796635261.380  > 5a 12 07 01 95 00 00 00 00 00
+1796635261.382  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=0f00 wLength=4  <   80bb0000
+1796635261.396  > 5a 11 03 01 95 00
+1796635261.400  <   5a 11 08 01 00 95 00 00 00 00 00
+1796635261.404  > 5a 12 07 01 95 04 00 00 00 00
+1796635261.409  > 5a 11 03 01 95 04
+1796635261.409  <   5a 11 14 03 00 96 09 00 00 00 00 95 00 00 00 00 00 95 04 00 00 00 00
+1796635261.410  <   5a 11 08 01 00 95 04 00 00 00 00
+1796635261.413  > 5a 12 07 01 95 2c 00 00 00 00
+1796635261.413  > 5a 11 03 01 95 2c
+1796635261.414  <   5a 11 08 01 00 95 2c 00 00 00 00
+1796635261.419  > 5a 12 07 01 95 13 00 00 00 00
+1796635261.419  > 5a 11 03 01 95 13
+1796635261.419  <   5a 11 08 01 00 95 13 00 00 00 00
+1796635261.419  > 5a 12 07 01 95 0a 00 00 00 00
+1796635261.420  > 5a 11 03 01 95 0a
+1796635261.420  <   5a 11 08 01 00 95 0a 00 00 00 00
+1796635261.449  <   5a 11 32 08 00 96 00 00 00 00 00 96 07 00 00 00 00 96 02 00 00 00 00 96 18 00 00 00 00 96 04 00 00 00 00 96 05 a4 70 3d 3f 96 09 00 00 00 00 96 0a 00 00 00 00
+1796635261.450  <   5a 11 32 08 00 96 0b 00 00 00 00 96 0c 00 00 00 00 96 0d 00 00 00 40 96 0e 00 00 20 40 96 0f 00 00 c0 3f 96 10 00 00 20 40 96 11 00 00 00 00 96 12 00 00 20 c0
+1796635261.450  <   5a 26 0b 08 ff ff
+1796635261.451  <   5a 11 14 03 00 96 13 00 00 80 bf 96 14 00 00 c0 bf 96 09 00 00 00 00
+1796635261.455  > 5a 3c 02 01 00
+1796635261.457  <   5a 3c 04 01 00 02
+1796635261.503  > 5a 3c 02 01 00
+
+--- Block 1: SBX master on (G6 pushes 96 00 = 1.0 itself)
+    window 1796635264 .. 1796635265
+
+1796635263.963  > 5a 26 05 07 01 00 01 00
+1796635263.963  <   5a 02 0a 26 00 07 01 00 01
+1796635263.963  > 5a 26 03 08 ff ff
+1796635263.964  <   5a 26 0b 08 ff ff 01
+1796635263.971  <   5a 11 08 01 00 96 00 00 00 80 3f
+
+--- Block 1: Smart Volume on
+    window 1796635265 .. 1796635269
+
+1796635265.450  > 5a 12 07 01 96 04 00 00 80 3f
+1796635265.451  > 5a 11 03 01 96 04
+1796635265.451  <   5a 11 08 01 00 96 04 00 00 80 3f
+
+--- Block 1: Smart Volume mode Night (96 06 = 2.0); an audio stream restart falls in this window
+    window 1796635269 .. 1796635277
+
+1796635269.240  > 5a 12 07 01 96 06 00 00 00 40
+1796635269.240  > 5a 11 03 01 96 06
+1796635269.240  <   5a 11 08 01 00 96 06 00 00 00 40
+1796635271.199  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0001 wIndex=0001 data=
+1796635271.201  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0000 wIndex=0001 data=
+1796635271.204  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=0f00 wLength=4  <   80bb0000
+1796635271.205  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0100 wIndex=0f00 data=80bb0000
+1796635271.207  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=1100 wLength=1  <   01
+1796635271.208  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0100 wIndex=1100 data=01
+1796635271.208  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0001 wIndex=0001 data=
+
+--- Block 1: Smart Volume mode Loud (96 06 = 1.0)
+    window 1796635277 .. 1796635281
+
+1796635276.922  > 5a 12 07 01 96 06 00 00 80 3f
+1796635276.922  > 5a 11 03 01 96 06
+1796635276.923  <   5a 11 08 01 00 96 06 00 00 80 3f
+1796635280.696  > 5a 12 07 01 96 06 00 00 00 00
+1796635280.696  > 5a 11 03 01 96 06
+1796635280.696  <   5a 11 08 01 00 96 06 00 00 00 00
+
+--- Block 1: Smart Volume mode Normal (96 06 = 0.0) -- SBC then also writes the Smart Volume level 96 05 = 0.5
+    window 1796635281 .. 1796635285
+
+1796635280.799  > 5a 12 07 01 96 05 00 00 00 3f
+1796635280.800  > 5a 11 03 01 96 05
+1796635280.800  <   5a 11 08 01 00 96 05 00 00 00 3f
+1796635283.193  > UAC SET_0b bmRequestType=00 bRequest=0b wValue=0000 wIndex=0001 data=
+
+--- Block 1: Smart Volume off. SBC writes only 96 04 = 0.0; the G6 itself drops the SBX master (pushes 5a 26 0b 08 ff ff with mask 00 and 96 00 = 0.0). The following "SBX off" click wrote nothing.
+    window 1796635285 .. 1796635296
+
+1796635285.115  > 5a 12 07 01 96 04 00 00 00 00
+1796635285.115  <   5a 26 0b 08 ff ff
+1796635285.115  > 5a 11 03 01 96 04
+1796635285.119  <   5a 11 08 01 00 96 04 00 00 00 00
+1796635285.119  <   5a 11 14 03 00 96 04 00 00 00 00 96 00 00 00 00 00 96 04 00 00 00 00
+
+--- Block 2: playback slider (unit 01) dragged 100 -> 0 -> 100, left and right together
+    window 1796635296 .. 1796635314
+
+1796635296.265  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=d9ff  (-0.152 dB)
+1796635296.281  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=d9ff  (-0.152 dB)
+1796635296.495  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b2ff  (-0.305 dB)
+1796635296.509  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b2ff  (-0.305 dB)
+1796635296.526  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=8bff  (-0.457 dB)
+1796635296.541  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=8bff  (-0.457 dB)
+1796635296.557  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=63ff  (-0.613 dB)
+1796635296.572  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=63ff  (-0.613 dB)
+1796635296.587  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=3bff  (-0.770 dB)
+1796635296.603  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=3bff  (-0.770 dB)
+1796635296.704  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=12ff  (-0.930 dB)
+1796635296.717  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=12ff  (-0.930 dB)
+1796635296.733  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=e9fe  (-1.090 dB)
+1796635296.749  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=e9fe  (-1.090 dB)
+1796635297.019  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=c0fe  (-1.250 dB)
+1796635297.034  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=c0fe  (-1.250 dB)
+1796635297.065  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=96fe  (-1.414 dB)
+1796635297.079  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=96fe  (-1.414 dB)
+1796635297.094  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=6cfe  (-1.578 dB)
+1796635297.106  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=6cfe  (-1.578 dB)
+1796635297.120  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=41fe  (-1.746 dB)
+1796635297.134  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=41fe  (-1.746 dB)
+1796635297.294  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=16fe  (-1.914 dB)
+1796635297.308  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=16fe  (-1.914 dB)
+1796635297.324  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=eafd  (-2.086 dB)
+1796635297.339  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=eafd  (-2.086 dB)
+1796635297.355  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=befd  (-2.258 dB)
+1796635297.370  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=befd  (-2.258 dB)
+1796635297.620  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=91fd  (-2.434 dB)
+1796635297.636  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=91fd  (-2.434 dB)
+1796635297.648  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=64fd  (-2.609 dB)
+1796635297.662  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=64fd  (-2.609 dB)
+1796635297.677  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=36fd  (-2.789 dB)
+1796635297.693  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=36fd  (-2.789 dB)
+1796635297.708  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=08fd  (-2.969 dB)
+1796635297.724  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=08fd  (-2.969 dB)
+1796635297.739  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=d9fc  (-3.152 dB)
+1796635297.755  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=d9fc  (-3.152 dB)
+1796635297.767  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=7afc  (-3.523 dB)
+1796635297.784  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=7afc  (-3.523 dB)
+1796635297.981  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=49fc  (-3.715 dB)
+1796635297.995  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=49fc  (-3.715 dB)
+1796635298.072  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=18fc  (-3.906 dB)
+1796635298.086  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=18fc  (-3.906 dB)
+1796635298.128  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=e6fb  (-4.102 dB)
+1796635298.141  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=e6fb  (-4.102 dB)
+1796635298.185  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b3fb  (-4.301 dB)
+1796635298.201  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b3fb  (-4.301 dB)
+1796635298.233  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=80fb  (-4.500 dB)
+1796635298.245  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=80fb  (-4.500 dB)
+1796635298.273  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=4cfb  (-4.703 dB)
+1796635298.287  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=4cfb  (-4.703 dB)
+1796635298.343  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=18fb  (-4.906 dB)
+1796635298.357  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=18fb  (-4.906 dB)
+1796635298.398  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=e2fa  (-5.117 dB)
+1796635298.414  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=e2fa  (-5.117 dB)
+1796635298.426  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=acfa  (-5.328 dB)
+1796635298.440  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=acfa  (-5.328 dB)
+1796635298.487  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=75fa  (-5.543 dB)
+1796635298.503  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=75fa  (-5.543 dB)
+1796635298.531  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=3efa  (-5.758 dB)
+1796635298.544  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=3efa  (-5.758 dB)
+1796635298.776  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=05fa  (-5.980 dB)
+1796635298.787  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=05fa  (-5.980 dB)
+1796635298.801  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=ccf9  (-6.203 dB)
+1796635298.815  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=ccf9  (-6.203 dB)
+1796635298.829  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=57f9  (-6.660 dB)
+1796635298.844  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=57f9  (-6.660 dB)
+1796635298.856  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=1bf9  (-6.895 dB)
+1796635298.871  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=1bf9  (-6.895 dB)
+1796635298.916  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=dff8  (-7.129 dB)
+1796635298.932  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=dff8  (-7.129 dB)
+1796635299.089  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=a1f8  (-7.371 dB)
+1796635299.105  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=a1f8  (-7.371 dB)
+1796635299.190  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=62f8  (-7.617 dB)
+1796635299.205  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=62f8  (-7.617 dB)
+1796635299.259  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=22f8  (-7.867 dB)
+1796635299.273  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=22f8  (-7.867 dB)
+1796635299.331  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=e1f7  (-8.121 dB)
+1796635299.347  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=e1f7  (-8.121 dB)
+1796635299.394  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=9ff7  (-8.379 dB)
+1796635299.409  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=9ff7  (-8.379 dB)
+1796635299.561  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=5cf7  (-8.641 dB)
+1796635299.577  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=5cf7  (-8.641 dB)
+1796635299.607  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=18f7  (-8.906 dB)
+1796635299.620  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=18f7  (-8.906 dB)
+1796635299.712  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=d3f6  (-9.176 dB)
+1796635299.728  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=d3f6  (-9.176 dB)
+1796635299.744  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=8cf6  (-9.453 dB)
+1796635299.759  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=8cf6  (-9.453 dB)
+1796635299.843  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=44f6  (-9.734 dB)
+1796635299.857  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=44f6  (-9.734 dB)
+1796635299.940  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=faf5  (-10.023 dB)
+1796635299.954  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=faf5  (-10.023 dB)
+1796635300.065  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b0f5  (-10.312 dB)
+1796635300.079  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b0f5  (-10.312 dB)
+1796635300.093  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=63f5  (-10.613 dB)
+1796635300.106  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=63f5  (-10.613 dB)
+1796635300.121  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=15f5  (-10.918 dB)
+1796635300.135  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=15f5  (-10.918 dB)
+1796635300.190  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=c6f4  (-11.227 dB)
+1796635300.204  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=c6f4  (-11.227 dB)
+1796635300.218  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=75f4  (-11.543 dB)
+1796635300.231  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=75f4  (-11.543 dB)
+1796635300.247  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=22f4  (-11.867 dB)
+1796635300.259  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=22f4  (-11.867 dB)
+1796635300.454  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=cef3  (-12.195 dB)
+1796635300.468  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=cef3  (-12.195 dB)
+1796635300.500  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=77f3  (-12.535 dB)
+1796635300.515  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=77f3  (-12.535 dB)
+1796635300.561  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=1ff3  (-12.879 dB)
+1796635300.574  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=1ff3  (-12.879 dB)
+1796635300.588  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=c4f2  (-13.234 dB)
+1796635300.603  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=c4f2  (-13.234 dB)
+1796635300.619  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=68f2  (-13.594 dB)
+1796635300.634  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=68f2  (-13.594 dB)
+1796635300.692  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=09f2  (-13.965 dB)
+1796635300.704  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=09f2  (-13.965 dB)
+1796635300.884  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=a7f1  (-14.348 dB)
+1796635300.899  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=a7f1  (-14.348 dB)
+1796635300.973  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=44f1  (-14.734 dB)
+1796635300.989  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=44f1  (-14.734 dB)
+1796635301.093  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=ddf0  (-15.137 dB)
+1796635301.107  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=ddf0  (-15.137 dB)
+1796635301.121  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=74f0  (-15.547 dB)
+1796635301.135  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=74f0  (-15.547 dB)
+1796635301.151  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=08f0  (-15.969 dB)
+1796635301.163  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=08f0  (-15.969 dB)
+1796635301.218  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=99ef  (-16.402 dB)
+1796635301.234  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=99ef  (-16.402 dB)
+1796635301.277  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=26ef  (-16.852 dB)
+1796635301.293  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=26ef  (-16.852 dB)
+1796635301.322  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b1ee  (-17.309 dB)
+1796635301.336  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b1ee  (-17.309 dB)
+1796635301.364  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=37ee  (-17.785 dB)
+1796635301.379  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=37ee  (-17.785 dB)
+1796635301.561  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b9ed  (-18.277 dB)
+1796635301.576  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b9ed  (-18.277 dB)
+1796635301.622  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=38ed  (-18.781 dB)
+1796635301.637  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=38ed  (-18.781 dB)
+1796635301.708  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b2ec  (-19.305 dB)
+1796635301.723  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b2ec  (-19.305 dB)
+1796635301.739  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b2ec  (-19.305 dB)
+1796635301.754  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b2ec  (-19.305 dB)
+1796635301.769  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=27ec  (-19.848 dB)
+1796635301.784  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=27ec  (-19.848 dB)
+1796635301.815  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=97eb  (-20.410 dB)
+1796635301.831  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=97eb  (-20.410 dB)
+1796635301.846  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=01eb  (-20.996 dB)
+1796635301.862  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=01eb  (-20.996 dB)
+1796635301.908  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=65ea  (-21.605 dB)
+1796635301.923  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=65ea  (-21.605 dB)
+1796635301.938  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=65ea  (-21.605 dB)
+1796635301.954  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=65ea  (-21.605 dB)
+1796635301.970  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=c3e9  (-22.238 dB)
+1796635301.982  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=c3e9  (-22.238 dB)
+1796635301.997  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=c3e9  (-22.238 dB)
+1796635302.010  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=c3e9  (-22.238 dB)
+1796635302.025  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=1ae9  (-22.898 dB)
+1796635302.040  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=1ae9  (-22.898 dB)
+1796635302.103  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=69e8  (-23.590 dB)
+1796635302.120  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=69e8  (-23.590 dB)
+1796635302.135  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b0e7  (-24.312 dB)
+1796635302.150  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b0e7  (-24.312 dB)
+1796635302.239  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=ede6  (-25.074 dB)
+1796635302.255  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=ede6  (-25.074 dB)
+1796635302.267  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=ede6  (-25.074 dB)
+1796635302.282  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=ede6  (-25.074 dB)
+1796635302.298  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=21e6  (-25.871 dB)
+1796635302.315  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=21e6  (-25.871 dB)
+1796635302.399  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=21e6  (-25.871 dB)
+1796635302.412  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=21e6  (-25.871 dB)
+1796635302.488  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=48e5  (-26.719 dB)
+1796635302.503  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=48e5  (-26.719 dB)
+1796635302.560  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=63e4  (-27.613 dB)
+1796635302.576  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=63e4  (-27.613 dB)
+1796635302.591  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=70e3  (-28.562 dB)
+1796635302.606  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=70e3  (-28.562 dB)
+1796635302.635  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=6de2  (-29.574 dB)
+1796635302.650  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=6de2  (-29.574 dB)
+1796635302.788  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=57e1  (-30.660 dB)
+1796635302.802  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=57e1  (-30.660 dB)
+1796635302.847  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=57e1  (-30.660 dB)
+1796635302.862  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=57e1  (-30.660 dB)
+1796635302.878  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=2ce0  (-31.828 dB)
+1796635302.892  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=2ce0  (-31.828 dB)
+1796635302.906  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=e7de  (-33.098 dB)
+1796635302.920  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=e7de  (-33.098 dB)
+1796635302.935  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=86dd  (-34.477 dB)
+1796635302.947  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=86dd  (-34.477 dB)
+1796635303.051  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=86dd  (-34.477 dB)
+1796635303.067  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=86dd  (-34.477 dB)
+1796635303.080  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=00dc  (-36.000 dB)
+1796635303.093  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=00dc  (-36.000 dB)
+1796635303.153  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=00dc  (-36.000 dB)
+1796635303.169  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=00dc  (-36.000 dB)
+1796635303.184  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=50da  (-37.688 dB)
+1796635303.200  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=50da  (-37.688 dB)
+1796635303.263  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=50da  (-37.688 dB)
+1796635303.274  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=50da  (-37.688 dB)
+1796635303.302  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=69d8  (-39.590 dB)
+1796635303.318  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=69d8  (-39.590 dB)
+1796635303.335  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=69d8  (-39.590 dB)
+1796635303.350  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=69d8  (-39.590 dB)
+1796635303.424  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=3dd6  (-41.762 dB)
+1796635303.440  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=3dd6  (-41.762 dB)
+1796635303.454  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b3d3  (-44.301 dB)
+1796635303.468  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b3d3  (-44.301 dB)
+1796635303.482  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=a8d0  (-47.344 dB)
+1796635303.498  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=a8d0  (-47.344 dB)
+1796635303.510  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=d7cc  (-51.160 dB)
+1796635303.527  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=d7cc  (-51.160 dB)
+1796635303.604  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=bdc7  (-56.262 dB)
+1796635303.621  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=bdc7  (-56.262 dB)
+1796635303.635  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=bdc7  (-56.262 dB)
+1796635303.649  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=bdc7  (-56.262 dB)
+1796635303.691  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=00c0  (-64.000 dB)
+1796635303.706  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=00c0  (-64.000 dB)
+1796635304.655  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=bdc7  (-56.262 dB)
+1796635304.670  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=bdc7  (-56.262 dB)
+1796635304.686  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=d7cc  (-51.160 dB)
+1796635304.698  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=d7cc  (-51.160 dB)
+1796635304.712  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=d7cc  (-51.160 dB)
+1796635304.728  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=d7cc  (-51.160 dB)
+1796635304.865  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=a8d0  (-47.344 dB)
+1796635304.881  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=a8d0  (-47.344 dB)
+1796635304.925  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b3d3  (-44.301 dB)
+1796635304.941  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b3d3  (-44.301 dB)
+1796635304.989  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=3dd6  (-41.762 dB)
+1796635305.003  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=3dd6  (-41.762 dB)
+1796635305.017  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=69d8  (-39.590 dB)
+1796635305.031  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=69d8  (-39.590 dB)
+1796635305.047  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=69d8  (-39.590 dB)
+1796635305.059  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=69d8  (-39.590 dB)
+1796635305.074  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=50da  (-37.688 dB)
+1796635305.089  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=50da  (-37.688 dB)
+1796635305.105  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=50da  (-37.688 dB)
+1796635305.120  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=50da  (-37.688 dB)
+1796635305.198  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=00dc  (-36.000 dB)
+1796635305.212  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=00dc  (-36.000 dB)
+1796635305.227  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=00dc  (-36.000 dB)
+1796635305.240  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=00dc  (-36.000 dB)
+1796635305.296  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=86dd  (-34.477 dB)
+1796635305.312  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=86dd  (-34.477 dB)
+1796635305.328  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=86dd  (-34.477 dB)
+1796635305.343  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=86dd  (-34.477 dB)
+1796635305.360  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=e7de  (-33.098 dB)
+1796635305.372  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=e7de  (-33.098 dB)
+1796635305.419  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=2ce0  (-31.828 dB)
+1796635305.434  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=2ce0  (-31.828 dB)
+1796635305.526  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=57e1  (-30.660 dB)
+1796635305.538  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=57e1  (-30.660 dB)
+1796635305.733  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=57e1  (-30.660 dB)
+1796635305.749  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=57e1  (-30.660 dB)
+1796635305.779  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=6de2  (-29.574 dB)
+1796635305.794  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=6de2  (-29.574 dB)
+1796635305.857  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=70e3  (-28.562 dB)
+1796635305.872  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=70e3  (-28.562 dB)
+1796635305.989  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=63e4  (-27.613 dB)
+1796635306.005  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=63e4  (-27.613 dB)
+1796635306.034  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=48e5  (-26.719 dB)
+1796635306.049  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=48e5  (-26.719 dB)
+1796635306.081  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=21e6  (-25.871 dB)
+1796635306.094  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=21e6  (-25.871 dB)
+1796635306.108  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=ede6  (-25.074 dB)
+1796635306.122  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=ede6  (-25.074 dB)
+1796635306.137  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=69e8  (-23.590 dB)
+1796635306.153  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=69e8  (-23.590 dB)
+1796635306.169  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=c3e9  (-22.238 dB)
+1796635306.184  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=c3e9  (-22.238 dB)
+1796635306.198  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=65ea  (-21.605 dB)
+1796635306.214  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=65ea  (-21.605 dB)
+1796635306.350  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=65ea  (-21.605 dB)
+1796635306.365  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=65ea  (-21.605 dB)
+1796635306.381  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=01eb  (-20.996 dB)
+1796635306.393  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=01eb  (-20.996 dB)
+1796635306.434  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=97eb  (-20.410 dB)
+1796635306.448  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=97eb  (-20.410 dB)
+1796635306.495  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=27ec  (-19.848 dB)
+1796635306.510  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=27ec  (-19.848 dB)
+1796635306.525  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b2ec  (-19.305 dB)
+1796635306.541  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b2ec  (-19.305 dB)
+1796635306.556  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b2ec  (-19.305 dB)
+1796635306.573  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b2ec  (-19.305 dB)
+1796635306.588  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=38ed  (-18.781 dB)
+1796635306.603  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=38ed  (-18.781 dB)
+1796635306.635  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b9ed  (-18.277 dB)
+1796635306.651  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b9ed  (-18.277 dB)
+1796635306.666  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=37ee  (-17.785 dB)
+1796635306.682  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=37ee  (-17.785 dB)
+1796635306.698  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b1ee  (-17.309 dB)
+1796635306.713  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b1ee  (-17.309 dB)
+1796635306.729  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=26ef  (-16.852 dB)
+1796635306.744  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=26ef  (-16.852 dB)
+1796635306.760  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=99ef  (-16.402 dB)
+1796635306.776  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=99ef  (-16.402 dB)
+1796635306.807  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=08f0  (-15.969 dB)
+1796635306.823  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=08f0  (-15.969 dB)
+1796635306.869  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=74f0  (-15.547 dB)
+1796635306.884  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=74f0  (-15.547 dB)
+1796635306.930  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=ddf0  (-15.137 dB)
+1796635306.946  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=ddf0  (-15.137 dB)
+1796635306.977  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=44f1  (-14.734 dB)
+1796635306.990  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=44f1  (-14.734 dB)
+1796635307.082  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=a7f1  (-14.348 dB)
+1796635307.094  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=a7f1  (-14.348 dB)
+1796635307.126  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=09f2  (-13.965 dB)
+1796635307.141  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=09f2  (-13.965 dB)
+1796635307.157  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=68f2  (-13.594 dB)
+1796635307.170  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=68f2  (-13.594 dB)
+1796635307.184  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=c4f2  (-13.234 dB)
+1796635307.200  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=c4f2  (-13.234 dB)
+1796635307.275  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=1ff3  (-12.879 dB)
+1796635307.290  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=1ff3  (-12.879 dB)
+1796635307.306  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=77f3  (-12.535 dB)
+1796635307.322  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=77f3  (-12.535 dB)
+1796635307.337  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=cef3  (-12.195 dB)
+1796635307.353  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=cef3  (-12.195 dB)
+1796635307.368  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=22f4  (-11.867 dB)
+1796635307.383  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=22f4  (-11.867 dB)
+1796635307.396  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=75f4  (-11.543 dB)
+1796635307.411  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=75f4  (-11.543 dB)
+1796635307.569  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=c6f4  (-11.227 dB)
+1796635307.582  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=c6f4  (-11.227 dB)
+1796635307.610  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=15f5  (-10.918 dB)
+1796635307.627  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=15f5  (-10.918 dB)
+1796635307.642  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=63f5  (-10.613 dB)
+1796635307.657  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=63f5  (-10.613 dB)
+1796635307.719  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b0f5  (-10.312 dB)
+1796635307.733  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b0f5  (-10.312 dB)
+1796635307.774  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=faf5  (-10.023 dB)
+1796635307.790  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=faf5  (-10.023 dB)
+1796635307.932  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=44f6  (-9.734 dB)
+1796635307.948  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=44f6  (-9.734 dB)
+1796635307.978  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=8cf6  (-9.453 dB)
+1796635307.990  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=8cf6  (-9.453 dB)
+1796635308.017  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=d3f6  (-9.176 dB)
+1796635308.031  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=d3f6  (-9.176 dB)
+1796635308.094  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=18f7  (-8.906 dB)
+1796635308.109  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=18f7  (-8.906 dB)
+1796635308.122  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=5cf7  (-8.641 dB)
+1796635308.136  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=5cf7  (-8.641 dB)
+1796635308.168  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=9ff7  (-8.379 dB)
+1796635308.183  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=9ff7  (-8.379 dB)
+1796635308.198  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=e1f7  (-8.121 dB)
+1796635308.212  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=e1f7  (-8.121 dB)
+1796635308.256  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=22f8  (-7.867 dB)
+1796635308.272  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=22f8  (-7.867 dB)
+1796635308.316  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=62f8  (-7.617 dB)
+1796635308.330  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=62f8  (-7.617 dB)
+1796635308.345  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=a1f8  (-7.371 dB)
+1796635308.361  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=a1f8  (-7.371 dB)
+1796635308.378  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=dff8  (-7.129 dB)
+1796635308.393  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=dff8  (-7.129 dB)
+1796635308.441  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=1bf9  (-6.895 dB)
+1796635308.456  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=1bf9  (-6.895 dB)
+1796635308.483  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=57f9  (-6.660 dB)
+1796635308.497  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=57f9  (-6.660 dB)
+1796635308.525  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=92f9  (-6.430 dB)
+1796635308.541  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=92f9  (-6.430 dB)
+1796635308.566  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=ccf9  (-6.203 dB)
+1796635308.582  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=ccf9  (-6.203 dB)
+1796635308.800  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=05fa  (-5.980 dB)
+1796635308.815  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=05fa  (-5.980 dB)
+1796635308.831  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=3efa  (-5.758 dB)
+1796635308.844  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=3efa  (-5.758 dB)
+1796635309.013  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=75fa  (-5.543 dB)
+1796635309.029  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=75fa  (-5.543 dB)
+1796635309.153  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=acfa  (-5.328 dB)
+1796635309.169  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=acfa  (-5.328 dB)
+1796635309.185  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=e2fa  (-5.117 dB)
+1796635309.198  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=e2fa  (-5.117 dB)
+1796635309.214  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=18fb  (-4.906 dB)
+1796635309.230  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=18fb  (-4.906 dB)
+1796635309.246  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=80fb  (-4.500 dB)
+1796635309.261  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=80fb  (-4.500 dB)
+1796635309.276  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=e6fb  (-4.102 dB)
+1796635309.289  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=e6fb  (-4.102 dB)
+1796635309.304  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=18fc  (-3.906 dB)
+1796635309.317  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=18fc  (-3.906 dB)
+1796635309.448  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=49fc  (-3.715 dB)
+1796635309.464  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=49fc  (-3.715 dB)
+1796635309.477  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=7afc  (-3.523 dB)
+1796635309.490  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=7afc  (-3.523 dB)
+1796635309.596  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=aafc  (-3.336 dB)
+1796635309.611  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=aafc  (-3.336 dB)
+1796635309.626  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=d9fc  (-3.152 dB)
+1796635309.642  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=d9fc  (-3.152 dB)
+1796635309.657  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=08fd  (-2.969 dB)
+1796635309.671  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=08fd  (-2.969 dB)
+1796635309.922  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=36fd  (-2.789 dB)
+1796635309.935  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=36fd  (-2.789 dB)
+1796635310.004  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=64fd  (-2.609 dB)
+1796635310.019  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=64fd  (-2.609 dB)
+1796635310.048  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=91fd  (-2.434 dB)
+1796635310.064  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=91fd  (-2.434 dB)
+1796635310.079  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=befd  (-2.258 dB)
+1796635310.094  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=befd  (-2.258 dB)
+1796635310.169  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=eafd  (-2.086 dB)
+1796635310.185  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=eafd  (-2.086 dB)
+1796635310.200  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=16fe  (-1.914 dB)
+1796635310.213  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=16fe  (-1.914 dB)
+1796635310.300  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=41fe  (-1.746 dB)
+1796635310.316  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=41fe  (-1.746 dB)
+1796635310.484  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=6cfe  (-1.578 dB)
+1796635310.499  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=6cfe  (-1.578 dB)
+1796635310.637  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=96fe  (-1.414 dB)
+1796635310.652  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=96fe  (-1.414 dB)
+1796635310.789  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=c0fe  (-1.250 dB)
+1796635310.805  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=c0fe  (-1.250 dB)
+1796635310.820  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=e9fe  (-1.090 dB)
+1796635310.836  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=e9fe  (-1.090 dB)
+1796635310.851  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=3bff  (-0.770 dB)
+1796635310.866  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=3bff  (-0.770 dB)
+1796635310.882  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=8bff  (-0.457 dB)
+1796635310.897  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=8bff  (-0.457 dB)
+1796635310.913  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b2ff  (-0.305 dB)
+1796635310.929  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b2ff  (-0.305 dB)
+1796635311.076  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=d9ff  (-0.152 dB)
+1796635311.089  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=d9ff  (-0.152 dB)
+1796635311.118  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=0000  (+0.000 dB)
+1796635311.133  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=0000  (+0.000 dB)
+
+--- Block 2: balance via the gear: left channel alone 100 -> 79 % -> 100 (wValue 0201 only), then right channel alone 100 -> 77 % -> 100 (wValue 0202 only)
+    window 1796635314 .. 1796635324
+
+1796635313.810  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=d9ff  (-0.152 dB)
+1796635313.888  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b2ff  (-0.305 dB)
+1796635314.042  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=8bff  (-0.457 dB)
+1796635314.223  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=63ff  (-0.613 dB)
+1796635314.297  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=3bff  (-0.770 dB)
+1796635314.358  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=12ff  (-0.930 dB)
+1796635314.421  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=e9fe  (-1.090 dB)
+1796635314.583  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=c0fe  (-1.250 dB)
+1796635314.668  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=96fe  (-1.414 dB)
+1796635314.746  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=6cfe  (-1.578 dB)
+1796635314.792  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=41fe  (-1.746 dB)
+1796635314.963  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=16fe  (-1.914 dB)
+1796635315.006  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=eafd  (-2.086 dB)
+1796635315.200  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=befd  (-2.258 dB)
+1796635315.401  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=91fd  (-2.434 dB)
+1796635315.471  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=64fd  (-2.609 dB)
+1796635315.682  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=36fd  (-2.789 dB)
+1796635315.805  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=08fd  (-2.969 dB)
+1796635315.936  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=d9fc  (-3.152 dB)
+1796635316.033  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=aafc  (-3.336 dB)
+1796635316.116  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=7afc  (-3.523 dB)
+1796635317.512  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=aafc  (-3.336 dB)
+1796635317.633  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=d9fc  (-3.152 dB)
+1796635317.679  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=08fd  (-2.969 dB)
+1796635317.756  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=36fd  (-2.789 dB)
+1796635317.802  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=64fd  (-2.609 dB)
+1796635317.833  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=91fd  (-2.434 dB)
+1796635317.926  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=befd  (-2.258 dB)
+1796635317.942  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=eafd  (-2.086 dB)
+1796635318.142  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=16fe  (-1.914 dB)
+1796635318.189  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=41fe  (-1.746 dB)
+1796635318.214  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=6cfe  (-1.578 dB)
+1796635318.271  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=96fe  (-1.414 dB)
+1796635318.315  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=c0fe  (-1.250 dB)
+1796635318.388  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=e9fe  (-1.090 dB)
+1796635318.415  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=12ff  (-0.930 dB)
+1796635318.429  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=3bff  (-0.770 dB)
+1796635318.443  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=63ff  (-0.613 dB)
+1796635318.534  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=8bff  (-0.457 dB)
+1796635318.549  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=b2ff  (-0.305 dB)
+1796635318.575  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=d9ff  (-0.152 dB)
+1796635318.590  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0201 wIndex=0100 data=0000  (+0.000 dB)
+1796635320.015  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=d9ff  (-0.152 dB)
+1796635320.041  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b2ff  (-0.305 dB)
+1796635320.082  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=8bff  (-0.457 dB)
+1796635320.145  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=63ff  (-0.613 dB)
+1796635320.228  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=3bff  (-0.770 dB)
+1796635320.287  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=12ff  (-0.930 dB)
+1796635320.414  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=e9fe  (-1.090 dB)
+1796635320.472  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=c0fe  (-1.250 dB)
+1796635320.544  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=96fe  (-1.414 dB)
+1796635320.560  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=6cfe  (-1.578 dB)
+1796635320.576  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=41fe  (-1.746 dB)
+1796635320.591  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=16fe  (-1.914 dB)
+1796635320.603  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=eafd  (-2.086 dB)
+1796635320.629  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=befd  (-2.258 dB)
+1796635320.714  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=91fd  (-2.434 dB)
+1796635320.729  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=64fd  (-2.609 dB)
+1796635320.754  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=36fd  (-2.789 dB)
+1796635320.824  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=08fd  (-2.969 dB)
+1796635320.960  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=d9fc  (-3.152 dB)
+1796635320.990  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=aafc  (-3.336 dB)
+1796635321.005  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=7afc  (-3.523 dB)
+1796635321.060  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=49fc  (-3.715 dB)
+1796635321.404  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=18fc  (-3.906 dB)
+1796635322.963  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=49fc  (-3.715 dB)
+1796635323.020  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=7afc  (-3.523 dB)
+1796635323.082  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=aafc  (-3.336 dB)
+1796635323.159  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=d9fc  (-3.152 dB)
+1796635323.252  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=08fd  (-2.969 dB)
+1796635323.264  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=36fd  (-2.789 dB)
+1796635323.354  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=64fd  (-2.609 dB)
+1796635323.411  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=91fd  (-2.434 dB)
+1796635323.498  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=befd  (-2.258 dB)
+1796635323.528  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=eafd  (-2.086 dB)
+1796635323.543  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=16fe  (-1.914 dB)
+1796635323.555  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=41fe  (-1.746 dB)
+1796635323.570  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=6cfe  (-1.578 dB)
+1796635323.601  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=96fe  (-1.414 dB)
+1796635323.631  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=c0fe  (-1.250 dB)
+1796635323.646  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=e9fe  (-1.090 dB)
+1796635323.661  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=12ff  (-0.930 dB)
+1796635323.694  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=3bff  (-0.770 dB)
+1796635323.842  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=63ff  (-0.613 dB)
+1796635323.883  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=8bff  (-0.457 dB)
+1796635323.898  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=b2ff  (-0.305 dB)
+1796635323.914  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=d9ff  (-0.152 dB)
+1796635323.929  > UAC SET_CUR bmRequestType=21 bRequest=01 wValue=0202 wIndex=0100 data=0000  (+0.000 dB)
+
+--- Block 3: speaker type Custom, then Desktop: no traffic
+    window 1796635324 .. 1796635347
+
+    (nothing)
+
+--- Block 4: (Voice Clarity on wrote nothing) AEC on: 95 00 = 1.0; the G6 sets mode bit 0x04 itself
+    window 1796635347 .. 1796635348
+
+1796635346.951  > 5a 12 07 01 95 00 00 00 80 3f
+1796635346.952  <   5a 26 0b 08 ff ff 04
+1796635346.952  > 5a 11 03 01 95 00
+1796635346.952  <   5a 11 08 01 00 95 00 00 00 80 3f
+1796635346.952  <   5a 11 0e 02 00 95 00 00 00 80 3f 95 00 00 00 80 3f
+
+--- Block 4: AEC off: 95 00 = 0.0; the G6 clears bit 0x04 itself
+    window 1796635348 .. 1796635351
+
+1796635348.489  > 5a 12 07 01 95 00 00 00 00 00
+1796635348.489  <   5a 26 0b 08 ff ff
+1796635348.490  > 5a 11 03 01 95 00
+1796635348.490  <   5a 11 08 01 00 95 00 00 00 00 00
+1796635348.490  <   5a 11 0e 02 00 95 00 00 00 00 00 95 00 00 00 00 00
+
+--- Block 4: recording Smart Volume on: 95 2c = 1.0 (bit 0x04 set by the G6)
+    window 1796635351 .. 1796635353
+
+1796635351.206  > 5a 12 07 01 95 2c 00 00 80 3f
+1796635351.206  <   5a 26 0b 08 ff ff 04
+1796635351.206  > 5a 11 03 01 95 2c
+1796635351.206  <   5a 11 08 01 00 95 2c 00 00 80 3f
+1796635351.207  <   5a 11 0e 02 00 95 2c 00 00 80 3f 95 2c 00 00 80 3f
+
+--- Block 4: recording Smart Volume off: 95 2c = 0.0 (bit 0x04 cleared by the G6); "Voice Clarity off" wrote nothing
+    window 1796635353 .. 1796635357
+
+1796635352.876  > 5a 12 07 01 95 2c 00 00 00 00
+1796635352.876  <   5a 26 0b 08 ff ff
+1796635352.876  > 5a 11 03 01 95 2c
+1796635352.876  <   5a 11 0e 02 00 95 2c 00 00 00 00 95 2c 00 00 00 00
+1796635352.877  <   5a 11 08 01 00 95 2c 00 00 00 00
+
+--- Block 5: Scout Mode on
+    window 1796635357 .. 1796635360
+
+1796635357.262  > 5a 26 05 07 02 00 01 00
+1796635357.262  <   5a 02 0a 26 00 07 02 00 01
+1796635357.262  > 5a 26 03 08 ff ff
+1796635357.267  <   5a 26 0b 08 ff ff 02
+1796635357.273  <   5a 11 08 01 00 96 09 00 00 00 00
+
+--- Block 5: Scout Mode off
+    window 1796635360 .. 1796635364
+
+1796635360.197  > 5a 26 05 07 02 00 00 00
+1796635360.197  <   5a 11 32 08 00 96 00 00 00 00 00 96 07 00 00 00 00 96 02 00 00 00 00 96 18 00 00 00 00 96 04 00 00 00 00 96 05 00 00 00 3f 96 09 00 00 00 00 96 0a 00 00 00 00
+1796635360.198  <   5a 11 32 08 00 96 0b 00 00 00 00 96 0c 00 00 00 00 96 0d 00 00 00 40 96 0e 00 00 20 40 96 0f 00 00 c0 3f 96 10 00 00 20 40 96 11 00 00 00 00 96 12 00 00 20 c0
+1796635360.198  <   5a 02 0a 26 00 07 02
+1796635360.198  > 5a 26 03 08 ff ff
+1796635360.198  <   5a 26 0b 08 ff ff
+1796635360.202  <   5a 11 14 03 00 96 13 00 00 80 bf 96 14 00 00 c0 bf 96 09 00 00 00 00
+
+--- Block 6: SBX master on (output Speakers)
+    window 1796635364 .. 1796635367
+
+1796635364.433  > 5a 26 05 07 01 00 01 00
+1796635364.434  <   5a 02 0a 26 00 07 01 00 01
+1796635364.434  > 5a 26 03 08 ff ff
+1796635364.434  <   5a 26 0b 08 ff ff 01
+1796635364.438  <   5a 11 08 01 00 96 00 00 00 80 3f
+
+--- Block 6: output Speakers -> Headphones with SBX on
+    window 1796635367 .. 1796635370
+
+1796635366.877  > 5a 2c 05 00 04 00 00 00
+1796635366.877  <   5a 2c 05 01 04
+1796635366.878  <   5a 11 32 08 00 96 01 00 00 00 3f 96 03 00 00 00 3f 96 05 a4 70 3d 3f 96 06 00 00 00 00 96 07 00 00 80 3f 96 08 00 00 00 3f 96 09 00 00 80 3f 96 0a 00 00 00 00
+1796635366.878  <   5a 11 32 08 00 96 0b 00 00 00 00 96 0c 00 00 00 00 96 0d 00 00 00 00 96 0e 00 00 00 00 96 0f 00 00 00 00 96 10 00 00 00 00 96 11 00 00 00 00 96 12 00 00 00 00
+1796635366.880  <   5a 11 32 08 00 96 13 00 00 00 00 96 14 00 00 00 00 96 17 00 00 a0 42 96 18 00 00 00 00 96 19 00 00 00 3f 96 70 00 00 00 00 96 71 00 00 00 00 96 72 00 00 00 00
+1796635366.882  <   5a 11 32 08 00 95 00 00 00 00 00 95 04 00 00 00 00 95 05 00 00 00 00 95 0a 00 00 00 00 95 0b 00 00 00 00 95 0c 00 00 00 00 95 0d 00 00 00 00 95 0e 00 00 00 00
+1796635366.884  <   5a 11 32 08 00 95 0f 00 00 00 00 95 10 00 00 00 00 95 11 00 00 00 00 95 12 00 00 00 00 95 13 00 00 00 00 95 14 00 00 00 00 95 15 00 00 00 00 95 16 00 00 00 00
+1796635366.887  <   5a 11 32 08 00 95 17 00 00 00 00 95 18 00 00 00 00 95 19 00 00 00 00 95 1a 00 00 00 00 95 1b 00 00 00 00 95 1c 00 00 00 00 95 1d 00 00 00 00 95 1e 00 00 00 00
+1796635366.889  <   5a 11 32 08 00 95 1f 00 00 00 00 95 20 00 00 00 00 95 21 00 00 00 00 95 22 00 00 00 00 95 23 00 00 00 00 95 24 00 00 00 00 95 25 00 00 00 00 95 26 00 00 00 00
+1796635366.925  <   5a 02 0a 2c 00 00 04
+1796635366.925  > 5a 2c 01 01
+1796635366.925  <   5a 11 32 08 00 95 27 00 00 00 00 95 28 00 00 00 00 95 29 00 00 00 00 95 2a 00 00 00 00 95 2b 00 00 00 00 95 2c 00 00 00 00 95 2d 00 00 00 00 97 02 00 00 00 40
+1796635366.925  <   5a 2c 05 01 04
+1796635366.976  <   5a 11 32 08 00 96 00 00 00 80 3f 96 07 00 00 80 3f 96 02 00 00 00 00 96 18 00 00 00 00 96 04 00 00 00 00 96 05 a4 70 3d 3f 96 09 00 00 80 3f 96 0a 00 00 00 00
+1796635366.977  <   5a 11 32 08 00 96 0b 00 00 00 00 96 0c 00 00 00 00 96 0d 00 00 00 00 96 0e 00 00 00 00 96 0f 00 00 00 00 96 10 00 00 00 00 96 11 00 00 00 00 96 12 00 00 00 00
+1796635366.977  <   5a 26 0b 08 ff ff 01
+1796635366.978  <   5a 11 14 03 00 96 13 00 00 00 00 96 14 00 00 00 00 96 09 00 00 80 3f
+1796635367.035  > 5a 12 07 01 96 00 00 00 00 00
+1796635367.036  > 5a 11 03 01 96 00
+1796635367.036  <   5a 11 08 01 00 96 00 00 00 00 00
+1796635367.036  > 5a 12 07 01 96 07 00 00 00 00
+1796635367.036  > 5a 11 03 01 96 07
+1796635367.036  <   5a 11 0e 02 00 96 00 00 00 00 00 96 07 00 00 00 00
+1796635367.037  <   5a 11 08 01 00 96 07 00 00 00 00
+1796635367.141  > 5a 12 07 01 96 0a 00 00 00 00
+1796635367.141  > 5a 11 03 01 96 0a
+1796635367.142  <   5a 11 08 01 00 96 0a 00 00 00 00
+1796635367.142  > 5a 12 07 01 96 0b 00 00 00 00
+1796635367.142  > 5a 11 03 01 96 0b
+1796635367.142  <   5a 11 08 01 00 96 0b 00 00 00 00
+1796635367.142  > 5a 12 07 01 96 0c 00 00 00 00
+1796635367.142  <   5a 11 0e 02 00 96 0a 00 00 00 00 96 0b 00 00 00 00
+1796635367.143  > 5a 11 03 01 96 0c
+1796635367.143  <   5a 11 08 01 00 96 0c 00 00 00 00
+1796635367.143  > 5a 12 07 01 96 0d 00 00 00 00
+1796635367.143  > 5a 11 03 01 96 0d
+1796635367.143  <   5a 11 08 01 00 96 0d 00 00 00 00
+1796635367.143  > 5a 12 07 01 96 0e 00 00 00 00
+1796635367.144  > 5a 11 03 01 96 0e
+1796635367.144  <   5a 11 08 01 00 96 0e 00 00 00 00
+1796635367.144  > 5a 12 07 01 96 0f 00 00 00 00
+1796635367.144  > 5a 11 03 01 96 0f
+1796635367.144  <   5a 11 1a 04 00 96 0c 00 00 00 00 96 0d 00 00 00 00 96 0e 00 00 00 00 96 0f 00 00 00 00
+1796635367.144  > 5a 12 07 01 96 10 00 00 00 00
+1796635367.145  <   5a 11 08 01 00 96 0f 00 00 00 00
+1796635367.145  > 5a 11 03 01 96 10
+1796635367.145  <   5a 11 08 01 00 96 10 00 00 00 00
+1796635367.145  > 5a 12 07 01 96 11 00 00 00 00
+1796635367.145  > 5a 11 03 01 96 11
+1796635367.146  <   5a 11 08 01 00 96 11 00 00 00 00
+1796635367.146  > 5a 12 07 01 96 12 00 00 00 00
+1796635367.146  > 5a 11 03 01 96 12
+1796635367.146  <   5a 11 08 01 00 96 12 00 00 00 00
+1796635367.146  > 5a 12 07 01 96 13 00 00 00 00
+1796635367.146  <   5a 11 14 03 00 96 10 00 00 00 00 96 11 00 00 00 00 96 12 00 00 00 00
+1796635367.147  > 5a 11 03 01 96 13
+1796635367.147  <   5a 11 08 01 00 96 13 00 00 00 00
+1796635367.147  > 5a 12 07 01 96 14 00 00 00 00
+1796635367.147  > 5a 11 03 01 96 14
+1796635367.147  <   5a 11 08 01 00 96 14 00 00 00 00
+1796635367.147  > 5a 12 07 01 96 09 00 00 00 00
+1796635367.148  <   5a 26 0b 08 ff ff
+1796635367.148  > 5a 11 03 01 96 09
+1796635367.148  <   5a 11 08 01 00 96 09 00 00 00 00
+1796635367.148  <   5a 11 1a 04 00 96 13 00 00 00 00 96 14 00 00 00 00 96 09 00 00 00 00 96 09 00 00 00 00
+1796635367.159  > 5a 12 07 01 96 09 00 00 00 00
+1796635367.159  > 5a 11 03 01 96 09
+1796635367.159  <   5a 11 08 01 00 96 09 00 00 00 00
+1796635367.183  > 5a 3c 02 01 00
+1796635367.183  <   5a 3c 04 01 00 02
+1796635367.226  > 5a 3c 02 01 00
+1796635368.215  <   5a 6e 02 01
+1796635368.217  <   5a 3c 04 01 00 02
+
+--- Block 6: output Headphones -> Speakers; SBC's restore block ends with SBX master OFF (5a 26 05 07 01 00 00 00); no separate write for the "SBX off" click
+    window 1796635370 .. 1796635378
+
+1796635369.863  > 5a 2c 05 00 02 00 00 00
+1796635369.864  <   5a 2c 05 01 02
+1796635369.864  <   5a 11 32 08 00 96 01 00 00 00 3f 96 03 00 00 00 3f 96 05 00 00 00 3f 96 06 00 00 00 00 96 07 00 00 00 00 96 08 00 00 00 3f 96 09 00 00 00 00 96 0a 00 00 00 00
+1796635369.865  <   5a 11 32 08 00 96 0b 00 00 00 00 96 0c 00 00 00 00 96 0d 00 00 00 40 96 0e 00 00 20 40 96 0f 00 00 c0 3f 96 10 00 00 20 40 96 11 00 00 00 00 96 12 00 00 20 c0
+1796635369.867  <   5a 11 32 08 00 96 13 00 00 80 bf 96 14 00 00 c0 bf 96 17 00 00 a0 42 96 18 00 00 00 00 96 19 00 00 00 3f 96 70 00 00 00 00 96 71 00 00 00 00 96 72 00 00 00 00
+1796635369.869  <   5a 11 32 08 00 95 00 00 00 00 00 95 04 00 00 00 00 95 05 00 00 00 00 95 0a 00 00 00 00 95 0b 00 00 c8 43 95 0c 00 00 af 44 95 0d 00 00 fa 44 95 0e 00 00 80 3f
+1796635369.872  <   5a 11 32 08 00 95 0f 00 00 80 3f 95 10 00 00 80 3f 95 11 00 00 00 00 95 12 00 00 00 00 95 13 00 00 00 00 95 14 00 00 40 c0 95 15 00 00 80 c0 95 16 00 00 00 00
+1796635369.874  <   5a 11 32 08 00 95 17 00 00 00 40 95 18 00 00 40 40 95 19 00 00 40 c0 95 1a 00 00 80 40 95 1b 00 00 a0 40 95 1c 00 00 00 00 95 1d 00 00 00 00 95 1e 00 00 00 00
+1796635369.876  <   5a 11 32 08 00 95 1f 00 00 00 00 95 20 00 00 00 00 95 21 00 00 00 00 95 22 00 00 00 00 95 23 00 00 00 00 95 24 00 00 00 00 95 25 00 00 00 00 95 26 00 00 00 00
+1796635369.916  <   5a 02 0a 2c 00 00 02
+1796635369.916  > 5a 2c 01 01
+1796635369.916  <   5a 11 32 08 00 95 27 00 00 00 00 95 28 00 00 00 00 95 29 00 00 00 00 95 2a 00 00 00 00 95 2b 00 00 00 00 95 2c 00 00 00 00 95 2d 00 00 00 00 97 02 00 00 00 40
+1796635369.917  <   5a 2c 05 01 02
+1796635369.967  <   5a 11 32 08 00 96 00 00 00 00 00 96 07 00 00 00 00 96 02 00 00 00 00 96 18 00 00 00 00 96 04 00 00 00 00 96 05 00 00 00 3f 96 09 00 00 00 00 96 0a 00 00 00 00
+1796635369.967  <   5a 11 32 08 00 96 0b 00 00 00 00 96 0c 00 00 00 00 96 0d 00 00 00 40 96 0e 00 00 20 40 96 0f 00 00 c0 3f 96 10 00 00 20 40 96 11 00 00 00 00 96 12 00 00 20 c0
+1796635369.967  <   5a 26 0b 08 ff ff
+1796635369.973  <   5a 11 14 03 00 96 13 00 00 80 bf 96 14 00 00 c0 bf 96 09 00 00 00 00
+1796635370.031  > 5a 12 07 01 96 00 00 00 80 3f
+1796635370.031  <   5a 26 0b 08 ff ff 01
+1796635370.031  > 5a 11 03 01 96 00
+1796635370.031  <   5a 11 08 01 00 96 00 00 00 80 3f
+1796635370.031  > 5a 12 07 01 96 00 00 00 80 3f
+1796635370.032  > 5a 11 03 01 96 00
+1796635370.032  > 5a 12 07 01 96 07 00 00 00 00
+1796635370.032  > 5a 11 03 01 96 07
+1796635370.036  <   5a 11 08 01 00 96 07 00 00 00 00
+1796635370.036  > 5a 12 07 01 96 18 00 00 00 00
+1796635370.036  <   5a 11 1a 04 00 96 00 00 00 80 3f 96 00 00 00 80 3f 96 00 00 00 80 3f 96 07 00 00 00 00
+1796635370.037  > 5a 11 03 01 96 18
+1796635370.037  <   5a 11 08 01 00 96 18 00 00 00 00
+1796635370.037  > 5a 12 07 01 96 04 00 00 00 00
+1796635370.037  > 5a 11 03 01 96 04
+1796635370.037  <   5a 11 08 01 00 96 04 00 00 00 00
+1796635370.037  > 5a 12 07 01 96 02 00 00 00 00
+1796635370.038  > 5a 11 03 01 96 02
+1796635370.038  <   5a 11 08 01 00 96 02 00 00 00 00
+1796635370.038  > 5a 26 05 07 01 00 00 00
+1796635370.038  <   5a 02 0a 26 00 07 01
+1796635370.038  > 5a 26 03 08 ff ff
+1796635370.042  <   5a 26 0b 08 ff ff
+1796635370.043  <   5a 11 1a 04 00 96 18 00 00 00 00 96 04 00 00 00 00 96 02 00 00 00 00 96 00 00 00 00 00
+1796635370.057  <   5a 6e 02 01
+1796635370.155  > 5a 12 07 01 96 0a 00 00 00 00
+1796635370.156  > 5a 11 03 01 96 0a
+1796635370.156  <   5a 11 08 01 00 96 0a 00 00 00 00
+1796635370.156  > 5a 12 07 01 96 0b 00 00 00 00
+1796635370.156  > 5a 11 03 01 96 0b
+1796635370.156  <   5a 11 08 01 00 96 0b 00 00 00 00
+1796635370.156  > 5a 12 07 01 96 0c 00 00 00 00
+1796635370.156  <   5a 11 0e 02 00 96 0a 00 00 00 00 96 0b 00 00 00 00
+1796635370.157  > 5a 11 03 01 96 0c
+1796635370.157  <   5a 11 08 01 00 96 0c 00 00 00 00
+1796635370.157  > 5a 12 07 01 96 0d 00 00 00 40
+1796635370.157  > 5a 11 03 01 96 0d
+1796635370.157  <   5a 11 08 01 00 96 0d 00 00 00 40
+1796635370.157  > 5a 12 07 01 96 0e 00 00 20 40
+1796635370.158  > 5a 11 03 01 96 0e
+1796635370.158  <   5a 11 08 01 00 96 0e 00 00 20 40
+1796635370.158  > 5a 12 07 01 96 0f 00 00 c0 3f
+1796635370.158  > 5a 11 03 01 96 0f
+1796635370.158  <   5a 11 1a 04 00 96 0c 00 00 00 00 96 0d 00 00 00 40 96 0e 00 00 20 40 96 0f 00 00 c0 3f
+1796635370.158  > 5a 12 07 01 96 10 00 00 20 40
+1796635370.159  <   5a 11 08 01 00 96 0f 00 00 c0 3f
+1796635370.159  > 5a 11 03 01 96 10
+1796635370.159  <   5a 11 08 01 00 96 10 00 00 20 40
+1796635370.159  > 5a 12 07 01 96 11 00 00 00 00
+1796635370.159  > 5a 11 03 01 96 11
+1796635370.160  <   5a 11 08 01 00 96 11 00 00 00 00
+1796635370.160  > 5a 12 07 01 96 12 00 00 20 c0
+1796635370.160  > 5a 11 03 01 96 12
+1796635370.160  <   5a 11 08 01 00 96 12 00 00 20 c0
+1796635370.160  > 5a 12 07 01 96 13 00 00 80 bf
+1796635370.160  <   5a 11 14 03 00 96 10 00 00 20 40 96 11 00 00 00 00 96 12 00 00 20 c0
+1796635370.161  > 5a 11 03 01 96 13
+1796635370.161  <   5a 11 08 01 00 96 13 00 00 80 bf
+1796635370.161  > 5a 12 07 01 96 14 00 00 c0 bf
+1796635370.161  > 5a 11 03 01 96 14
+1796635370.161  <   5a 11 08 01 00 96 14 00 00 c0 bf
+1796635370.161  > 5a 12 07 01 96 09 00 00 00 00
+1796635370.162  > 5a 11 03 01 96 09
+1796635370.162  <   5a 11 08 01 00 96 09 00 00 00 00
+1796635370.164  <   5a 11 14 03 00 96 13 00 00 80 bf 96 14 00 00 c0 bf 96 09 00 00 00 00
+1796635370.165  > 5a 12 07 01 96 09 00 00 00 00
+1796635370.165  > 5a 11 03 01 96 09
+1796635370.165  <   5a 11 08 01 00 96 09 00 00 00 00
+1796635370.187  > 5a 3c 02 01 00
+1796635370.188  <   5a 3c 04 01 00 02
+1796635370.233  > 5a 3c 02 01 00
+
+--- Block 7: lighting on: 143 groups of black (brightness and colour 00) every ~15 ms for 2.1 s, then one group with red (ff 00 00 ff)
+    window 1796635378 .. 1796635381
+
+1796635377.754  > 5a 3a 02 06 01
+1796635377.754  <   5a 02 0a 3a 00 06 01
+1796635377.754  > 5a 3a 06 04 00 03 01 00 01
+1796635377.754  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.754  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.754  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.769  > 5a 3a 02 06 01
+1796635377.769  <   5a 02 0a 3a 00 06 01
+1796635377.769  > 5a 3a 06 04 00 03 01 00 01
+1796635377.769  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.769  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.769  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.784  > 5a 3a 02 06 01
+1796635377.784  <   5a 02 0a 3a 00 06 01
+1796635377.784  > 5a 3a 06 04 00 03 01 00 01
+1796635377.784  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.785  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.785  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.800  > 5a 3a 02 06 01
+1796635377.800  <   5a 02 0a 3a 00 06 01
+1796635377.800  > 5a 3a 06 04 00 03 01 00 01
+1796635377.800  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.800  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.800  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.815  > 5a 3a 02 06 01
+1796635377.815  <   5a 02 0a 3a 00 06 01
+1796635377.815  > 5a 3a 06 04 00 03 01 00 01
+1796635377.815  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.815  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.816  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.830  > 5a 3a 02 06 01
+1796635377.830  <   5a 02 0a 3a 00 06 01
+1796635377.830  > 5a 3a 06 04 00 03 01 00 01
+1796635377.831  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.831  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.831  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.846  > 5a 3a 02 06 01
+1796635377.846  <   5a 02 0a 3a 00 06 01
+1796635377.846  > 5a 3a 06 04 00 03 01 00 01
+1796635377.847  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.847  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.847  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.862  > 5a 3a 02 06 01
+1796635377.864  <   5a 02 0a 3a 00 06 01
+1796635377.864  > 5a 3a 06 04 00 03 01 00 01
+1796635377.864  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.864  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.864  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.877  > 5a 3a 02 06 01
+1796635377.877  <   5a 02 0a 3a 00 06 01
+1796635377.878  > 5a 3a 06 04 00 03 01 00 01
+1796635377.878  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.878  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.878  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.893  > 5a 3a 02 06 01
+1796635377.893  <   5a 02 0a 3a 00 06 01
+1796635377.893  > 5a 3a 06 04 00 03 01 00 01
+1796635377.893  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.893  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.893  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.905  > 5a 3a 02 06 01
+1796635377.905  <   5a 02 0a 3a 00 06 01
+1796635377.905  > 5a 3a 06 04 00 03 01 00 01
+1796635377.905  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.905  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.905  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.920  > 5a 3a 02 06 01
+1796635377.920  <   5a 02 0a 3a 00 06 01
+1796635377.920  > 5a 3a 06 04 00 03 01 00 01
+1796635377.920  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.920  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.921  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.935  > 5a 3a 02 06 01
+1796635377.936  <   5a 02 0a 3a 00 06 01
+1796635377.936  > 5a 3a 06 04 00 03 01 00 01
+1796635377.936  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.936  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.936  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.951  > 5a 3a 02 06 01
+1796635377.951  <   5a 02 0a 3a 00 06 01
+1796635377.951  > 5a 3a 06 04 00 03 01 00 01
+1796635377.951  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.951  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.952  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.966  > 5a 3a 02 06 01
+1796635377.966  <   5a 02 0a 3a 00 06 01
+1796635377.967  > 5a 3a 06 04 00 03 01 00 01
+1796635377.967  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.967  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.967  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.981  > 5a 3a 02 06 01
+1796635377.982  <   5a 02 0a 3a 00 06 01
+1796635377.982  > 5a 3a 06 04 00 03 01 00 01
+1796635377.982  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.982  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.982  <   5a 02 0a 3a 00 0a 00 03 01
+1796635377.995  > 5a 3a 02 06 01
+1796635377.995  <   5a 02 0a 3a 00 06 01
+1796635377.995  > 5a 3a 06 04 00 03 01 00 01
+1796635377.995  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635377.995  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635377.996  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.010  > 5a 3a 02 06 01
+1796635378.011  <   5a 02 0a 3a 00 06 01
+1796635378.011  > 5a 3a 06 04 00 03 01 00 01
+1796635378.011  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.011  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.011  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.023  > 5a 3a 02 06 01
+1796635378.023  <   5a 02 0a 3a 00 06 01
+1796635378.023  > 5a 3a 06 04 00 03 01 00 01
+1796635378.024  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.024  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.024  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.037  > 5a 3a 02 06 01
+1796635378.037  <   5a 02 0a 3a 00 06 01
+1796635378.037  > 5a 3a 06 04 00 03 01 00 01
+1796635378.037  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.037  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.038  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.051  > 5a 3a 02 06 01
+1796635378.052  <   5a 02 0a 3a 00 06 01
+1796635378.052  > 5a 3a 06 04 00 03 01 00 01
+1796635378.052  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.052  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.052  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.065  > 5a 3a 02 06 01
+1796635378.065  <   5a 02 0a 3a 00 06 01
+1796635378.065  > 5a 3a 06 04 00 03 01 00 01
+1796635378.065  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.065  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.065  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.081  > 5a 3a 02 06 01
+1796635378.081  <   5a 02 0a 3a 00 06 01
+1796635378.081  > 5a 3a 06 04 00 03 01 00 01
+1796635378.082  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.082  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.082  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.097  > 5a 3a 02 06 01
+1796635378.097  <   5a 02 0a 3a 00 06 01
+1796635378.097  > 5a 3a 06 04 00 03 01 00 01
+1796635378.097  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.097  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.098  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.113  > 5a 3a 02 06 01
+1796635378.113  <   5a 02 0a 3a 00 06 01
+1796635378.113  > 5a 3a 06 04 00 03 01 00 01
+1796635378.113  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.113  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.113  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.127  > 5a 3a 02 06 01
+1796635378.128  <   5a 02 0a 3a 00 06 01
+1796635378.128  > 5a 3a 06 04 00 03 01 00 01
+1796635378.128  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.128  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.128  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.141  > 5a 3a 02 06 01
+1796635378.141  <   5a 02 0a 3a 00 06 01
+1796635378.141  > 5a 3a 06 04 00 03 01 00 01
+1796635378.141  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.141  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.141  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.157  > 5a 3a 02 06 01
+1796635378.157  <   5a 02 0a 3a 00 06 01
+1796635378.157  > 5a 3a 06 04 00 03 01 00 01
+1796635378.157  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.157  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.158  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.169  > 5a 3a 02 06 01
+1796635378.169  <   5a 02 0a 3a 00 06 01
+1796635378.169  > 5a 3a 06 04 00 03 01 00 01
+1796635378.170  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.170  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.170  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.183  > 5a 3a 02 06 01
+1796635378.183  <   5a 02 0a 3a 00 06 01
+1796635378.183  > 5a 3a 06 04 00 03 01 00 01
+1796635378.183  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.183  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.184  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.197  > 5a 3a 02 06 01
+1796635378.197  <   5a 02 0a 3a 00 06 01
+1796635378.197  > 5a 3a 06 04 00 03 01 00 01
+1796635378.197  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.197  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.198  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.213  > 5a 3a 02 06 01
+1796635378.213  <   5a 02 0a 3a 00 06 01
+1796635378.213  > 5a 3a 06 04 00 03 01 00 01
+1796635378.213  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.213  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.213  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.225  > 5a 3a 02 06 01
+1796635378.225  <   5a 02 0a 3a 00 06 01
+1796635378.225  > 5a 3a 06 04 00 03 01 00 01
+1796635378.225  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.225  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.225  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.241  > 5a 3a 02 06 01
+1796635378.241  <   5a 02 0a 3a 00 06 01
+1796635378.241  > 5a 3a 06 04 00 03 01 00 01
+1796635378.241  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.241  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.241  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.256  > 5a 3a 02 06 01
+1796635378.257  <   5a 02 0a 3a 00 06 01
+1796635378.257  > 5a 3a 06 04 00 03 01 00 01
+1796635378.257  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.257  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.257  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.272  > 5a 3a 02 06 01
+1796635378.273  <   5a 02 0a 3a 00 06 01
+1796635378.273  > 5a 3a 06 04 00 03 01 00 01
+1796635378.273  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.273  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.273  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.287  > 5a 3a 02 06 01
+1796635378.287  <   5a 02 0a 3a 00 06 01
+1796635378.287  > 5a 3a 06 04 00 03 01 00 01
+1796635378.287  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.287  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.287  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.302  > 5a 3a 02 06 01
+1796635378.302  <   5a 02 0a 3a 00 06 01
+1796635378.302  > 5a 3a 06 04 00 03 01 00 01
+1796635378.302  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.302  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.302  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.317  > 5a 3a 02 06 01
+1796635378.317  <   5a 02 0a 3a 00 06 01
+1796635378.317  > 5a 3a 06 04 00 03 01 00 01
+1796635378.317  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.317  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.318  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.333  > 5a 3a 02 06 01
+1796635378.333  <   5a 02 0a 3a 00 06 01
+1796635378.333  > 5a 3a 06 04 00 03 01 00 01
+1796635378.333  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.333  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.334  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.349  > 5a 3a 02 06 01
+1796635378.349  <   5a 02 0a 3a 00 06 01
+1796635378.349  > 5a 3a 06 04 00 03 01 00 01
+1796635378.350  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.350  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.350  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.365  > 5a 3a 02 06 01
+1796635378.365  <   5a 02 0a 3a 00 06 01
+1796635378.365  > 5a 3a 06 04 00 03 01 00 01
+1796635378.365  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.365  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.366  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.381  > 5a 3a 02 06 01
+1796635378.381  <   5a 02 0a 3a 00 06 01
+1796635378.381  > 5a 3a 06 04 00 03 01 00 01
+1796635378.381  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.381  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.382  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.396  > 5a 3a 02 06 01
+1796635378.397  <   5a 02 0a 3a 00 06 01
+1796635378.397  > 5a 3a 06 04 00 03 01 00 01
+1796635378.397  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.397  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.397  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.412  > 5a 3a 02 06 01
+1796635378.412  <   5a 02 0a 3a 00 06 01
+1796635378.412  > 5a 3a 06 04 00 03 01 00 01
+1796635378.412  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.412  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.412  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.428  > 5a 3a 02 06 01
+1796635378.428  <   5a 02 0a 3a 00 06 01
+1796635378.428  > 5a 3a 06 04 00 03 01 00 01
+1796635378.428  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.428  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.429  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.440  > 5a 3a 02 06 01
+1796635378.440  <   5a 02 0a 3a 00 06 01
+1796635378.440  > 5a 3a 06 04 00 03 01 00 01
+1796635378.440  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.440  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.441  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.455  > 5a 3a 02 06 01
+1796635378.455  <   5a 02 0a 3a 00 06 01
+1796635378.456  > 5a 3a 06 04 00 03 01 00 01
+1796635378.456  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.456  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.456  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.471  > 5a 3a 02 06 01
+1796635378.471  <   5a 02 0a 3a 00 06 01
+1796635378.472  > 5a 3a 06 04 00 03 01 00 01
+1796635378.472  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.472  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.472  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.487  > 5a 3a 02 06 01
+1796635378.487  <   5a 02 0a 3a 00 06 01
+1796635378.487  > 5a 3a 06 04 00 03 01 00 01
+1796635378.488  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.488  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.488  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.502  > 5a 3a 02 06 01
+1796635378.502  <   5a 02 0a 3a 00 06 01
+1796635378.502  > 5a 3a 06 04 00 03 01 00 01
+1796635378.503  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.503  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.503  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.516  > 5a 3a 02 06 01
+1796635378.517  <   5a 02 0a 3a 00 06 01
+1796635378.517  > 5a 3a 06 04 00 03 01 00 01
+1796635378.517  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.517  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.517  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.530  > 5a 3a 02 06 01
+1796635378.530  <   5a 02 0a 3a 00 06 01
+1796635378.530  > 5a 3a 06 04 00 03 01 00 01
+1796635378.531  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.531  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.531  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.544  > 5a 3a 02 06 01
+1796635378.544  <   5a 02 0a 3a 00 06 01
+1796635378.544  > 5a 3a 06 04 00 03 01 00 01
+1796635378.545  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.545  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.545  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.559  > 5a 3a 02 06 01
+1796635378.560  <   5a 02 0a 3a 00 06 01
+1796635378.560  > 5a 3a 06 04 00 03 01 00 01
+1796635378.560  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.560  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.560  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.572  > 5a 3a 02 06 01
+1796635378.572  <   5a 02 0a 3a 00 06 01
+1796635378.572  > 5a 3a 06 04 00 03 01 00 01
+1796635378.573  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.573  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.573  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.587  > 5a 3a 02 06 01
+1796635378.587  <   5a 02 0a 3a 00 06 01
+1796635378.588  > 5a 3a 06 04 00 03 01 00 01
+1796635378.588  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.588  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.588  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.600  > 5a 3a 02 06 01
+1796635378.600  <   5a 02 0a 3a 00 06 01
+1796635378.600  > 5a 3a 06 04 00 03 01 00 01
+1796635378.600  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.600  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.600  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.615  > 5a 3a 02 06 01
+1796635378.615  <   5a 02 0a 3a 00 06 01
+1796635378.615  > 5a 3a 06 04 00 03 01 00 01
+1796635378.615  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.615  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.616  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.631  > 5a 3a 02 06 01
+1796635378.631  <   5a 02 0a 3a 00 06 01
+1796635378.631  > 5a 3a 06 04 00 03 01 00 01
+1796635378.631  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.631  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.632  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.647  > 5a 3a 02 06 01
+1796635378.647  <   5a 02 0a 3a 00 06 01
+1796635378.647  > 5a 3a 06 04 00 03 01 00 01
+1796635378.647  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.647  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.648  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.663  > 5a 3a 02 06 01
+1796635378.664  <   5a 02 0a 3a 00 06 01
+1796635378.664  > 5a 3a 06 04 00 03 01 00 01
+1796635378.664  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.664  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.664  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.678  > 5a 3a 02 06 01
+1796635378.678  <   5a 02 0a 3a 00 06 01
+1796635378.678  > 5a 3a 06 04 00 03 01 00 01
+1796635378.679  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.679  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.679  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.693  > 5a 3a 02 06 01
+1796635378.693  <   5a 02 0a 3a 00 06 01
+1796635378.693  > 5a 3a 06 04 00 03 01 00 01
+1796635378.693  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.693  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.694  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.709  > 5a 3a 02 06 01
+1796635378.709  <   5a 02 0a 3a 00 06 01
+1796635378.709  > 5a 3a 06 04 00 03 01 00 01
+1796635378.709  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.709  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.710  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.724  > 5a 3a 02 06 01
+1796635378.724  <   5a 02 0a 3a 00 06 01
+1796635378.724  > 5a 3a 06 04 00 03 01 00 01
+1796635378.725  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.725  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.725  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.740  > 5a 3a 02 06 01
+1796635378.741  <   5a 02 0a 3a 00 06 01
+1796635378.741  > 5a 3a 06 04 00 03 01 00 01
+1796635378.741  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.741  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.741  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.752  > 5a 3a 02 06 01
+1796635378.752  <   5a 02 0a 3a 00 06 01
+1796635378.753  > 5a 3a 06 04 00 03 01 00 01
+1796635378.753  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.753  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.753  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.769  > 5a 3a 02 06 01
+1796635378.769  <   5a 02 0a 3a 00 06 01
+1796635378.769  > 5a 3a 06 04 00 03 01 00 01
+1796635378.769  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.769  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.770  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.785  > 5a 3a 02 06 01
+1796635378.785  <   5a 02 0a 3a 00 06 01
+1796635378.785  > 5a 3a 06 04 00 03 01 00 01
+1796635378.785  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.785  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.786  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.800  > 5a 3a 02 06 01
+1796635378.800  <   5a 02 0a 3a 00 06 01
+1796635378.800  > 5a 3a 06 04 00 03 01 00 01
+1796635378.801  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.801  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.801  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.816  > 5a 3a 02 06 01
+1796635378.816  <   5a 02 0a 3a 00 06 01
+1796635378.817  > 5a 3a 06 04 00 03 01 00 01
+1796635378.817  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.817  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.817  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.832  > 5a 3a 02 06 01
+1796635378.832  <   5a 02 0a 3a 00 06 01
+1796635378.832  > 5a 3a 06 04 00 03 01 00 01
+1796635378.832  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.832  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.833  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.847  > 5a 3a 02 06 01
+1796635378.847  <   5a 02 0a 3a 00 06 01
+1796635378.848  > 5a 3a 06 04 00 03 01 00 01
+1796635378.848  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.848  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.848  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.863  > 5a 3a 02 06 01
+1796635378.864  <   5a 02 0a 3a 00 06 01
+1796635378.864  > 5a 3a 06 04 00 03 01 00 01
+1796635378.864  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.864  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.864  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.878  > 5a 3a 02 06 01
+1796635378.878  <   5a 02 0a 3a 00 06 01
+1796635378.879  > 5a 3a 06 04 00 03 01 00 01
+1796635378.879  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.879  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.879  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.894  > 5a 3a 02 06 01
+1796635378.894  <   5a 02 0a 3a 00 06 01
+1796635378.894  > 5a 3a 06 04 00 03 01 00 01
+1796635378.894  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.894  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.895  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.909  > 5a 3a 02 06 01
+1796635378.910  <   5a 02 0a 3a 00 06 01
+1796635378.910  > 5a 3a 06 04 00 03 01 00 01
+1796635378.910  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.910  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.910  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.925  > 5a 3a 02 06 01
+1796635378.925  <   5a 02 0a 3a 00 06 01
+1796635378.925  > 5a 3a 06 04 00 03 01 00 01
+1796635378.925  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.925  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.925  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.940  > 5a 3a 02 06 01
+1796635378.940  <   5a 02 0a 3a 00 06 01
+1796635378.940  > 5a 3a 06 04 00 03 01 00 01
+1796635378.940  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.940  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.941  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.956  > 5a 3a 02 06 01
+1796635378.956  <   5a 02 0a 3a 00 06 01
+1796635378.956  > 5a 3a 06 04 00 03 01 00 01
+1796635378.956  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.956  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.957  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.972  > 5a 3a 02 06 01
+1796635378.972  <   5a 02 0a 3a 00 06 01
+1796635378.972  > 5a 3a 06 04 00 03 01 00 01
+1796635378.972  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.972  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.973  <   5a 02 0a 3a 00 0a 00 03 01
+1796635378.988  > 5a 3a 02 06 01
+1796635378.988  <   5a 02 0a 3a 00 06 01
+1796635378.988  > 5a 3a 06 04 00 03 01 00 01
+1796635378.988  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635378.988  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635378.988  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.003  > 5a 3a 02 06 01
+1796635379.003  <   5a 02 0a 3a 00 06 01
+1796635379.003  > 5a 3a 06 04 00 03 01 00 01
+1796635379.003  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.003  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.003  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.016  > 5a 3a 02 06 01
+1796635379.016  <   5a 02 0a 3a 00 06 01
+1796635379.016  > 5a 3a 06 04 00 03 01 00 01
+1796635379.016  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.016  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.017  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.030  > 5a 3a 02 06 01
+1796635379.030  <   5a 02 0a 3a 00 06 01
+1796635379.031  > 5a 3a 06 04 00 03 01 00 01
+1796635379.031  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.031  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.031  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.044  > 5a 3a 02 06 01
+1796635379.044  <   5a 02 0a 3a 00 06 01
+1796635379.044  > 5a 3a 06 04 00 03 01 00 01
+1796635379.044  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.044  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.044  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.060  > 5a 3a 02 06 01
+1796635379.060  <   5a 02 0a 3a 00 06 01
+1796635379.060  > 5a 3a 06 04 00 03 01 00 01
+1796635379.060  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.060  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.061  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.076  > 5a 3a 02 06 01
+1796635379.076  <   5a 02 0a 3a 00 06 01
+1796635379.076  > 5a 3a 06 04 00 03 01 00 01
+1796635379.076  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.076  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.076  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.091  > 5a 3a 02 06 01
+1796635379.091  <   5a 02 0a 3a 00 06 01
+1796635379.091  > 5a 3a 06 04 00 03 01 00 01
+1796635379.091  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.091  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.092  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.106  > 5a 3a 02 06 01
+1796635379.106  <   5a 02 0a 3a 00 06 01
+1796635379.106  > 5a 3a 06 04 00 03 01 00 01
+1796635379.107  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.107  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.107  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.122  > 5a 3a 02 06 01
+1796635379.122  <   5a 02 0a 3a 00 06 01
+1796635379.122  > 5a 3a 06 04 00 03 01 00 01
+1796635379.122  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.122  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.122  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.134  > 5a 3a 02 06 01
+1796635379.134  <   5a 02 0a 3a 00 06 01
+1796635379.134  > 5a 3a 06 04 00 03 01 00 01
+1796635379.134  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.134  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.135  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.148  > 5a 3a 02 06 01
+1796635379.148  <   5a 02 0a 3a 00 06 01
+1796635379.148  > 5a 3a 06 04 00 03 01 00 01
+1796635379.148  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.148  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.149  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.162  > 5a 3a 02 06 01
+1796635379.164  <   5a 02 0a 3a 00 06 01
+1796635379.164  > 5a 3a 06 04 00 03 01 00 01
+1796635379.164  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.164  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.164  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.179  > 5a 3a 02 06 01
+1796635379.179  <   5a 02 0a 3a 00 06 01
+1796635379.179  > 5a 3a 06 04 00 03 01 00 01
+1796635379.179  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.179  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.180  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.194  > 5a 3a 02 06 01
+1796635379.194  <   5a 02 0a 3a 00 06 01
+1796635379.195  > 5a 3a 06 04 00 03 01 00 01
+1796635379.195  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.195  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.195  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.210  > 5a 3a 02 06 01
+1796635379.210  <   5a 02 0a 3a 00 06 01
+1796635379.211  > 5a 3a 06 04 00 03 01 00 01
+1796635379.211  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.211  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.211  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.225  > 5a 3a 02 06 01
+1796635379.225  <   5a 02 0a 3a 00 06 01
+1796635379.226  > 5a 3a 06 04 00 03 01 00 01
+1796635379.226  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.226  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.226  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.239  > 5a 3a 02 06 01
+1796635379.239  <   5a 02 0a 3a 00 06 01
+1796635379.239  > 5a 3a 06 04 00 03 01 00 01
+1796635379.239  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.239  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.239  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.255  > 5a 3a 02 06 01
+1796635379.255  <   5a 02 0a 3a 00 06 01
+1796635379.255  > 5a 3a 06 04 00 03 01 00 01
+1796635379.255  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.255  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.255  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.267  > 5a 3a 02 06 01
+1796635379.267  <   5a 02 0a 3a 00 06 01
+1796635379.267  > 5a 3a 06 04 00 03 01 00 01
+1796635379.267  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.267  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.267  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.280  > 5a 3a 02 06 01
+1796635379.281  <   5a 02 0a 3a 00 06 01
+1796635379.281  > 5a 3a 06 04 00 03 01 00 01
+1796635379.281  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.281  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.281  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.296  > 5a 3a 02 06 01
+1796635379.296  <   5a 02 0a 3a 00 06 01
+1796635379.296  > 5a 3a 06 04 00 03 01 00 01
+1796635379.296  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.296  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.296  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.311  > 5a 3a 02 06 01
+1796635379.311  <   5a 02 0a 3a 00 06 01
+1796635379.311  > 5a 3a 06 04 00 03 01 00 01
+1796635379.311  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.311  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.312  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.326  > 5a 3a 02 06 01
+1796635379.326  <   5a 02 0a 3a 00 06 01
+1796635379.326  > 5a 3a 06 04 00 03 01 00 01
+1796635379.326  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.326  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.327  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.341  > 5a 3a 02 06 01
+1796635379.341  <   5a 02 0a 3a 00 06 01
+1796635379.341  > 5a 3a 06 04 00 03 01 00 01
+1796635379.341  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.341  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.342  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.356  > 5a 3a 02 06 01
+1796635379.357  <   5a 02 0a 3a 00 06 01
+1796635379.357  > 5a 3a 06 04 00 03 01 00 01
+1796635379.357  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.357  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.357  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.372  > 5a 3a 02 06 01
+1796635379.372  <   5a 02 0a 3a 00 06 01
+1796635379.372  > 5a 3a 06 04 00 03 01 00 01
+1796635379.372  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.372  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.372  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.384  > 5a 3a 02 06 01
+1796635379.384  <   5a 02 0a 3a 00 06 01
+1796635379.384  > 5a 3a 06 04 00 03 01 00 01
+1796635379.384  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.384  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.385  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.399  > 5a 3a 02 06 01
+1796635379.399  <   5a 02 0a 3a 00 06 01
+1796635379.400  > 5a 3a 06 04 00 03 01 00 01
+1796635379.400  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.400  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.400  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.415  > 5a 3a 02 06 01
+1796635379.415  <   5a 02 0a 3a 00 06 01
+1796635379.415  > 5a 3a 06 04 00 03 01 00 01
+1796635379.415  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.415  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.416  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.430  > 5a 3a 02 06 01
+1796635379.430  <   5a 02 0a 3a 00 06 01
+1796635379.430  > 5a 3a 06 04 00 03 01 00 01
+1796635379.430  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.430  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.431  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.446  > 5a 3a 02 06 01
+1796635379.446  <   5a 02 0a 3a 00 06 01
+1796635379.446  > 5a 3a 06 04 00 03 01 00 01
+1796635379.446  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.446  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.446  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.461  > 5a 3a 02 06 01
+1796635379.461  <   5a 02 0a 3a 00 06 01
+1796635379.461  > 5a 3a 06 04 00 03 01 00 01
+1796635379.461  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.461  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.461  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.476  > 5a 3a 02 06 01
+1796635379.477  <   5a 02 0a 3a 00 06 01
+1796635379.477  > 5a 3a 06 04 00 03 01 00 01
+1796635379.477  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.477  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.477  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.489  > 5a 3a 02 06 01
+1796635379.489  <   5a 02 0a 3a 00 06 01
+1796635379.489  > 5a 3a 06 04 00 03 01 00 01
+1796635379.489  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.489  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.489  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.504  > 5a 3a 02 06 01
+1796635379.504  <   5a 02 0a 3a 00 06 01
+1796635379.504  > 5a 3a 06 04 00 03 01 00 01
+1796635379.504  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.504  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.504  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.516  > 5a 3a 02 06 01
+1796635379.517  <   5a 02 0a 3a 00 06 01
+1796635379.517  > 5a 3a 06 04 00 03 01 00 01
+1796635379.517  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.517  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.517  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.532  > 5a 3a 02 06 01
+1796635379.532  <   5a 02 0a 3a 00 06 01
+1796635379.532  > 5a 3a 06 04 00 03 01 00 01
+1796635379.532  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.532  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.532  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.547  > 5a 3a 02 06 01
+1796635379.547  <   5a 02 0a 3a 00 06 01
+1796635379.547  > 5a 3a 06 04 00 03 01 00 01
+1796635379.548  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.548  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.548  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.563  > 5a 3a 02 06 01
+1796635379.564  <   5a 02 0a 3a 00 06 01
+1796635379.564  > 5a 3a 06 04 00 03 01 00 01
+1796635379.564  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.564  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.564  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.579  > 5a 3a 02 06 01
+1796635379.579  <   5a 02 0a 3a 00 06 01
+1796635379.579  > 5a 3a 06 04 00 03 01 00 01
+1796635379.579  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.579  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.579  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.593  > 5a 3a 02 06 01
+1796635379.593  <   5a 02 0a 3a 00 06 01
+1796635379.593  > 5a 3a 06 04 00 03 01 00 01
+1796635379.593  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.593  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.593  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.609  > 5a 3a 02 06 01
+1796635379.609  <   5a 02 0a 3a 00 06 01
+1796635379.609  > 5a 3a 06 04 00 03 01 00 01
+1796635379.609  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.609  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.609  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.625  > 5a 3a 02 06 01
+1796635379.625  <   5a 02 0a 3a 00 06 01
+1796635379.625  > 5a 3a 06 04 00 03 01 00 01
+1796635379.625  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.625  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.625  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.640  > 5a 3a 02 06 01
+1796635379.640  <   5a 02 0a 3a 00 06 01
+1796635379.641  > 5a 3a 06 04 00 03 01 00 01
+1796635379.641  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.641  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.641  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.655  > 5a 3a 02 06 01
+1796635379.656  <   5a 02 0a 3a 00 06 01
+1796635379.656  > 5a 3a 06 04 00 03 01 00 01
+1796635379.656  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.656  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.656  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.671  > 5a 3a 02 06 01
+1796635379.672  <   5a 02 0a 3a 00 06 01
+1796635379.672  > 5a 3a 06 04 00 03 01 00 01
+1796635379.672  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.672  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.672  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.687  > 5a 3a 02 06 01
+1796635379.687  <   5a 02 0a 3a 00 06 01
+1796635379.687  > 5a 3a 06 04 00 03 01 00 01
+1796635379.687  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.687  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.687  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.702  > 5a 3a 02 06 01
+1796635379.702  <   5a 02 0a 3a 00 06 01
+1796635379.702  > 5a 3a 06 04 00 03 01 00 01
+1796635379.703  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.703  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.703  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.717  > 5a 3a 02 06 01
+1796635379.718  <   5a 02 0a 3a 00 06 01
+1796635379.718  > 5a 3a 06 04 00 03 01 00 01
+1796635379.718  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.718  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.718  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.733  > 5a 3a 02 06 01
+1796635379.734  <   5a 02 0a 3a 00 06 01
+1796635379.734  > 5a 3a 06 04 00 03 01 00 01
+1796635379.734  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.734  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.734  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.746  > 5a 3a 02 06 01
+1796635379.746  <   5a 02 0a 3a 00 06 01
+1796635379.746  > 5a 3a 06 04 00 03 01 00 01
+1796635379.746  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.746  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.746  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.759  > 5a 3a 02 06 01
+1796635379.760  <   5a 02 0a 3a 00 06 01
+1796635379.760  > 5a 3a 06 04 00 03 01 00 01
+1796635379.760  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.760  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.760  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.774  > 5a 3a 02 06 01
+1796635379.775  <   5a 02 0a 3a 00 06 01
+1796635379.775  > 5a 3a 06 04 00 03 01 00 01
+1796635379.775  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.775  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.775  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.790  > 5a 3a 02 06 01
+1796635379.790  <   5a 02 0a 3a 00 06 01
+1796635379.790  > 5a 3a 06 04 00 03 01 00 01
+1796635379.790  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.790  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.791  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.801  > 5a 3a 02 06 01
+1796635379.801  <   5a 02 0a 3a 00 06 01
+1796635379.801  > 5a 3a 06 04 00 03 01 00 01
+1796635379.802  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.802  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.802  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.817  > 5a 3a 02 06 01
+1796635379.817  <   5a 02 0a 3a 00 06 01
+1796635379.817  > 5a 3a 06 04 00 03 01 00 01
+1796635379.817  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.817  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.817  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.833  > 5a 3a 02 06 01
+1796635379.833  <   5a 02 0a 3a 00 06 01
+1796635379.833  > 5a 3a 06 04 00 03 01 00 01
+1796635379.833  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.833  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.833  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.848  > 5a 3a 02 06 01
+1796635379.848  <   5a 02 0a 3a 00 06 01
+1796635379.848  > 5a 3a 06 04 00 03 01 00 01
+1796635379.848  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.848  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.849  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.863  > 5a 3a 02 06 01
+1796635379.864  <   5a 02 0a 3a 00 06 01
+1796635379.864  > 5a 3a 06 04 00 03 01 00 01
+1796635379.864  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.864  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.864  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.878  > 5a 3a 02 06 01
+1796635379.878  <   5a 02 0a 3a 00 06 01
+1796635379.878  > 5a 3a 06 04 00 03 01 00 01
+1796635379.879  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.879  > 5a 3a 09 0a 00 03 01 01 00 00 00 00
+1796635379.879  <   5a 02 0a 3a 00 0a 00 03 01
+1796635379.884  > 5a 3a 02 06 01
+1796635379.884  <   5a 02 0a 3a 00 06 01
+1796635379.884  > 5a 3a 06 04 00 03 01 00 01
+1796635379.884  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635379.884  > 5a 3a 09 0a 00 03 01 01 ff 00 00 ff
+1796635379.884  <   5a 02 0a 3a 00 0a 00 03 01
+
+--- Block 7: static colour change (3 groups)
+    window 1796635381 .. 1796635382
+
+1796635381.375  > 5a 3a 02 06 01
+1796635381.375  <   5a 02 0a 3a 00 06 01
+1796635381.375  > 5a 3a 06 04 00 03 01 00 01
+1796635381.375  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635381.375  > 5a 3a 09 0a 00 03 01 01 ff ff 8d 67
+1796635381.375  <   5a 02 0a 3a 00 0a 00 03 01
+1796635381.482  > 5a 3a 02 06 01
+1796635381.482  <   5a 02 0a 3a 00 06 01
+1796635381.482  > 5a 3a 06 04 00 03 01 00 01
+1796635381.482  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635381.482  > 5a 3a 09 0a 00 03 01 01 ff ff 8d 67
+1796635381.482  <   5a 02 0a 3a 00 0a 00 03 01
+1796635381.603  > 5a 3a 02 06 01
+1796635381.604  <   5a 02 0a 3a 00 06 01
+1796635381.604  > 5a 3a 06 04 00 03 01 00 01
+1796635381.604  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635381.604  > 5a 3a 09 0a 00 03 01 01 ff ff 8d 67
+1796635381.604  <   5a 02 0a 3a 00 0a 00 03 01
+
+--- Block 7: static colour change (3 groups)
+    window 1796635382 .. 1796635385
+
+1796635381.787  > 5a 3a 02 06 01
+1796635381.787  <   5a 02 0a 3a 00 06 01
+1796635381.787  > 5a 3a 06 04 00 03 01 00 01
+1796635381.788  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635381.788  > 5a 3a 09 0a 00 03 01 01 ff ff d8 88
+1796635381.788  <   5a 02 0a 3a 00 0a 00 03 01
+1796635381.896  > 5a 3a 02 06 01
+1796635381.896  <   5a 02 0a 3a 00 06 01
+1796635381.896  > 5a 3a 06 04 00 03 01 00 01
+1796635381.896  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635381.896  > 5a 3a 09 0a 00 03 01 01 ff ff d8 88
+1796635381.896  <   5a 02 0a 3a 00 0a 00 03 01
+1796635382.017  > 5a 3a 02 06 01
+1796635382.017  <   5a 02 0a 3a 00 06 01
+1796635382.017  > 5a 3a 06 04 00 03 01 00 01
+1796635382.018  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635382.018  > 5a 3a 09 0a 00 03 01 01 ff ff d8 88
+1796635382.018  <   5a 02 0a 3a 00 0a 00 03 01
+
+--- Block 7: static colour change (3 groups)
+    window 1796635385 .. 1796635388
+
+1796635386.022  > 5a 3a 02 06 01
+1796635386.022  <   5a 02 0a 3a 00 06 01
+1796635386.023  > 5a 3a 06 04 00 03 01 00 01
+1796635386.023  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635386.023  > 5a 3a 09 0a 00 03 01 01 ff 7d c6 ff
+1796635386.023  <   5a 02 0a 3a 00 0a 00 03 01
+1796635386.133  > 5a 3a 02 06 01
+1796635386.133  <   5a 02 0a 3a 00 06 01
+1796635386.133  > 5a 3a 06 04 00 03 01 00 01
+1796635386.133  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635386.133  > 5a 3a 09 0a 00 03 01 01 ff 7d c6 ff
+1796635386.134  <   5a 02 0a 3a 00 0a 00 03 01
+1796635386.247  > 5a 3a 02 06 01
+1796635386.247  <   5a 02 0a 3a 00 06 01
+1796635386.247  > 5a 3a 06 04 00 03 01 00 01
+1796635386.247  <   5a 02 0a 3a 00 04 00 03 00 01
+1796635386.247  > 5a 3a 09 0a 00 03 01 01 ff 7d c6 ff
+1796635386.247  <   5a 02 0a 3a 00 0a 00 03 01
+
+--- Block 7: lighting off
+    window 1796635388 .. 1796635397
+
+1796635388.097  > 5a 3a 02 06 00
+1796635388.097  <   5a 02 0a 3a 00 06
+
+--- Direct mode back on (clock selector to 02)
+    window 1796635397 .. 1796635400
+
+1796635397.461  > 5a 39 03 00 05 01
+1796635397.461  <   5a 02 0a 39 00 05 01
+1796635397.461  > 5a 39 01 01
+1796635397.462  <   5a 39 05 01 20 40 00 04
+1796635397.466  <   (AudioControl interrupt, ep 0x84) 00 01 00 01 00 11
+1796635397.472  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=1100 wLength=1  <   02
+1796635397.488  > UAC GET_CUR bmRequestType=a1 bRequest=01 wValue=0100 wIndex=1000 wLength=4  <   80bb0000
+1796635397.511  > 5a 3c 02 01 00
+1796635397.516  <   5a 3c 04 01 00 02
+1796635397.561  > 5a 3c 02 01 00
+
+
+
+FACTS FROM CAPTURE B (folded into the checklist; mdmix bytes from --dry-run --debug on 31aa17f)
+================================================================================================
+
+7. Smart Volume mode (96 06) -- CONFIRMED.
+   Night  > 5a 12 07 01 96 06 00 00 00 40  (2.0)    Loud > 5a 12 07 01 96 06 00 00 80 3f  (1.0)
+   Normal > 5a 12 07 01 96 06 00 00 00 00  (0.0), each + > 5a 11 03 01 96 06, answer 5a 11 08 01 00 96 06 <F32>.
+   Night and Loud are byte-identical to mdmix (--sbx-smart-volume-special-value Night / Loud).
+   MISMATCH: mdmix cannot select Normal (the option takes only Night|Loud), and after Normal SBC also writes
+   the level 96 05 = 0.5 (00 00 00 3f), which mdmix never does.
+   Smart Volume on/off: 96 04 = 1.0 / 0.0, same as mdmix. SBX master on: same as mdmix; the G6 sets 96 00 = 1.0
+   (Surround) by itself when SBX goes on (seen here and twice in capture a).
+
+9. Playback volume curve and L/R -- CONFIRMED in full.
+   The 100 -> 0 -> 100 drag produced all 101 distinct values (one per percent), left (wValue 0201) then right
+   (0202) ~15 ms apart, unit 01. 0 % = 00 c0 (-64 dB), 100 % = 00 00 (0 dB). Every 10 % point equals
+   tables::PLAYBACK_VOLUME byte for byte (00c0 e7de 69e8 37ee 68f2 b0f5 62f8 acfa aafc 6cfe 0000).
+   Full curve, 0..100 %, wire bytes:
+     00c0 bdc7 d7cc a8d0 b3d3 3dd6 69d8 50da 00dc 86dd e7de 2ce0 57e1 6de2 70e3 63e4 48e5 21e6 ede6 b0e7
+     69e8 1ae9 c3e9 65ea 01eb 97eb 27ec b2ec 38ed b9ed 37ee b1ee 26ef 99ef 08f0 74f0 ddf0 44f1 a7f1 09f2
+     68f2 c4f2 1ff3 77f3 cef3 22f4 75f4 c6f4 15f5 63f5 b0f5 faf5 44f6 8cf6 d3f6 18f7 5cf7 9ff7 e1f7 22f8
+     62f8 a1f8 dff8 1bf9 57f9 92f9 ccf9 05fa 3efa 75fa acfa e2fa 18fb 4cfb 80fb b3fb e6fb 18fc 49fc 7afc
+     aafc d9fc 08fd 36fd 64fd 91fd befd eafd 16fe 41fe 6cfe 96fe c0fe e9fe 12ff 3bff 63ff 8bff b2ff d9ff 0000
+   This is a Windows endpoint-volume taper over -64..0 dB; the monitoring units in capture a follow the same
+   kind of taper over their own ranges (ext-mic monitoring tops at +9 dB), so a per-unit range is needed.
+   Balance: moving one channel sends only that channel's request (0201 alone, then 0202 alone), same curve.
+   mdmix sends both channels by default; with --playback-volume-channels Left/Right it sends one channel --
+   consistent. MISMATCH (limitation): mdmix rejects anything but multiples of 10 ("Volume percentage must be a
+   multiple of 10, got 73"); the full table above would allow 1 % steps for playback.
+
+Recording effect ids -- CONFIRMED.
+   AEC 95 00 and recording Smart Volume 95 2c, both 1.0 / 0.0 data + commit, byte-identical to mdmix's
+   --recording-voice-clarity-aec and --recording-voice-clarity-smart-volume. Voice Clarity itself has no id
+   (see the revised 95 04 note in g6-sbc-mit-a.txt item 6: 95 04 is most likely the NR switch).
+
+Scout Mode -- CONFIRMED, same as mdmix.
+   on  > 5a 26 05 07 02 00 01 00, > 5a 26 03 08 ff ff, < 5a 26 0b 08 ff ff 02 (G6 also pushes 96 09 = 0.0)
+   off > 5a 26 05 07 02 00 00 00, > 5a 26 03 08 ff ff, < 5a 26 0b 08 ff ff 00 (+ 5a 11 32 dump)
+
+8b. Output switch with SBX on -- SBC re-sends SBX SWITCHES (not levels). MISMATCH with mdmix.
+   Speakers -> Headphones (…366.877): 5a 2c 05 00 04 00 00 00, 5a 2c 01 01, then 96 00 = 0.0, 96 07 = 0.0,
+   then 96 0a..14 = 0.0, 96 09 = 0.0 twice (EQ was off), 2x 5a 3c 02 01. SBX master not written (stays on).
+   Headphones -> Speakers (…369.863): 5a 2c 05 00 02 00 00 00, 5a 2c 01 01, then 96 00 = 1.0 (twice),
+   96 07 = 0.0, 96 18 = 0.0, 96 04 = 0.0, 96 02 = 0.0, 5a 26 05 07 01 00 00 00 (SBX master OFF) +
+   5a 26 03 08 ff ff, then 96 0a..14 = Hip Hop curve, 96 09 = 0.0 twice.
+   No levels (01 03 05 08 19), no 96 06, no 96 17. The restored values are SBC's per-output memory: they differ
+   from the G6's own per-output dump (headphones dump said 96 00 = 96 07 = 1.0, SBC wrote 0.0), and the SBX
+   master went off on return to Speakers although it had been switched on there 5 s earlier.
+   Together with capture a: SBC re-sends per output the SBX switches 00 07 18 04 02, sometimes the SBX master,
+   the EQ bands 0a..14 and the EQ switch 09 (current state, twice). mdmix sends only zeroed 0a..14 and 09 = 0.0
+   (plus 06 = 0.0 to headphones) -- it never touches the SBX switches, and it turns the EQ off.
+
+Lighting static colour -- CONFIRMED layout and count; one extra SBC behaviour.
+   One colour = 3 groups of [5a 3a 02 06 01 | 5a 3a 06 04 00 03 01 00 01 | 5a 3a 09 0a 00 03 01 01 <bright>
+   <blue> <green> <red>], groups ~15 ms apart; each report is acked (5a 02 0a 3a 00 ...). Red = ff 00 00 ff.
+   mdmix --lighting-rgb 255 0 0 sends exactly those 3 groups -- byte-identical.
+   Colours seen: ff 00 00 ff (red), ff ff 8d 67, ff ff d8 88 (blue-ish), ff 7d c6 ff -- 3 groups each.
+   Lighting on: before the first colour SBC streamed 143 groups with brightness/colour 00 00 00 00 (2.1 s,
+   a fade-in from black that ends with one red group); mdmix does not (harmless).
+   Lighting off: > 5a 3a 02 06 00 once, same as mdmix --lighting-disable.
+
+Direct mode off/on around the session: same bytes and side effects as capture a (re-apply block on off,
+clock selector 0x11 02 <-> 01). Audio stream start/stop (SET_INTERFACE interface 1 alt 1/0 with clock source
+0x10 GET/SET_CUR 80bb0000 = 48 kHz, selector 0x11) appears whenever playback starts or stops; not SBC.
+
+ADDITIONAL MISMATCHES (mdmix vs SBC)
+ M11 Smart Volume mode Normal (96 06 = 0.0) not offered by mdmix; SBC also resets 96 05 = 0.5 after Normal.
+ M13 Playback volume only in 10 % steps in mdmix; SBC uses 1 % steps (curve above).
+ M12 Output switch: SBC also restores the per-output SBX switches (and possibly SBX master); mdmix does not
+     (extends M1).
+ (No mismatch for Scout Mode, AEC, recording Smart Volume, Smart Volume Night/Loud, playback curve at
+  10 % points, static colour bytes and count, lighting off.)
