@@ -712,6 +712,19 @@ on stop; a write during an effect keeping its read-back. No new command bytes: t
 - A restart when the G6 is missing at open waits for the first read that finds it; if the user acts first, the
   saved effect is replaced or cleared by that action.
 
+### G11: Run / Not verified (2026-12-07, Windows, MSVC)
+
+**Built:** `tools/release.ps1` builds `g6.exe` and `g6-gui.exe` with `cargo build --release --locked --target
+x86_64-pc-windows-msvc`, and packs `dist/mdmix-<version>-windows-x64.zip` (both exes, LICENSE, NOTES.txt with SHA-256s).
+The profile was already `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`, `opt-level = 3`; `panic` stays unwind.
+`g6-gui` has `windows_subsystem = "windows"` in release builds (PE subsystem 2; `g6.exe` stays console, 3), so no console
+opens; the cost is that `--help`, argument errors and the `--shots` summary print nowhere in a release build (the PNGs are
+still written). Sizes: g6.exe 1.41 MB, g6-gui.exe 4.51 MB.
+**Not done:** an icon and version resource (needs `winres`/`embed-resource` or an `rc.exe` step in a build script plus an
+`.ico` that does not exist yet: ask first); code signing; the Linux build; **retiring `src/g6_cli/gui/` is left to the
+user's approval and Python is untouched** (README still points to the Python GUI until then). Not verified: the GUI exe
+launched (not started, to stay away from the device).
+
 ## Tests
 
 - **Protocol:** the vectors, as in `rust-port.md`.

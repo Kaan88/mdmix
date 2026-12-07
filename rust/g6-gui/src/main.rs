@@ -5,6 +5,9 @@
 //! renders a page to a PNG with no window and no device.
 
 #![forbid(unsafe_code)]
+// A release build on Windows is a GUI program: no console window opens behind it. (So `--help`, a bad argument and
+// the `--shots` summary print nowhere there; `--shots` still writes its PNGs. Debug builds keep the console.)
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
 mod args;
