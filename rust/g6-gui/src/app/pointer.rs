@@ -238,7 +238,8 @@ impl App {
     // ---- pointer -----------------------------------------------------------------------------
 
     pub(super) fn edge(&self, x: f32, y: f32) -> Option<ResizeDirection> {
-        if self.maximized {
+        // A system frame resizes the window itself.
+        if self.maximized || !self.model.os.own_caption_buttons {
             return None;
         }
         let (w, h) = self.logical();

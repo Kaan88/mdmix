@@ -207,6 +207,44 @@ fn every_page_draws_in_both_themes_without_a_device() {
     }
 }
 
+/// Windows' title row has the window's own caption buttons; macOS's has none (the system's traffic lights are at its
+/// left, over the row), its name starts after them, and the settings button keeps its place at the right.
+#[test]
+fn the_caption_buttons_are_the_window_s_own_only_where_it_draws_its_frame() {
+    let size = (1100.0, 720.0);
+    for os in [crate::os::Os::WINDOWS, crate::os::Os::MACOS] {
+        let mut model = Sample::Live.model();
+        model.os = os;
+        let (_, out) = render_model(
+            &model,
+            Page::Playback,
+            DARK,
+            size,
+            0.0,
+            &Meters::none(),
+            Instant::now(),
+        );
+        for hit in [Hit::Min, Hit::Max, Hit::Close] {
+            assert_eq!(
+                out.hits.rect_of(hit).is_some(),
+                os.own_caption_buttons,
+                "{} {hit:?}",
+                os.name
+            );
+        }
+        let settings = out
+            .hits
+            .rect_of(Hit::Settings)
+            .expect("the settings button");
+        assert!(settings.right() <= size.0 && settings.y >= 0.0);
+        if !os.own_caption_buttons {
+            assert!(settings.right() > size.0 - 20.0, "at the right edge");
+        }
+        // The empty row still drags the window, under the system's buttons too.
+        assert_eq!(out.hits.at(40.0, 20.0), Some(Hit::Drag));
+    }
+}
+
 /// The Settings page scrolled through: its controls (the appearance buttons, low on the page) pass behind the title
 /// row and the banner. They must not take the click there.
 #[test]

@@ -37,6 +37,11 @@ pub struct Os {
     /// Starting at sign-in can be set from the desktop page. macOS: not yet, the row is left out until the toolkit's
     /// login-item module lands (the hook: `g6_osaudio::desktop::set_autostart` and `autostart_state`).
     pub autostart: bool,
+    /// The window draws its own frame: the minimise, maximise and close buttons at the title row's right and the band
+    /// round its edge that resizes it (Windows, and Linux for now). macOS keeps the system's frame, its title bar
+    /// transparent under the title row (`mdshared_ui::window::identify`): the traffic lights at the row's left, the
+    /// resizing and the shadow are the system's.
+    pub own_caption_buttons: bool,
 }
 
 impl Os {
@@ -55,6 +60,7 @@ impl Os {
         desktop_page: true,
         menu_bar: false,
         autostart: true,
+        own_caption_buttons: true,
     };
 
     /// macOS: one stereo device each way, its inputs as data sources of which one is selected; no monitoring
@@ -75,6 +81,7 @@ impl Os {
         desktop_page: true,
         menu_bar: true,
         autostart: false,
+        own_caption_buttons: false,
     };
 
     /// Linux before its backend (`doc/linux.md`): none of the system's settings yet. A backend turns on here what
@@ -100,6 +107,7 @@ impl Os {
         desktop_page: false,
         menu_bar: false,
         autostart: false,
+        own_caption_buttons: true,
     };
 
     /// This system's.
