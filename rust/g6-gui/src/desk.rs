@@ -457,16 +457,59 @@ impl Desk {
         }
         m.apply(status, r.mixer);
         if let Some(why) = why {
-            let had = !self.pending.is_empty();
+            // A Windows mixer write doesn't go through the G6's HID interface: one that Windows took was made, read
+            // or not, and is settled against the mixer read like any other.
+            let (mut good, mut bad) = (None, None);
+            for w in r.writes.iter().filter(|w| w.setting.is_mixer()) {
+                let Some(p) = self.pending.get(&w.setting).copied() else {
+                    continue;
+                };
+                if p.val != w.val {
+                    continue;
+                }
+                match &w.result {
+                    Err(e) => {
+                        bad = Some(Toast::about(
+                            w.setting,
+                            format!("{} was not changed: {e}", w.setting.label()),
+                        ));
+                    }
+                    Ok(()) => {
+                        let (g, b) = (good.take(), bad.take());
+                        self.answer(m, w.setting, p, now, &mut good, &mut bad);
+                        // Windows took it but its mixer wasn't read back: it was made all the same.
+                        if good.is_none() && bad.is_none() {
+                            good = Some(Toast::about(
+                                w.setting,
+                                confirmation(w.setting, p.val, p.undo, true),
+                            ));
+                            self.remember(w.setting, p, p.val);
+                        }
+                        good = good.or(g);
+                        bad = bad.or(b);
+                    }
+                }
+                self.pending.remove(&w.setting);
+            }
+            let hid_wrote = r.writes.iter().any(|w| !w.setting.is_mixer());
+            let had = self.pending.keys().any(|s| !s.is_mixer());
             self.pending.clear();
             self.held = None;
             self.flush = None;
             self.settling.clear();
-            return if wrote || had {
+            return if hid_wrote || had {
+                let about = r
+                    .writes
+                    .iter()
+                    .find(|w| !w.setting.is_mixer())
+                    .map(|w| w.setting)
+                    .or(about);
                 Some(Toast {
                     text: format!("The G6 is not connected, so the change was not made. {why}"),
                     setting: about,
                 })
+            } else if wrote {
+                bad.or(good)
             } else {
                 // A read the user asked for: its answer is the reason.
                 r.user.then(|| Toast::plain(why))

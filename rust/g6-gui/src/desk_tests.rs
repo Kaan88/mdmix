@@ -18,6 +18,8 @@ struct Fake {
     refuse: bool,
     stubborn: bool,
     gone: bool,
+    /// Reads fail (the HID interface is gone) while Windows' mixer still takes writes.
+    read_gone: bool,
     /// The next reads leave the output out, as the G6 does while it settles after a switch.
     silent_output: usize,
     /// The next reads answer the other output, as a G6 settling after a write might.
@@ -35,6 +37,7 @@ impl Fake {
             refuse: false,
             stubborn: false,
             gone: false,
+            read_gone: false,
             silent_output: 0,
             wrong_output: 0,
         }
@@ -83,7 +86,7 @@ impl Device for Fake {
     }
     fn end_frames(&mut self) {}
     fn read(&mut self) -> Result<DeviceStatus, String> {
-        if self.gone {
+        if self.gone || self.read_gone {
             Err("No G6 could be found.".into())
         } else {
             let mut s = self.status.clone();
@@ -763,6 +766,23 @@ fn the_g6_gone_drops_every_pending_write_and_shows_it_away() {
     assert!(rig.desk.pending.is_empty());
     assert!(rig.toast.clone().unwrap().contains("not connected"));
     assert_eq!(rig.dev.writes.len(), 0);
+}
+
+#[test]
+fn a_windows_write_is_made_even_when_the_g6_read_fails() {
+    let mut rig = Rig::new();
+    rig.dev.read_gone = true;
+    let s = Setting::MasterVolume;
+    rig.click(s, Val::Int(42));
+    assert_eq!(rig.dev.writes, [(s, Val::Int(42))]);
+    let toast = rig.toast.clone().unwrap();
+    assert!(!toast.contains("not made"), "{toast}");
+    assert!(toast.contains("42"), "{toast}");
+    assert!(rig.desk.pending.is_empty());
+    // the G6 itself is shown away: a G6 setting is refused, not sent
+    rig.click(Setting::Sbx, Val::On(false));
+    assert!(rig.toast.clone().unwrap().contains("not connected"));
+    assert_eq!(rig.dev.writes.len(), 1);
 }
 
 #[test]
