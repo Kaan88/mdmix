@@ -887,7 +887,8 @@ impl ApplicationHandler<UserEvent> for App {
                     ElementState::Pressed => self.pressed_at(x, y),
                     ElementState::Released => {
                         if self.released_at(x, y) {
-                            self.quit(event_loop);
+                            // the title bar's close button: hides to the tray like any other close
+                            self.close_or_hide(event_loop);
                         }
                     }
                 }
