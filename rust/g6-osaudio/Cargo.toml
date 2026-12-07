@@ -12,7 +12,7 @@ rust-version.workspace = true
 windows-core = { version = "=0.62.2", default-features = false }
 # the toolkit's single-instance hand-over (`single_mutex::received`), at the commit g6-gui pins
 mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1d016345213b85696718d893a09be1c9d362d3f7" }
-windows = { version = "=0.62.2", default-features = false, features = [
+windows = { version = "=0.101.0", default-features = false, features = [
     "Win32_Foundation",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Media_Audio",
