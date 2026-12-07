@@ -157,8 +157,13 @@ pub fn sbx_level(f: SbxFeature, percent: i64) -> Result<Vec<HidReport>, ProtoErr
     percent_of(f.level(), percent, "an SBX level")
 }
 
+/// The mode; after Normal, SBC also sets the Smart Volume level to 50 % (`g6-sbc-mit-b`, block 1).
 pub fn smart_volume_mode(m: SmartVolumeMode) -> Vec<HidReport> {
-    pair(params::write(params::SMART_VOLUME_MODE, m.value()))
+    let mut r = pair(params::write(params::SMART_VOLUME_MODE, m.value()));
+    if m == SmartVolumeMode::Normal {
+        r.extend(params::write(params::SMART_VOLUME_LEVEL, 0.5));
+    }
+    r
 }
 
 fn eq_gain(db: f64) -> Result<f32, ProtoError> {
@@ -385,6 +390,29 @@ mod tests {
         );
         // nothing known: only the 95 0a write
         assert_eq!(direct_off_resend(&DirectOffResend::default()).len(), 2);
+    }
+
+    #[test]
+    fn smart_volume_modes_as_captured() {
+        // g6-sbc-mit-b, block 1
+        let h = |m| hexes(&smart_volume_mode(m));
+        assert_eq!(
+            h(SmartVolumeMode::Night),
+            ["5a120701960600000040", "5a1103019606"]
+        );
+        assert_eq!(
+            h(SmartVolumeMode::Loud),
+            ["5a12070196060000803f", "5a1103019606"]
+        );
+        assert_eq!(
+            h(SmartVolumeMode::Normal),
+            [
+                "5a1207019606",
+                "5a1103019606",
+                "5a12070196050000003f",
+                "5a1103019605"
+            ]
+        );
     }
 
     #[test]

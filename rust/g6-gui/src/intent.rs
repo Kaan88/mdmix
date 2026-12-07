@@ -473,8 +473,8 @@ impl Setting {
     /// The value segment `k` of this setting's segmented choice writes; `None` when the CLI has no write for it.
     pub fn seg_val(self, k: usize) -> Option<Val> {
         match self {
-            // The CLI writes Night and Loud only (--sbx-smart-volume-special-value).
-            Setting::SmartMode => (k == 1 || k == 2).then_some(Val::Int(k as i64)),
+            // Normal, Loud, Night. The CLI takes Night and Loud only; the window writes Normal too.
+            Setting::SmartMode => (k < 3).then_some(Val::Int(k as i64)),
             // Off, Pulsate, Cycle, Music: the effect's index in the segment.
             Setting::Effect => (k < EFFECT_LABELS.len()).then_some(Val::Int(k as i64)),
             // Faster, Slower.
@@ -803,15 +803,12 @@ impl Setting {
             S::ScoutMode => A::ModeSwitch(ModeSwitch::ScoutMode, on(v).ok_or_else(bad)?),
             S::EffectOn(i) => A::SbxSwitch(effect(i), on(v).ok_or_else(bad)?),
             S::EffectLevel(i) => A::SbxLevel(effect(i), int(v).ok_or_else(bad)?),
-            S::SmartMode => A::SmartVolumeMode(match idx(v) {
-                Some(1) => SmartVolumeMode::Loud,
-                Some(2) => SmartVolumeMode::Night,
-                _ => {
-                    return Err(
-                        "The command line has no write for Smart Volume's Normal mode.".into(),
-                    );
-                }
-            }),
+            S::SmartMode => A::SmartVolumeMode(
+                idx(v)
+                    .and_then(|i| facts::SMART_MODES.get(i))
+                    .and_then(|n| SmartVolumeMode::from_name(n))
+                    .ok_or_else(bad)?,
+            ),
             S::Output => A::SetOutput(match idx(v) {
                 Some(0) => Output::Speakers,
                 Some(1) => Output::Headphones,
@@ -1382,10 +1379,13 @@ mod tests {
     }
 
     #[test]
-    fn smart_volume_normal_has_no_write_and_the_colour_is_needed_to_light_up() {
+    fn smart_volume_normal_is_written_and_the_colour_is_needed_to_light_up() {
         let m = Sample::Live.model();
-        assert_eq!(Setting::SmartMode.seg_val(0), None);
-        assert!(Setting::SmartMode.action(Val::Int(0), &m).is_err());
+        assert_eq!(Setting::SmartMode.seg_val(0), Some(Val::Int(0)));
+        assert_eq!(
+            Setting::SmartMode.action(Val::Int(0), &m),
+            Ok(A::SmartVolumeMode(SmartVolumeMode::Normal))
+        );
         assert!(Setting::Lighting.action(Val::On(true), &m).is_err());
         assert!(Setting::Lighting.action(Val::On(false), &m).is_ok());
         assert_eq!(Setting::EffectLevel(0).text(Val::Int(62)), "62 %");

@@ -1641,8 +1641,8 @@ mod tests {
         for s in Setting::all() {
             assert!(live.contains(&s), "{s:?} has no control");
         }
-        // Windows' volumes and mutes, the speaker setup and Smart Volume's Normal stay read only.
-        for w in [Why::Windows, Why::SpeakerSetup, Why::NoWrite] {
+        // Windows' volumes and mutes and the speaker setup stay read only.
+        for w in [Why::Windows, Why::SpeakerSetup] {
             assert!(why.contains(&w), "{w:?}");
         }
     }
