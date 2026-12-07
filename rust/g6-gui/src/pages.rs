@@ -1059,7 +1059,14 @@ fn voice_morph(m: &Model) -> Card<'static> {
     if on == Some(false) {
         voice = voice.help("Needs Voice Morph.");
     }
-    Card::new("Voice Morph", vec![voice.item()]).head(on, live(Setting::VoiceMorph))
+    Card::new(
+        "Voice Morph",
+        vec![
+            voice.item(),
+            Item::Note("A running Sound Blaster Command can turn Voice Morph back on.".into()),
+        ],
+    )
+    .head(on, live(Setting::VoiceMorph))
 }
 
 // ---- Lighting ----------------------------------------------------------------------------------
