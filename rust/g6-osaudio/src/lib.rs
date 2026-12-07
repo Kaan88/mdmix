@@ -35,8 +35,8 @@ mod win_settings;
 #[allow(unsafe_code)]
 mod win_stream;
 
-/// The system the OS audio settings belong to, as messages name it.
-pub(crate) const OS_NAME: &str = if cfg!(target_os = "macos") {
+/// The system the OS audio settings belong to, as messages name it: "Windows", or "macOS" there.
+pub const OS_NAME: &str = if cfg!(target_os = "macos") {
     "macOS"
 } else {
     "Windows"

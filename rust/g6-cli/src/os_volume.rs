@@ -7,7 +7,7 @@
 //!   (`g6_proto::curves`, SBC's steps of 10), and Windows clamps it to the part's range.
 //! - `-channels Left` / `Right` set that channel only; `Both` (the default) sets the whole endpoint or part.
 
-use g6_osaudio::Flow;
+use g6_osaudio::{Flow, OS_NAME};
 use g6_proto::commands;
 use g6_proto::curves;
 use g6_proto::model::{AudioUnit, Channels};
@@ -152,7 +152,7 @@ impl OsVolume {
                 channel,
                 percent,
             } => format!(
-                "the Windows volume of {}{} to {percent}%",
+                "the {OS_NAME} volume of {}{} to {percent}%",
                 endpoint(flow, e),
                 side(*channel)
             ),
@@ -160,12 +160,12 @@ impl OsVolume {
                 flow,
                 endpoint: e,
                 muted,
-            } => format!("the Windows mute of {} {}", endpoint(flow, e), on(*muted)),
+            } => format!("the {OS_NAME} mute of {} {}", endpoint(flow, e), on(*muted)),
             OsVolume::MonitoringMute { strip, muted } => {
-                format!("the Windows monitoring mute of {strip} {}", on(*muted))
+                format!("the {OS_NAME} monitoring mute of {strip} {}", on(*muted))
             }
             OsVolume::MonitoringLevel { strip, channel, db } => format!(
-                "the Windows monitoring level of {strip}{} to {} dB (within the range Windows reports)",
+                "the {OS_NAME} monitoring level of {strip}{} to {} dB (within the range {OS_NAME} reports)",
                 side(*channel),
                 g6_proto::numtext::float_text(*db)
             ),
@@ -321,7 +321,7 @@ mod tests {
         };
         assert_eq!(
             w.describe(),
-            "the Windows volume of the G6 playback endpoint (left channel) to 40%"
+            format!("the {OS_NAME} volume of the G6 playback endpoint (left channel) to 40%")
         );
     }
 }

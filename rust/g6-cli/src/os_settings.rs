@@ -5,8 +5,8 @@ use crate::args::Cli;
 use crate::env::Env;
 use crate::env::OS_NOT_AVAILABLE;
 use crate::{CliError, Io};
-use g6_osaudio::Flow;
 use g6_osaudio::settings::{DefaultRole, SpeakerSetup};
+use g6_osaudio::{Flow, OS_NAME};
 use g6_proto::plan::Action;
 
 fn done(r: Result<(), String>) -> Result<(), CliError> {
@@ -22,13 +22,18 @@ pub fn apply_os_settings(cli: &Cli, env: &mut dyn Env, io: &mut Io) -> Result<()
         let what = match role {
             DefaultRole::Device => "default device",
             DefaultRole::Communication => "default communication device",
+            // macOS has one default role, which Both sets.
+            DefaultRole::Both if cfg!(target_os = "macos") => "default device",
             DefaultRole::Both => "default device and default communication device",
         };
         if cli.dry_run {
-            writeln!(io.out, "dry run: would make {endpoint} the Windows {what}")?;
+            writeln!(
+                io.out,
+                "dry run: would make {endpoint} the {OS_NAME} {what}"
+            )?;
         } else {
             done(env.set_default_endpoint(endpoint, role))?;
-            writeln!(io.out, "Windows: {endpoint} is now the {what}")?;
+            writeln!(io.out, "{OS_NAME}: {endpoint} is now the {what}")?;
         }
     }
     let balances = [
@@ -60,11 +65,11 @@ pub fn apply_os_settings(cli: &Cli, env: &mut dyn Env, io: &mut Io) -> Result<()
         if cli.dry_run {
             writeln!(
                 io.out,
-                "dry run: would set the Windows balance of {name} to {b:+}"
+                "dry run: would set the {OS_NAME} balance of {name} to {b:+}"
             )?;
         } else {
             done(env.set_balance(flow, endpoint, b))?;
-            writeln!(io.out, "Windows: balance of {name} set to {b:+}")?;
+            writeln!(io.out, "{OS_NAME}: balance of {name} set to {b:+}")?;
         }
     }
     if let Some(which) = &cli.playback_speaker_test {
@@ -138,12 +143,12 @@ pub fn apply_speaker_layout(
     if dry_run {
         writeln!(
             io.out,
-            "dry run: would set the Windows speaker setup of the G6 playback endpoint to {name}"
+            "dry run: would set the {OS_NAME} speaker setup of the G6 playback endpoint to {name}"
         )?;
         return Ok(());
     }
     match env.set_speaker_setup(setup) {
-        Ok(()) => writeln!(io.out, "Windows: speaker setup set to {name}")?,
+        Ok(()) => writeln!(io.out, "{OS_NAME}: speaker setup set to {name}")?,
         Err(e) if e == OS_NOT_AVAILABLE => writeln!(
             io.out,
             "speaker layout: {e} Set it in the OS sound settings."

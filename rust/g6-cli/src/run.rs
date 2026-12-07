@@ -406,7 +406,7 @@ pub fn apply_requested_changes(
                 writeln!(io.out, "dry run: would set {}", write.describe())?;
             } else {
                 env.os_volume(&write).map_err(CliError::Msg)?;
-                writeln!(io.out, "Windows: set {}", write.describe())?;
+                writeln!(io.out, "{}: set {}", g6_osaudio::OS_NAME, write.describe())?;
             }
             continue;
         }

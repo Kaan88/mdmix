@@ -8,8 +8,8 @@ use g6_cli::env::Env;
 use g6_cli::run::main_with;
 use g6_cli::transport::{RecordingTransport, Transport};
 use g6_cli::{CliError, Io};
-use g6_osaudio::Flow;
 use g6_osaudio::settings::{DefaultRole, EndpointDefaults, OsSettings, SpeakerSetup};
+use g6_osaudio::{Flow, OS_NAME};
 use g6_proto::status::DeviceStatus;
 
 /// Records every OS call; any G6 access fails the test.
@@ -127,8 +127,14 @@ fn set_default_endpoint_calls_windows() {
     let (r, out) = run(&["--set-default-endpoint", "External Mic"], &mut env);
     assert!(r.is_ok());
     assert_eq!(env.calls, ["default External Mic Both"]);
+    let what = if cfg!(target_os = "macos") {
+        "default device\n"
+    } else {
+        "default device and default communication device\n"
+    };
     assert!(
-        out.contains("External Mic is now the default device and default communication device")
+        out.contains(&format!("External Mic is now the {what}")),
+        "{out}"
     );
     let (r, _) = run(
         &[
@@ -154,7 +160,13 @@ fn a_dry_run_changes_nothing() {
     assert!(env.calls.is_empty());
     assert_eq!(
         out,
-        "dry run: would make Line In the Windows default device and default communication device\n"
+        if cfg!(target_os = "macos") {
+            format!("dry run: would make Line In the {OS_NAME} default device\n")
+        } else {
+            format!(
+                "dry run: would make Line In the {OS_NAME} default device and default communication device\n"
+            )
+        }
     );
 }
 
@@ -215,8 +227,7 @@ fn balance_flags_set_each_endpoint() {
     );
     assert_eq!(
         out,
-        "dry run: would set the Windows balance of Line In to +5
-"
+        format!("dry run: would set the {OS_NAME} balance of Line In to +5\n")
     );
 }
 
@@ -228,15 +239,15 @@ fn speaker_layout_sets_the_windows_speaker_setup() {
     assert!(r.is_ok());
     assert!(env.calls.is_empty());
     assert!(
-        out.contains(
-            "dry run: would set the Windows speaker setup of the G6 playback endpoint to 7.1"
-        ),
+        out.contains(&format!(
+            "dry run: would set the {OS_NAME} speaker setup of the G6 playback endpoint to 7.1"
+        )),
         "{out}"
     );
     let (r, out) = run(&["--playback-headphones-to-5-1"], &mut env);
     assert!(r.is_ok(), "{out}");
     assert_eq!(env.calls, ["speakers 5.1"]);
-    assert!(out.contains("Windows: speaker setup set to 5.1"));
+    assert!(out.contains(&format!("{OS_NAME}: speaker setup set to 5.1")));
     env.fail = true;
     let (r, _) = run(&["--playback-speakers-to-stereo"], &mut env);
     assert!(r.is_err());

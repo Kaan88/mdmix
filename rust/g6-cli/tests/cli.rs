@@ -15,6 +15,7 @@ use g6_cli::run::{main_with, parse_cli_args, without_option};
 use g6_cli::transport::{FakeTransport, RecordingTransport, Transport};
 use g6_cli::{CliError, Io};
 use g6_device::Lookup;
+use g6_osaudio::OS_NAME;
 use g6_proto::status::{DeviceStatus, collect_status};
 use g6_proto::wire::{HidReport, hex, pad_report, unhex};
 use serde_json::Value;
@@ -56,6 +57,25 @@ fn snapshot(name: &str, actual: &str) {
     let want = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("{}: {e} (UPDATE_SNAPSHOTS=1 creates it)", path.display()))
         .replace("\r\n", "\n");
+    // The snapshots are Windows' wording; elsewhere the OS's name stands where Windows' does.
+    let want = if OS_NAME == "Windows" {
+        want
+    } else {
+        let lines: Vec<String> = want
+            .split_inclusive('\n')
+            .map(|l| {
+                if l.starts_with("dry run: would") || l.starts_with("Windows: ") {
+                    l.replace("Windows", OS_NAME)
+                } else {
+                    l.replace(
+                        "Windows sound settings (Windows only)",
+                        "macOS sound settings",
+                    )
+                }
+            })
+            .collect();
+        lines.concat()
+    };
     assert_eq!(actual, want, "snapshot {name} differs");
 }
 
@@ -290,7 +310,9 @@ fn usb_of(args: &[String]) -> Vec<g6_proto::wire::UsbRequest> {
 /// The Windows writes a run printed (a dry run's "would set", a real run's "Windows: set").
 fn windows_lines(out: &str) -> Vec<String> {
     out.lines()
-        .filter(|l| l.starts_with("dry run: would set") || l.starts_with("Windows: set"))
+        .filter(|l| {
+            l.starts_with("dry run: would set") || l.starts_with(&format!("{OS_NAME}: set"))
+        })
         .map(str::to_string)
         .collect()
 }
@@ -1452,8 +1474,9 @@ fn volumes_and_mutes_go_through_windows_in_order() {
         ]
     );
     assert!(
-        o.out
-            .contains("Windows: set the Windows volume of the G6 playback endpoint to 40%"),
+        o.out.contains(&format!(
+            "{OS_NAME}: set the {OS_NAME} volume of the G6 playback endpoint to 40%"
+        )),
         "{}",
         o.out
     );

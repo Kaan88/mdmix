@@ -32,7 +32,11 @@ const RECORDING_AUDIO: &str = "Recording volume";
 const SBX: &str = "SBX effects";
 const EQUALIZER: &str = "Equalizer";
 const PROFILES: &str = "Saved settings";
+#[cfg(not(target_os = "macos"))]
 const WINDOWS: &str = "Windows sound settings (Windows only)";
+/// The same options on macOS, where the Core Audio backend takes them.
+#[cfg(target_os = "macos")]
+const WINDOWS: &str = "macOS sound settings";
 
 const ED: [&str; 2] = ["Enabled", "Disabled"];
 const CHANNELS: [&str; 3] = ["Both", "Left", "Right"];
