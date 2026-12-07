@@ -69,6 +69,17 @@ impl Theme {
     }
 }
 
+/// A lighting effect as the prefs keep it, enough to start the same one again: its kind and period, the colour the
+/// window had when it started (`None`: none set, so the CLI's red is the effect's colour and the one put back), and
+/// Music's colour source.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedEffect {
+    pub effect: Effect,
+    pub period: f64,
+    pub colour: Option<[u8; 3]>,
+    pub wheel: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
     pub theme: Theme,
@@ -83,7 +94,7 @@ pub struct Prefs {
     pub maximized: bool,
     /// The lighting effect that was running (kind and period in seconds), started again when the app opens and
     /// finds the G6. A static colour or Off clears it; closing the window or unplugging the G6 does not.
-    pub effect: Option<(Effect, f64)>,
+    pub effect: Option<SavedEffect>,
 }
 
 impl Default for Prefs {
@@ -108,6 +119,7 @@ impl Prefs {
         let (mut w, mut h) = (None, None);
         let (mut x, mut y) = (None, None);
         let (mut effect, mut period) = (None, None);
+        let (mut colour, mut wheel) = (None, true);
         for (k, v) in settings::pairs(text) {
             let v = v.trim();
             match k {
@@ -124,12 +136,23 @@ impl Prefs {
                 "maximized" => p.maximized = v == "true",
                 "effect" => effect = Effect::from_name(v).ok(),
                 "effect_period" => period = v.parse::<f64>().ok(),
+                "effect_colour" => colour = Some(parse_hex(v)),
+                "effect_wheel" => wheel = v != "false",
                 _ => {}
             }
         }
         // The CLI refuses a period that isn't a finite number above 0; a file that says otherwise starts nothing.
-        if let (Some(e), Some(s)) = (effect, period) {
-            p.effect = Some((e, s)).filter(|&(_, s)| valid_period(s));
+        // A colour that is there but unreadable starts nothing: it would be the wrong colour put back at the end.
+        if let (Some(effect), Some(period)) = (effect, period)
+            && valid_period(period)
+            && colour.is_none_or(|c: Option<[u8; 3]>| c.is_some())
+        {
+            p.effect = Some(SavedEffect {
+                effect,
+                period,
+                colour: colour.flatten(),
+                wheel,
+            });
         }
         if let (Some(x), Some(y)) = (x, y) {
             p.pos =
@@ -159,9 +182,13 @@ impl Prefs {
         if self.maximized {
             w.line("maximized", "true");
         }
-        if let Some((e, s)) = self.effect {
-            w.line("effect", e.name());
-            w.line("effect_period", &s.to_string());
+        if let Some(e) = self.effect {
+            w.line("effect", e.effect.name());
+            w.line("effect_period", &e.period.to_string());
+            if let Some(c) = e.colour {
+                w.line("effect_colour", &crate::intent::hex_of(c));
+            }
+            w.line("effect_wheel", if e.wheel { "true" } else { "false" });
         }
         w.finish()
     }
@@ -194,6 +221,16 @@ impl Prefs {
             }
         }
     }
+}
+
+/// `#rrggbb` (the form the window shows), or `None`.
+fn parse_hex(v: &str) -> Option<[u8; 3]> {
+    let h = v.strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let n = u32::from_str_radix(h, 16).ok()?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
 
 /// What the CLI accepts for `--lighting-effect-period`: finite and above 0 (its 0 means the default, which a
@@ -243,7 +280,12 @@ backdrop=off
             size: Some((1000, 700)),
             pos: Some((-1200, 40)),
             maximized: true,
-            effect: Some((Effect::Cycle, 1.5)),
+            effect: Some(SavedEffect {
+                effect: Effect::Pulsate,
+                period: 1.5,
+                colour: Some([12, 34, 56]),
+                wheel: false,
+            }),
         };
         assert_eq!(Prefs::parse(&p.to_text()), p);
     }
@@ -251,14 +293,27 @@ backdrop=off
     #[test]
     fn a_saved_effect_needs_a_kind_and_a_period_the_cli_would_take() {
         let got = |e: &str| Prefs::parse(&format!("[g6-gui]\n{e}\n")).effect;
+        let saved = |effect, period, colour, wheel| {
+            Some(SavedEffect {
+                effect,
+                period,
+                colour,
+                wheel,
+            })
+        };
         assert_eq!(
             got("effect=pulsate\neffect_period=0.5"),
-            Some((Effect::Pulsate, 0.5))
+            saved(Effect::Pulsate, 0.5, None, true)
         );
         assert_eq!(
-            got("effect=music\neffect_period=12"),
-            Some((Effect::Music, 12.0))
+            got("effect=music\neffect_period=12\neffect_colour=#0a0b0c\neffect_wheel=false"),
+            saved(Effect::Music, 12.0, Some([10, 11, 12]), false)
         );
+        // The same effect with a colour that can't be read starts nothing.
+        for bad in ["0a0b0c", "#0a0b", "#gg0000", "#0a0b0c0d", "#é0000"] {
+            let text = format!("effect=music\neffect_period=12\neffect_colour={bad}");
+            assert_eq!(got(&text), None, "{bad}");
+        }
         for bad in [
             "effect=pulsate",
             "effect_period=2",

@@ -21,6 +21,7 @@ use g6_proto::types::{
 
 use crate::facts;
 use crate::model::{MONITORING, MixerView, Model, RECORDING};
+use crate::prefs::SavedEffect;
 use crate::worker::{Cmd, EffectRun};
 
 /// One device setting the window can write. Effects and bands are by index into `SbxEffect::ALL` and
@@ -1073,32 +1074,50 @@ pub fn effect_cmds_in(m: &mut Model, colour: Option<[u8; 3]>, s: Setting, v: Val
 }
 
 /// Starts again the effect the last run left in the prefs, when the app opens and finds the G6: the model shows it
-/// running and the worker gets the run. The period is the saved one, the colour the one the window has (none after a
-/// restart, so Pulsate is red and the restore colour the CLI's red, as for a first choice).
-pub fn resume_cmds(m: &mut Model, effect: Effect, period: f64) -> Vec<Cmd> {
-    if m.effect.is_some() || !crate::prefs::valid_period(period) {
+/// running, in the colour and Music colour source it had, and the worker gets the run, whose colour put back at the
+/// end is that colour (the CLI's red only when none was set).
+pub fn resume_cmds(m: &mut Model, saved: SavedEffect) -> Vec<Cmd> {
+    if m.effect.is_some() || !crate::prefs::valid_period(saved.period) {
         return Vec::new();
     }
-    m.effect = Some(effect);
-    m.effect_period = Some(period);
+    m.effect = Some(saved.effect);
+    m.effect_period = Some(saved.period);
+    m.colour = saved.colour.or(m.colour);
+    m.music_wheel = saved.wheel;
     m.status.rgb_enabled = Some(true);
-    vec![Cmd::Effect(run_in(effect, period, m.colour, m.music_wheel))]
+    vec![Cmd::Effect(run_in(
+        saved.effect,
+        saved.period,
+        m.colour,
+        saved.wheel,
+    ))]
 }
 
-/// What the prefs remember after the user changed `s` to `v` (`m` is the model after `effect_cmds_in`): the running
-/// effect after a choice of effect or period; nothing after a static colour, Off, or the light switched off, which
-/// are what end an effect. Anything else (the volume ring, the light switched on, Music's colour source, a read
-/// that found the G6 gone) leaves `old` as it was.
+/// What the prefs remember after the user changed `s` to `v` (`m` is the model after `effect_cmds_in`, `colour` the
+/// colour the window shows): the running effect after a choice of effect or period, in that colour; Music's colour
+/// source along with a remembered effect; nothing after a static colour, Off, or the light switched off, which are
+/// what end an effect. Anything else (the volume ring, the light switched on, a read that found the G6 gone) leaves
+/// `old` as it was.
 pub fn effect_pref_after(
-    old: Option<(Effect, f64)>,
+    old: Option<SavedEffect>,
     m: &Model,
+    colour: Option<[u8; 3]>,
     s: Setting,
     v: Val,
-) -> Option<(Effect, f64)> {
+) -> Option<SavedEffect> {
     match s {
         Setting::Colour => None,
         Setting::Lighting if v == Val::On(false) => None,
-        Setting::Effect | Setting::EffectPeriod => m.effect.map(|e| (e, m.period_of(e))),
+        Setting::Effect | Setting::EffectPeriod => m.effect.map(|effect| SavedEffect {
+            effect,
+            period: m.period_of(effect),
+            colour,
+            wheel: m.music_wheel,
+        }),
+        Setting::MusicWheel => old.map(|o| SavedEffect {
+            wheel: m.music_wheel,
+            ..o
+        }),
         _ => old,
     }
 }
@@ -1601,71 +1620,131 @@ mod tests {
         }
     }
 
-    /// Item 3: what the prefs remember. A choice or period change keeps the running effect; a static colour, Off and
-    /// the light off clear it; the ring, the light on and Music's colour source leave it as it was.
+    /// Item 3: what the prefs remember. A choice or period change keeps the running effect with the colour the window
+    /// shows and Music's colour source; a static colour, Off and the light off clear it; the ring, the light on and
+    /// a read that found the G6 gone leave it as it was.
     #[test]
     fn the_prefs_remember_the_running_effect_until_a_colour_or_off() {
         let mut m = Sample::Busy.model();
         m.effect = None;
+        m.colour = Some([1, 2, 3]);
         let mut pref = None;
-        let act = |m: &mut Model, pref: &mut Option<(Effect, f64)>, s, v| {
+        let act = |m: &mut Model, pref: &mut Option<SavedEffect>, s, v| {
+            let colour = m.colour;
             effect_cmds(m, s, v);
-            *pref = effect_pref_after(*pref, m, s, v);
+            *pref = effect_pref_after(*pref, m, colour, s, v);
+        };
+        let saved = |effect, period, colour, wheel| {
+            Some(SavedEffect {
+                effect,
+                period,
+                colour,
+                wheel,
+            })
         };
         act(&mut m, &mut pref, Setting::Effect, Val::Int(1));
-        assert_eq!(pref, Some((Effect::Pulsate, 2.0)));
+        assert_eq!(pref, saved(Effect::Pulsate, 2.0, Some([1, 2, 3]), true));
         act(&mut m, &mut pref, Setting::EffectPeriod, Val::Int(0));
-        assert_eq!(pref, Some((Effect::Pulsate, 1.0)));
+        assert_eq!(pref, saved(Effect::Pulsate, 1.0, Some([1, 2, 3]), true));
         act(&mut m, &mut pref, Setting::VolumeRing, Val::On(false));
         act(&mut m, &mut pref, Setting::Lighting, Val::On(true));
+        assert_eq!(pref, saved(Effect::Pulsate, 1.0, Some([1, 2, 3]), true));
+        // Music's colour source goes along with a remembered effect.
         act(&mut m, &mut pref, Setting::MusicWheel, Val::On(false));
-        assert_eq!(pref, Some((Effect::Pulsate, 1.0)));
+        assert_eq!(pref, saved(Effect::Pulsate, 1.0, Some([1, 2, 3]), false));
         act(&mut m, &mut pref, Setting::Effect, Val::Int(2));
-        assert_eq!(pref, Some((Effect::Cycle, 6.0)));
+        assert_eq!(pref, saved(Effect::Cycle, 6.0, Some([1, 2, 3]), false));
         act(&mut m, &mut pref, Setting::Effect, Val::Int(0));
         assert_eq!(pref, None);
+        // No remembered effect: the colour source alone remembers nothing.
+        act(&mut m, &mut pref, Setting::MusicWheel, Val::On(true));
+        assert_eq!(pref, None);
         act(&mut m, &mut pref, Setting::Effect, Val::Int(3));
-        assert_eq!(pref, Some((Effect::Music, 12.0)));
+        assert_eq!(pref, saved(Effect::Music, 12.0, Some([1, 2, 3]), true));
         act(&mut m, &mut pref, Setting::Colour, rgb_val([1, 2, 3]));
         assert_eq!(pref, None);
         act(&mut m, &mut pref, Setting::Effect, Val::Int(1));
         act(&mut m, &mut pref, Setting::Lighting, Val::On(false));
         assert_eq!(pref, None);
+        // With no colour set the effect is saved without one.
+        let mut m = Sample::Busy.model();
+        m.effect = None;
+        m.colour = None;
+        act(&mut m, &mut pref, Setting::Effect, Val::Int(1));
+        assert_eq!(pref, saved(Effect::Pulsate, 2.0, None, true));
         // An unplug takes the effect out of the model (App does that in `effect_after_read`), not out of the prefs:
         // no setting is changed, so nothing is asked.
-        pref = Some((Effect::Cycle, 3.0));
         m.effect = None;
         assert_eq!(
-            effect_pref_after(pref, &m, Setting::VolumeRing, Val::On(true)),
+            effect_pref_after(pref, &m, None, Setting::VolumeRing, Val::On(true)),
             pref
         );
     }
 
-    /// Item 3: opening on a G6 starts the remembered effect, with its kind and period, lit; a model that already runs
-    /// one, or a period the CLI would refuse, starts nothing.
+    /// Item 3: opening on a G6 starts the remembered effect with its kind, period, colour and Music colour source, and
+    /// the colour put back at the end is that colour, not red; a model that already runs one, or a period the CLI
+    /// would refuse, starts nothing.
     #[test]
-    fn a_remembered_effect_starts_again_with_its_period() {
+    fn a_remembered_effect_starts_again_with_its_period_and_colours() {
         let mut m = Sample::Live.model();
         assert_eq!(m.effect, None);
-        m.status.rgb_enabled = Some(false);
-        let cmds = resume_cmds(&mut m, Effect::Pulsate, 0.5);
+        m.status.rgb_enabled = Some(true);
+        let saved = SavedEffect {
+            effect: Effect::Pulsate,
+            period: 0.5,
+            colour: Some([12, 34, 56]),
+            wheel: false,
+        };
         assert_eq!(
-            cmds,
+            resume_cmds(&mut m, saved),
             [Cmd::Effect(EffectRun {
                 effect: Effect::Pulsate,
                 period: 0.5,
-                rgb: None,
-                restore: RESTORE_DEFAULT,
+                rgb: Some((12, 34, 56)),
+                restore: [12, 34, 56],
             })]
         );
         assert_eq!(m.effect, Some(Effect::Pulsate));
         assert_eq!(m.period_of(Effect::Pulsate), 0.5);
-        assert_eq!(m.status.rgb_enabled, Some(true));
-        assert!(resume_cmds(&mut m, Effect::Cycle, 6.0).is_empty());
-        assert_eq!(m.effect, Some(Effect::Pulsate));
+        assert_eq!(m.colour, Some([12, 34, 56]));
+        assert!(!m.music_wheel);
+        // Music with its colour source off keeps the colour; on, it cycles the wheel and still puts the colour back.
+        for (wheel, rgb) in [(false, Some((7, 8, 9))), (true, None)] {
+            let mut m = Sample::Live.model();
+            let music = SavedEffect {
+                effect: Effect::Music,
+                period: 12.0,
+                colour: Some([7, 8, 9]),
+                wheel,
+            };
+            assert_eq!(
+                resume_cmds(&mut m, music),
+                [Cmd::Effect(EffectRun {
+                    effect: Effect::Music,
+                    period: 12.0,
+                    rgb,
+                    restore: [7, 8, 9],
+                })]
+            );
+        }
+        // No colour was set: the CLI's red, as for a first choice.
+        let mut m = Sample::Live.model();
+        let plain = SavedEffect {
+            colour: None,
+            ..saved
+        };
+        let Cmd::Effect(run) = resume_cmds(&mut m, plain)[0] else {
+            panic!("not a run")
+        };
+        assert_eq!((run.rgb, run.restore), (None, RESTORE_DEFAULT));
+        assert!(resume_cmds(&mut m, saved).is_empty());
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             let mut m = Sample::Live.model();
-            assert!(resume_cmds(&mut m, Effect::Cycle, bad).is_empty(), "{bad}");
+            let s = SavedEffect {
+                period: bad,
+                ..saved
+            };
+            assert!(resume_cmds(&mut m, s).is_empty(), "{bad}");
             assert_eq!(m.effect, None);
         }
     }

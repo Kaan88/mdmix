@@ -179,7 +179,7 @@ struct App {
     drawn_once: bool,
     /// The effect the prefs remembered, started once the first read finds the G6 (and dropped when the user
     /// chooses an effect, a colour or the light off before that).
-    resume: Option<(Effect, f64)>,
+    resume: Option<prefs::SavedEffect>,
 }
 
 impl App {
@@ -281,21 +281,25 @@ impl App {
         if had && self.model.effect.is_none() {
             self.send(Cmd::StopEffect { restore: false });
         }
-        // The app found the G6: the effect that ran when it was last open starts again, once.
-        if read_ok
-            && self.model.conn == Conn::Connected
-            && let Some((e, p)) = self.resume.take()
-        {
-            for cmd in intent::resume_cmds(&mut self.model, e, p) {
-                self.send(cmd);
-            }
-        }
         // A full status read is what the next start opens on.
         if read_ok && self.model.conn == Conn::Connected {
             cache::save(&Cached {
                 status: self.model.status.clone(),
                 mixer: self.model.mixer.clone(),
             });
+            // The app found the G6: the effect that ran when it was last open starts again, once, unless the light
+            // is off now (it was turned off elsewhere, so the effect is forgotten). After the cache is saved: the
+            // light the effect turns on is not a reading.
+            if let Some(saved) = self.resume.take() {
+                if self.model.status.rgb_enabled == Some(false) {
+                    self.prefs.effect = None;
+                    self.prefs.save();
+                } else {
+                    for cmd in intent::resume_cmds(&mut self.model, saved) {
+                        self.send(cmd);
+                    }
+                }
+            }
         }
         if matches!(self.model.conn, Conn::Away(_)) {
             self.capture = None;
@@ -372,7 +376,8 @@ impl App {
         ) {
             self.resume = None;
         }
-        let now = intent::effect_pref_after(self.prefs.effect, &self.model, s, v);
+        let colour = self.desk.shown(&self.model).colour;
+        let now = intent::effect_pref_after(self.prefs.effect, &self.model, colour, s, v);
         if now != self.prefs.effect {
             self.prefs.effect = now;
             self.prefs.save();
@@ -621,7 +626,7 @@ impl App {
     fn sync_meter(&mut self) {
         // The quiet re-reads wait while an effect streams, and the one they skipped goes when it stops.
         let running = self.model.effect.is_some();
-        if let Some(read) = self.desk.hold_reads(running, Instant::now()) {
+        if let Some(read) = self.desk.hold_reads(running) {
             self.send(read);
         }
         let music = self.model.effect == Some(Effect::Music);

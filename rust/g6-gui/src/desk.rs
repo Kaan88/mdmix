@@ -439,10 +439,9 @@ impl Desk {
     /// When a follow-up read (or the give-up) is due, for the window's timer. `None` when nothing is settling, so an
     /// idle window waits for an event.
     pub fn settle_due(&self) -> Option<Instant> {
-        if self.hold {
-            return None;
-        }
-        let mut due: Option<Instant> = self.refresh_at;
+        // Only the quiet refresh waits for an effect; the settle reads after the user's own writes and their
+        // give-up run on.
+        let mut due: Option<Instant> = self.refresh_at.filter(|_| !self.hold);
         for st in self.settling.values() {
             if let Some(at) = SETTLE_AT.get(usize::from(st.reads)) {
                 let at = st.start + *at;
@@ -454,10 +453,10 @@ impl Desk {
         due
     }
 
-    /// Whether the follow-up reads wait: true while a lighting effect runs. Going on, nothing is dropped, only
-    /// waited out; going off, what was waiting is read once, now (`Some(Read)`), and a setting still unanswered
-    /// carries on with its follow-up schedule from that read, so one skipped refresh costs one read.
-    pub fn hold_reads(&mut self, hold: bool, now: Instant) -> Option<Cmd> {
+    /// Whether the quiet refresh reads wait: true while a lighting effect runs. Going on, nothing is dropped, only
+    /// waited out; going off, a refresh that was waiting is read once, now (`Some(Read)`). The settle reads after the
+    /// user's own writes are not held at all.
+    pub fn hold_reads(&mut self, hold: bool) -> Option<Cmd> {
         if self.hold == hold {
             return None;
         }
@@ -469,21 +468,13 @@ impl Desk {
         if refresh {
             self.refreshes += 1;
         }
-        let waiting = refresh || !self.settling.is_empty();
-        for st in self.settling.values_mut() {
-            st.start = now;
-            st.reads = 1;
-        }
-        waiting.then_some(Cmd::Read { user: false })
+        refresh.then_some(Cmd::Read { user: false })
     }
 
     /// The follow-up read when one is due now: one read serves every setting that is waiting. `None` before its time.
     pub fn follow_up(&mut self, now: Instant) -> Option<Cmd> {
-        if self.hold {
-            return None;
-        }
         let mut due = false;
-        if self.refresh_at.is_some_and(|at| now >= at) {
+        if !self.hold && self.refresh_at.is_some_and(|at| now >= at) {
             self.refresh_at = None;
             self.refreshes += 1;
             due = true;
@@ -502,10 +493,6 @@ impl Desk {
     /// The G6 stayed silent past the last follow-up: drop the pending value and say so once. What the device last
     /// reported stays on screen; when it never reported one, the value that was asked for stands.
     pub fn timed_out(&mut self, m: &mut Model, now: Instant) -> Option<Toast> {
-        // The follow-ups that would have answered it are waiting too: giving up now would be unfair to the G6.
-        if self.hold {
-            return None;
-        }
         let due: Vec<Setting> = self
             .settling
             .iter()
@@ -816,49 +803,58 @@ mod tests {
             effect_ended: None,
         };
         // The effect runs, then a read leaves a value out: a refresh is scheduled but never asked for.
-        assert_eq!(desk.hold_reads(true, t0), None);
+        assert_eq!(desk.hold_reads(true), None);
         desk.reconcile(&mut m, read(partial), t0);
         assert!(m.stale);
         assert_eq!(desk.settle_due(), None);
         let late = t0 + Duration::from_secs(600);
         assert_eq!(desk.follow_up(late), None);
-        assert_eq!(desk.hold_reads(true, late), None);
+        assert_eq!(desk.hold_reads(true), None);
         // It stops: exactly one quiet read, and none after.
-        assert_eq!(
-            desk.hold_reads(false, late),
-            Some(Cmd::Read { user: false })
-        );
-        assert_eq!(desk.hold_reads(false, late), None);
+        assert_eq!(desk.hold_reads(false), Some(Cmd::Read { user: false }));
+        assert_eq!(desk.hold_reads(false), None);
         assert_eq!(desk.follow_up(late), None);
         assert_eq!(desk.settle_due(), None);
         // Nothing was waiting: stopping asks for nothing.
         let mut idle = Desk::default();
-        assert_eq!(idle.hold_reads(true, t0), None);
-        assert_eq!(idle.hold_reads(false, t0), None);
+        assert_eq!(idle.hold_reads(true), None);
+        assert_eq!(idle.hold_reads(false), None);
         // The read that answers in full ends the refreshing, as without an effect.
         desk.reconcile(&mut m, read(full), late);
         assert!(!m.stale && desk.settle_due().is_none());
     }
 
-    /// Item 4: a write sent during an effect still gets its read-back (the turn's own), and its pending value is
-    /// neither dropped nor given up on while the follow-ups wait; the effect stopping resumes it from one read.
+    /// A write sent during an effect is not held: its read-back goes with it, an unanswered value is read again at
+    /// 1 s, 3 s and 7 s, and the desk gives up at 8 s with its one toast, effect or not. Only the quiet refresh waits.
     #[test]
-    fn a_write_during_an_effect_keeps_its_read_back_and_waits_for_its_follow_ups() {
+    fn a_write_during_an_effect_still_settles_and_times_out() {
         let mut rig = Rig::new();
-        rig.desk.hold_reads(true, rig.t);
-        let c = rig.act(Setting::EffectLevel(0), Val::Int(62), Phase::Click);
-        let Some(Cmd::Write(_)) = &c else {
-            panic!("no write: {c:?}")
-        };
-        rig.run(c.into_iter().collect());
-        assert_eq!(rig.dev.writes, [(Setting::EffectLevel(0), Val::Int(62))]);
-        assert_eq!(Setting::EffectLevel(0).current(&rig.m), Some(Val::Int(62)));
-        // Nothing is asked for later, and the 8 s give-up waits too.
-        let later = rig.t + Duration::from_secs(60);
-        assert_eq!(rig.desk.follow_up(later), None);
-        assert_eq!(rig.desk.settle_due(), None);
-        let mut m = rig.m.clone();
-        assert_eq!(rig.desk.timed_out(&mut m, later), None);
+        rig.desk.hold_reads(true);
+        rig.dev.silent_output = usize::MAX;
+        let c = rig
+            .act(Setting::Output, Val::Int(0), Phase::Click)
+            .expect("a write");
+        rig.run(vec![c]);
+        assert_eq!(rig.dev.writes, [(Setting::Output, Val::Int(0))]);
+        assert!(rig.desk.pending.contains_key(&Setting::Output));
+        assert_eq!(rig.desk.settle_due(), Some(rig.t + Duration::from_secs(1)));
+        let start = rig.t;
+        for (gap, due) in [(1000, 3), (2000, 7), (4000, 8)] {
+            rig.later(gap);
+            assert!(rig.follow(), "a settle read is due while the effect runs");
+            assert_eq!(rig.toast, None);
+            assert_eq!(
+                rig.desk.settle_due(),
+                Some(start + Duration::from_secs(due))
+            );
+        }
+        rig.later(1000);
+        let t = rig
+            .desk
+            .timed_out(&mut rig.m, rig.t)
+            .expect("the give-up goes");
+        assert_eq!(t.text, "Output: the G6 hasn't confirmed the change yet.");
+        assert!(rig.desk.pending.is_empty());
     }
 
     #[test]

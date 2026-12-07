@@ -605,21 +605,29 @@ because `App` isn't built in tests.
   Choosing another effect resets the period to that effect's default.
 - **Stop conditions are unchanged:** a static colour, Off, closing the window and an unplug stop an effect (the light
   switched off does, as before). The volume ring and turning the light on do not. A test pins each.
-- **An effect restarts:** the running effect (kind and period) is kept in the app's prefs (`effect`, `effect_period`)
-  and starts again when the app opens and its first read finds the G6. A static colour, Off or the light off clears
-  it; closing the window and an unplug do not. A saved period the CLI would refuse starts nothing.
-- **Quiet reads wait during an effect:** the refresh and settle follow-ups (`Cmd::Read { user: false }` from the desk)
-  are not sent, their give-up waits too, and the window's timer has nothing to wake for. Reads a person asked for and
-  a write's own read-back still go. When the effect stops, what was waiting is read once.
+- **An effect restarts:** the running effect is kept in the prefs: kind and period (`effect`, `effect_period`), the
+  colour the window had (`effect_colour`, absent when none was set) and Music's colour source (`effect_wheel`). It
+  starts again when the app opens and its first read finds the G6, in that colour, which is also the one put back when
+  it ends (red only when none was set). A static colour, Off or the light off clears it; closing the window and an
+  unplug do not. If that first read says the light is off, the saved effect is dropped and nothing starts. A saved
+  period the CLI would refuse, or a colour that can't be read, starts nothing. The restart runs after the status cache
+  is saved, so the light it turns on is not cached.
+- **Quiet reads wait during an effect:** only the desk's refresh re-read (`Cmd::Read { user: false }` after a read that
+  left values out) is held, and the window's timer has nothing to wake for. Reads a person asked for, a write's own
+  read-back, and the 1/3/7 s settle reads and 8 s give-up after the user's own writes still go. When the effect stops,
+  a refresh that was waiting is read once.
+- **Faster and Slower keep the effect's place in its round** (the worker moves the start back by the elapsed time
+  scaled by the ratio of the periods), so a bright Pulsate does not blink dark.
 
 **Run / Not verified (2026-12-07, Windows, cargo):** `cargo fmt --all --check`, `cargo clippy --release --workspace
---all-targets -- -D warnings` and `cargo test --release --workspace` pass (140 tests in `g6-gui`, 191 in the
+--all-targets -- -D warnings` and `cargo test --release --workspace` pass (141 tests in `g6-gui`, 192 in the
 workspace). New tests: the period steps and bounds; the stop table (ring, light on, period, Music's switch leave an
 effect; colour, Off, light off end it); what the prefs remember and clear; the prefs round trip and their refusal of
-bad periods; the restart's run; the Speed buttons live only for Pulsate and Cycle; the follow-ups waiting and one read
+bad periods; the restart's run with its colours; the prefs' colour and Music source; phase kept across a period change; a write's
+settle and give-up during an effect; the Speed buttons live only for Pulsate and Cycle; the follow-ups waiting and one read
 on stop; a write during an effect keeping its read-back. No new command bytes: the frames are still
 `lighting_frame(effect_frame(...))` with another period.
-- Not run: the window, the real G6, a real restart. `App`'s wiring (the restart on the first read, saving the prefs,
+- Not run: the window, the real G6, a real restart. `App`'s wiring (the restart on the first read, skipping it when the light is off, saving the prefs,
   `hold_reads` called from `sync_meter`) is read-checked only, as `App` isn't built in tests.
 - Not verified: how the buttons look and feel (Faster and Slower are coarse: 2 s goes to 1, 0.5, 0.25 s and so on, and
   a period near one frame, 1/30 s, is allowed as in the CLI); that the G6 takes the restart soon after it is found;

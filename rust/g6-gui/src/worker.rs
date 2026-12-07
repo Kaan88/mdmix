@@ -258,6 +258,24 @@ impl Effector {
         }
     }
 
+    /// `run` taking over from the effect running now. The same effect at another period carries on from where it was
+    /// in its round (a Pulsate that is bright stays bright), so Faster and Slower don't restart it from dark: the
+    /// start moves back by the time elapsed, scaled by the ratio of the periods. Any other run starts at `now`.
+    fn replacing(old: &Effector, run: EffectRun, now: Instant) -> Effector {
+        let mut e = Effector::new(run, now);
+        if old.run.effect == run.effect && old.run.period > 0.0 && run.period > 0.0 {
+            let elapsed = now.saturating_duration_since(old.start).as_secs_f64();
+            let scaled = elapsed * run.period / old.run.period;
+            if let Some(start) = Duration::try_from_secs_f64(scaled)
+                .ok()
+                .and_then(|d| now.checked_sub(d))
+            {
+                e.start = start;
+            }
+        }
+        e
+    }
+
     /// When the next frame is due.
     fn next_due(&self) -> Instant {
         self.start + Duration::from_secs_f64(self.frames as f64 * FRAME_INTERVAL_S)
@@ -396,10 +414,14 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
                 match q.effect.take() {
                     None => {}
                     Some(EffectChange::Start(effect)) => {
-                        if running.take().is_some() {
-                            dev.end_frames();
-                        }
-                        running = Some(Effector::new(effect, Instant::now()));
+                        let now = Instant::now();
+                        running = match running.take() {
+                            Some(old) => {
+                                dev.end_frames();
+                                Some(Effector::replacing(&old, effect, now))
+                            }
+                            None => Some(Effector::new(effect, now)),
+                        };
                     }
                     Some(EffectChange::Stop { restore }) => {
                         if let Some(e) = running.take() {
@@ -799,6 +821,30 @@ mod tests {
             rgb: None,
             restore: [1, 2, 3],
         }
+    }
+
+    /// A new period keeps the effect's place in its round: half a Pulsate round in, a doubled period is still half
+    /// a round in (twice the seconds), and another effect starts from its beginning.
+    #[test]
+    fn a_new_period_keeps_the_phase_of_the_running_effect() {
+        let start = Instant::now();
+        let now = at(start, 1.0);
+        let old = Effector::new(pulsate([1, 2, 3]), start);
+        let slower = EffectRun {
+            period: 4.0,
+            ..pulsate([1, 2, 3])
+        };
+        let e = Effector::replacing(&old, slower, now);
+        assert_eq!(now.duration_since(e.start).as_secs_f64(), 2.0);
+        let faster = EffectRun {
+            period: 1.0,
+            ..pulsate([1, 2, 3])
+        };
+        let e = Effector::replacing(&old, faster, now);
+        assert_eq!(now.duration_since(e.start).as_secs_f64(), 0.5);
+        // Another effect begins at its start.
+        let e = Effector::replacing(&old, cycle(), now);
+        assert_eq!(e.start, now);
     }
 
     /// The clock reading `t` seconds after `start`.
