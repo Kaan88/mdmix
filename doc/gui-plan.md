@@ -212,7 +212,7 @@ Each step ends with the checks above and a short "Run / Not verified" note in th
 | G7 | Lighting: swatches, ring, effects thread, music effect | Same; the effect stops cleanly | Same |
 | G8 | Signal chain page: lanes, stage switches, focus hand-over both ways, column layout below 730 px | Same | Same |
 | G9 | Speaker setup writing, once the method is known | One change the user asks for, read back, restored | With permission, maybe UAC |
-| G10 | Linux: amixer reads, USB Audio Control behind an explicit opt-in, HID permission (udev rule) | Runs on the user's Linux machine | The user present |
+| G10 | Linux: the volumes and mutes through the ALSA mixer the kernel driver provides (no driver detaching), HID permission (udev rule); see `doc/linux.md` | Runs on the user's Linux machine | The user present |
 | G11 | Release builds (MSVC), then retire `src/g6_cli/gui/` or keep it until parity is agreed | The user approves | — |
 
 G2 and G3 can overlap with G4's shared slider branch, since they don't touch the same files.
@@ -778,7 +778,7 @@ launched (not started, to stay away from the device).
 `tools/split_by_markers.py` and `doc/python.md` are gone (git history keeps them). Kept as frozen data: `tests/vectors/`,
 `payloads/`. (The CLI's `python_output.json` and `tests/parity.rs` were later replaced by `tests/cli.rs` and `tests/snapshots`.) Two Rust tests that read Python source were dropped
 (`udev_rule_matches_python`, `version_matches_python`). CI is now `.github/workflows/rust.yml` (Windows: fmt, clippy,
-test). Release review fixes: the script needs a clean tree and records the commit, writes THIRD-PARTY-LICENSES.txt, the
+test; macOS and Linux: clippy, test). Release review fixes: the script needs a clean tree and records the commit, writes THIRD-PARTY-LICENSES.txt, the
 C runtime is linked statically (`rust/.cargo/config.toml`), and the GUI appends panics and startup errors to
 `%LOCALAPPDATA%\g6-gui\g6-gui.log`. The winit licence (Apache-2.0) question is settled by the MIT relicense.
 

@@ -18,7 +18,7 @@ Sound Blaster Command (SBC) was not seen to send.
     code looks for interface 4 explicitly.
   - **USB Audio Class control requests** to the AudioControl interface (interface 0): volumes and mutes of the
     playback path, the monitoring mixer and the recording sources.
-- On Linux the UAC requests need the kernel audio driver detached from the interface (`doc/linux.md`); the HID
+- On Linux the kernel driver owns the UAC interface; its controls are to be read and written through ALSA, with the driver loaded (`doc/linux.md`); the HID
   traffic does not.
 
 ## HID framing

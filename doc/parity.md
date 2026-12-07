@@ -5,7 +5,7 @@ Goal: everything SoundBlaster Command (SBC) can set or show on the G6, this proj
 Key: ✅ done · 🟡 partly / evidence exists · ❌ missing · ❓ check whether SBC has it
 
 Transport: **HID** = 64-byte reports on interface 4. **UAC** = standard USB Audio Class requests to the
-AudioControl interface (needs the kernel driver detached on Linux).
+AudioControl interface (on Linux through the ALSA mixer the kernel driver provides; not built yet, see `doc/linux.md`).
 
 ## Checklist
 
@@ -33,7 +33,7 @@ AudioControl interface (needs the kernel driver detached on Linux).
 | RGB effect solo | ✅ | – | HID | = static colour (`--lighting-rgb`) |
 | Lighting profiles and colour swatches | ✅ | – | app-side | ours, like SBC's (which keeps them on the computer): `g6_device::lighting_store` keeps swatches and named profiles (RGB on/off + colour, effect, period, volume ring) in `lighting.txt` in the per-user data folder. CLI: `--lighting-profile NAME`, `--lighting-profile-save NAME` (saves the lighting options of the same command), `--lighting-profile-delete NAME`, `--lighting-profile-list`; swatches are library only (GUI). SBC's own `Profiles/Lighting/*.json` are only its four effect templates (Solo `#FFFF0000`, Pulsate `#FF0000FF` speed 30, Cycle speed 30, MusicReactive `#FFFF0000`; colour likely `#AARRGGBB`, speed unit unknown), so nothing is read from them |
 | Volume ring light (SBC: LED indicator) | ✅ | ✅ | HID | write `5a3903 00 0e <00 on / 01 off>` |
-| Playback volume L/R | ✅ | 🟡 | UAC | Windows: read through Core Audio (`g6_os_audio`), since libusb can't GET_CUR an interface the audio driver owns. Linux: `amixer -c <G6> scontents`, parser unit-tested only, the G6's ALSA control names are unconfirmed |
+| Playback volume L/R | ✅ | 🟡 | UAC | Windows: read through Core Audio (`g6_os_audio`), since libusb can't GET_CUR an interface the audio driver owns. Linux: not built yet; through the ALSA mixer, the G6's control names to be recorded first (`doc/linux.md`) |
 | Playback mute | ✅ | 🟡 | UAC | as above |
 | Mic recording volume / mute | ✅ | 🟡 | UAC | as above (recording endpoints) |
 | Mic monitoring volume / mute | ✅ | 🟡 | UAC | as above (playback-path topology parts: Microphone = External Mic) |

@@ -5,6 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     name: check (${{ matrix.os }})
@@ -18,9 +22,13 @@ jobs:
         working-directory: rust
     steps:
       - uses: actions/checkout@v4
-      - name: Linux libraries (hidapi's hidraw backend)
+      # libudev: hidapi's hidraw backend; fontconfig: the toolkit's text (parley); X11: softbuffer; a font so the
+      # window's tests measure text with a known face.
+      - name: Linux libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libudev-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libudev-dev libfontconfig1-dev libx11-dev libx11-xcb-dev fonts-dejavu-core
       - name: Toolchain
         run: |
           rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
