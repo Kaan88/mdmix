@@ -164,6 +164,23 @@ Mic EQ presets are F32 gains in dB written to ids `14`..`1b`; the presets (1..10
 `g6-proto::model::MicEqPreset`, all confirmed by `g6-sbc-mit-a`. Preset 4 writes seven bands: SBC leaves `18` as it
 was, and the status match ignores that band for preset 4.
 
+SBC's names for the presets (from the owner's SBC screenshots; the GUI shows them as "Preset N - <name>", the CLI
+values stay `PRESET_1`..`PRESET_10`, `PRESET_DM_1`):
+
+| Preset | SBC shows |
+| --- | --- |
+| 1 | Reduce Bass, harshness, improve clarity |
+| 2 | Reduce Bass, improve vocal and clarity |
+| 3 | Reduce harshness, improve vocal |
+| 4 | Reduce Bass, improve vocal |
+| 5 | Improve vocal, reduce harshness |
+| 6 | Reduce Bass, improve clarity |
+| 7 | Reduce vocal, improve bass/clarity |
+| 8 | Reduce harshness, improve vocal/clarity |
+| 9 | Reduce harshness, improve clarity |
+| 10 | Improve clarity |
+| DM-1 | Improve vocal and clarity |
+
 ### Lighting
 
 - Off: `5a 3a02 06 00`.

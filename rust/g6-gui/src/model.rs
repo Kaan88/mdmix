@@ -53,7 +53,9 @@ impl Page {
             Page::Equalizer => "10 bands, ±12 dB.",
             Page::Playback => "Output, volume, speaker setup, decoder, DAC filter and Direct mode.",
             Page::Mixer => "Levels, faders and mutes for monitoring, recording and playback.",
-            Page::Microphone => "Mic boost, recording and monitoring volume, noise reduction, echo cancellation, Smart Volume and Mic EQ.",
+            Page::Microphone => {
+                "Mic boost, recording and monitoring volume, noise reduction, echo cancellation, Smart Volume and Mic EQ."
+            }
             Page::Lighting => "RGB colour, volume ring and effects.",
             Page::Chain => "The path of the sound. A stage opens its page.",
             Page::Settings => "Device status and appearance.",

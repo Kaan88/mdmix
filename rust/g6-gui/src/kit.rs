@@ -1030,7 +1030,8 @@ pub fn live_seg(labels: &[&str], sel: Option<usize>, hit: fn(usize) -> Hit) -> C
     seg_ctl(labels, sel, Some(hit), false, Bind::Off(Why::NoWrite))
 }
 
-/// A dropdown showing `text` that is wide enough for the longest of `options`.
+/// A dropdown showing `text` that is wide enough for the longest of `options` (and `text`), up to `DROPDOWN_MAX_W`;
+/// a longer text is elided.
 pub fn dd(text: impl Into<String>, options: &[&str], bind: Bind) -> Ctl {
     Ctl::Dropdown {
         text: text.into(),
@@ -1059,7 +1060,11 @@ fn dropdown_want(p: &mut Painter, text: &str, options: &[String]) -> f32 {
         .chain(std::iter::once(text))
         .map(|t| dropdown_w(p, t))
         .fold(90.0_f32, f32::max)
+        .min(DROPDOWN_MAX_W)
 }
+
+/// The widest a dropdown grows for its text; its menu shows the whole of each choice.
+const DROPDOWN_MAX_W: f32 = 300.0;
 
 pub fn value(text: impl Into<String>) -> Ctl {
     Ctl::Value {

@@ -59,7 +59,8 @@ pub fn filter_labels() -> Vec<&'static str> {
     DacFilter::ALL.iter().map(|f| f.label()).collect()
 }
 
-pub const MIC_EQ_LABELS: [&str; 3] = ["Preset 10", "Preset DM-1", "Custom"];
+/// Sizes the mic EQ dropdown; a longer name is elided in the closed dropdown and shown whole in its menu.
+pub const MIC_EQ_LABELS: [&str; 1] = ["Preset 10 - Reduce harshness, improve"];
 
 pub fn filter_label(s: &DeviceStatus) -> Option<String> {
     let name = s.dac_filter.as_deref()?;
@@ -69,17 +70,37 @@ pub fn filter_label(s: &DeviceStatus) -> Option<String> {
     })
 }
 
-/// "PRESET_3" is "Preset 3"; the eight gains of a curve that matches no preset are "Custom".
+/// The preset on the device as SBC names it (see `mic_eq_name`); the gains of a curve that matches no preset are "Custom".
 pub fn mic_eq_label(s: &DeviceStatus) -> Option<String> {
     Some(mic_eq_name(s.mic_eq_preset.as_deref()?))
 }
 
-/// A mic EQ preset's name as shown: "PRESET_3" is "Preset 3", "PRESET_DM_1" is "Preset DM-1", anything else (the
-/// gains of a curve that matches no preset) "Custom".
+/// What SBC shows after each mic EQ preset's number (from the owner's SBC screenshots; doc/protocol.md).
+const MIC_EQ_DESCRIPTIONS: [(&str, &str); 11] = [
+    ("PRESET_1", "Reduce Bass, harshness, improve clarity"),
+    ("PRESET_2", "Reduce Bass, improve vocal and clarity"),
+    ("PRESET_3", "Reduce harshness, improve vocal"),
+    ("PRESET_4", "Reduce Bass, improve vocal"),
+    ("PRESET_5", "Improve vocal, reduce harshness"),
+    ("PRESET_6", "Reduce Bass, improve clarity"),
+    ("PRESET_7", "Reduce vocal, improve bass/clarity"),
+    ("PRESET_8", "Reduce harshness, improve vocal/clarity"),
+    ("PRESET_9", "Reduce harshness, improve clarity"),
+    ("PRESET_10", "Improve clarity"),
+    ("PRESET_DM_1", "Improve vocal and clarity"),
+];
+
+/// A mic EQ preset's name as SBC shows it: "PRESET_3" is "Preset 3 - Reduce harshness, improve vocal",
+/// "PRESET_DM_1" is "Preset DM-1 - Improve vocal and clarity"; anything else (the gains of a curve that matches no
+/// preset) "Custom".
 pub fn mic_eq_name(v: &str) -> String {
     match v.strip_prefix("PRESET_") {
         Some(n) if !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
-            format!("Preset {}", n.replace('_', "-"))
+            let short = format!("Preset {}", n.replace('_', "-"));
+            match MIC_EQ_DESCRIPTIONS.iter().find(|(id, _)| *id == v) {
+                Some((_, d)) => format!("{short} - {d}"),
+                None => short,
+            }
         }
         _ => "Custom".to_string(),
     }
@@ -163,9 +184,18 @@ mod tests {
             filter_label(&s).as_deref(),
             Some("Slow Roll-off / Minimum Phase")
         );
-        assert_eq!(mic_eq_label(&s).as_deref(), Some("Preset 1"));
-        assert_eq!(mic_eq_name("PRESET_DM_1"), "Preset DM-1");
-        assert_eq!(mic_eq_name("PRESET_10"), "Preset 10");
+        assert_eq!(
+            mic_eq_label(&s).as_deref(),
+            Some("Preset 1 - Reduce Bass, harshness, improve clarity")
+        );
+        assert_eq!(
+            mic_eq_name("PRESET_DM_1"),
+            "Preset DM-1 - Improve vocal and clarity"
+        );
+        for p in g6_proto::model::MicEqPreset::all() {
+            assert!(mic_eq_name(p.name()).contains(" - "), "{}", p.name());
+        }
+        assert_eq!(mic_eq_name("PRESET_10"), "Preset 10 - Improve clarity");
         assert_eq!(mic_boost_index(&s), Some(0));
         assert_eq!(index_of(&DECODER_MODES, s.decoder_mode.as_deref()), Some(0));
     }
