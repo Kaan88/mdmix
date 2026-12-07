@@ -88,15 +88,31 @@ pub fn switch_output_memory(
     (restore, pending)
 }
 
-/// Writes `text` to a file next to `path` and renames it over `path`, creating the folder.
+/// Writes `text` to a file next to `path`, flushes it to disk and renames it over `path`, creating the folder. The
+/// temporary name is unique to this process and call, and is removed when anything fails.
 fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let shown = |e: std::io::Error| format!("{}: {e}", path.display());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(shown)?;
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text).map_err(shown)?;
-    std::fs::rename(&tmp, path).map_err(shown)
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.{n}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let written = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.map_err(shown)
 }
 
 /// Why the G6 could not be used over HID: `g6_seen` is whether its USB ids were listed at all.
@@ -291,6 +307,16 @@ mod tests {
                 .unwrap()
                 .starts_with("last Headphones")
         );
+        // a failed rename leaves no temporary file behind
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join("inside")).unwrap();
+        assert!(write_atomic(&blocked, "x").is_err());
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
