@@ -6,7 +6,7 @@
 use crate::curves;
 use crate::model::{
     AudioUnit, Channels, DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxControl,
-    SmartVolumeMode,
+    SmartVolumeMode, VoiceMorphVoice,
 };
 use crate::params::{self, Param};
 use crate::wire::{HidReport, LEAD, ProtoError, UsbRequest, hid, refuse};
@@ -203,6 +203,20 @@ pub fn mic_eq_preset(p: MicEqPreset) -> Vec<HidReport> {
         .collect()
 }
 
+pub fn voice_morph(on: bool) -> Vec<HidReport> {
+    pair(params::write_switch(params::VOICE_MORPH, on))
+}
+
+/// A voice: its eight values to `95 0b`..`95 12` in order, each with its commit, as SBC sends a pick
+/// (`g6-sbc-mit-e`).
+pub fn voice_morph_voice(v: VoiceMorphVoice) -> Vec<HidReport> {
+    params::VOICE_MORPH_VALUES
+        .into_iter()
+        .zip(v.values())
+        .flat_map(|(p, x)| params::write(p, x))
+        .collect()
+}
+
 // ---- lighting --------------------------------------------------------------------------------------------------
 
 pub fn lighting_off() -> Vec<HidReport> {
@@ -342,6 +356,59 @@ mod tests {
         let p = MicEqPreset::from_name("PRESET_4").unwrap();
         let ids: Vec<u8> = mic_eq_preset(p).iter().step_by(2).map(|r| r[5]).collect();
         assert_eq!(ids, [0x14, 0x15, 0x16, 0x17, 0x19, 0x1a, 0x1b]);
+    }
+
+    #[test]
+    fn voice_morph_switch_as_captured() {
+        // g6-sbc-mit-e: on at the start, off at the end
+        assert_eq!(
+            hexes(&voice_morph(true)),
+            ["5a120701950a0000803f", "5a110301950a"]
+        );
+        assert_eq!(hexes(&voice_morph(false)), ["5a120701950a", "5a110301950a"]);
+    }
+
+    #[test]
+    fn every_voice_as_captured() {
+        // g6-sbc-mit-e: the eight 95 0b..12 values of each block, as the f32 bytes on the wire
+        #[rustfmt::skip]
+        let captured = [
+            ("NEUTRAL", "0000c8430000af440000fa440000803f0000803f0000803f0000000000000000"),
+            ("MALE", "0000c8430000af440000fa449a99193f6666863f0000803f0000000000000000"),
+            ("FEMALE", "0000c8430000af4400c00a4514ae17401f856b3f0000803f0000000000000000"),
+            ("KID", "0000c8430000af440000fa4400004040c3f5283f0000803f0000000000000000"),
+            ("ELDERLY", "004032440080bb440000e1443333b33f9a99b93f0000803fc7293a3e00000000"),
+            ("DEEP_VOICE", "acc5a943df4faa4400c0ff446fb5db3ecac4993f0000803f0000000000000000"),
+            ("FROM_UP_NORTH", "0000c8430000af440000fa440000803f0000803ff38e53be000000006f67873e"),
+            ("UNSTABLE", "0000c8430000af440000fa4414ae17401f856b3f000020400000000000000000"),
+            ("EMO", "0000c8430000af440000fa440000803f0000803fcdcc4c3e0000000000000000"),
+            ("ELF", "0000c7430060ae44003019457b148e3f8fc2753f0000803f0000000000000000"),
+            ("DWARF", "0000934300e0be4400700045b81e453fec51783f0000803f0000000000000000"),
+            ("DEMON", "0080e2430000c14400802245d7a3303f000000400000803f0000000000000000"),
+            ("INFILTRATOR", "000048430040ab440000fa4452b89e3f14ae873f0000803fb81e053e00000000"),
+            ("BRUTE", "0080bf430080b24400601f456666263f4ddba73f0000803f8fc2f53c00000000"),
+            ("ORC", "0000ea430020a54400800945c3f5283f0000c03f0000803f0000000000000000"),
+            ("MARINE", "0000c243006090440000e744cdcc4c3f713d8a3f713d0a3f0000000000000000"),
+            ("CHIPMUNK", "0000c8430000af440000fa440000803f3a041a3f0000803f0000000000000000"),
+            ("ROBOT", "0000c8430000af440000fa44986eb23f0000803f110107bc0000000000000000"),
+        ];
+        assert_eq!(captured.len(), VoiceMorphVoice::all().count());
+        for (name, values) in captured {
+            let r = voice_morph_voice(VoiceMorphVoice::from_name(name).unwrap());
+            assert_eq!(r.len(), 16, "{name}");
+            for (i, pair) in r.chunks(2).enumerate() {
+                let id = format!("{:02x}", 0x0b + i);
+                let v = &values[i * 8..i * 8 + 8];
+                let data = crate::wire::hex(&pair[0][..10]);
+                assert_eq!(data, format!("5a12070195{id}{v}"), "{name} {id}");
+                assert!(pair[0][10..].iter().all(|b| *b == 0), "{name} {id}");
+                assert_eq!(
+                    trimmed_hex(&pair[1]),
+                    format!("5a11030195{id}"),
+                    "{name} {id}"
+                );
+            }
+        }
     }
 
     #[test]

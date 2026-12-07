@@ -1180,8 +1180,39 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
                 )),
             ],
         ),
+        voice_morph(m),
         Card::new("Other Input", other_input).span(),
     ]
+}
+
+/// Voice Morph as SBC lays it out: the switch in the header, the voice under it. A voice is picked only while the
+/// switch is on.
+fn voice_morph(m: &Model) -> Card<'static> {
+    let on = m.status.recording.unwrap_or_default().voice_morph;
+    let bind = if on == Some(false) {
+        Bind::Off(Why::NeedsVoiceMorph)
+    } else {
+        live(Setting::VoiceMorphVoice)
+    };
+    let mut voice = row(
+        "Voice",
+        dd(
+            facts::voice_morph_label(&m.status).unwrap_or_else(|| DASH.into()),
+            &facts::VOICE_MORPH_LABELS,
+            bind,
+        ),
+    );
+    if on == Some(false) {
+        voice = voice.help("Needs Voice Morph.");
+    }
+    Card::new(
+        "Voice Morph",
+        vec![
+            voice.item(),
+            Item::Note("A running Sound Blaster Command can turn Voice Morph back on.".into()),
+        ],
+    )
+    .head(on, live(Setting::VoiceMorph))
 }
 
 // ---- Lighting ----------------------------------------------------------------------------------

@@ -2239,6 +2239,39 @@ mod tests {
         assert!(out.hits.rect_of(Hit::Set(s, Val::On(false))).is_some());
     }
 
+    #[test]
+    fn the_voice_dropdown_needs_voice_morph_on() {
+        let mut m = Sample::Busy.model();
+        let out = frame_of(&m, Page::Microphone);
+        assert!(
+            out.hits
+                .rect_of(Hit::Open(Setting::VoiceMorphVoice))
+                .is_some()
+        );
+        assert!(
+            out.hits
+                .rect_of(Hit::Set(Setting::VoiceMorph, Val::On(false)))
+                .is_some()
+        );
+        Setting::VoiceMorph.put(Val::On(false), &mut m);
+        let out = frame_of(&m, Page::Microphone);
+        assert!(
+            out.hits
+                .rect_of(Hit::Open(Setting::VoiceMorphVoice))
+                .is_none()
+        );
+        assert!(
+            out.hits
+                .iter()
+                .any(|(h, _)| h == Hit::Inert(Why::NeedsVoiceMorph))
+        );
+        assert!(
+            out.hits
+                .rect_of(Hit::Set(Setting::VoiceMorph, Val::On(true)))
+                .is_some()
+        );
+    }
+
     // ---- the colour picker: the toolkit's picker over the Lighting page, its colours through the desk ----
 
     /// The picker open over the Lighting page, driven as `app::App` drives it: the toolkit's press, drag, release

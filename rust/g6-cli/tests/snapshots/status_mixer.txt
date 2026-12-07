@@ -29,6 +29,7 @@ Recording
   echo cancellation       off
   mic smart volume        off
   mic equalizer           off, preset PRESET_1
+  voice morph             unknown
 Mixer
   playback volume         Speakers: 50% -10.0 dB
   recording               Microphone: 30% -20.5 dB (muted)
@@ -93,9 +94,11 @@ Mixer
     "noise_reduction_level": 0,
     "acoustic_echo_cancellation": false,
     "smart_volume": false,
-    "mic_eq": false
+    "mic_eq": false,
+    "voice_morph": null
   },
   "mic_eq_preset": "PRESET_1",
+  "voice_morph_voice": null,
   "mixer": {
     "playback": {
       "Speakers": {

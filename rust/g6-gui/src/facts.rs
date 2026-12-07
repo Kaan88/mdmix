@@ -62,6 +62,19 @@ pub fn filter_labels() -> Vec<&'static str> {
 /// Sizes the mic EQ dropdown; a longer name is elided in the closed dropdown and shown whole in its menu.
 pub const MIC_EQ_LABELS: [&str; 1] = ["Preset 10 - Reduce harshness, improve"];
 
+/// Sizes the Voice Morph dropdown: its longest voice.
+pub const VOICE_MORPH_LABELS: [&str; 1] = ["From Up North"];
+
+/// The voice on the device as SBC names it ("Deep Voice"); values that are none of SBC's voices are "Custom".
+pub fn voice_morph_label(s: &DeviceStatus) -> Option<String> {
+    let v = s.voice_morph_voice.as_deref()?;
+    Some(
+        g6_proto::model::VoiceMorphVoice::from_name(v)
+            .map_or("Custom", |x| x.label())
+            .to_string(),
+    )
+}
+
 pub fn filter_label(s: &DeviceStatus) -> Option<String> {
     let name = s.dac_filter.as_deref()?;
     Some(match DacFilter::from_name(name) {

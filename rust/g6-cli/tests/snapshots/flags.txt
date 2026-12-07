@@ -58,6 +58,8 @@
 --recording-voice-clarity-smart-volume | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
 --recording-voice-clarity-mic-eq | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
 --recording-voice-clarity-mic-eq-preset | values 1 | names {PRESET_1|PRESET_2|PRESET_3|PRESET_4|PRESET_5|PRESET_6|PRESET_7|PRESET_8|PRESET_9|PRESET_10|PRESET_DM_1} | default - | choices PRESET_1,PRESET_2,PRESET_3,PRESET_4,PRESET_5,PRESET_6,PRESET_7,PRESET_8,PRESET_9,PRESET_10,PRESET_DM_1
+--recording-voice-morph | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--recording-voice-morph-voice | values 1 | names VOICE | default - | choices NEUTRAL,MALE,FEMALE,KID,ELDERLY,DEEP_VOICE,FROM_UP_NORTH,UNSTABLE,EMO,ELF,DWARF,DEMON,INFILTRATOR,BRUTE,ORC,MARINE,CHIPMUNK,ROBOT
 --recording-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
 --recording-mic-recording-volume | values 1 | names {0|10|20|..|100} | default - | accepts 0,10,20,30,40,50,60,70,80,90,100
 --recording-mic-recording-volume-channels | values 1 | names {Both|Left|Right} | default Both | choices Both,Left,Right

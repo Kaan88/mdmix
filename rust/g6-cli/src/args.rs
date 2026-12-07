@@ -8,7 +8,9 @@ use clap::{ArgAction, CommandFactory, FromArgMatches, Parser};
 use crate::argparse::Early;
 
 use g6_proto::eq_presets::preset_ids;
-use g6_proto::model::{Channels, DacFilter, DecoderMode, MicEqPreset, Output, SmartVolumeMode};
+use g6_proto::model::{
+    Channels, DacFilter, DecoderMode, MicEqPreset, Output, SmartVolumeMode, VoiceMorphVoice,
+};
 use g6_proto::numtext::{float_text, parse_float, parse_int, quoted};
 use g6_proto::params::EQ_BAND_LABELS;
 use g6_proto::plan::{MixerSetting, Request, SbxSetting, Volume};
@@ -89,6 +91,17 @@ fn filter_names() -> [&'static str; 4] {
 
 fn mic_eq_preset_names() -> Vec<&'static str> {
     MicEqPreset::all().map(MicEqPreset::name).collect()
+}
+
+fn voice_morph_voice_names() -> Vec<&'static str> {
+    VoiceMorphVoice::all().map(VoiceMorphVoice::name).collect()
+}
+
+fn voice_morph_voice_help() -> String {
+    format!(
+        "Choose the Voice Morph voice, heard while Voice Morph is on. VOICE is one of {}.",
+        voice_morph_voice_names().join(", ")
+    )
 }
 
 fn eq_band_help() -> String {
@@ -338,6 +351,13 @@ pub struct Cli {
           value_parser = mic_eq_preset_names(), hide_possible_values = true,
           help = "Choose the microphone equalizer preset.")]
     pub recording_voice_clarity_mic_eq_preset: Option<String>,
+    #[arg(long, help_heading = RECORDING_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
+          hide_possible_values = true, help = "Turn Voice Morph on or off (a running Sound Blaster Command can turn it back on).")]
+    pub recording_voice_morph: Option<String>,
+    #[arg(long, help_heading = RECORDING_HID, value_name = "VOICE",
+          value_parser = voice_morph_voice_names(), hide_possible_values = true,
+          help = voice_morph_voice_help())]
+    pub recording_voice_morph_voice: Option<String>,
 
     // Recording volume
     #[arg(long, help_heading = RECORDING_AUDIO, value_name = "{Enabled|Disabled}", value_parser = ED,
@@ -721,6 +741,11 @@ impl Cli {
                 "recording_voice_clarity_mic_eq_preset",
                 s(&self.recording_voice_clarity_mic_eq_preset),
             ),
+            ("recording_voice_morph", s(&self.recording_voice_morph)),
+            (
+                "recording_voice_morph_voice",
+                s(&self.recording_voice_morph_voice),
+            ),
             ("sbx_surround", s(&self.sbx_surround)),
             ("sbx_surround_value", i(&self.sbx_surround_value)),
             ("sbx_crystalizer", s(&self.sbx_crystalizer)),
@@ -856,6 +881,11 @@ impl Cli {
                 .recording_voice_clarity_mic_eq_preset
                 .as_deref()
                 .and_then(MicEqPreset::from_name),
+            voice_morph: b(&self.recording_voice_morph),
+            voice_morph_voice: self
+                .recording_voice_morph_voice
+                .as_deref()
+                .and_then(VoiceMorphVoice::from_name),
             sbx_effects: [
                 sbx(&self.sbx_surround, self.sbx_surround_value),
                 sbx(&self.sbx_crystalizer, self.sbx_crystalizer_value),

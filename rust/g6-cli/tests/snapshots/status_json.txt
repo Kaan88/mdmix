@@ -58,8 +58,10 @@
     "noise_reduction_level": 0,
     "acoustic_echo_cancellation": false,
     "smart_volume": false,
-    "mic_eq": false
+    "mic_eq": false,
+    "voice_morph": null
   },
   "mic_eq_preset": "PRESET_1",
+  "voice_morph_voice": null,
   "mixer": null
 }

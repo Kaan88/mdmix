@@ -127,7 +127,7 @@ data: after an intended change to a packet builder, edit the JSON by hand alongs
 | `writes.json` | 235 CLI cases: `argv`, the HID reports sent (`hid`), and USB Audio Control requests (`usb`) | Run each `argv` against a recording transport; compare the sequences exactly |
 | `effects.json` | Lighting effect frames over time, `level_to_brightness`, and a `LevelFollower` sequence | Compare floats to 1e-9 and frames exactly |
 | `eq_presets.json` | The 43 SBC EQ presets (speaker and headphone curves) | Either generate `eq_presets.rs` from it, or check the Rust table against it |
-| `status_live.json` | A read-only status transcript from a real G6 (46 queries and their responses, `null` = no answer) and the parsed result | Feed the responses to the Rust parsers in order; compare with `parsed` |
+| `status_live.json` | A read-only status transcript from a real G6 (53 queries and their responses, `null` = no answer) and the parsed result | Feed the responses to the Rust parsers in order; compare with `parsed` |
 
 Formats:
 

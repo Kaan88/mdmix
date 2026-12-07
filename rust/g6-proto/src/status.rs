@@ -4,6 +4,7 @@
 use crate::commands::{MIC_BOOSTS, MODE_REGISTER_QUERY};
 use crate::model::{
     DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxControl, SmartVolumeMode,
+    VoiceMorphVoice,
 };
 use crate::numtext::{float_text, round_decimals, round_even, short_g};
 use crate::params::{self, Param};
@@ -44,6 +45,7 @@ pub struct RecordingStatus {
     pub acoustic_echo_cancellation: Option<bool>,
     pub smart_volume: Option<bool>,
     pub mic_eq: Option<bool>,
+    pub voice_morph: Option<bool>,
 }
 
 /// What the G6 says about itself. `None` is unknown: no answer, or one that doesn't parse. The field order is the
@@ -76,6 +78,8 @@ pub struct DeviceStatus {
     pub recording: Option<RecordingStatus>,
     /// A preset name, or the eight gains in dB when they match no preset.
     pub mic_eq_preset: Option<String>,
+    /// A [`VoiceMorphVoice`] name, or [`VOICE_MORPH_CUSTOM`] when the eight values match no voice.
+    pub voice_morph_voice: Option<String>,
 }
 
 impl DeviceStatus {
@@ -200,6 +204,31 @@ pub fn match_mic_eq_preset(gains: &[Option<f64>; 8]) -> Option<String> {
     })
 }
 
+/// What `voice_morph_voice` says when the eight values are not one of SBC's voices.
+pub const VOICE_MORPH_CUSTOM: &str = "CUSTOM";
+
+/// The voice the eight `95 0b`..`95 12` values belong to (compared at the four decimals [`parse_param`] keeps),
+/// [`VOICE_MORPH_CUSTOM`] when none; `None` if one is unknown.
+pub fn match_voice_morph_voice(values: &[Option<f64>; 8]) -> Option<String> {
+    let mut v = [0.0; 8];
+    for (out, x) in v.iter_mut().zip(values) {
+        *out = round_decimals((*x)?, 4);
+    }
+    let is = |voice: &VoiceMorphVoice| {
+        voice
+            .values()
+            .iter()
+            .zip(&v)
+            .all(|(want, have)| round_decimals(f64::from(*want), 4) == *have)
+    };
+    Some(
+        VoiceMorphVoice::all()
+            .find(is)
+            .map_or(VOICE_MORPH_CUSTOM, VoiceMorphVoice::name)
+            .to_string(),
+    )
+}
+
 fn switch(v: Option<f64>) -> Option<bool> {
     v.map(|v| v != 0.0)
 }
@@ -289,17 +318,21 @@ pub fn collect_status(mut query: impl FnMut(&[u8]) -> Option<HidReport>) -> Devi
     let acoustic_echo_cancellation = switch(read(params::ECHO_CANCELLATION));
     let smart_volume = switch(read(params::MIC_SMART_VOLUME));
     let mic_eq = switch(read(params::MIC_EQ));
+    let mic_eq_bands = params::MIC_EQ_BANDS.map(&mut read);
+    let voice_morph = switch(read(params::VOICE_MORPH));
     let rec = RecordingStatus {
         noise_reduction,
         noise_reduction_level,
         acoustic_echo_cancellation,
         smart_volume,
         mic_eq,
+        voice_morph,
     };
     if rec != RecordingStatus::default() {
         s.recording = Some(rec);
     }
-    s.mic_eq_preset = match_mic_eq_preset(&params::MIC_EQ_BANDS.map(read));
+    s.mic_eq_preset = match_mic_eq_preset(&mic_eq_bands);
+    s.voice_morph_voice = match_voice_morph_voice(&params::VOICE_MORPH_VALUES.map(read));
     s
 }
 
@@ -342,6 +375,47 @@ mod tests {
         assert_eq!(match_mic_eq_preset(&g).as_deref(), Some("PRESET_4"));
         let g = [-3.0, -4.0, 0.0, 2.0, 3.0, -3.0, 4.0, 5.0].map(Some);
         assert_eq!(match_mic_eq_preset(&g).as_deref(), Some("PRESET_1"));
+    }
+
+    #[test]
+    fn voice_morph_reads_back_from_the_commit_answers() {
+        // g6-sbc-mit-e: the G6 answers each 95 0b..12 commit (the same bytes as the query) with
+        // 5a 11 08 01 00 95 <id> <f32>; the Deep Voice block
+        let wire = [
+            "acc5a943", "df4faa44", "00c0ff44", "6fb5db3e", "cac4993f", "0000803f", "00000000",
+            "00000000",
+        ];
+        let values = std::array::from_fn(|i| {
+            let p = params::VOICE_MORPH_VALUES[i];
+            let mut r = vec![0x5a, 0x11, 0x08, 0x01, 0x00, 0x95, p.id];
+            r.extend(crate::wire::unhex(wire[i]).unwrap());
+            parse_param(&hid(&r), p)
+        });
+        assert_eq!(
+            match_voice_morph_voice(&values).as_deref(),
+            Some("DEEP_VOICE")
+        );
+        let mut odd = values;
+        odd[3] = Some(0.5);
+        assert_eq!(
+            match_voice_morph_voice(&odd).as_deref(),
+            Some(VOICE_MORPH_CUSTOM)
+        );
+        odd[3] = None;
+        assert_eq!(match_voice_morph_voice(&odd), None);
+        // the switch: 5a 11 08 01 00 95 0a 00 00 80 3f after it went on
+        let on = hid(&[
+            0x5a, 0x11, 0x08, 0x01, 0x00, 0x95, 0x0a, 0x00, 0x00, 0x80, 0x3f,
+        ]);
+        assert_eq!(switch(parse_param(&on, params::VOICE_MORPH)), Some(true));
+    }
+
+    #[test]
+    fn voices_are_told_apart() {
+        for a in VoiceMorphVoice::all() {
+            let values = a.values().map(|v| Some(f64::from(v)));
+            assert_eq!(match_voice_morph_voice(&values).as_deref(), Some(a.name()));
+        }
     }
 
     #[test]
