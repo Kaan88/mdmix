@@ -3,8 +3,9 @@
            THIRD-PARTY-LICENSES.txt. Needs a clean git tree (the zip says which commit it was built from).
 .EXAMPLE   powershell -File tools/release.ps1                 # writes dist/mdmix-<version>-windows-x64.zip
 .EXAMPLE   powershell -File tools/release.ps1 -Out D:\out     # an absolute -Out works too
+.EXAMPLE   powershell -File tools/release.ps1 -NoSetup     # zip only; otherwise tools/setup.ps1 also builds the installer
 #>
-param([string]$Out = "dist")
+param([string]$Out = "dist", [switch]$NoSetup)
 $ErrorActionPreference = "Stop"
 $Target = "x86_64-pc-windows-msvc"
 $Root = Split-Path -Parent $PSScriptRoot
@@ -131,7 +132,8 @@ g6-gui.exe  control panel. It opens no console window, so its text output (--hel
             --shots DIR still writes its PNGs. A crash or startup error is appended to
             %LOCALAPPDATA%\g6-gui\g6-gui.log.
 
-Both talk to a Sound BlasterX G6 over USB HID. Nothing is installed; delete the folder to remove them. The C runtime
+Both talk to a Sound BlasterX G6 over USB HID. The zip installs nothing; delete the folder to remove them
+(mdmix-$ver-windows-x64-setup.exe is the installer). The C runtime
 is linked in, so no Visual C++ Redistributable is needed.
 g6-gui keeps its settings in %LOCALAPPDATA%\g6-gui. The exe has no icon or version resource yet.
 Not signed: Windows SmartScreen may warn on first run.
@@ -147,3 +149,4 @@ Compress-Archive -LiteralPath $Stage -DestinationPath $Zip
 Get-ChildItem -LiteralPath $Stage | ForEach-Object { "{0,-26}{1,10:N0} bytes" -f $_.Name, $_.Length }
 Write-Host "wrote $Zip"
 Write-Host ("sha256 {0}" -f (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLower())
+if (-not $NoSetup) { & (Join-Path $PSScriptRoot "setup.ps1") -Out $Out -Bin $Bin -Version $ver }

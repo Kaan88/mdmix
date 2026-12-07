@@ -24,6 +24,17 @@ Build notes and what is checked are in [rust/README.md](rust/README.md) and [doc
 The earlier Python version (CLI and GUI) was removed from the tree; it stays in the git history, before the commit
 that removed it.
 
+## Install
+
+**Windows:** `powershell -File tools/release.ps1` also writes `dist/mdmix-<version>-windows-x64-setup.exe` (Inno Setup 6
+must be installed; `tools/setup.ps1` builds only the installer). It installs for the current user by default into
+`%LOCALAPPDATA%\Programs\mdmix` (no admin rights; an administrator can choose all users instead), adds a Start menu
+entry, and offers a desktop shortcut, "Start mdmix with Windows (in the tray)" and adding `g6` to PATH, all off by
+default. Uninstalling removes all of that and asks before deleting your settings in `%LOCALAPPDATA%\g6-gui` (kept by
+default). The installer is not signed yet, so SmartScreen may warn.
+
+**Linux and macOS:** an AppImage and a DMG are planned, later.
+
 ## What it does
 
 mdmix talks to the G6 over USB directly, the way Sound Blaster Command does. Every click takes effect at once.
