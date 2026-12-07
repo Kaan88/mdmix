@@ -24,8 +24,9 @@ Command (SBC) was not seen to send.
 
 ## HID framing
 
-- Every report is 64 bytes. On the wire the host puts a report ID `0x00` in front (65 bytes written); the notes and
-  code below leave the ID out. Unused trailing bytes are zero. Transcripts store reports with trailing zeros removed.
+- Every report is 64 bytes, sent as a HID SET_REPORT control transfer (`wValue 0x0200`, `wLength 64`). The leading
+  `0x00` (a 65-byte buffer) is only the report ID that hidapi wants; it is not on the wire. The notes and code below
+  leave it out. Unused trailing bytes are zero. Transcripts store reports with trailing zeros removed.
 - Every report starts with `0x5a`. The generic layout used by almost every write is
 
   ```
@@ -48,8 +49,9 @@ Command (SBC) was not seen to send.
   report); nothing relies on it.
 - **Reads (queries)** are short reports, padded with zeros to 64 bytes. The host opens the HID interface, writes the
   query, waits up to 500 ms for one report and closes it. The answer echoes a command byte pair and carries a
-  length / sub-code and the payload. The parsers check a fixed prefix of the answer and return nothing if it does
-  not match, so a stale answer to a different query is not misread.
+  length / sub-code and the payload. Most parsers check a fixed prefix of the answer and return nothing if it does
+  not match, so a stale answer to a different query is not misread; the output parser (`parse_output`) checks no prefix
+  and just reads byte 4.
 - A query is `5a <cmd> <sub> <arg...>`; the matching answer is `5a <cmd'> <len> ...` with the data after a fixed
   header. The fixed headers are in `g6-proto/src/status.rs` (`Q_*` for queries, `R_*` for answer prefixes).
 
@@ -59,9 +61,11 @@ All values below are bytes in hex. "F32" is a little-endian float32.
 
 ### Output (speakers / headphones)
 
-- Switch: `5a 2c05 00 <code>` with code `02` speakers, `04` headphones, then `5a 2c01 01 00`, then a block that
-  zeroes the playback parameters `0x0a..0x14`, `0x09` (and `0x06` for headphones), each as a data and a commit report
-  in group `01 96`. SBC sends this whole block; mdmix repeats it.
+- Switch: `5a 2c05 00 <code>` with code `02` speakers, `04` headphones (`5a 2c05 00 04` / `5a 2c05 00 02` in
+  `g6-sbc-session-c`), then `5a 2c01 01 00`. In `g6-sbc-session-c` SBC then re-sends the **stored** values of the
+  playback parameters (the SBX levels, `17` = 80.0, the EQ preamp and bands such as the Hip Hop curve; no `06`), not
+  zeros. mdmix instead sends a block of zeroed parameters; see "Open code questions". The output switch with the EQ
+  on and non-flat is **to confirm by capture**.
 - Read: query `5a 2c01 01`, answer `5a 2c05 01 <code>`; `02` is Speakers, `04` Headphones.
 
 ### Playback: Direct mode and friends
@@ -74,15 +78,17 @@ Three switches share the form `5a 3903 00 <flag> <on:1>` followed by the commit 
 | `0d` | S/PDIF-out Direct mode |
 | `0a` | Apply headphone virtualisation to Line Out |
 
-Read: query `5a 3901 01`, answer `5a 3905 01 <A> <B> ...` where (byte A, byte B): A bit `0x20` = Direct mode, B bit
+Read: the first query is `5a 02 0a 39 81 00` (its answer starts `5a 3909 02`); when that gets no usable answer the
+second, `5a 3901 01`, is sent, answered `5a 3905 01 <A> <B> ...` where (byte A, byte B): A bit `0x20` = Direct mode, B bit
 `0x20` = S/PDIF-out Direct mode, B bit `0x04` = headphone virtualisation to Line Out, B bit `0x40` set = volume ring
-light **off**. A second form of the query, `5a 02 0a 39 81 00`, is tried when the first gets no usable answer; its
-answer starts `5a 3909 02`.
+light **off**. Direct mode, S/PDIF-out Direct mode and the
+writes for them are **to confirm by capture** (no capture here has them; bit B `0x20` was never seen set).
 
 DAC filter: write `5a 6c03 00 <code> 00...` then `5a 6c01 01 00`. Read: query `5a 6c01 01`, answer
-`5a 6c03 01 <code>`. Codes: `01` Fast roll-off / minimum phase and `02` Slow roll-off / minimum phase are seen in
-`g6-sbc-startup-a` and `g6-sbc-startup-b`. The two linear-phase codes `04` and `05` are in the code but not yet
-confirmed (**to confirm by capture**). The answer reads `00` while Direct mode is on.
+`5a 6c03 01 <code>`. Codes: `01` Fast roll-off / minimum phase and `02` Slow roll-off / minimum phase were seen only in readback
+(`g6-sbc-startup-a` and `g6-sbc-startup-b`), never in a write. All four writes, including the linear-phase codes `04`
+and `05`, are **to confirm by capture**. Whether the answer reads `00` while Direct mode is on is unconfirmed (the
+frozen `tests/vectors/status_live.json` disagrees with that note).
 
 ### Playback volume, mute
 
@@ -102,7 +108,7 @@ Parameters in group `01 96`. Each effect has a switch and a level, both F32, set
 | Bass | `18` | `19` |
 
 A switch is 1.0 or 0.0. A level is the percentage divided by 100 as F32 (0..100 in steps of 1). Smart Volume also has
-a mode parameter `06` (Normal, Loud, Night); the values mdmix sends for Loud (F32 1.0) and Night (F32 2.0) are
+a mode parameter `06` (Normal, Loud, Night); the values mdmix sends for Normal, Loud (F32 1.0) and Night (F32 2.0) are
 **to confirm by capture**. Parameter `17` held 80.0 in every capture and is the bass crossover frequency in Hz; mdmix
 never writes any other value.
 
@@ -123,7 +129,8 @@ eleven writes). mdmix's presets are in `g6-proto::eq_presets`.
 Parameter `02` in group `01 97`, F32: 2.0 Normal, 3.0 Night (both seen in `g6-sbc-startup-a` and
 `g6-sbc-startup-b`), and 1.0 for Full. The write form is a `12 07` data report plus a `11 03` commit with the
 `01 97` group. The Full value and the write packets for the decoder are **to confirm by capture**. Read: query
-`5a 11 03 01 97 02`, answer `5a 11 08 01 00 97 02 <F32>`. It reads 0 while Direct mode is on, which is unexplained.
+`5a 11 03 01 97 02`, answer `5a 11 08 01 00 97 02 <F32>`. A note elsewhere says it reads 0 while Direct mode is on;
+`tests/vectors/status_live.json` contradicts that, so treat it as unconfirmed.
 
 ### Recording (microphone)
 
@@ -132,19 +139,19 @@ Group `01 95`, F32 values with the same data / commit pair (`12 07`, `11 03`):
 | Id | Meaning |
 |---|---|
 | `04` | Noise reduction switch (SBC calls it that; mdmix's `--recording-voice-clarity` writes this) |
-| `05` | Noise reduction level, 0 / 20 / 40 / 60 / 80 / 100 % as 0.0 .. 1.0 |
+| `05` | Noise reduction level, 0 / 20 / 40 / 60 / 80 / 100 % as 0.0 .. 0.5 in steps of 0.1 (`VOICE_CLARITY_LEVEL`) |
 | `00` | Acoustic echo cancellation |
 | `2c` | Mic smart volume |
 | `13` | Mic EQ switch |
 | `14`..`1b` | The eight mic EQ band gains in dB |
 
 Mic boost is its own family: write `5a 3c04 00 00 02 <dB as a 4-byte little-endian integer>` then `5a 3c02 01 00`, with dB one of 0, 10, 20, 30;
-read: query `5a 3c02 01`, answer `5a 3c04 01 00 02 <dB>`. The boost values come from the `g6-sbc-startup-*` queries
-and the code.
+read: query `5a 3c02 01`, answer `5a 3c04 01 00 02 <dB>`. Only the 0 dB answer (`5a 3c04 01 00 02 00`) is in the owner's startup
+captures; no boost write and no non-zero readback has been captured here.
 
 Mic EQ presets are eight F32 gains written to ids `14`..`1b`; the presets (1..10 and dm1) are in the code table
-`g6-proto::tables::MIC_EQ_PRESETS`. The byte values of those presets, including dm1, are **to confirm by capture**,
-apart from the gains SBC wrote in `g6-sbc-session-c` and read in the startup captures.
+`g6-proto::tables::MIC_EQ_PRESETS`. Only PRESET_1's gains appear in the owner's captures (read in `g6-sbc-startup-a` and `g6-sbc-startup-b`); presets
+2..10 and dm1 are **to confirm by capture**.
 
 ### Lighting
 
@@ -154,10 +161,11 @@ apart from the gains SBC wrote in `g6-sbc-session-c` and read in the startup cap
 - On, with a static colour: three times the sequence `5a 3a02 06 01`, `5a 3a06 04 00 03 01 00 01 00`,
   `5a 3a09 0a 00 03 01 01 <brightness> <blue> <green> <red>`. The colour report's brightness byte is `ff` at full
   brightness.
-- Effects (pulsate, cycle, music reactive) are done by the host: it streams colour reports at about 30 frames per
-  second; the G6 stores no effect.
-- Read: only on/off. Query `5a 3a 02 07 01` (alternate: `5a 02 0a 3a 00 06 01 00`) answers `5a 3a02 07 <on>`. The
-  colour is not readable; neither does SBC read it.
+- Effects (pulsate, cycle, music reactive) are done by the host: it streams colour reports (mdmix at `FRAME_INTERVAL_S`, about 30 frames per
+  second; SBC itself about 20 per second); the G6 stores no effect.
+- Read: only on/off. The first query is `5a 02 0a 3a 00 06 01 00`, then `5a 3a 02 07 01`, answered
+  `5a 3a02 07 <on>`. The ring has the same pair: `5a 02 0a 3a 00 0e 01 00`, then `5a 3a 02 10 01`. The colour is not
+  readable; neither does SBC read it.
 
 ## USB Audio Class control requests
 
@@ -182,17 +190,18 @@ All use a SET_CUR (`bRequest 0x01`) with `bmRequestType 0x21` (host to device, c
 - Data: mute is one byte (0 or 1). Volume is a signed 16-bit little-endian value in 1/256 dB. The code has one
   table for playback and monitoring (0 % = `0xc000`, i.e. -64 dB, up to 100 % = `0x0000`, 0 dB, in steps of 10 %) and
   a second for recording (0 % = `0xd000`, 100 % = `0x0900`, +9 dB). Volumes are set per channel, left then right.
-- The speaker layout (stereo, 5.1, 7.1) is sent as the same request to every layout; the layout itself is a driver
-  setting.
+- The speaker layout (stereo, 5.1, 7.1) is sent by the code as a volume SET_CUR with data `00 f4` (0xf400, -12 dB)
+  on both playback channels, identical for every layout (`playback.rs`). Whether SBC does that, and how the layout
+  really changes, is **to confirm by capture**.
 
-The unit IDs for the Line-In and S/PDIF monitoring paths (`09`, `0c`) and the recording paths (`03`, `05`, `06`) are
-**to confirm by capture**; the External Mic (`0a`, `04`) and playback (`01`) ones are the best known.
+None of the owner's captures in this repository contains any audio-class volume or mute request. Every unit ID
+and curve in this section comes from the code alone and is **to confirm by capture**.
 
 ## Readback
 
 - The HID side is described above: `g6-proto::status` holds the queries and parsers and
   `g6-proto::status::collect_status` asks for everything in a fixed order (firmware, output, mode flags, decoder,
-  DAC filter, RGB, ring, the SBX / EQ / recording parameters, mic boost, processing mode).
+  DAC filter, RGB, ring if the flags gave none, the SBX / EQ / recording parameters, mic boost, processing mode).
 - A parameter is read with `5a 11 03 01 <group> <id>`, answered by `5a 11 08 01 00 <group> <id> <F32>`; the value is
   rounded to four decimals, and NaN means unknown.
 - Firmware: query `5a 07 01 02`, answer `5a 07 <length> <ASCII version>`, e.g. `2.1.250903.1324` in the captures.
@@ -203,12 +212,27 @@ The unit IDs for the Line-In and S/PDIF monitoring paths (`09`, `0c`) and the re
 
 ## To confirm by capture
 
-These facts are in the code but the only known source for them is another project's work, and no capture in this
-repository shows them. A capture session (files `payloads/raw/g6-sbc-mit-*`) is meant to settle them.
+The code carries these facts, but no capture in this repository shows them: the owner's `g6-sbc-startup-a`,
+`g6-sbc-startup-b` and `g6-sbc-session-c` hold no audio-class requests and none of the writes below. A capture session
+(files `payloads/raw/g6-sbc-mit-*`) is meant to settle them.
 
-1. Mic EQ preset bytes: the eight gains of every preset 1..10 and dm1, as written when SBC selects each preset.
-2. Decoder mode packets: the write for Normal, Full and Night (the Full value 1.0 in particular).
-3. Monitoring wIndex values for S/PDIF In and Line In (and by the same capture the recording ones for S/PDIF In, Line
-   In and What U Hear).
-4. DAC filter IDs for the linear-phase filters (`04`, `05`); `01` and `02` are already seen.
-5. SBX smart volume special values: Loud and Night written to parameter `06`.
+1. Mic EQ presets 2..10 and dm1 (only PRESET_1 was seen, in startup-a/b).
+2. Decoder writes: Normal, Full, Night.
+3. DAC filter writes, all four filters.
+4. Direct mode and S/PDIF-out Direct mode on and off, plus readback (bit B `0x20` was never seen set).
+5. Mic boost writes at 0, 10, 20 and 30 dB, and a non-zero readback.
+6. Noise reduction level, 0 to 100 in steps of 20.
+7. Smart Volume mode (parameter `06`): Normal, Loud, Night.
+8. The output switch with the EQ on and a non-flat curve.
+9. The whole audio-class side: playback volume curve left/right and mute (unit `01`); recording curve and mute (unit
+   `04`); mic monitoring level and mute (unit `0a`); monitoring and mute on units `09` and `0c`; recording and mute on
+   units `03`, `05` and `06`; and whether monitoring uses the playback curve.
+10. Speaker layout Stereo, 5.1 and 7.1 (what SBC sends, if anything).
+
+## Open code questions
+
+These are questions about the Rust code, not facts about the device:
+
+- `rust/g6-proto/src/playback.rs` (lines 24-41): `toggle` sends zeroed parameters `0a..14` and `09` (twice), which
+  likely flattens or turns off the EQ on every set or toggle of the output, whereas SBC re-sends the stored values.
+- `status.rs` `percent()` may read a 100 % noise reduction level back as 50 (the table tops out at 0.5).

@@ -33,7 +33,7 @@ cargo clippy --release --workspace --all-targets -- -D warnings
 The tests need no hardware and never open a device: they run on recording and transcript transports, never
 `SystemEnv` or `HidTransport`. They compare the port with what the Python version did, through two sets of **frozen
 data files** (the Python code and the scripts that generated them are gone from the tree; they are in the git history,
-`tools/export_vectors.py` and `tools/rust_fixtures.py`):
+`tools/export_vectors.py` and `tools/rust_fixtures.py`, no longer in the tree):
 
 - `../tests/vectors/*.json`: the bytes every command sends, lighting effect frames, EQ presets, a status transcript.
   An intended change to what a command sends now means editing these by hand, together with the Rust change.

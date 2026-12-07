@@ -1,6 +1,6 @@
 g6-sbc-session-c.pcap - SoundBlaster Command 3.5.10.0, one setting changed at a time, each step marked.
 Recorded 2026-11-24 with tools/capture_g6.ps1 (G6 address only). Markers: g6-sbc-session-c.pcap.markers
-(epoch seconds + label, written with tools/mark.ps1; split with tools/split_by_markers.py).
+(epoch seconds + label, written with tools/mark.ps1; the old splitter script is in git history).
 Trimmed: isochronous (audio stream) packets were dropped; the decoded HID/UAC events are identical to the
 original 65 MB capture (only packet numbers differ).
 

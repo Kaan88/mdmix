@@ -1,15 +1,13 @@
-# Text is normalised to LF in the repository.
+# Normalise text to LF in the repository.
 * text=auto
 
-# Captures and images are binary: never touch their bytes or try to diff them.
-*.pcap binary
+# Binary data: no conversion, no diffs.
+*.pcap  binary
 *.pcapng binary
-*.hex binary
-*.png binary
-*.ico binary
+*.hex   binary
+*.png   binary
+*.ico   binary
 
-# Scripts: Unix shell scripts stay LF, Windows scripts stay CRLF.
-*.sh text eol=lf
+# Line endings that must not change: shell scripts LF, PowerShell CRLF.
+*.sh  text eol=lf
 *.ps1 text eol=crlf
-*.bat text eol=crlf
-*.cmd text eol=crlf
