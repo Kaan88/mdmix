@@ -345,6 +345,7 @@ fn keep_known(new: &mut DeviceStatus, old: &DeviceStatus) -> bool {
         );
         kept |= keep(&mut n.smart_volume, &o.smart_volume);
         kept |= keep(&mut n.mic_eq, &o.mic_eq);
+        kept |= keep(&mut n.voice_morph, &o.voice_morph);
     }
     kept |= keep(&mut new.firmware, &old.firmware);
     kept |= keep(&mut new.output, &old.output);
@@ -370,6 +371,7 @@ fn keep_known(new: &mut DeviceStatus, old: &DeviceStatus) -> bool {
     kept |= keep(&mut new.voice_clarity, &old.voice_clarity);
     kept |= keep(&mut new.recording, &old.recording);
     kept |= keep(&mut new.mic_eq_preset, &old.mic_eq_preset);
+    kept |= keep(&mut new.voice_morph_voice, &old.voice_morph_voice);
     kept
 }
 

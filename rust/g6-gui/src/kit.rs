@@ -76,6 +76,8 @@ pub enum Why {
     NoColour,
     /// The preset's curve depends on the output, which isn't known.
     NoOutput,
+    /// A Voice Morph voice is picked only while Voice Morph is on.
+    NeedsVoiceMorph,
 }
 
 impl Why {
@@ -102,6 +104,7 @@ impl Why {
                 "The G6 can't be asked which colour it had: pick a colour below to turn the light on."
             }
             Why::NoOutput => "The output isn't known, so the preset's curve can't be chosen.",
+            Why::NeedsVoiceMorph => "Needs Voice Morph.",
         }
     }
 }

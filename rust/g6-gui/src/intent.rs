@@ -14,6 +14,7 @@ use g6_proto::effects::Effect;
 use g6_proto::eq_presets;
 use g6_proto::model::{
     DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxControl, SmartVolumeMode,
+    VoiceMorphVoice,
 };
 use g6_proto::params::{EQ_BAND_LABELS, EQ_GAIN_MAX_DB, EQ_GAIN_MIN_DB};
 use g6_proto::plan::Action;
@@ -50,6 +51,10 @@ pub enum Setting {
     MicSmartVolume,
     MicEq,
     MicEqPreset,
+    /// The Voice Morph switch (`95 0a`).
+    VoiceMorph,
+    /// The Voice Morph voice: an index into `VoiceMorphVoice::all()`.
+    VoiceMorphVoice,
     Lighting,
     Colour,
     /// The lighting effect this window streams to the G6: 0 Off, 1 Pulsate, 2 Cycle, 3 Music.
@@ -226,6 +231,10 @@ fn mic_eq_presets() -> Vec<MicEqPreset> {
     MicEqPreset::all().collect()
 }
 
+fn voices() -> Vec<VoiceMorphVoice> {
+    VoiceMorphVoice::all().collect()
+}
+
 impl Setting {
     /// Every setting, for the tests.
     #[cfg(test)]
@@ -257,6 +266,8 @@ impl Setting {
             S::MicSmartVolume,
             S::MicEq,
             S::MicEqPreset,
+            S::VoiceMorph,
+            S::VoiceMorphVoice,
             S::Lighting,
             S::Colour,
             S::Effect,
@@ -314,6 +325,8 @@ impl Setting {
             S::MicSmartVolume => "Mic Smart Volume".into(),
             S::MicEq => "Mic EQ".into(),
             S::MicEqPreset => "Mic EQ preset".into(),
+            S::VoiceMorph => "Voice Morph".into(),
+            S::VoiceMorphVoice => "Voice Morph voice".into(),
             S::Lighting => "Lighting".into(),
             S::Colour => "Lighting colour".into(),
             S::Effect => "Lighting effect".into(),
@@ -361,6 +374,8 @@ impl Setting {
             S::MicSmartVolume => "--recording-voice-clarity-smart-volume".into(),
             S::MicEq => "--recording-voice-clarity-mic-eq".into(),
             S::MicEqPreset => "--recording-voice-clarity-mic-eq-preset".into(),
+            S::VoiceMorph => "--recording-voice-morph".into(),
+            S::VoiceMorphVoice => "--recording-voice-morph-voice".into(),
             // Off is --lighting-disable; on again re-sends the colour (--lighting-rgb).
             S::Lighting => "--lighting-disable".into(),
             S::Colour => "--lighting-rgb".into(),
@@ -506,6 +521,11 @@ impl Setting {
                 .enumerate()
                 .map(|(i, p)| (facts::mic_eq_name(p.name()), Val::Int(i as i64)))
                 .collect(),
+            Setting::VoiceMorphVoice => voices()
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (v.label().to_string(), Val::Int(i as i64)))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -530,7 +550,7 @@ impl Setting {
             (S::SmartMode, Val::Int(n)) => pick(&facts::SMART_MODES, n),
             (S::Output, Val::Int(n)) => pick(&facts::OUTPUTS, n),
             (S::DecoderMode, Val::Int(n)) => pick(&facts::DECODER_MODES, n),
-            (S::DacFilter | S::EqPreset | S::MicEqPreset, Val::Int(n)) => self
+            (S::DacFilter | S::EqPreset | S::MicEqPreset | S::VoiceMorphVoice, Val::Int(n)) => self
                 .options()
                 .into_iter()
                 .find(|(_, o)| *o == Val::Int(n))
@@ -609,6 +629,13 @@ impl Setting {
                     .as_deref()
                     .and_then(MicEqPreset::from_name)
                     .and_then(|p| mic_eq_presets().iter().position(|x| *x == p)),
+            ),
+            S::VoiceMorph => on(rec.voice_morph),
+            S::VoiceMorphVoice => index(
+                s.voice_morph_voice
+                    .as_deref()
+                    .and_then(VoiceMorphVoice::from_name)
+                    .and_then(|v| voices().iter().position(|x| *x == v)),
             ),
             S::Lighting => on(s.rgb_enabled),
             S::Colour => colour.map(rgb_val),
@@ -745,6 +772,14 @@ impl Setting {
             S::MicEqPreset => {
                 s.mic_eq_preset = mic_eq_presets().get(idx).map(|p| p.name().to_string());
             }
+            S::VoiceMorph => {
+                let mut r = s.recording.unwrap_or_default();
+                r.voice_morph = Some(on);
+                s.recording = Some(r);
+            }
+            S::VoiceMorphVoice => {
+                s.voice_morph_voice = voices().get(idx).map(|v| v.name().to_string());
+            }
             S::Lighting => s.rgb_enabled = Some(on),
             S::Colour => {
                 if let Some(rgb) = rgb_of(v) {
@@ -864,6 +899,12 @@ impl Setting {
             S::MicEqPreset => A::MicEqPreset(
                 idx(v)
                     .and_then(|i| mic_eq_presets().get(i).copied())
+                    .ok_or_else(bad)?,
+            ),
+            S::VoiceMorph => A::VoiceMorph(on(v).ok_or_else(bad)?),
+            S::VoiceMorphVoice => A::VoiceMorphVoice(
+                idx(v)
+                    .and_then(|i| voices().get(i).copied())
                     .ok_or_else(bad)?,
             ),
             S::Lighting => match on(v).ok_or_else(bad)? {
@@ -1184,6 +1225,7 @@ pub fn argv(s: Setting, v: Val, m: &Model) -> Result<Vec<String>, String> {
             ]
         }
         A::MicEqPreset(p) => flag(&own, &[p.name().into()]),
+        A::VoiceMorphVoice(voice) => flag(&own, &[voice.name().into()]),
         A::SmartVolumeMode(m) => flag(&own, &[m.name().into()]),
         A::DacFilter(f) => flag(&own, &[f.name().into()]),
         A::DecoderMode(d) => flag(&own, &[d.name().into()]),
@@ -1364,6 +1406,53 @@ mod tests {
         let expected: std::collections::BTreeSet<String> =
             ["--sbx-smart-volume-special-value Normal".to_string()].into();
         assert_eq!(missing, expected);
+    }
+
+    #[test]
+    fn voices_are_offered_in_sbc_s_order_and_written_by_their_cli_names() {
+        let m = Sample::Busy.model();
+        let s = Setting::VoiceMorphVoice;
+        let labels: Vec<String> = s.options().into_iter().map(|(l, _)| l).collect();
+        assert_eq!(
+            labels,
+            [
+                "Neutral",
+                "Male",
+                "Female",
+                "Kid",
+                "Elderly",
+                "Deep Voice",
+                "From Up North",
+                "Unstable",
+                "Emo",
+                "Elf",
+                "Dwarf",
+                "Demon",
+                "Infiltrator",
+                "Brute",
+                "Orc",
+                "Marine",
+                "Chipmunk",
+                "Robot",
+            ]
+        );
+        assert_eq!(
+            argv(s, Val::Int(6), &m).unwrap(),
+            ["--recording-voice-morph-voice", "FROM_UP_NORTH"]
+        );
+        assert_eq!(
+            argv(Setting::VoiceMorph, Val::On(true), &m).unwrap(),
+            ["--recording-voice-morph", "Enabled"]
+        );
+        // The busy sample has Deep Voice; values that are no voice show as Custom and select nothing.
+        assert_eq!(s.current(&m), Some(Val::Int(5)));
+        let mut c = m.clone();
+        c.status.voice_morph_voice = Some("CUSTOM".into());
+        assert_eq!(s.current(&c), None);
+        assert_eq!(
+            facts::voice_morph_label(&c.status).as_deref(),
+            Some("Custom")
+        );
     }
 
     #[test]
