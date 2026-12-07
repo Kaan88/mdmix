@@ -303,6 +303,9 @@ pub fn apply_requested_changes(
     env: &mut dyn Env,
     io: &mut Io,
 ) -> Result<(), CliError> {
+    if let Some(why) = cli.to_request().conflict() {
+        return Err(CliError::msg(why));
+    }
     if !device.is_hid_available_to(io.out, io.err)? {
         return Err(CliError::msg("the G6's HID interface is not available"));
     }

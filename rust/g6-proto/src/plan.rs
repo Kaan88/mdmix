@@ -151,6 +151,14 @@ pub trait Host {
 }
 
 impl Request {
+    /// Why the request can't be applied as a whole, before anything is sent. Direct mode and S/PDIF-out Direct
+    /// exclude each other on the G6, so asking for both on would leave one of them off.
+    pub fn conflict(&self) -> Option<&'static str> {
+        (self.direct_mode == Some(true) && self.spdif_out_direct_mode == Some(true)).then_some(
+            "--playback-direct-mode Enabled and --playback-spdif-out-direct-mode Enabled exclude each other; choose one",
+        )
+    }
+
     /// The actions, in write order.
     pub fn actions(&self) -> Vec<Action> {
         use Action as A;
@@ -371,6 +379,18 @@ mod tests {
         fn direct_mode_on(&mut self) -> Result<Option<bool>, ProtoError> {
             Ok(self.0)
         }
+    }
+
+    #[test]
+    fn both_direct_modes_on_is_a_conflict() {
+        let mut r = Request {
+            direct_mode: Some(true),
+            spdif_out_direct_mode: Some(true),
+            ..Request::default()
+        };
+        assert!(r.conflict().is_some());
+        r.direct_mode = Some(false);
+        assert!(r.conflict().is_none());
     }
 
     #[test]

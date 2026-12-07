@@ -1293,5 +1293,31 @@ fn a_speaker_layout_says_it_sends_nothing() {
     let tmp = TempDir::new("layout");
     let (sent, out) = real_run(&["--playback-speakers-to-5-1"], &tmp, live_exchanges());
     assert!(sent.is_empty());
-    assert!(out.contains("speaker layout: nothing is sent to the G6"), "{out}");
+    assert!(
+        out.contains("speaker layout: nothing is sent to the G6"),
+        "{out}"
+    );
+}
+
+#[test]
+fn both_direct_modes_on_are_refused_before_anything_is_sent() {
+    let tmp = TempDir::new("both-direct");
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: None,
+        toggle: tmp.0.join("toggle"),
+    };
+    let o = run(
+        &dry(&argv(&[
+            "--playback-direct-mode",
+            "Enabled",
+            "--playback-spdif-out-direct-mode",
+            "Enabled",
+        ])),
+        &mut env,
+    );
+    let e = o.result.unwrap_err().to_string();
+    assert!(e.contains("exclude each other"), "{e}");
+    assert!(rec.log.borrow().hid.is_empty());
 }
