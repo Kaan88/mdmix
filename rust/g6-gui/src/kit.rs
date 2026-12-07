@@ -1441,6 +1441,18 @@ fn layout_row(p: &mut Painter, r: &RowSpec, inner_w: f32) -> RowLay {
             label_cy: ROW_H / 2.0,
         };
     }
+    // A narrower row: the control right after the label, if it fits there.
+    let after = (label_w + CTL_GAP).ceil();
+    if avail - after - lead >= min {
+        return RowLay {
+            h: ROW_H,
+            stacked: false,
+            ctl_w: want.min(avail - after - lead),
+            ctl_y: 0.0,
+            ctl_x: Some(after + lead),
+            label_cy: ROW_H / 2.0,
+        };
+    }
     // Too narrow for the label and the control on one line: the control goes under the label.
     let head = 28.0;
     let ctl_h = ctl_height(&r.ctl).max(28.0);

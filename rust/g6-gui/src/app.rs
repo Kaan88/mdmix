@@ -180,7 +180,7 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     {
         app.instance = Some(instance);
     }
-    app.start_hidden = tray;
+    app.start_hidden = app.prefs.starts_hidden(tray);
     if tray || app.prefs.tray {
         app.start_tray();
     }
@@ -382,7 +382,7 @@ impl App {
 
     /// Closing: with the icon on, the window only hides; otherwise the app ends.
     fn close_or_hide(&mut self, event_loop: &ActiveEventLoop) {
-        if self.tray.is_some() {
+        if self.prefs.close_hides(self.tray.is_some()) {
             self.prefs.save();
             if let Some(w) = &self.window {
                 w.set_visible(false);
@@ -1494,7 +1494,12 @@ impl App {
                     self.tray = None;
                     self.publish_window();
                 }
+                // The tray options are out of use without the icon.
+                self.sync_dialog();
             }
+            dialog::CLOSE_TRAY => self.prefs.close_to_tray = *i == 1,
+            dialog::MIN_TRAY => self.prefs.minimize_to_tray = *i == 1,
+            dialog::START_MIN => self.prefs.start_minimized = *i == 1,
             dialog::AUTOSTART => {
                 if let Err(e) = set_autostart(*i == 1) {
                     self.say(Toast::plain(e));
@@ -1508,6 +1513,7 @@ impl App {
                         f.set_value(dialog::TRAY, Value::Choice(1));
                     }
                 }
+                self.sync_dialog();
             }
             _ => return,
         }
@@ -1994,7 +2000,13 @@ impl ApplicationHandler<UserEvent> for App {
                 self.size = (s.width, s.height);
                 if let Some(w) = &self.window {
                     self.maximized = w.is_maximized();
+                    let was = self.minimized;
                     self.minimized = w.is_minimized() == Some(true);
+                    // Minimize to tray: the window leaves the taskbar; the icon brings it back.
+                    if self.minimized && !was && self.prefs.minimize_hides(self.tray.is_some()) {
+                        self.prefs.save();
+                        w.set_visible(false);
+                    }
                 }
                 // A minimised window polls no level; a restored one starts again.
                 self.sync_meter();

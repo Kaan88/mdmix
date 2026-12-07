@@ -95,6 +95,12 @@ pub struct Prefs {
     /// The notification-area icon is on: closing the window hides it there and the app (and a running lighting
     /// effect) keeps going until Quit.
     pub tray: bool,
+    /// With the icon on, closing the window hides it in the notification area (off: closing quits).
+    pub close_to_tray: bool,
+    /// With the icon on, minimizing the window hides it in the notification area instead of the taskbar.
+    pub minimize_to_tray: bool,
+    /// Started with Windows (`--tray`): stay in the notification area (off: open the window at sign-in).
+    pub start_minimized: bool,
     /// The lighting effect that was running (kind and period in seconds), started again when the app opens and
     /// finds the G6. A static colour or Off clears it; closing the window or unplugging the G6 does not.
     pub effect: Option<SavedEffect>,
@@ -112,12 +118,31 @@ impl Default for Prefs {
             pos: None,
             maximized: false,
             tray: false,
+            close_to_tray: true,
+            minimize_to_tray: false,
+            start_minimized: true,
             effect: None,
         }
     }
 }
 
 impl Prefs {
+    /// Closing the window hides it in the notification area (true) rather than quitting: only with the icon there.
+    pub fn close_hides(&self, icon: bool) -> bool {
+        icon && self.close_to_tray
+    }
+
+    /// Minimizing the window hides it in the notification area: only with the icon there.
+    pub fn minimize_hides(&self, icon: bool) -> bool {
+        icon && self.minimize_to_tray
+    }
+
+    /// Whether a start with `--tray` (what "Start with Windows" runs; the Run value stays `"<exe>" --tray`) keeps
+    /// the window hidden.
+    pub fn starts_hidden(&self, tray_flag: bool) -> bool {
+        tray_flag && self.start_minimized
+    }
+
     pub fn parse(text: &str) -> Prefs {
         let mut p = Prefs::default();
         let (mut w, mut h) = (None, None);
@@ -139,6 +164,9 @@ impl Prefs {
                 "y" => y = v.parse().ok(),
                 "maximized" => p.maximized = v == "true",
                 "tray" => p.tray = v == "true",
+                "close_to_tray" => p.close_to_tray = v != "false",
+                "minimize_to_tray" => p.minimize_to_tray = v == "true",
+                "start_minimized" => p.start_minimized = v != "false",
                 "effect" => effect = Effect::from_name(v).ok(),
                 "effect_period" => period = v.parse::<f64>().ok(),
                 "effect_colour" => colour = Some(parse_hex(v)),
@@ -189,6 +217,15 @@ impl Prefs {
         }
         if self.tray {
             w.line("tray", "true");
+        }
+        if !self.close_to_tray {
+            w.line("close_to_tray", "false");
+        }
+        if self.minimize_to_tray {
+            w.line("minimize_to_tray", "true");
+        }
+        if !self.start_minimized {
+            w.line("start_minimized", "false");
         }
         if let Some(e) = self.effect {
             w.line("effect", e.effect.name());
@@ -267,6 +304,42 @@ fn on_screen(pos: (i32, i32), monitors: &[(i32, i32, u32, u32)]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_tray_options_default_to_todays_behaviour_and_round_trip() {
+        let d = super::Prefs::default();
+        assert!(d.close_to_tray && !d.minimize_to_tray && d.start_minimized);
+        assert!(d.close_hides(true) && !d.close_hides(false));
+        assert!(!d.minimize_hides(true));
+        assert!(d.starts_hidden(true) && !d.starts_hidden(false));
+        let p = super::Prefs {
+            close_to_tray: false,
+            minimize_to_tray: true,
+            start_minimized: false,
+            ..super::Prefs::default()
+        };
+        assert!(!p.close_hides(true));
+        assert!(p.minimize_hides(true) && !p.minimize_hides(false));
+        assert!(!p.starts_hidden(true));
+        let back = super::Prefs::parse(&p.to_text());
+        assert_eq!(
+            (
+                back.close_to_tray,
+                back.minimize_to_tray,
+                back.start_minimized
+            ),
+            (false, true, false)
+        );
+        let back = super::Prefs::parse(&d.to_text());
+        assert_eq!(
+            (
+                back.close_to_tray,
+                back.minimize_to_tray,
+                back.start_minimized
+            ),
+            (true, false, true)
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -294,6 +367,9 @@ backdrop=off
             pos: Some((-1200, 40)),
             maximized: true,
             tray: true,
+            close_to_tray: false,
+            minimize_to_tray: true,
+            start_minimized: false,
             effect: Some(SavedEffect {
                 effect: Effect::Pulsate,
                 period: 1.5,

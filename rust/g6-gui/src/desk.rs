@@ -1794,13 +1794,17 @@ mod tests {
     use mdshared_ui::keys::{KeyName, Mods};
 
     fn draw_page(m: &Model, page: Page, fx: &mut Fx) -> FrameOut {
+        draw_page_gear(m, page, fx, None)
+    }
+
+    fn draw_page_gear(m: &Model, page: Page, fx: &mut Fx, gear: Option<u8>) -> FrameOut {
         let prefs = Prefs::default();
         let mut bmp = Bitmap::new(1100, 2400);
         let mut gfx = Gfx::new();
         let meters = Meters::none();
         let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
         let input = FrameIn {
-            gear: None,
+            gear,
             model: m,
             prefs: &prefs,
             pal: mdshared_ui::theme::LIGHT,
@@ -1848,8 +1852,14 @@ mod tests {
         let mut live = std::collections::HashSet::new();
         let mut why = std::collections::HashSet::new();
         for m in [&busy, &pulsing] {
-            for page in Page::ALL {
-                for (h, _) in frame_of(m, page).hits.iter() {
+            // Each endpoint's Windows settings show under its row while its gear is open.
+            let gears =
+                std::iter::once(None).chain((0..crate::model::OS_ENDPOINTS as u8).map(Some));
+            for (page, gear) in Page::ALL
+                .into_iter()
+                .flat_map(|p| gears.clone().map(move |g| (p, g)))
+            {
+                for (h, _) in draw_page_gear(m, page, &mut Fx::still(), gear).hits.iter() {
                     live.extend(setting_of(h));
                     if let Hit::Inert(w) = h {
                         why.insert(w);
@@ -1933,18 +1943,7 @@ mod tests {
         want.extend((0..5).map(Setting::RecordingMute));
         want.extend((0..4).map(Setting::MonitoringMute));
         want.extend((0..4).map(Setting::MonitoringLevel));
-        // Balance and "Set Default" of every endpoint, but the roles it already has.
-        let defaults = m.mixer.as_ref().unwrap().defaults;
-        for i in 0..crate::model::OS_ENDPOINTS as u8 {
-            want.insert(Setting::Balance(i));
-            let (dev, com) = defaults[usize::from(i)].unwrap();
-            if !dev {
-                want.insert(Setting::DefaultDevice(i));
-            }
-            if !com {
-                want.insert(Setting::DefaultComm(i));
-            }
-        }
+        // Balance and "Set Default" are behind each endpoint's gear on Playback and Recording, not here.
         assert_eq!(written, want);
         // "Mute mix" is the one strip-like control that stays Windows' own.
         assert!(out.hits.iter().any(|(h, _)| h == Hit::Inert(Why::Windows)));

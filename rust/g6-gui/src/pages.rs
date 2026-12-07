@@ -1950,7 +1950,15 @@ mod tests {
         let m = Sample::Live.model();
         for page in Page::ALL {
             assert_eq!(
-                cards(page, &m, &Prefs::default(), &Meters::none(), Instant::now()).is_empty(),
+                cards(
+                    page,
+                    &m,
+                    &Prefs::default(),
+                    &Meters::none(),
+                    Instant::now(),
+                    None
+                )
+                .is_empty(),
                 page == Page::Chain,
                 "{page:?}"
             );

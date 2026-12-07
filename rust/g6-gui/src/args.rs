@@ -22,7 +22,7 @@ USAGE
                                                      reading: before the first read; cached: the last status, inert
         --backdrop <off|mica|acrylic> the frosted chrome over a sample wallpaper (default mica, the app's default)
         --desk                       the desktop round the window, with its corners and shadow
-        --dialog <appearance|device> the settings dialog over the page
+        --dialog <appearance|device|windows> the settings dialog over the page
         --picker                     the Lighting page's colour picker open over it
         --gear <0-5>                 the Windows settings of that endpoint open (0 playback, then Line In,
                                      External Mic, SPDIF In, What U Hear, Mic)
@@ -42,7 +42,7 @@ pub struct ShotArgs {
     pub dark: bool,
     pub backdrop: Backdrop,
     pub sample: Sample,
-    /// 0 Appearance, 1 Device.
+    /// 0 Appearance, 1 Device, 2 Windows.
     pub dialog: Option<usize>,
     /// The Lighting page's colour picker, open.
     pub picker: bool,
@@ -178,6 +178,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                         s.dialog = Some(match v.to_ascii_lowercase().as_str() {
                             "appearance" => 0,
                             "device" => 1,
+                            "windows" => 2,
                             _ => return Err(format!("unknown dialog page {v:?}")),
                         })
                     }

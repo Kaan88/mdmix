@@ -19,6 +19,9 @@ pub const TRANSPORT: u32 = 12;
 pub const READ: u32 = 13;
 pub const AUTOSTART: u32 = 20;
 pub const TRAY: u32 = 21;
+pub const CLOSE_TRAY: u32 = 22;
+pub const MIN_TRAY: u32 = 23;
+pub const START_MIN: u32 = 24;
 
 const OFF_ON: [&str; 2] = ["Off", "On"];
 
@@ -80,25 +83,66 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
         .map(|exe| g6_osaudio::desktop::autostart_state(&exe))
         .unwrap_or(Autostart::Off);
     let autostart_help = match &autostart {
-        Autostart::Stale(cmd) => format!(
-            "Windows starts another copy when you sign in ({cmd}). Turn this on to start this one instead."
-        ),
-        _ => {
-            "Starts the app in the notification area when you sign in (it turns the icon there on)."
-                .to_string()
+        Autostart::Stale(cmd) => {
+            format!("Another copy starts at sign-in ({cmd}). Turn on to start this one.")
+        }
+        _ => "Runs the app at sign-in, with the icon in the notification area.".to_string(),
+    };
+    let needs_icon = |item: Item| {
+        if prefs.tray {
+            item
+        } else {
+            item.disabled("Needs the icon in the notification area.")
         }
     };
     let windows = Page::new(
         "Windows",
         vec![
             Item::new(
-                Row::choice(AUTOSTART, "Start with Windows", &OFF_ON, usize::from(autostart == Autostart::Ours))
-                    .help(&autostart_help),
+                Row::choice(
+                    AUTOSTART,
+                    "Start with Windows",
+                    &OFF_ON,
+                    usize::from(autostart == Autostart::Ours),
+                )
+                .help(&autostart_help),
             ),
             Item::new(
-                Row::choice(TRAY, "Icon in the notification area", &OFF_ON, usize::from(prefs.tray))
-                    .help("Closing the window hides it there; the app and a running lighting effect keep going until Quit."),
+                Row::choice(
+                    START_MIN,
+                    "Start minimized",
+                    &OFF_ON,
+                    usize::from(prefs.start_minimized),
+                )
+                .help("At sign-in, stay in the notification area instead of opening the window."),
             ),
+            Item::new(
+                Row::choice(
+                    TRAY,
+                    "Icon in the notification area",
+                    &OFF_ON,
+                    usize::from(prefs.tray),
+                )
+                .help("The app and a running lighting effect keep going there until Quit."),
+            ),
+            needs_icon(Item::new(
+                Row::choice(
+                    CLOSE_TRAY,
+                    "Close to tray",
+                    &OFF_ON,
+                    usize::from(prefs.close_to_tray),
+                )
+                .help("Closing the window hides it there; off, closing quits."),
+            )),
+            needs_icon(Item::new(
+                Row::choice(
+                    MIN_TRAY,
+                    "Minimize to tray",
+                    &OFF_ON,
+                    usize::from(prefs.minimize_to_tray),
+                )
+                .help("Minimizing hides the window there instead of the taskbar."),
+            )),
         ],
     );
     vec![appearance, device, windows]
@@ -146,6 +190,9 @@ mod tests {
         assert_eq!(f.page_of(READ), Some(1));
         assert_eq!(f.page_of(AUTOSTART), Some(2));
         assert_eq!(f.page_of(TRAY), Some(2));
+        for id in [CLOSE_TRAY, MIN_TRAY, START_MIN] {
+            assert_eq!(f.page_of(id), Some(2));
+        }
         assert_eq!(f.page_of(THEME), Some(0));
     }
 
