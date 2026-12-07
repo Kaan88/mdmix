@@ -199,7 +199,11 @@ impl Prefs {
         self.pos.filter(|&p| on_screen(p, monitors))
     }
 
+    /// The settings file. None in tests, so no test reads or writes the real one (nor the cache next to it).
     pub fn path() -> Option<PathBuf> {
+        if cfg!(test) {
+            return None;
+        }
         settings::default_settings_path(APP)
     }
 
@@ -226,7 +230,8 @@ impl Prefs {
 /// `#rrggbb` (the form the window shows), or `None`.
 fn parse_hex(v: &str) -> Option<[u8; 3]> {
     let h = v.strip_prefix('#')?;
-    if h.len() != 6 || !h.is_ascii() {
+    // Every character a hex digit: `from_str_radix` alone takes a sign.
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let n = u32::from_str_radix(h, 16).ok()?;
@@ -310,7 +315,15 @@ backdrop=off
             saved(Effect::Music, 12.0, Some([10, 11, 12]), false)
         );
         // The same effect with a colour that can't be read starts nothing.
-        for bad in ["0a0b0c", "#0a0b", "#gg0000", "#0a0b0c0d", "#é0000"] {
+        for bad in [
+            "0a0b0c",
+            "#0a0b",
+            "#gg0000",
+            "#0a0b0c0d",
+            "#é0000",
+            "#+a0000",
+            "#-a0000",
+        ] {
             let text = format!("effect=music\neffect_period=12\neffect_colour={bad}");
             assert_eq!(got(&text), None, "{bad}");
         }

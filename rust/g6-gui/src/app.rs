@@ -180,6 +180,9 @@ struct App {
     /// The effect the prefs remembered, started once the first read finds the G6 (and dropped when the user
     /// chooses an effect, a colour or the light off before that).
     resume: Option<prefs::SavedEffect>,
+    /// What `store_cache` would have written.
+    #[cfg(test)]
+    cached_out: Option<Cached>,
 }
 
 impl App {
@@ -187,6 +190,8 @@ impl App {
         App {
             page: prefs.page,
             resume: prefs.effect,
+            #[cfg(test)]
+            cached_out: None,
             prefs,
             // The last status read is on screen at once, inert, until this run's first read replaces it.
             model: cached.map_or_else(Model::starting, |c| Model::cached(c.status, c.mixer)),
@@ -263,6 +268,20 @@ impl App {
         self.sync_dialog();
     }
 
+    /// Saves the status on screen as what the next start opens on (in tests, keeps it in `cached_out`).
+    fn store_cache(&mut self) {
+        let c = Cached {
+            status: self.model.status.clone(),
+            mixer: self.model.mixer.clone(),
+        };
+        // No file in tests: `Prefs::path`, which the cache's path follows, is None there.
+        cache::save(&c);
+        #[cfg(test)]
+        {
+            self.cached_out = Some(c);
+        }
+    }
+
     fn read_done(&mut self, r: ReadResult) {
         // The writes of the turn are settled against its read; a read the user asked for says how it went.
         let read_ok = r.status.is_ok();
@@ -283,21 +302,16 @@ impl App {
         }
         // A full status read is what the next start opens on.
         if read_ok && self.model.conn == Conn::Connected {
-            cache::save(&Cached {
-                status: self.model.status.clone(),
-                mixer: self.model.mixer.clone(),
-            });
+            self.store_cache();
             // The app found the G6: the effect that ran when it was last open starts again, once, unless the light
-            // is off now (it was turned off elsewhere, so the effect is forgotten). After the cache is saved: the
-            // light the effect turns on is not a reading.
-            if let Some(saved) = self.resume.take() {
-                if self.model.status.rgb_enabled == Some(false) {
-                    self.prefs.effect = None;
-                    self.prefs.save();
-                } else {
-                    for cmd in intent::resume_cmds(&mut self.model, saved) {
-                        self.send(cmd);
-                    }
+            // is off now (a G6 that powers up dark). Then nothing starts but the effect stays in the prefs: only a
+            // static colour or Off the user chooses clears it. After the cache is saved: the light the effect turns
+            // on is not a reading.
+            if let Some(saved) = self.resume.take()
+                && self.model.status.rgb_enabled != Some(false)
+            {
+                for cmd in intent::resume_cmds(&mut self.model, saved) {
+                    self.send(cmd);
                 }
             }
         }
@@ -1486,6 +1500,7 @@ mod tests {
 
     // ---- a press the window lost ----
 
+    use crate::worker::EffectRun;
     use mdshared_ui::settings::Outcome as Out;
     use std::sync::mpsc::Receiver;
 
@@ -1534,6 +1549,121 @@ mod tests {
                 matches!(app.hits.at(x, y), Some(Hit::Set(s, v)) if s.current(&shown) != Some(v))
             })
             .expect("a control that writes")
+    }
+
+    /// A first read that finds the G6: what `read_done` gets back from the worker.
+    fn first_read(light: Option<bool>) -> ReadResult {
+        let mut status = crate::sample::live_status();
+        status.rgb_enabled = light;
+        ReadResult {
+            user: false,
+            status: Ok(status),
+            mixer: None,
+            writes: Vec::new(),
+            effect_ended: None,
+        }
+    }
+
+    fn remembered() -> prefs::SavedEffect {
+        prefs::SavedEffect {
+            effect: Effect::Pulsate,
+            period: 0.5,
+            colour: Some([12, 34, 56]),
+            wheel: false,
+        }
+    }
+
+    fn app_remembering(rx_after_new: bool) -> (App, Receiver<Cmd>) {
+        let (worker, rx) = Worker::idle();
+        let prefs = Prefs {
+            effect: rx_after_new.then(remembered),
+            ..Prefs::default()
+        };
+        let mut app = App::new(prefs, worker, LevelsHandle::idle(), None);
+        app.model = Model::starting();
+        app.fx = Fx::still();
+        (app, rx)
+    }
+
+    #[test]
+    fn the_remembered_effect_starts_after_the_first_good_read_and_stays_out_of_the_cache() {
+        let (mut app, rx) = app_remembering(true);
+        // A failed read finds no G6: nothing starts, and the effect is still waiting.
+        app.read_done(ReadResult {
+            status: Err("No G6.".into()),
+            ..first_read(None)
+        });
+        assert!(rx.try_recv().is_err());
+        assert!(app.resume.is_some() && app.cached_out.is_none());
+        // The light is on in the read: the effect starts, once.
+        app.read_done(first_read(Some(true)));
+        assert_eq!(
+            rx.try_recv(),
+            Ok(Cmd::Effect(EffectRun {
+                effect: Effect::Pulsate,
+                period: 0.5,
+                rgb: Some((12, 34, 56)),
+                restore: [12, 34, 56],
+            }))
+        );
+        assert!(rx.try_recv().is_err());
+        assert_eq!(app.model.effect, Some(Effect::Pulsate));
+        assert_eq!(app.prefs.effect, Some(remembered()));
+        assert_eq!(
+            app.cached_out.as_ref().map(|c| c.status.rgb_enabled),
+            Some(Some(true))
+        );
+        // A later read starts nothing more.
+        app.read_done(first_read(Some(true)));
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// The light the effect turns on is not a reading: a read that says nothing about the light is cached as it
+    /// was, though the window then shows the light on.
+    #[test]
+    fn the_light_an_effect_turns_on_is_not_cached() {
+        let (mut app, rx) = app_remembering(true);
+        app.read_done(first_read(None));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Effect(_))));
+        assert_eq!(app.model.status.rgb_enabled, Some(true));
+        assert_eq!(
+            app.cached_out.as_ref().map(|c| c.status.rgb_enabled),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn a_g6_that_powers_up_dark_starts_nothing_and_keeps_the_effect_in_the_prefs() {
+        let (mut app, rx) = app_remembering(true);
+        app.read_done(first_read(Some(false)));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(app.model.effect, None);
+        assert_eq!(app.prefs.effect, Some(remembered()));
+        // The cache has the light off, as read.
+        assert_eq!(
+            app.cached_out.as_ref().map(|c| c.status.rgb_enabled),
+            Some(Some(false))
+        );
+        // It is not offered again by a later read either.
+        app.read_done(first_read(Some(true)));
+        assert!(rx.try_recv().is_err());
+        // Nothing remembered: nothing starts.
+        let (mut none, rx) = app_remembering(false);
+        none.read_done(first_read(Some(true)));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_choice_made_before_the_first_read_drops_the_remembered_effect() {
+        let (mut app, rx) = app_remembering(true);
+        app.model = crate::sample::Sample::Live.model();
+        app.intent(Setting::Colour, intent::rgb_val([1, 2, 3]), Phase::Click);
+        assert_eq!(app.prefs.effect, None);
+        assert!(app.resume.is_none());
+        while rx.try_recv().is_ok() {}
+        app.read_done(first_read(Some(true)));
+        assert!(rx.try_recv().is_err(), "nothing resumes");
+        assert_eq!(app.model.effect, None);
     }
 
     #[test]

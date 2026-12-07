@@ -264,8 +264,10 @@ impl Effector {
     fn replacing(old: &Effector, run: EffectRun, now: Instant) -> Effector {
         let mut e = Effector::new(run, now);
         if old.run.effect == run.effect && old.run.period > 0.0 && run.period > 0.0 {
+            // Only the place in the current round carries over: a long run's whole elapsed time, scaled up, could
+            // reach back past the clock's start.
             let elapsed = now.saturating_duration_since(old.start).as_secs_f64();
-            let scaled = elapsed * run.period / old.run.period;
+            let scaled = (elapsed / old.run.period).rem_euclid(1.0) * run.period;
             if let Some(start) = Duration::try_from_secs_f64(scaled)
                 .ok()
                 .and_then(|d| now.checked_sub(d))
@@ -842,6 +844,18 @@ mod tests {
         };
         let e = Effector::replacing(&old, faster, now);
         assert_eq!(now.duration_since(e.start).as_secs_f64(), 0.5);
+        // A long run: 1,000,000 s in, the place in the round is what is kept, and the start is not pushed back
+        // past what the clock can say.
+        let long = Effector::new(pulsate([1, 2, 3]), start);
+        let later = at(start, 1_000_000.5);
+        let e = Effector::replacing(&long, slower, later);
+        assert_eq!(later.duration_since(e.start).as_secs_f64(), 1.0);
+        let huge = EffectRun {
+            period: 1e300,
+            ..pulsate([1, 2, 3])
+        };
+        let e = Effector::replacing(&long, huge, later);
+        assert!(e.start <= later);
         // Another effect begins at its start.
         let e = Effector::replacing(&old, cycle(), now);
         assert_eq!(e.start, now);
