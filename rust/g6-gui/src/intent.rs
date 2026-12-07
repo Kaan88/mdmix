@@ -1342,10 +1342,19 @@ mod tests {
         let m = Sample::Busy.model();
         let mut m = m;
         m.mixer.as_mut().unwrap().master.volume = Some(36);
-        assert_eq!(Setting::MasterVolume.confirmed(Val::Int(37), &m), Some(true));
-        assert_eq!(Setting::MasterVolume.confirmed(Val::Int(40), &m), Some(false));
+        assert_eq!(
+            Setting::MasterVolume.confirmed(Val::Int(37), &m),
+            Some(true)
+        );
+        assert_eq!(
+            Setting::MasterVolume.confirmed(Val::Int(40), &m),
+            Some(false)
+        );
         let s = Setting::MonitoringLevel(0);
-        let step = m.mixer.as_ref().unwrap().monitoring[0].db_range.unwrap().step_db;
+        let step = m.mixer.as_ref().unwrap().monitoring[0]
+            .db_range
+            .unwrap()
+            .step_db;
         let half = (step * 10.0 / 2.0).ceil() as i64;
         m.mixer.as_mut().unwrap().monitoring[0].db = Some(-30.0);
         assert_eq!(s.confirmed(Val::Int(-300 + half), &m), Some(true));

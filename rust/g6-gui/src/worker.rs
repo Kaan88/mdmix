@@ -21,7 +21,7 @@
 
 use std::ffi::CString;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -426,6 +426,9 @@ pub struct Worker {
     tx: Option<Sender<Cmd>>,
     /// Told once when the thread has finished, however it finished.
     done: Option<Receiver<()>>,
+    /// Set by `stop`: a status read under way stops asking, so the thread gets to the hang-up (and the colour put
+    /// back) without finishing the whole read first.
+    leaving: Arc<AtomicBool>,
 }
 
 /// How long [`Worker::stop`] waits for the thread to put a colour back and leave.
@@ -436,6 +439,8 @@ impl Worker {
     pub fn start(peak: Peak, mut deliver: impl FnMut(ReadResult) + Send + 'static) -> Worker {
         let (tx, rx) = mpsc::channel::<Cmd>();
         let (done_tx, done) = mpsc::channel::<()>();
+        let leaving = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&leaving);
         let spawned = thread::Builder::new()
             .name("g6-device".into())
             .spawn(move || {
@@ -443,6 +448,7 @@ impl Worker {
                 let mut dev = RealDevice {
                     hid: None,
                     held: None,
+                    leaving: flag,
                 };
                 run(&mut dev, &rx, &peak, &mut deliver);
                 let _ = done_tx.send(());
@@ -453,6 +459,7 @@ impl Worker {
         Worker {
             tx: Some(tx),
             done: Some(done),
+            leaving,
         }
     }
 
@@ -462,9 +469,10 @@ impl Worker {
     }
 
     /// Hangs up on the worker as the window closes. A running effect puts its `restore` colour back first; this
-    /// waits a short, bounded time for that and never for a status read. A status read already under way can outlast
-    /// the wait (one is up to 46 queries, each waiting 500 ms); the thread then finishes it and leaves on its own.
+    /// waits a short, bounded time for that and never for a status read: one under way stops asking at its next query
+    /// (each waits up to 500 ms), so the thread reaches the hang-up and puts the colour back promptly.
     pub fn stop(&mut self) {
+        self.leaving.store(true, Ordering::SeqCst);
         self.tx = None;
         if let Some(done) = self.done.take() {
             let _ = done.recv_timeout(STOP_WAIT);
@@ -477,6 +485,8 @@ struct RealDevice {
     hid: Option<Hid>,
     /// The handle an effect's frames go out on, held open between them (the CLI's `hold_hid_open`).
     held: Option<Handle>,
+    /// `Worker::stop` was called: the window is closing.
+    leaving: Arc<AtomicBool>,
 }
 
 impl RealDevice {
@@ -527,7 +537,11 @@ impl Device for RealDevice {
 
     fn read(&mut self) -> Result<DeviceStatus, String> {
         let path = self.path()?;
-        status_of(self.hid()?.read_status(&path))
+        let leaving = Arc::clone(&self.leaving);
+        status_of(
+            self.hid()?
+                .read_status_unless(&path, || leaving.load(Ordering::SeqCst)),
+        )
     }
 
     fn os_write(&mut self, _w: &Write, os: &OsWrite) -> Result<(), String> {

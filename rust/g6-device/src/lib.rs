@@ -138,6 +138,17 @@ impl Hid {
     pub fn read_status(&self, path: &CStr) -> DeviceStatus {
         collect_status(|p| self.query(path, p).ok().flatten())
     }
+
+    /// [`Hid::read_status`] that stops asking once `abort` says so: each remaining query counts as no answer and
+    /// goes unsent, so a caller that is leaving is not held up by the rest of the read.
+    pub fn read_status_unless(&self, path: &CStr, abort: impl Fn() -> bool) -> DeviceStatus {
+        collect_status(|p| unless(&abort, || self.query(path, p).ok().flatten()))
+    }
+}
+
+/// `ask()`'s answer, or `None` without asking when `abort()` is already true.
+fn unless<T>(abort: &impl Fn() -> bool, ask: impl FnOnce() -> Option<T>) -> Option<T> {
+    if abort() { None } else { ask() }
 }
 
 /// An open HID handle; closed when dropped.
@@ -203,6 +214,18 @@ pub fn py_bytes_repr(b: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_aborted_read_asks_nothing() {
+        let asked = std::cell::Cell::new(0);
+        let ask = || {
+            asked.set(asked.get() + 1);
+            Some(1)
+        };
+        assert_eq!(unless(&|| false, ask), Some(1));
+        assert_eq!(unless(&|| true, ask), None);
+        assert_eq!(asked.get(), 1);
+    }
 
     #[test]
     fn bytes_repr_matches_python() {

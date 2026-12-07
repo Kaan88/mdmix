@@ -590,6 +590,10 @@ because `App` isn't built in tests.
 - how Music follows real playback (the meter has never read a real endpoint);
 - that Off, a colour pick, closing the window and unplugging each leave the light as described;
 - whether the 1 s wait on close is enough;
+- review fixes (2026-12-07), none run on Windows or the G6: that closing mid-read now puts the colour back within
+  the 1 s wait (the read stops at its next query); that real quantised read-backs (37% as 36%, dB steps) fall inside the
+  new tolerance; that a part reachable from both endpoints is now listed once and the first one is the one written;
+  that Windows ever reports an unusable level range (treated as none);
 - how much a status read (a write's read-back, or the 1/3/7 s settle reads) stalls the frames; a read can take
   seconds, and frames pause meanwhile.
 
