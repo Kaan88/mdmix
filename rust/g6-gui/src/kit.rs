@@ -1330,6 +1330,10 @@ fn ctl_height(ctl: &Ctl) -> f32 {
     }
 }
 
+/// The widest a row gets, as SBC keeps its rows: on a wide card the control stays near its label (and the
+/// switches, dropdowns and readings of a card line up on this edge) instead of going to the card's far edge.
+pub const ROW_MAX_W: f32 = 680.0;
+
 /// Where a row puts its label, help and control.
 struct RowLay {
     h: f32,
@@ -1354,6 +1358,7 @@ fn badge_room(p: &mut Painter, r: &RowSpec) -> f32 {
 /// The mockup's row: the label takes the room it needs on one line and the control the rest; a control that cannot
 /// shrink to what is left, or a help text that would run past two lines beside it, goes under the label.
 fn layout_row(p: &mut Painter, r: &RowSpec, inner_w: f32) -> RowLay {
+    let inner_w = inner_w.min(ROW_MAX_W);
     let indent = if r.child { 16.0 } else { 0.0 };
     let avail = inner_w - indent;
     let (want, min) = ctl_want(p, &r.ctl, avail);
@@ -1656,9 +1661,10 @@ fn draw_items(
         match it {
             Item::Row(r) => {
                 let lay = layout_row(p, r, area.w);
+                let row_area = Rect::new(area.x, area.y, area.w.min(ROW_MAX_W), area.h);
                 let indent = if r.child { 16.0 } else { 0.0 };
                 let lx = area.x + indent;
-                let avail = area.w - indent;
+                let avail = row_area.w - indent;
                 if r.child {
                     p.fill(
                         Rect::new(area.x + 5.0, y + 2.0, p.px().max(1.0), lay.h - 4.0),
@@ -1694,7 +1700,7 @@ fn draw_items(
                 } else if r.label.is_empty() {
                     Rect::new(lx, y, lay.ctl_w, lay.h)
                 } else {
-                    Rect::new(area.right() - lay.ctl_w, y, lay.ctl_w, lay.h)
+                    Rect::new(row_area.right() - lay.ctl_w, y, lay.ctl_w, lay.h)
                 };
                 draw_ctl(p, env, ground, pal, &r.ctl, ctl_r, lay.stacked);
                 y += lay.h;

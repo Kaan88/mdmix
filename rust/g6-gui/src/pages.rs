@@ -360,7 +360,8 @@ fn sbx_dials(
     let col_w = r.w / n;
     let d = (col_w - 16.0).clamp(48.0, 96.0);
     for (k, (level, on, name, i)) in dials.iter().enumerate() {
-        let cx = r.x + col_w * (k as f32 + 0.5);
+        // Whole pixels: the dial, its switch and its name share one centre, and the switches one baseline.
+        let cx = (r.x + col_w * (k as f32 + 0.5)).round();
         let dial_r = Rect::new(cx - d / 2.0, r.y + 4.0, d, d);
         let lit = !effects_off && *on != Some(false);
         dial::draw(
@@ -374,7 +375,7 @@ fn sbx_dials(
         );
         let sw = Rect::new(
             cx - kit::TOGGLE_W / 2.0,
-            dial_r.bottom() + 10.0,
+            (dial_r.bottom() + 10.0).round(),
             kit::TOGGLE_W,
             kit::TOGGLE_H,
         );
