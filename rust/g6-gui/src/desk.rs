@@ -107,6 +107,9 @@ pub struct Desk {
     /// A lighting effect is streaming: the quiet follow-up reads (`follow_up`) wait, since a status read stalls the
     /// frames. A write's own read-back is not one of them and still goes.
     hold: bool,
+    /// A read-back's output was doubted (`doubt_output`): a read of its own, at this time, to settle it. It waits
+    /// neither for a lighting effect nor for the quiet refreshes' count: the output switch must not stay wrong.
+    output_check: Option<Instant>,
 }
 
 /// How many quiet reads a status that leaves values out gets before the kept values are left as they are.
@@ -418,19 +421,24 @@ impl Desk {
 
     /// A read-back right after a write of another setting (an SBX level, say) cannot move the output on its own: the
     /// G6 can answer the output query wrongly while it settles, and the output switch then flickered. Such an answer
-    /// is taken as unanswered, so the output shown stays and a follow-up read, which carries no write, decides.
-    fn doubt_output(&self, m: &Model, s: &mut DeviceStatus, writes: &[WriteOutcome]) {
+    /// is taken as unanswered, so the output shown stays and a read of its own (`output_check`), which carries no write,
+    /// decides. A read the user asked for is always believed. True when the output was doubted.
+    fn doubt_output(&self, m: &Model, s: &mut DeviceStatus, writes: &[WriteOutcome]) -> bool {
         let output_asked = self.pending.contains_key(&Setting::Output)
             || writes.iter().any(|w| w.setting == Setting::Output);
+        // Only a HID write can leave the G6 settling; a Windows mixer write does not touch it.
+        let hid = writes.iter().any(|w| !w.setting.is_mixer());
         if m.have_status
-            && !writes.is_empty()
+            && hid
             && !output_asked
             && m.status.output.is_some()
             && s.output.is_some()
             && s.output != m.status.output
         {
             s.output = None;
+            return true;
         }
+        false
     }
 
     /// A turn of the worker came back: the model takes the read, and each write is settled against it. Returns the
@@ -441,8 +449,11 @@ impl Desk {
         let wrote = !r.writes.is_empty();
         let about = r.writes.first().map(|w| w.setting);
         let mut status = r.status;
-        if let Ok(s) = status.as_mut() {
-            self.doubt_output(m, s, &r.writes);
+        if let Ok(s) = status.as_mut()
+            && !r.user
+            && self.doubt_output(m, s, &r.writes)
+        {
+            self.output_check = Some(now + SETTLE_AT[0]);
         }
         m.apply(status, r.mixer);
         if let Some(why) = why {
@@ -587,6 +598,9 @@ impl Desk {
         // Only the quiet refresh waits for an effect; the settle reads after the user's own writes and their
         // give-up run on.
         let mut due: Option<Instant> = self.refresh_at.filter(|_| !self.hold);
+        if let Some(at) = self.output_check {
+            due = Some(due.map_or(at, |d| d.min(at)));
+        }
         for st in self.settling.values() {
             if let Some(at) = SETTLE_AT.get(usize::from(st.reads)) {
                 let at = st.start + *at;
@@ -619,6 +633,10 @@ impl Desk {
     /// The follow-up read when one is due now: one read serves every setting that is waiting. `None` before its time.
     pub fn follow_up(&mut self, now: Instant) -> Option<Cmd> {
         let mut due = false;
+        if self.output_check.is_some_and(|at| now >= at) {
+            self.output_check = None;
+            due = true;
+        }
         if !self.hold && self.refresh_at.is_some_and(|at| now >= at) {
             self.refresh_at = None;
             self.refreshes += 1;
@@ -1583,6 +1601,70 @@ mod tests {
         }
         assert_eq!(Setting::Output.current(&rig.m), out);
         assert!(!rig.m.stale);
+    }
+
+    #[test]
+    fn an_output_write_in_the_same_turn_is_believed() {
+        let mut rig = Rig::new();
+        let was = rig.m.status.output.clone();
+        let to = if was.as_deref() == Some("Speakers") {
+            1
+        } else {
+            0
+        };
+        let a = rig
+            .act(Setting::Output, Val::Int(to), Phase::Click)
+            .expect("a write");
+        let b = rig
+            .act(Setting::EffectLevel(0), Val::Int(30), Phase::Click)
+            .expect("a write");
+        rig.run(vec![a, b]);
+        assert_eq!(
+            rig.m.status.output.as_deref(),
+            Some(crate::facts::OUTPUTS[to as usize])
+        );
+        assert!(rig.desk.output_check.is_none());
+    }
+
+    /// The doubted output is read again even while a lighting effect holds the quiet reads, and after the quiet
+    /// refreshes have been used up.
+    #[test]
+    fn a_doubted_output_is_read_again_whatever_holds_the_quiet_reads() {
+        for (hold, used_up) in [(true, false), (false, true)] {
+            let mut rig = Rig::new();
+            rig.desk.hold_reads(hold);
+            if used_up {
+                rig.desk.refreshes = REFRESH_TRIES;
+            }
+            let was = rig.m.status.output.clone();
+            rig.dev.wrong_output = 1;
+            rig.click(Setting::EffectLevel(0), Val::Int(30));
+            assert_eq!(rig.m.status.output, was);
+            assert!(rig.desk.output_check.is_some());
+            let due = rig.desk.settle_due().expect("a read is due");
+            rig.t = due;
+            assert!(rig.follow(), "hold {hold}, used up {used_up}");
+            assert_eq!(rig.m.status.output, was);
+            assert!(rig.desk.output_check.is_none());
+        }
+    }
+
+    #[test]
+    fn a_read_the_user_asked_for_is_believed_and_a_mixer_write_casts_no_doubt() {
+        let mut rig = Rig::new();
+        let was = rig.m.status.output.clone();
+        let other = if was.as_deref() == Some("Speakers") {
+            "Headphones"
+        } else {
+            "Speakers"
+        };
+        rig.dev.status.output = Some(other.into());
+        let w = rig
+            .act(Setting::EffectLevel(0), Val::Int(30), Phase::Click)
+            .expect("a write");
+        rig.run(vec![w, Cmd::Read { user: true }]);
+        assert_eq!(rig.m.status.output.as_deref(), Some(other));
+        assert!(rig.desk.output_check.is_none());
     }
 
     #[test]
