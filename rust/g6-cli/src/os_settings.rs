@@ -123,6 +123,10 @@ fn report_steps(
     }
 }
 
+/// What a speaker layout option says on macOS.
+pub const MAC_NO_SPEAKER_SETUP: &str =
+    "speaker layout: macOS shows the G6 as a stereo device, so there is no speaker setup to set.";
+
 /// A speaker layout option: nothing goes to the G6 (SBC sends nothing either); Windows' speaker setup of the G6
 /// playback endpoint is set instead. Where there is no Windows that is said and the run goes on, as before.
 pub fn apply_speaker_layout(
@@ -140,6 +144,12 @@ pub fn apply_speaker_layout(
     };
     let name = setup.name();
     writeln!(io.out, "speaker layout: nothing is sent to the G6")?;
+    if cfg!(target_os = "macos") {
+        // macOS shows the G6 as a stereo device: there is no speaker setup to set, so the run goes on.
+        let _ = env;
+        writeln!(io.out, "{MAC_NO_SPEAKER_SETUP}")?;
+        return Ok(());
+    }
     if dry_run {
         writeln!(
             io.out,

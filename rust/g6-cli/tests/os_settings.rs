@@ -231,6 +231,7 @@ fn balance_flags_set_each_endpoint() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn speaker_layout_sets_the_windows_speaker_setup() {
     // a speaker layout alone opens no G6 (FakeOs panics if one is opened)
@@ -262,7 +263,13 @@ fn a_speaker_layout_with_a_g6_setting_still_opens_the_g6() {
     };
     let (r, out) = run(&["--playback-speakers-to-5-1", "--eq", "Enabled"], &mut env);
     assert!(r.is_ok(), "{out}");
-    assert_eq!(env.calls, ["speakers 5.1"]);
+    // macOS has no speaker setup to set (see speaker_layout_has_no_speaker_setup_on_macos)
+    let want: &[&str] = if cfg!(target_os = "macos") {
+        &[]
+    } else {
+        &["speakers 5.1"]
+    };
+    assert_eq!(env.calls, want);
     assert!(!rec.log.borrow().hid.is_empty());
 }
 
@@ -390,4 +397,24 @@ fn lighting_profiles_save_apply_list_delete() {
 "
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// macOS shows the G6 as stereo: a speaker layout option says so, writes nothing and the run goes on.
+#[cfg(target_os = "macos")]
+#[test]
+fn speaker_layout_has_no_speaker_setup_on_macos() {
+    for dry in [true, false] {
+        let mut env = FakeOs::default();
+        let mut args = vec!["--playback-speakers-to-7-1"];
+        if dry {
+            args.insert(0, "--dry-run");
+        }
+        let (r, out) = run(&args, &mut env);
+        assert!(r.is_ok(), "{out}");
+        assert!(env.calls.is_empty());
+        assert!(
+            out.contains(g6_cli::os_settings::MAC_NO_SPEAKER_SETUP),
+            "{out}"
+        );
+    }
 }

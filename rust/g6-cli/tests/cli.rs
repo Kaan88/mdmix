@@ -51,6 +51,11 @@ fn snapshot(name: &str, actual: &str) {
         .join("tests/snapshots")
         .join(format!("{name}.txt"));
     if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+        // The snapshots are Windows' wording, shared by every platform.
+        assert_eq!(
+            OS_NAME, "Windows",
+            "update the snapshots on Windows: elsewhere the wording differs"
+        );
         std::fs::write(&path, actual).unwrap();
         return;
     }
@@ -1545,7 +1550,11 @@ fn a_speaker_layout_says_it_sends_nothing() {
     assert!(sent.is_empty());
     assert!(
         out.contains("speaker layout: nothing is sent to the G6")
-            && out.contains("Windows' sound settings are not available here."),
+            && out.contains(if cfg!(target_os = "macos") {
+                g6_cli::os_settings::MAC_NO_SPEAKER_SETUP
+            } else {
+                "Windows' sound settings are not available here."
+            }),
         "{out}"
     );
 }
