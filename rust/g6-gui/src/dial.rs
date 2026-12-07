@@ -6,7 +6,7 @@
 //! its region is a `Hit::Slide`, marked as a dial (`Hits::add_dial`) so the window takes it with a knob, and the
 //! keys, the focus, the desk's throttled writes, read-back, spring-back and Undo are the sliders'.
 //!
-//! What is here and not in the toolkit: the reading in the middle of the knob. A candidate for the toolkit
+//! What is here and not in the toolkit: the reading in the middle of the knob, with the pointer kept clear of it. A candidate for the toolkit
 //! (`doc/gui-audit.md`).
 
 use mdshared_ui::anim::fluent;
@@ -44,7 +44,7 @@ pub fn draw(
     };
     let hit = env.slide_hit(bind, frac.is_some(), Hit::Slide);
     let held = env.held(hit);
-    let id = env.next_id();
+    let id = env.id_of(hit);
     // The dial glides to a new reading, and is where the pointer put it while it is in hand.
     let shown = frac.map(|f| {
         if held {
@@ -64,6 +64,22 @@ pub fn draw(
     };
     if shown.is_some() {
         knob::draw_knob(p, &pal, r, &model, look);
+        // The knob's pointer runs from near the centre to the body's edge, through where the number goes. The
+        // middle of the body is painted over in the body's own fill (the three `draw_knob` uses), wide enough
+        // for the number, so the pointer is a tick outside it.
+        let body = r.w.min(r.h) / 2.0 - 1.0 - knob::KNOB_RING - knob::KNOB_GAP;
+        let half_w = p.measure(Face::Semibold, kit::SIZE_CARD, reading) / 2.0;
+        let clear = (half_w.hypot(kit::SIZE_CARD * 0.55) + 3.0).min(body - 6.0);
+        if clear > 0.0 {
+            let fill = if look.disabled {
+                mix(pal.pane, pal.line, 0.5)
+            } else if look.pressed {
+                mix(pal.popup, pal.press, 0.55)
+            } else {
+                pal.popup
+            };
+            p.ring(r.cx(), r.cy(), clear / 2.0, clear, fill, 1.0);
+        }
     } else {
         // Not read: the knob's track alone, where `draw_knob` puts it. A pointer would say "zero".
         let arc_r = r.w.min(r.h) / 2.0 - 1.0 - knob::KNOB_RING / 2.0;

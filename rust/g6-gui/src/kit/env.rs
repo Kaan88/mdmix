@@ -30,7 +30,9 @@ pub struct Env<'a> {
     pub focus: Option<Focus>,
     /// What the page's widgets are named under, so a switch of page never moves one page's knob into the next's.
     scope: Id,
-    /// How many widgets of the page asked for a name so far this frame: the order they are drawn in is their name.
+    /// The names given this frame, so no two widgets share one.
+    named: Vec<Id>,
+    /// How many widgets had to be named by the order they were drawn in (see [`Env::id_of`]).
     seq: u32,
 }
 
@@ -53,22 +55,46 @@ impl<'a> Env<'a> {
             dragging: None,
             focus: None,
             scope: Id::new("env"),
+            named: Vec::new(),
             seq: 0,
         }
     }
 
-    /// Starts a page: its widgets are named from 1 again, under the page.
+    /// Starts a page (or the sidebar): its widgets are named under it.
     pub fn begin_scope(&mut self, scope: impl Hash) {
         self.scope = Id::new(scope);
         self.seq = 0;
     }
 
-    /// The name of the next widget of the page. A page draws its widgets in the same order every frame, so the
-    /// order is a stable name; a layout that changes (a row that appears) only makes the ones after it start fresh,
-    /// at rest, which is never wrong.
-    pub fn next_id(&mut self) -> Id {
-        self.seq += 1;
-        self.scope.with(self.seq)
+    /// The name a widget keeps in the animator from frame to frame, from what it is rather than from where it is
+    /// drawn: its setting and kind of region (a switch, a slider, a dropdown) when it has one, else its hit (a
+    /// button, a gear). So a row that appears or goes (a gear's panel opening) renames nothing: every other
+    /// widget keeps its own motion and stays at rest.
+    ///
+    /// Two cases fall back to the order of drawing. A control that writes nothing (`Hit::Inert`) has only its
+    /// reason, which many share; and a second widget with a name already taken this frame (the same setting twice
+    /// on a page) is numbered. Such a widget can take over another's value when the rows before it change, and
+    /// glide from it for a moment (167 ms).
+    pub fn id_of(&mut self, hit: Hit) -> Id {
+        let named = match hit {
+            Hit::Set(s, _) => Some(self.scope.with(("set", s))),
+            Hit::Slide(s) => Some(self.scope.with(("slide", s))),
+            Hit::Tone(s) => Some(self.scope.with(("tone", s))),
+            Hit::Handle(s) => Some(self.scope.with(("handle", s))),
+            Hit::Open(s) => Some(self.scope.with(("open", s))),
+            h if h.acts() => Some(self.scope.with(("hit", h))),
+            _ => None,
+        };
+        match named {
+            Some(id) if !self.named.contains(&id) => {
+                self.named.push(id);
+                id
+            }
+            _ => {
+                self.seq += 1;
+                self.scope.with(("nth", self.seq))
+            }
+        }
     }
 
     /// Whether a bound control may write now: the G6 must be there and read.
@@ -220,5 +246,51 @@ mod tests {
         env.dragging = Some(Setting::EffectLevel(0));
         assert!(env.held(Hit::Slide(Setting::EffectLevel(0))));
         assert!(!env.held(Hit::Slide(Setting::MasterVolume)));
+    }
+
+    /// A widget's name comes from what it is, so drawing other widgets before it (a gear's panel opening above
+    /// it) does not rename it; a second widget of the same name in a frame, and one that writes nothing, are
+    /// numbered instead.
+    #[test]
+    fn a_widget_keeps_its_name_whatever_is_drawn_before_it() {
+        let m = Sample::Busy.model();
+        let volume = Hit::Slide(Setting::MasterVolume);
+        let name_after = |before: &[Hit]| {
+            let mut anim = Animator::new();
+            let mut env = Env::new(DARK, &m, None, None, &mut anim);
+            env.begin_scope("page");
+            for h in before {
+                env.id_of(*h);
+            }
+            env.id_of(volume)
+        };
+        let alone = name_after(&[]);
+        let panel = [
+            Hit::Open(Setting::PlaybackQuality),
+            Hit::Slide(Setting::Balance(0)),
+            Hit::Inert(Why::AlreadyDefault),
+            Hit::Gear(0),
+        ];
+        assert_eq!(name_after(&panel), alone);
+        // The switch's name does not turn over with the value its next click writes.
+        let mut anim = Animator::new();
+        let mut env = Env::new(DARK, &m, None, None, &mut anim);
+        let on = env.id_of(Hit::Set(Setting::Sbx, Val::On(true)));
+        let again = env.id_of(Hit::Set(Setting::Sbx, Val::On(false)));
+        assert_ne!(
+            on, again,
+            "the same name twice in a frame: the second is numbered"
+        );
+        let mut anim = Animator::new();
+        let mut next = Env::new(DARK, &m, None, None, &mut anim);
+        assert_eq!(next.id_of(Hit::Set(Setting::Sbx, Val::On(false))), on);
+        // Another scope (the sidebar) is another name.
+        next.begin_scope("sidebar");
+        assert_ne!(next.id_of(volume), alone);
+        let (a, b) = (
+            next.id_of(Hit::Inert(Why::Away)),
+            next.id_of(Hit::Inert(Why::Away)),
+        );
+        assert_ne!(a, b);
     }
 }

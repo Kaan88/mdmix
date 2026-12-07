@@ -55,7 +55,7 @@ pub fn chrome_pal(pal: &Palette, frosted: bool) -> Palette {
 /// A switch in `r` whose click is `hit`: the toolkit's toggle, its knob sliding when the value turns over. `None`
 /// is a state not read: a dash, since a switch has no third position.
 pub fn switch(p: &mut Painter, env: &mut Env, pal: &Palette, r: Rect, on: Option<bool>, hit: Hit) {
-    let id = env.next_id();
+    let id = env.id_of(hit);
     let Some(on) = on else {
         p.text_center(Face::Ui, SIZE_BODY, r, "—", pal.muted);
         return;
@@ -85,7 +85,8 @@ pub fn segmented(
     sel: Option<usize>,
     hits: &[Hit],
 ) -> Vec<Rect> {
-    let id = env.next_id();
+    // Named by its first option: the options of one choice write one setting.
+    let id = env.id_of(hits.first().copied().unwrap_or(Hit::Label));
     let hovered = env.seg_hover(hits, r);
     segments::draw_selector_animated(p, pal, env.anim, id, r, labels, sel, hovered)
 }
@@ -133,7 +134,7 @@ pub fn slide(
     kind: SliderKind,
     hit: Hit,
 ) {
-    let id = env.next_id();
+    let id = env.id_of(hit);
     let Some(frac) = frac else {
         super::bipolar::track(p, pal, r, &unit_slider(0.0, kind.vertical));
         return;
@@ -166,7 +167,7 @@ pub fn dropdown_w(p: &mut Painter, text: &str) -> f32 {
 
 /// A dropdown as it looks closed, showing `text`: the toolkit's field. Its menu is the window's (`Fx::menu`).
 pub fn dropdown(p: &mut Painter, env: &mut Env, pal: &Palette, r: Rect, text: &str, hit: Hit) {
-    let id = env.next_id();
+    let id = env.id_of(hit);
     let model = Dropdown::new([((), text)], 0);
     let look = dropdown::Look {
         hovered: env.over(hit, r),
