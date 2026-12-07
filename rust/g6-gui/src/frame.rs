@@ -364,6 +364,9 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
     );
     y += 36.0 + 10.0;
 
+    // The sidebar's widgets are named apart from the page's, so nothing the page draws (a gear opening, another
+    // page) renames them or hands them a page widget's motion.
+    env.begin_scope("sidebar");
     // Output: the toolkit's selector, the one in use in the accent. A click on the other switches (--set-output).
     let out_r = Rect::new(x, y, inner, kit::SEG_H);
     let bind = Bind::Live(Setting::Output);
@@ -424,8 +427,6 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         Bind::Off(Why::NoEndpoint)
     };
     let hit = env.slide_hit(bind, vol.is_some(), Hit::Slide);
-    // The sidebar's widgets are named apart from the page's, so a page switch never moves this thumb.
-    env.begin_scope("sidebar");
     widgets::slide(
         p,
         env,
