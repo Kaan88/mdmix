@@ -1,5 +1,6 @@
 ; mdmix installer (Inno Setup 6, Unicode). Built by tools/setup.ps1, which passes:
 ;   /DAppVersion=<g6-gui crate version>  /DBinDir=<dir holding g6.exe and g6-gui.exe>  /DOutDir=<output dir>
+;   /DLicensesFile=<THIRD-PARTY-LICENSES.txt>
 ; Compile by hand: ISCC /DAppVersion=0.1.0 /DBinDir=..\rust\target\x86_64-pc-windows-msvc\release installer\mdmix.iss
 ;
 ; Start with Windows: the same value the app's own "Start with Windows" setting writes, so both agree:
@@ -29,7 +30,7 @@
 #define AppName "mdmix"
 #define AppExe "g6-gui.exe"
 #define RunValue "mdmix G6"
-; The GUI creates both mutexes (session-local and Global\), so Setup and the uninstaller see it running in any session.
+; The GUI creates the session-local mutex; the Global\ name is listed too in case it later creates that one.
 #define AppMutexes "mdmix-g6-gui,Global\mdmix-g6-gui"
 ; Icon from the tray branch (f/sbc-windows); without it Setup keeps Inno's default icon.
 #define IconFile AddBackslash(SourcePath) + "..\rust\g6-gui\assets\mdmix.ico"
@@ -82,6 +83,15 @@ Source: "{#BinDir}\g6-gui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\g6.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+#ifdef LicensesFile
+  #if FileExists(LicensesFile)
+Source: "{#LicensesFile}"; DestDir: "{app}"; DestName: "THIRD-PARTY-LICENSES.txt"; Flags: ignoreversion
+  #else
+    #error LicensesFile not found
+  #endif
+#else
+  #pragma message "No /DLicensesFile: THIRD-PARTY-LICENSES.txt is not shipped (tools/setup.ps1 always passes it)"
+#endif
 
 [InstallDelete]
 ; A reinstall with the desktop shortcut unticked removes the one an earlier install made.

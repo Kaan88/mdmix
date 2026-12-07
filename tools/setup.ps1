@@ -1,14 +1,18 @@
 <#
 .SYNOPSIS  Windows installer (Inno Setup 6) for mdmix: dist/mdmix-<version>-windows-x64-setup.exe.
-           Builds release g6.exe and g6-gui.exe unless -Bin and -Version are given (tools/release.ps1 passes them).
+           Builds release g6.exe and g6-gui.exe and writes THIRD-PARTY-LICENSES.txt unless -Bin, -Version and -Licenses
+           are given (tools/release.ps1 passes all three).
 .EXAMPLE   powershell -File tools/setup.ps1
 .EXAMPLE   powershell -File tools/setup.ps1 -Iscc "D:\Inno Setup 6\ISCC.exe"
 #>
-param([string]$Out = "dist", [string]$Bin = "", [string]$Version = "", [string]$Iscc = "")
+param([string]$Out = "dist", [string]$Bin = "", [string]$Version = "", [string]$Licenses = "", [string]$Iscc = "")
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "common.ps1")
+if ([bool]$Bin -ne [bool]$Version -or [bool]$Bin -ne [bool]$Licenses) { throw "Give -Bin, -Version and -Licenses together, or none of them" }
 $Target = "x86_64-pc-windows-msvc"
 $Root = Split-Path -Parent $PSScriptRoot
 if (-not [System.IO.Path]::IsPathRooted($Out)) { $Out = Join-Path $Root $Out }
+$Out = $Out.TrimEnd('')
 
 function Find-Iscc {
     if ($Iscc) { if (Test-Path -LiteralPath $Iscc) { return $Iscc } else { throw "ISCC not found at $Iscc" } }
@@ -30,19 +34,27 @@ function Find-Iscc {
 }
 $IsccExe = Find-Iscc
 
-if (-not $Bin -or -not $Version) {
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+if (-not $Bin) {
     Push-Location -LiteralPath (Join-Path $Root "rust")
     try {
-        & cargo build --release --locked --target $Target -p g6-cli -p g6-gui
-        if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit code $LASTEXITCODE)" }
-        $meta = (& cargo metadata --locked --format-version 1 --no-deps) -join "`n" | ConvertFrom-Json
+        Invoke-Native "cargo build" { cargo build --release --locked --target $Target -p g6-cli -p g6-gui }
+        $json = (Invoke-Native "cargo metadata" { cargo metadata --locked --format-version 1 --filter-platform $Target } -Quiet) -join "`n"
     } finally { Pop-Location }
-    # Same version source as release.ps1: the g6-gui crate.
+    $meta = $json | ConvertFrom-Json
+    # Same version source and licence file as release.ps1: the g6-gui crate, Get-ThirdPartyLicenses.
     $Version = ($meta.packages | Where-Object name -eq "g6-gui" | Select-Object -First 1).version
     $Bin = Join-Path $meta.target_directory "$Target/release"
+    $Licenses = Join-Path $Out "THIRD-PARTY-LICENSES.txt"
+    Set-Content -LiteralPath $Licenses -Value (Get-ThirdPartyLicenses $meta $Target) -Encoding UTF8
 }
-New-Item -ItemType Directory -Force -Path $Out | Out-Null
-& $IsccExe /Qp "/DAppVersion=$Version" "/DBinDir=$Bin" "/DOutDir=$Out" (Join-Path $Root "installer\mdmix.iss")
+if (-not (Test-Path -LiteralPath $Licenses)) { throw "$Licenses not found" }
+foreach ($f in "g6.exe", "g6-gui.exe") {
+    # The C runtime must be linked in (rust/.cargo/config.toml): an import of vcruntime140.dll means it was not.
+    $bytes = [System.IO.File]::ReadAllBytes((Join-Path $Bin $f))
+    if ([System.Text.Encoding]::ASCII.GetString($bytes) -match '(?i)vcruntime140') { throw "$f imports vcruntime140.dll: the static CRT setting did not apply" }
+}
+& $IsccExe /Qp "/DAppVersion=$Version" "/DBinDir=$Bin" "/DOutDir=$Out" "/DLicensesFile=$Licenses" (Join-Path $Root "installer\mdmix.iss")
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit code $LASTEXITCODE)" }
 $Setup = Join-Path $Out "mdmix-$Version-windows-x64-setup.exe"
 Write-Host "wrote $Setup"
