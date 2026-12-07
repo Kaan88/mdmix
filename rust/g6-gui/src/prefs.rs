@@ -104,7 +104,7 @@ impl Default for Prefs {
             // The mockup's default. Where the system shows no backdrop the toolkit falls back to the flat chrome.
             backdrop: Backdrop::Mica,
             corners: Corners::Round,
-            page: Page::Sbx,
+            page: Page::Playback,
             size: None,
             pos: None,
             maximized: false,

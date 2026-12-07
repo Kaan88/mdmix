@@ -59,7 +59,7 @@ When it is, the G6 app is a third real user for its design.
 
 The pages follow SBC's grouping (from the owner's SBC screenshots), in this app's own look; no SBC art.
 
-- Sidebar order: SBX Acoustic Engine, Equalizer, Playback, Recording (`Page::Microphone`, key `mic`), Mixer,
+- Sidebar order: Playback (the first page, and the one a new install opens on), SBX Acoustic Engine, Equalizer, Recording (`Page::Microphone`, key `mic`), Mixer,
   Lighting; then Signal chain and Settings after the rule. There is no separate Scout Mode or Decoder page.
 - SBX: a Scout Mode card with its own switch (a sound mode beside SBX; each turns the other off), then the
   Acoustic Engine card with the SBX master switch in its header and one row of five dials (Surround, Crystalizer,

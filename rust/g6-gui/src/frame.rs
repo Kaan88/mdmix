@@ -1223,12 +1223,12 @@ mod tests {
     #[test]
     fn the_nav_highlight_moves_down_to_its_row_without_going_back() {
         let mut rig = Rig::new();
-        rig.frame(Page::Sbx, 0, None);
+        rig.frame(Page::Playback, 0, None);
         let from = highlight_y(&rig);
-        rig.frame(Page::Playback, 16, None);
+        rig.frame(Page::Equalizer, 16, None);
         let mut ys = vec![from, highlight_y(&rig)];
         for _ in 0..40 {
-            if rig.frame(Page::Playback, 16, None).0.is_none() {
+            if rig.frame(Page::Equalizer, 16, None).0.is_none() {
                 break;
             }
             ys.push(highlight_y(&rig));
@@ -1239,9 +1239,9 @@ mod tests {
         assert!(ys.windows(2).all(|w| w[1] >= w[0] - 1e-3), "{ys:?}");
         assert!(ys.iter().any(|&y| y > from + 1.0 && y < to - 1.0), "{ys:?}");
         // It ends on the row the page's own frame puts it on.
-        let (_, out) = rig.frame(Page::Playback, 16, None);
-        let row = out.hits.rect_of(Hit::Nav(Page::Playback)).unwrap();
-        let first = out.hits.rect_of(Hit::Nav(Page::Sbx)).unwrap();
+        let (_, out) = rig.frame(Page::Equalizer, 16, None);
+        let row = out.hits.rect_of(Hit::Nav(Page::Equalizer)).unwrap();
+        let first = out.hits.rect_of(Hit::Nav(Page::Playback)).unwrap();
         assert!((to - (row.y - first.y)).abs() < 1e-3);
     }
 
@@ -1255,7 +1255,7 @@ mod tests {
         let (more, out) = rig.frame(Page::Mixer, 16, Some(Hit::Nav(Page::Equalizer)));
         assert!(more.is_none());
         let row = out.hits.rect_of(Hit::Nav(Page::Mixer)).unwrap();
-        let first = out.hits.rect_of(Hit::Nav(Page::Sbx)).unwrap();
+        let first = out.hits.rect_of(Hit::Nav(Page::Playback)).unwrap();
         assert!((highlight_y(&rig) - (row.y - first.y)).abs() < 1e-3);
         // And the same picture as a window that never animates.
         let mut still = Rig::new();

@@ -24,9 +24,9 @@ pub enum Page {
 
 impl Page {
     pub const ALL: [Page; 8] = [
+        Page::Playback,
         Page::Sbx,
         Page::Equalizer,
-        Page::Playback,
         Page::Microphone,
         Page::Mixer,
         Page::Lighting,
