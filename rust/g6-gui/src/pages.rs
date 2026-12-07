@@ -13,6 +13,7 @@ use g6_proto::status::DeviceStatus;
 use mdshared_ui::gfx::{Face, Painter, Rect, Rgb, mix};
 use mdshared_ui::meter::{LevelMeter, draw_meter};
 
+use crate::dial;
 use crate::facts::{self, DASH};
 use crate::intent::{self, SWATCHES, Setting, Val};
 use crate::kit::{
@@ -56,15 +57,6 @@ pub(crate) const DIRECT_HELP: &str =
 
 fn toggle_row(label: &str, on: Option<bool>, bind: Bind) -> kit::RowSpec {
     row(label, Ctl::Toggle(on, bind))
-}
-
-fn percent_slider(level: Option<i64>, bind: Bind) -> Ctl {
-    Ctl::Slider {
-        frac: frac(level, 100.0),
-        reading: facts::percent(level),
-        from_middle: false,
-        bind,
-    }
 }
 
 /// A banner above a page: why part of it is out of use.
@@ -184,35 +176,100 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
         .off(bypassed),
     ];
     let effects_off = bypassed || s.sbx_enabled == Some(false);
-    for (i, (effect, name, help)) in EFFECTS.into_iter().enumerate() {
-        let st = s.sbx_control(effect);
-        let i = i as u8;
-        let mut items = vec![
-            row(
-                "",
-                percent_slider(st.and_then(|e| e.level), live(Setting::EffectLevel(i))),
+    // One dial per effect, as SBC's Acoustic Engine: the level round the dial, the effect's switch under it.
+    let dials: Vec<(Option<i64>, Option<bool>, &'static str, u8)> = EFFECTS
+        .iter()
+        .enumerate()
+        .map(|(i, (effect, name, _))| {
+            let st = s.sbx_control(*effect);
+            let short = if *effect == SbxControl::SmartVolume {
+                "Smart Vol"
+            } else {
+                name
+            };
+            (
+                st.and_then(|e| e.level),
+                st.and_then(|e| e.enabled),
+                short,
+                i as u8,
             )
-            .item(),
-        ];
-        if effect == SbxControl::SmartVolume {
-            let sel = facts::index_of(&facts::SMART_MODES, s.smart_volume_mode.as_deref());
-            items.push(
+        })
+        .collect();
+    let sel = facts::index_of(&facts::SMART_MODES, s.smart_volume_mode.as_deref());
+    let helps: String = EFFECTS
+        .iter()
+        .map(|(_, name, help)| format!("{name}: {help}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    out.push(
+        Card::new("Effects", vec![])
+            .then(Part::Draw(Draw {
+                h: DIALS_H,
+                f: Box::new(move |p, env, r| sbx_dials(p, env, r, &dials, effects_off)),
+            }))
+            .then(Part::Items(vec![
                 row(
-                    "Mode",
+                    "Smart Volume mode",
                     seg_sm(&facts::SMART_MODES, sel, live(Setting::SmartMode)),
                 )
                 .help("The command line writes Loud and Night; Normal is read only.")
                 .item(),
-            );
-        }
-        items.push(Item::Note(help.into()));
-        out.push(
-            Card::new(name, items)
-                .head(st.and_then(|e| e.enabled), live(Setting::EffectOn(i)))
-                .off(effects_off),
+                Item::Note(format!(
+                    "{helps} Drag a dial up or down, or use the arrow keys, Page Up/Down, Home and End."
+                )),
+            ]))
+            .span()
+            .off(effects_off),
+    );
+    out
+}
+
+/// The height of the row of SBX dials: the dial, its switch and its name.
+const DIALS_H: f32 = 168.0;
+
+/// The five SBX dials side by side in `r`, each with its switch and name under it.
+fn sbx_dials(
+    p: &mut Painter,
+    env: &mut Env,
+    r: Rect,
+    dials: &[(Option<i64>, Option<bool>, &'static str, u8)],
+    effects_off: bool,
+) {
+    let pal = env.pal;
+    let n = dials.len().max(1) as f32;
+    let col_w = r.w / n;
+    let d = (col_w - 16.0).clamp(48.0, 96.0);
+    for (k, (level, on, name, i)) in dials.iter().enumerate() {
+        let cx = r.x + col_w * (k as f32 + 0.5);
+        let dial_r = Rect::new(cx - d / 2.0, r.y + 4.0, d, d);
+        let lit = !effects_off && *on != Some(false);
+        dial::draw(
+            p,
+            env,
+            dial_r,
+            frac(*level, 100.0),
+            &level.map_or(DASH.to_string(), |v| v.to_string()),
+            lit,
+            live(Setting::EffectLevel(*i)),
+        );
+        let sw = Rect::new(
+            cx - kit::TOGGLE_W / 2.0,
+            dial_r.bottom() + 10.0,
+            kit::TOGGLE_W,
+            kit::TOGGLE_H,
+        );
+        env.toggle(p, &pal, sw, *on);
+        let hit = env.toggle_hit(*on, live(Setting::EffectOn(*i)));
+        env.hits.add(hit, sw);
+        let label = Rect::new(cx - col_w / 2.0, sw.bottom() + 6.0, col_w, 18.0);
+        p.text_center(
+            Face::Ui,
+            kit::SIZE_LABEL,
+            label,
+            name,
+            if lit { pal.text } else { pal.muted },
         );
     }
-    out
 }
 
 // ---- Equalizer ---------------------------------------------------------------------------------

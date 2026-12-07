@@ -449,6 +449,18 @@ impl App {
     /// Takes hold of a slider at the press; the value jumps to the point unless the thumb was taken.
     fn grab(&mut self, s: Setting, r: Rect, x: f32, y: f32) {
         let shown = self.desk.shown(&self.model);
+        if self.hits.is_dial(s) {
+            let Some(slider) = s
+                .current(&shown)
+                .and_then(|v| slider_for(s, v, &shown, true))
+            else {
+                return;
+            };
+            let track = crate::dial::track(&slider, r, y);
+            let (cx, cy) = slider.thumb_center(track);
+            self.take(s, track, slider, cx, cy, 0.0);
+            return;
+        }
         let vertical = vertical(s, r);
         let Some(slider) = s
             .current(&shown)
@@ -1967,6 +1979,43 @@ mod tests {
         // Escape lets the slider go, and the keys are the page's again.
         assert!(app.slider_key(Some(&K::Escape), false));
         assert!(!app.slider_key(Some(&K::Left), false));
+    }
+
+    /// The SBX levels are dials: a press takes the level where it is, a drag up raises it and down lowers it, and
+    /// the release sends the last value, through the same desk as a slider.
+    #[test]
+    fn an_sbx_dial_is_taken_where_it_stands_and_dragged_up_and_down() {
+        let (mut app, rx) = test_app();
+        app.page = Page::Sbx;
+        draw_now(&mut app);
+        let s = Setting::EffectLevel(0);
+        assert!(app.hits.is_dial(s));
+        let r = app.hits.rect_of(Hit::Slide(s)).expect("the dial is live");
+        assert!((r.w - r.h).abs() < 0.01, "a dial is round: {r:?}");
+        let Some(Val::Int(was)) = s.current(&app.desk.shown(&app.model)) else {
+            panic!("a read value");
+        };
+        let (x, y) = (r.cx(), r.cy());
+        app.grab(s, r, x, y);
+        let c = app.capture.as_ref().expect("taken");
+        assert_eq!(s.val_of(c.slider.value()), Val::Int(was), "no jump");
+        while rx.try_recv().is_ok() {}
+        // Up by a tenth of the travel: about ten more.
+        let step = (crate::dial::TRAVEL - 18.0) / 10.0;
+        app.pointer_moved(x, y - step);
+        let up = (was + 10).min(100);
+        assert_eq!(s.current(&app.desk.shown(&app.model)), Some(Val::Int(up)));
+        // Down past where it started: less than it was (the dial clamps at 0).
+        app.pointer_moved(x, y + 2.0 * step);
+        let down = (was - 20).max(0);
+        assert_eq!(s.current(&app.desk.shown(&app.model)), Some(Val::Int(down)));
+        app.let_go();
+        assert!(app.capture.is_none());
+        let mut last = None;
+        while let Ok(Cmd::Write(w)) = rx.try_recv() {
+            last = Some((w.setting, w.val));
+        }
+        assert_eq!(last, Some((s, Val::Int(down))));
     }
 
     /// A first read that finds the G6: what `read_done` gets back from the worker.

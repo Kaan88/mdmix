@@ -144,6 +144,8 @@ pub struct Hits(
     Vec<(Rect, &'static str)>,
     /// What Tab reaches (the sliders and the focusable buttons), whole and in drawing order.
     Vec<(Hit, Rect)>,
+    /// The sliders drawn as dials (`crate::dial`): dragged up and down from where they stand.
+    Vec<Setting>,
 );
 
 impl Hit {
@@ -165,6 +167,16 @@ impl Hits {
             self.3.push((hit, r));
         }
         self.0.push((hit, r));
+    }
+
+    /// Marks the slider of `s` as a dial.
+    pub fn add_dial(&mut self, s: Setting) {
+        self.4.push(s);
+    }
+
+    /// Whether the slider of `s` was drawn as a dial.
+    pub fn is_dial(&self, s: Setting) -> bool {
+        self.4.contains(&s)
     }
 
     /// A region the keyboard reaches with Tab (a chain stage, a switch, the back button), kept whole like a slider's

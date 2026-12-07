@@ -15,6 +15,7 @@ mod args;
 mod cache;
 mod chain;
 mod desk;
+mod dial;
 mod dialog;
 mod facts;
 mod frame;
