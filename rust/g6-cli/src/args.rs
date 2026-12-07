@@ -14,6 +14,7 @@ use g6_proto::model::{
 use g6_proto::numtext::{float_text, parse_float, parse_int, quoted};
 use g6_proto::params::EQ_BAND_LABELS;
 use g6_proto::plan::{MixerSetting, Request, SbxSetting, Volume};
+use g6_proto::sbx_profiles::profile_ids;
 
 /// The version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -31,6 +32,7 @@ const RECORDING_AUDIO: &str = "Recording volume";
 const SBX: &str = "SBX effects";
 const EQUALIZER: &str = "Equalizer";
 const PROFILES: &str = "Saved settings";
+const WINDOWS: &str = "Windows sound settings (Windows only)";
 
 const ED: [&str; 2] = ["Enabled", "Disabled"];
 const CHANNELS: [&str; 3] = ["Both", "Left", "Right"];
@@ -62,6 +64,15 @@ fn int_0_30_step_10(s: &str) -> Result<i64, String> {
 
 fn int_0_100_step_20(s: &str) -> Result<i64, String> {
     int_choice(s, (0..=100).step_by(20))
+}
+
+fn int_balance(s: &str) -> Result<i64, String> {
+    let v = any_int(s)?;
+    if (-100..=100).contains(&v) {
+        Ok(v)
+    } else {
+        Err(format!("invalid balance: '{v}' (from -100 to 100)"))
+    }
 }
 
 fn any_int(s: &str) -> Result<i64, String> {
@@ -117,6 +128,13 @@ fn eq_preset_help() -> String {
          --eq-band in the same command are applied afterwards. The curve for the output currently in use is taken, \
          as read from the G6. Presets: {}.",
         preset_ids().collect::<Vec<_>>().join(", ")
+    )
+}
+
+fn sbx_profile_help() -> String {
+    format!(
+        "Load one of SBC's SBX profiles: the five SBX effects' switches and levels, the Smart Volume mode, Scout Mode and the SBX switch, e.g. \"Gaming\" or \"adventure and action\". The other --sbx-* options in the same command are applied afterwards. The settings for the output currently in use are taken, as read from the G6. Profiles: {}.",
+        profile_ids().collect::<Vec<_>>().join(", ")
     )
 }
 
@@ -200,22 +218,22 @@ pub struct Cli {
           default_value = "Both", hide_possible_values = true, hide_default_value = true,
           help = "Channels that --playback-volume applies to (default: both).")]
     pub playback_volume_channels: String,
-    #[arg(long, help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue, help = "Use stereo on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).")]
+    #[arg(long, help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue, help = "Use stereo on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.")]
     pub playback_speakers_to_stereo: bool,
     #[arg(long = "playback-speakers-to-5-1", help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Use 5.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).")]
+          help = "Use 5.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.")]
     pub playback_speakers_to_5_1: bool,
     #[arg(long = "playback-speakers-to-7-1", help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Use 7.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).")]
+          help = "Use 7.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.")]
     pub playback_speakers_to_7_1: bool,
     #[arg(long, help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Use stereo on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).")]
+          help = "Use stereo on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.")]
     pub playback_headphones_to_stereo: bool,
     #[arg(long = "playback-headphones-to-5-1", help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Use 5.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).")]
+          help = "Use 5.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.")]
     pub playback_headphones_to_5_1: bool,
     #[arg(long = "playback-headphones-to-7-1", help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Use 7.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).")]
+          help = "Use 7.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.")]
     pub playback_headphones_to_7_1: bool,
 
     // Decoder
@@ -250,6 +268,17 @@ pub struct Cli {
     #[arg(long, help_heading = LIGHTING, value_name = "SECONDS", value_parser = seconds,
           help = "Stop the effect after this many seconds (default: keep going until Ctrl+C).")]
     pub lighting_effect_duration: Option<f64>,
+    #[arg(long, help_heading = LIGHTING, value_name = "NAME",
+          help = "Apply a lighting profile saved with --lighting-profile-save; lighting options given on the command line are applied after it.")]
+    pub lighting_profile: Option<String>,
+    #[arg(long, help_heading = LIGHTING, value_name = "NAME",
+          help = "Save the lighting options of this command (--lighting-rgb or --lighting-disable, --lighting-effect, --lighting-effect-period, --lighting-volume-ring) as a named profile in the per-user data folder (shared with g6-gui), replacing one of the same name; they are applied as well. A dry run saves nothing.")]
+    pub lighting_profile_save: Option<String>,
+    #[arg(long, help_heading = LIGHTING, value_name = "NAME", help = "Delete a saved lighting profile.")]
+    pub lighting_profile_delete: Option<String>,
+    #[arg(long, help_heading = LIGHTING, action = ArgAction::SetTrue,
+          help = "List the saved lighting profiles and colour swatches.")]
+    pub lighting_profile_list: bool,
 
     // Mixer
     #[arg(long, help_heading = MIXER, value_name = "{Enabled|Disabled}", value_parser = ED,
@@ -428,6 +457,12 @@ pub struct Cli {
     #[arg(long, help_heading = SBX, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true, help = "Turn Scout mode on or off. Cannot be on together with SBX.")]
     pub scout_mode: Option<String>,
+    #[arg(long, help_heading = SBX, value_name = "NAME", help = sbx_profile_help())]
+    pub sbx_profile: Option<String>,
+    #[arg(long, help_heading = SBX, value_name = "{Speakers,Headphones}",
+          value_parser = ["Speakers", "Headphones"], hide_possible_values = true,
+          help = "Take the profile's settings for this output instead of the one in use.")]
+    pub sbx_profile_output: Option<String>,
 
     // Equalizer
     #[arg(long, help_heading = EQUALIZER, value_name = "{Enabled|Disabled}", value_parser = ED,
@@ -448,6 +483,39 @@ pub struct Cli {
           value_parser = ["Speakers", "Headphones"], hide_possible_values = true,
           help = "Take the preset's curve for this output instead of the one in use.")]
     pub eq_preset_output: Option<String>,
+
+    // Windows sound settings
+    #[arg(long, help_heading = WINDOWS, value_name = "ENDPOINT",
+          help = "Make a G6 endpoint the Windows default device and/or default communication device of its direction (as the Sound control panel's \"Set as Default\" does). ENDPOINT is the endpoint's name without the device part: Speakers, External Mic, SPDIF In, What U Hear or Line In. --status shows the current ones.")]
+    pub set_default_endpoint: Option<String>,
+    #[arg(long, help_heading = WINDOWS, value_name = "{Device|Communication|Both}",
+          value_parser = ["Device", "Communication", "Both"], hide_possible_values = true, default_value = "Both",
+          help = "Which default --set-default-endpoint sets.")]
+    pub set_default_endpoint_role: String,
+
+    #[arg(long, help_heading = WINDOWS, value_name = "{-100..100}", value_parser = int_balance, allow_hyphen_values = true,
+          help = "Left/right balance of the G6 playback endpoint (the default one when it is a G6, else the first) in Windows (-100 left only, 0 centred, 100 right only); --status shows it.")]
+    pub playback_balance: Option<i64>,
+    #[arg(long, help_heading = WINDOWS, value_name = "{-100..100}", value_parser = int_balance, allow_hyphen_values = true,
+          help = "Left/right balance of Line In in Windows (-100 left only, 0 centred, 100 right only); --status shows it.")]
+    pub mixer_recording_line_in_balance: Option<i64>,
+    #[arg(long, help_heading = WINDOWS, value_name = "{-100..100}", value_parser = int_balance, allow_hyphen_values = true,
+          help = "Left/right balance of External Mic in Windows (-100 left only, 0 centred, 100 right only); --status shows it.")]
+    pub mixer_recording_external_mic_balance: Option<i64>,
+    #[arg(long, help_heading = WINDOWS, value_name = "{-100..100}", value_parser = int_balance, allow_hyphen_values = true,
+          help = "Left/right balance of SPDIF In in Windows (-100 left only, 0 centred, 100 right only); --status shows it.")]
+    pub mixer_recording_spdif_in_balance: Option<i64>,
+    #[arg(long, help_heading = WINDOWS, value_name = "{-100..100}", value_parser = int_balance, allow_hyphen_values = true,
+          help = "Left/right balance of What U Hear in Windows (-100 left only, 0 centred, 100 right only); --status shows it.")]
+    pub mixer_recording_what_u_hear_balance: Option<i64>,
+
+    #[arg(long, help_heading = WINDOWS, value_name = "{all|FL|FR|C|LFE|BL|BR|SL|SR}",
+          value_parser = ["all", "FL", "FR", "C", "LFE", "BL", "BR", "SL", "SR"], hide_possible_values = true,
+          help = "Play a short burst of noise through the G6 playback endpoint on one channel, or on each channel of the current Windows speaker setup in turn (all), about 1.3 s per channel, at the Windows volume. Played by this program (WASAPI shared mode); nothing is sent to the G6.")]
+    pub playback_speaker_test: Option<String>,
+    #[arg(long, help_heading = WINDOWS, action = ArgAction::SetTrue,
+          help = "Hear your microphone as others do (SBC's Voice Morph \"Test\"): record 3 s from the G6's External Mic, then play it back through the G6. The G6 applies its microphone effects, Voice Morph among them, before the sound reaches the computer, so the playback carries them. Nothing is sent to the G6.")]
+    pub recording_voice_morph_test: bool,
 
     // Saved settings
     #[arg(long, help_heading = PROFILES, value_name = "FILE",
@@ -515,7 +583,7 @@ pub fn render_help() -> String {
 }
 
 /// Settings that only change how an action runs; not an action on their own.
-const NON_ACTION: [&str; 7] = [
+const NON_ACTION: [&str; 9] = [
     "dry_run",
     "debug",
     "json",
@@ -523,6 +591,8 @@ const NON_ACTION: [&str; 7] = [
     "lighting_effect_period",
     "lighting_effect_duration",
     "eq_preset_output",
+    "sbx_profile_output",
+    "set_default_endpoint_role",
 ];
 
 fn to_bool(s: &str) -> bool {
@@ -613,6 +683,10 @@ impl Cli {
                 "lighting_effect_duration",
                 f(&self.lighting_effect_duration),
             ),
+            ("lighting_profile", s(&self.lighting_profile)),
+            ("lighting_profile_save", s(&self.lighting_profile_save)),
+            ("lighting_profile_delete", s(&self.lighting_profile_delete)),
+            ("lighting_profile_list", b(self.lighting_profile_list)),
             ("mixer_playback_mute", s(&self.mixer_playback_mute)),
             (
                 "mixer_monitoring_line_in_mute",
@@ -762,10 +836,39 @@ impl Cli {
             ("sbx_dialog_plus_value", i(&self.sbx_dialog_plus_value)),
             ("sbx", s(&self.sbx)),
             ("scout_mode", s(&self.scout_mode)),
+            ("sbx_profile", s(&self.sbx_profile)),
+            ("sbx_profile_output", s(&self.sbx_profile_output)),
             ("eq", s(&self.eq)),
             ("eq_preamp", f(&self.eq_preamp)),
             ("eq_band", bands),
             ("eq_preset", s(&self.eq_preset)),
+            ("set_default_endpoint", s(&self.set_default_endpoint)),
+            (
+                "set_default_endpoint_role",
+                quoted(&self.set_default_endpoint_role),
+            ),
+            ("playback_balance", i(&self.playback_balance)),
+            (
+                "mixer_recording_line_in_balance",
+                i(&self.mixer_recording_line_in_balance),
+            ),
+            (
+                "mixer_recording_external_mic_balance",
+                i(&self.mixer_recording_external_mic_balance),
+            ),
+            (
+                "mixer_recording_spdif_in_balance",
+                i(&self.mixer_recording_spdif_in_balance),
+            ),
+            (
+                "mixer_recording_what_u_hear_balance",
+                i(&self.mixer_recording_what_u_hear_balance),
+            ),
+            ("playback_speaker_test", s(&self.playback_speaker_test)),
+            (
+                "recording_voice_morph_test",
+                b(self.recording_voice_morph_test),
+            ),
             ("profile_save", s(&self.profile_save)),
             ("profile_load", s(&self.profile_load)),
             ("eq_preset_output", s(&self.eq_preset_output)),
@@ -881,6 +984,13 @@ impl Cli {
                 .recording_voice_clarity_mic_eq_preset
                 .as_deref()
                 .and_then(MicEqPreset::from_name),
+            sbx_profile: self.sbx_profile.clone().map(|id| {
+                let output = self
+                    .sbx_profile_output
+                    .as_deref()
+                    .and_then(Output::from_name);
+                (id, output)
+            }),
             voice_morph: b(&self.recording_voice_morph),
             voice_morph_voice: self
                 .recording_voice_morph_voice

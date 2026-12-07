@@ -51,6 +51,8 @@ pub enum Setting {
     MicSmartVolume,
     MicEq,
     MicEqPreset,
+    /// One of SBC's SBX profiles (an index into `sbx_profiles::profile_ids`), written as `--sbx-profile`.
+    SbxProfile,
     /// The Voice Morph switch (`95 0a`).
     VoiceMorph,
     /// The Voice Morph voice: an index into `VoiceMorphVoice::all()`.
@@ -83,6 +85,18 @@ pub enum Setting {
     /// The same for a recording endpoint (index into [`RECORDING`]): the External Mic is SBC's Recording >
     /// Microphone "Audio Quality", Line In, SPDIF In and What U Hear its Other Input ones.
     RecordingQuality(u8),
+    /// Windows' speaker setup of the G6 playback endpoint: an index into `facts::LAYOUTS` (the CLI's
+    /// `--playback-speakers-to-*`). Windows keeps one for the endpoint, so it is set for the output in use.
+    SpeakerSetup,
+    /// Windows' left/right balance (-100..100) of an endpoint: an index into `model::OS_ENDPOINTS` (the CLI's
+    /// `--playback-balance` and `--mixer-recording-*-balance`).
+    Balance(u8),
+    /// Make the endpoint (index into `model::OS_ENDPOINTS`) Windows' default device of its direction (the CLI's
+    /// `--set-default-endpoint NAME --set-default-endpoint-role Device`). Only On can be written: Windows has no
+    /// "not default", another device is made the default instead.
+    DefaultDevice(u8),
+    /// The same for the default communication device (`--set-default-endpoint-role Communication`).
+    DefaultComm(u8),
 }
 
 /// One Windows mixer change: what Core Audio writes instead of an HID report.
@@ -105,6 +119,20 @@ pub enum OsWrite {
     MonitoringMute { strip: String, muted: bool },
     /// `IAudioVolumeLevel::SetLevelUniform`, already clamped to the part's range.
     MonitoringLevel { strip: String, db: f64 },
+    /// `IPolicyConfig` `SetPropertyValue` and `SetDeviceFormat`: the playback endpoint's speaker setup.
+    SpeakerSetup(g6_osaudio::settings::SpeakerSetup),
+    /// `IAudioEndpointVolume::SetChannelVolumeLevelScalar` on the first two channels; `endpoint` as above.
+    Balance {
+        flow: Flow,
+        endpoint: Option<String>,
+        balance: i64,
+    },
+    /// `IPolicyConfig::SetDefaultEndpoint`; `endpoint` as above.
+    DefaultEndpoint {
+        flow: Flow,
+        endpoint: Option<String>,
+        role: g6_osaudio::settings::DefaultRole,
+    },
     /// `IPolicyConfig::SetDeviceFormat`: the endpoint's default format; `endpoint` as above.
     DeviceFormat {
         flow: Flow,
@@ -291,6 +319,7 @@ impl Setting {
         }
         v.extend([
             S::SmartMode,
+            S::SbxProfile,
             S::Output,
             S::DirectMode,
             S::SpdifDirect,
@@ -327,6 +356,10 @@ impl Setting {
         v.extend((0..4).map(S::MonitoringLevel));
         v.push(S::PlaybackQuality);
         v.extend((0..4).map(S::RecordingQuality));
+        v.push(S::SpeakerSetup);
+        for i in 0..crate::model::OS_ENDPOINTS as u8 {
+            v.extend([S::Balance(i), S::DefaultDevice(i), S::DefaultComm(i)]);
+        }
         v
     }
 
@@ -343,6 +376,10 @@ impl Setting {
                 | S::MonitoringLevel(_)
                 | S::PlaybackQuality
                 | S::RecordingQuality(_)
+                | S::SpeakerSetup
+                | S::Balance(_)
+                | S::DefaultDevice(_)
+                | S::DefaultComm(_)
         )
     }
 
@@ -380,6 +417,7 @@ impl Setting {
                 format!("SBX {}", EFFECT_NAMES[usize::from(i).min(4)])
             }
             S::SmartMode => "Smart Volume mode".into(),
+            S::SbxProfile => "SBX profile".into(),
             S::Output => "Output".into(),
             S::DirectMode => "Direct mode".into(),
             S::SpdifDirect => "SPDIF-Out Direct".into(),
@@ -415,6 +453,13 @@ impl Setting {
             S::MonitoringLevel(i) => format!("{} level", strip_name(&MONITORING, i)),
             S::PlaybackQuality => "Playback audio quality".into(),
             S::RecordingQuality(i) => format!("{} audio quality", strip_name(&RECORDING, i)),
+            S::SpeakerSetup => "Speaker setup".into(),
+            S::Balance(i) => format!("{} balance", crate::model::os_endpoint(i).2),
+            S::DefaultDevice(i) => format!("{} as default device", crate::model::os_endpoint(i).2),
+            S::DefaultComm(i) => format!(
+                "{} as default communication device",
+                crate::model::os_endpoint(i).2
+            ),
         }
     }
 
@@ -431,6 +476,7 @@ impl Setting {
             S::EffectOn(i) => EFFECT_FLAGS[usize::from(i).min(4)].into(),
             S::EffectLevel(i) => format!("{}-value", EFFECT_FLAGS[usize::from(i).min(4)]),
             S::SmartMode => "--sbx-smart-volume-special-value".into(),
+            S::SbxProfile => "--sbx-profile".into(),
             S::Output => "--set-output".into(),
             S::DirectMode => "--playback-direct-mode".into(),
             S::SpdifDirect => "--playback-spdif-out-direct-mode".into(),
@@ -465,7 +511,11 @@ impl Setting {
             | S::MonitoringMute(_)
             | S::MonitoringLevel(_)
             | S::PlaybackQuality
-            | S::RecordingQuality(_) => return None,
+            | S::RecordingQuality(_)
+            | S::SpeakerSetup
+            | S::Balance(_)
+            | S::DefaultDevice(_)
+            | S::DefaultComm(_) => return None,
         })
     }
 
@@ -474,7 +524,7 @@ impl Setting {
     pub fn undoable(self) -> bool {
         !matches!(
             self,
-            Setting::Output | Setting::DirectMode | Setting::EqPreset
+            Setting::Output | Setting::DirectMode | Setting::EqPreset | Setting::SbxProfile
         )
     }
 
@@ -490,6 +540,7 @@ impl Setting {
             S::EffectLevel(_) => Some((0.0, 100.0, 1.0)),
             S::NoiseReduction => Some((0.0, 100.0, 20.0)),
             S::MasterVolume | S::RecordingVolume(_) => Some((0.0, 100.0, 1.0)),
+            S::Balance(_) => Some((-100.0, 100.0, 1.0)),
             S::EqPreamp | S::EqBand(_) => Some((EQ_GAIN_MIN_DB as f32, EQ_GAIN_MAX_DB as f32, 0.5)),
             _ => None,
         }
@@ -586,6 +637,7 @@ impl Setting {
             // Faster, Slower.
             Setting::EffectPeriod => (k < PERIOD_LABELS.len()).then_some(Val::Int(k as i64)),
             Setting::Output => (k < 2).then_some(Val::Int(k as i64)),
+            Setting::SpeakerSetup => (k < facts::LAYOUTS.len()).then_some(Val::Int(k as i64)),
             Setting::DecoderMode => (k < 3).then_some(Val::Int(k as i64)),
             Setting::MicBoost => facts::MIC_BOOSTS
                 .get(k)
@@ -602,6 +654,10 @@ impl Setting {
                 .iter()
                 .enumerate()
                 .map(|(i, f)| (f.label().to_string(), Val::Int(i as i64)))
+                .collect(),
+            Setting::SbxProfile => g6_proto::sbx_profiles::profile_ids()
+                .enumerate()
+                .map(|(i, id)| (facts::profile_label(id), Val::Int(i as i64)))
                 .collect(),
             Setting::EqPreset => eq_presets::preset_ids()
                 .enumerate()
@@ -634,14 +690,19 @@ impl Setting {
             (_, Val::On(b)) => if b { "On" } else { "Off" }.into(),
             (S::EffectLevel(_) | S::NoiseReduction, Val::Int(n)) => format!("{n} %"),
             (S::MasterVolume | S::RecordingVolume(_), Val::Int(n)) => format!("{n} %"),
+            (S::Balance(_), Val::Int(n)) => facts::balance_text(n),
             (S::EqPreamp | S::EqBand(_) | S::MonitoringLevel(_), Val::Int(t)) => {
                 facts::db(t as f64 / 10.0)
             }
             (S::MicBoost, Val::Int(n)) => format!("{n} dB"),
             (S::SmartMode, Val::Int(n)) => pick(&facts::SMART_MODES, n),
             (S::Output, Val::Int(n)) => pick(&facts::OUTPUTS, n),
+            (S::SpeakerSetup, Val::Int(n)) => pick(&facts::LAYOUTS, n),
             (S::DecoderMode, Val::Int(n)) => pick(&facts::DECODER_MODES, n),
-            (S::DacFilter | S::EqPreset | S::MicEqPreset | S::VoiceMorphVoice, Val::Int(n)) => self
+            (
+                S::DacFilter | S::EqPreset | S::SbxProfile | S::MicEqPreset | S::VoiceMorphVoice,
+                Val::Int(n),
+            ) => self
                 .options()
                 .into_iter()
                 .find(|(_, o)| *o == Val::Int(n))
@@ -689,6 +750,7 @@ impl Setting {
                 &facts::SMART_MODES,
                 s.smart_volume_mode.as_deref(),
             )),
+            S::SbxProfile => index(facts::sbx_profile_index(s)),
             S::Output => index(facts::output_index(s)),
             S::DirectMode => on(s.direct_mode),
             S::SpdifDirect => on(s.spdif_direct),
@@ -750,6 +812,25 @@ impl Setting {
             S::PlaybackQuality | S::RecordingQuality(_) => {
                 self.formats(mixer)?.0.current.as_ref().map(format_val)
             }
+            S::SpeakerSetup => index(mixer?.layout_index()),
+            S::Balance(i) => mixer?
+                .balance
+                .get(usize::from(i))
+                .copied()
+                .flatten()
+                .map(Val::Int),
+            S::DefaultDevice(i) => mixer?
+                .defaults
+                .get(usize::from(i))
+                .copied()
+                .flatten()
+                .map(|(d, _)| Val::On(d)),
+            S::DefaultComm(i) => mixer?
+                .defaults
+                .get(usize::from(i))
+                .copied()
+                .flatten()
+                .map(|(_, c)| Val::On(c)),
         }
     }
 
@@ -775,6 +856,12 @@ impl Setting {
             return Some(
                 close(pre, have_pre) && bands.iter().zip(have).all(|((_, a), b)| close(*a, b)),
             );
+        }
+        if self == Setting::SbxProfile {
+            // Profiles can share settings: the one asked for counts as there when its settings are.
+            let Val::Int(i) = v else { return None };
+            facts::sbx_profile_is_on(&m.heard, 0)?;
+            return facts::sbx_profile_is_on(&m.status, usize::try_from(i).ok()?);
         }
         if self.unreadable() {
             return None;
@@ -822,6 +909,22 @@ impl Setting {
                     let mut all = s.sbx.unwrap_or_default();
                     all[SbxControl::SmartVolume.index()].level = Some(50);
                     s.sbx = Some(all);
+                }
+            }
+            S::SbxProfile => {
+                let id = g6_proto::sbx_profiles::profile_ids().nth(idx);
+                if let (Some(out), Some(id)) = (facts::output_of(s), id)
+                    && let Ok(p) = g6_proto::sbx_profiles::sbx_profile(id, out)
+                {
+                    let mut all = s.sbx.unwrap_or_default();
+                    for (e, (on, level)) in all.iter_mut().zip(p.effects) {
+                        e.enabled = Some(on);
+                        e.level = Some(level);
+                    }
+                    s.sbx = Some(all);
+                    s.smart_volume_mode = Some(p.smart_volume_mode.name().to_string());
+                    s.sbx_enabled = Some(p.sbx);
+                    s.scout_mode = Some(p.scout_mode);
                 }
             }
             S::Output => s.output = facts::OUTPUTS.get(idx).map(|n| n.to_string()),
@@ -893,7 +996,8 @@ impl Setting {
             S::MasterVolume | S::MasterMute => {}
             S::RecordingVolume(_) | S::RecordingMute(_) => {}
             S::MonitoringMute(_) | S::MonitoringLevel(_) => {}
-            S::PlaybackQuality | S::RecordingQuality(_) => {}
+            S::PlaybackQuality | S::RecordingQuality(_) | S::SpeakerSetup => {}
+            S::Balance(_) | S::DefaultDevice(_) | S::DefaultComm(_) => {}
         }
     }
 
@@ -935,6 +1039,33 @@ impl Setting {
                     fc.current = Some(*f);
                 }
             }
+            S::SpeakerSetup => {
+                mx.speaker_layout = usize::try_from(int)
+                    .ok()
+                    .and_then(|i| facts::LAYOUTS.get(i))
+                    .map(|l| l.to_string());
+            }
+            S::Balance(i) => {
+                if let Some(b) = mx.balance.get_mut(usize::from(i)) {
+                    *b = Some(int.clamp(-100, 100));
+                }
+            }
+            S::DefaultDevice(i) | S::DefaultComm(i) => {
+                // The one made default takes the role from the other endpoints of its direction.
+                let flow = crate::model::os_endpoint(i).0;
+                let device = matches!(self, S::DefaultDevice(_));
+                for (k, d) in mx.defaults.iter_mut().enumerate() {
+                    let Some((dev, com)) = d.as_mut() else {
+                        continue;
+                    };
+                    let slot = if device { dev } else { com };
+                    if k == usize::from(i) {
+                        *slot = on;
+                    } else if on && crate::model::os_endpoint(k as u8).0 == flow {
+                        *slot = false;
+                    }
+                }
+            }
             _ => unreachable!("not a mixer setting"),
         }
     }
@@ -966,6 +1097,15 @@ impl Setting {
                     .and_then(|n| SmartVolumeMode::from_name(n))
                     .ok_or_else(bad)?,
             ),
+            S::SbxProfile => {
+                let id = idx(v)
+                    .and_then(|i| g6_proto::sbx_profiles::profile_ids().nth(i))
+                    .ok_or_else(bad)?;
+                // The settings for the output in use, named, as `--sbx-profile ID --sbx-profile-output OUT` writes.
+                let out = facts::output_of(&m.status)
+                    .ok_or("The output isn't known, so the profile's settings can't be chosen.")?;
+                A::SbxProfile(id.to_string(), Some(out))
+            }
             S::Output => A::SetOutput(match idx(v) {
                 Some(0) => Output::Speakers,
                 Some(1) => Output::Headphones,
@@ -1043,7 +1183,11 @@ impl Setting {
             | S::MonitoringMute(_)
             | S::MonitoringLevel(_)
             | S::PlaybackQuality
-            | S::RecordingQuality(_) => {
+            | S::RecordingQuality(_)
+            | S::SpeakerSetup
+            | S::Balance(_)
+            | S::DefaultDevice(_)
+            | S::DefaultComm(_) => {
                 return Err(format!("{} is set through Windows, not HID.", self.label()));
             }
         })
@@ -1129,6 +1273,42 @@ impl Setting {
                     format,
                 })
             }
+            S::SpeakerSetup => {
+                use g6_osaudio::settings::SpeakerSetup as Sp;
+                Target::Os(OsWrite::SpeakerSetup(match number(v) {
+                    Some(0) => Sp::Stereo,
+                    Some(1) => Sp::FivePointOne,
+                    Some(2) => Sp::SevenPointOne,
+                    _ => return Err(bad()),
+                }))
+            }
+            S::Balance(i) => {
+                let (flow, endpoint, _) = crate::model::os_endpoint(i);
+                Target::Os(OsWrite::Balance {
+                    flow,
+                    endpoint: endpoint.map(str::to_string),
+                    balance: number(v).ok_or_else(bad)?.clamp(-100, 100),
+                })
+            }
+            S::DefaultDevice(i) | S::DefaultComm(i) => {
+                use g6_osaudio::settings::DefaultRole;
+                if switch(v) != Some(true) {
+                    return Err(format!(
+                        "Windows can't make a device not the default: make another one the default instead ({}).",
+                        self.label()
+                    ));
+                }
+                let (flow, endpoint, _) = crate::model::os_endpoint(i);
+                Target::Os(OsWrite::DefaultEndpoint {
+                    flow,
+                    endpoint: endpoint.map(str::to_string),
+                    role: if matches!(self, S::DefaultDevice(_)) {
+                        DefaultRole::Device
+                    } else {
+                        DefaultRole::Communication
+                    },
+                })
+            }
             _ => Target::Hid(self.action(v, m)?),
         })
     }
@@ -1159,6 +1339,30 @@ fn mixer_close(s: Setting, have: Val, want: Val, m: &Model) -> bool {
         _ => 1,
     };
     (h - w).abs() <= tol
+}
+
+/// The writes that apply a saved lighting profile, in order: the light (off, or on in its colour), the effect and
+/// the volume ring. An effect's own period isn't one of the window's choices, so it is left as the effect's.
+pub fn lighting_profile_intents(
+    p: &g6_device::lighting_store::LightingProfile,
+) -> Vec<(Setting, Val)> {
+    let mut v = Vec::new();
+    match (p.on, p.rgb) {
+        (Some(false), _) => {
+            v.push((Setting::Effect, Val::Int(0)));
+            v.push((Setting::Lighting, Val::On(false)));
+        }
+        (_, Some(rgb)) => v.push((Setting::Colour, rgb_val(rgb))),
+        _ => {}
+    }
+    if p.on != Some(false) {
+        let effect = p.effect.as_deref().and_then(|e| Effect::from_name(e).ok());
+        v.push((Setting::Effect, Val::Int(effect_index(effect) as i64)));
+    }
+    if let Some(ring) = p.ring {
+        v.push((Setting::VolumeRing, Val::On(ring)));
+    }
+    v
 }
 
 /// The run the worker streams for `effect`: the effect's own period (the CLI's default), the window's colour where
@@ -1361,6 +1565,12 @@ pub fn argv(s: Setting, v: Val, m: &Model) -> Result<Vec<String>, String> {
                 out.name().into(),
             ]
         }
+        A::SbxProfile(id, Some(out)) => vec![
+            "--sbx-profile".into(),
+            id,
+            "--sbx-profile-output".into(),
+            out.name().into(),
+        ],
         A::MicEqPreset(p) => flag(&own, &[p.name().into()]),
         A::VoiceMorphVoice(voice) => flag(&own, &[voice.name().into()]),
         A::SmartVolumeMode(m) => flag(&own, &[m.name().into()]),
@@ -1599,7 +1809,7 @@ mod tests {
                 let mut m = Sample::Busy.model();
                 m.colour = Some([255, 0, 0]);
                 s.put(v, &mut m);
-                if s == Setting::EqPreset {
+                if s == Setting::EqPreset || s == Setting::SbxProfile {
                     assert_eq!(s.confirmed(v, &m), Some(true), "{s:?} {v:?}");
                 } else if !s.unreadable() {
                     assert_eq!(s.current(&m), Some(v), "{s:?} {v:?}");

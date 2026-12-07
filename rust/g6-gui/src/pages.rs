@@ -17,8 +17,8 @@ use crate::dial;
 use crate::facts::{self, DASH};
 use crate::intent::{self, SWATCHES, Setting, Val};
 use crate::kit::{
-    self, Bind, Card, Ctl, Draw, Env, Hit, Item, Part, Tone, Why, dd, dimmed, live_seg, row, seg,
-    seg_sm, value,
+    self, Bind, Card, Ctl, Draw, Env, Hit, Item, Job, Part, Tone, Why, dd, dimmed, live_seg, row,
+    seg, seg_sm, value,
 };
 use crate::levels::{Meters, NO_METER};
 use crate::model::{Conn, MONITORING, MixerView, Model, Page, RECORDING, Strip};
@@ -247,6 +247,7 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
                 f: Box::new(move |p, env, r| sbx_dials(p, env, r, &dials, effects_off)),
             }))
             .then(Part::Items(vec![
+                profile_row(m),
                 row(
                     "Smart Volume mode",
                     seg_sm(&facts::SMART_MODES, sel, live(Setting::SmartMode)),
@@ -261,6 +262,86 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
             .off(bypassed),
     );
     out
+}
+
+/// Windows' settings of an endpoint of `model::OS_ENDPOINTS` beside its volume: the left/right balance, and the
+/// "Set Default" pair (default device, default communication device), each a switch that is on where the endpoint
+/// has that role.
+fn endpoint_rows(m: &Model, i: u8, with_name: bool) -> Vec<Item> {
+    let mx = m.mixer.as_ref();
+    let name = crate::model::os_endpoint(i).2;
+    let label = |what: &str| {
+        if with_name {
+            format!("{name} {what}")
+        } else {
+            let mut c = what.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect())
+                .unwrap_or_default()
+        }
+    };
+    let k = usize::from(i);
+    let bal = mx.and_then(|x| x.balance[k]);
+    let defaults = mx.and_then(|x| x.defaults[k]);
+    let gate = |present: bool, s: Setting| {
+        if !cfg!(windows) {
+            Bind::Off(Why::NotWindows)
+        } else if present {
+            live(s)
+        } else {
+            Bind::Off(Why::NoEndpoint)
+        }
+    };
+    let role = |on: Option<bool>, s: Setting| match on {
+        Some(true) => Bind::Off(Why::AlreadyDefault),
+        _ => gate(on.is_some(), s),
+    };
+    vec![
+        row(
+            &label("balance"),
+            Ctl::Slider {
+                frac: bal.map(|b| ((b + 100) as f32 / 200.0).clamp(0.0, 1.0)),
+                reading: bal.map_or(DASH.into(), facts::balance_text),
+                from_middle: true,
+                bind: gate(bal.is_some(), Setting::Balance(i)),
+            },
+        )
+        .help("Windows' left/right balance of this endpoint.")
+        .item(),
+        toggle_row(
+            &label("default device"),
+            defaults.map(|d| d.0),
+            role(defaults.map(|d| d.0), Setting::DefaultDevice(i)),
+        )
+        .help("Windows' default device of this direction (Set as Default Device).")
+        .item(),
+        toggle_row(
+            &label("default communication device"),
+            defaults.map(|d| d.1),
+            role(defaults.map(|d| d.1), Setting::DefaultComm(i)),
+        )
+        .help("Windows' default communication device (Set as Default Communication Device).")
+        .item(),
+    ]
+}
+
+/// SBC's SBX profiles (Gaming, Music, Movie, ...) as a dropdown: the one whose settings are on the G6 for the
+/// output in use, or "Custom".
+fn profile_row(m: &Model) -> Item {
+    let s = &m.status;
+    let text = match (s.sbx.is_some(), Setting::SbxProfile.current(m)) {
+        (false, _) => DASH.to_string(),
+        (true, Some(v)) => Setting::SbxProfile.text(v),
+        (true, None) => "Custom".to_string(),
+    };
+    let bind = if facts::output_of(s).is_some() {
+        live(Setting::SbxProfile)
+    } else {
+        Bind::Off(Why::NoOutput)
+    };
+    row("Profile", dd(text, &[], bind))
+        .help("Sets the five effects, the Smart Volume mode, Scout Mode and SBX as the profile has them for the output in use.")
+        .item()
 }
 
 /// The height of the row of SBX dials: the dial, its switch and its name.
@@ -279,7 +360,8 @@ fn sbx_dials(
     let col_w = r.w / n;
     let d = (col_w - 16.0).clamp(48.0, 96.0);
     for (k, (level, on, name, i)) in dials.iter().enumerate() {
-        let cx = r.x + col_w * (k as f32 + 0.5);
+        // Whole pixels: the dial, its switch and its name share one centre, and the switches one baseline.
+        let cx = (r.x + col_w * (k as f32 + 0.5)).round();
         let dial_r = Rect::new(cx - d / 2.0, r.y + 4.0, d, d);
         let lit = !effects_off && *on != Some(false);
         dial::draw(
@@ -293,7 +375,7 @@ fn sbx_dials(
         );
         let sw = Rect::new(
             cx - kit::TOGGLE_W / 2.0,
-            dial_r.bottom() + 10.0,
+            (dial_r.bottom() + 10.0).round(),
             kit::TOGGLE_W,
             kit::TOGGLE_H,
         );
@@ -692,10 +774,10 @@ fn layout_note(m: &Model) -> String {
     let layout = m.mixer.as_ref().and_then(|v| v.speaker_layout.as_deref());
     match layout {
         Some(l) if m.mixer.as_ref().and_then(MixerView::layout_index).is_none() => {
-            format!("Kept per output. Windows has the output set to {l}, which is none of these.")
+            format!("Windows has the output set to {l}, which is none of these.")
         }
-        Some(_) => "Kept per output. The choice shown is the one Windows has for the output in use; the other output's isn't read.".into(),
-        None => "Kept per output. The speaker setup is read from Windows; it isn't known here, so none is chosen.".into(),
+        Some(_) => "Windows' speaker setup of the G6, set and read for the output in use (nothing is sent to the G6, as with SBC); the other output's isn't read.".into(),
+        None => "The speaker setup is read from Windows; it isn't known here, so none is chosen.".into(),
     }
 }
 
@@ -713,7 +795,11 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
             seg(
                 &facts::LAYOUTS,
                 if out_idx == Some(i) { layout_now } else { None },
-                Bind::Off(Why::SpeakerSetup),
+                if out_idx == Some(i) && cfg!(windows) && m.mixer.is_some() {
+                    live(Setting::SpeakerSetup)
+                } else {
+                    Bind::Off(Why::SpeakerSetup)
+                },
             ),
         );
         if out_idx == Some(i) {
@@ -771,11 +857,12 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
                         bind: vol_bind,
                     },
                 )
+                .mute(master.and_then(|x| x.muted), mute_bind)
                 .item(),
-                row("Mute", Ctl::Toggle(master.and_then(|x| x.muted), mute_bind)).item(),
             ]
             .into_iter()
             .chain(quality_row(m, Setting::PlaybackQuality, "Audio Quality"))
+            .chain(endpoint_rows(m, 0, false))
             .chain([
                 Item::Sub("Speaker setup".into()),
                 layout_row(0),
@@ -822,7 +909,121 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
         )
         .span(),
         Card::new("Decoder", decoder).span(),
+        speakers_card(m),
     ]
+}
+
+/// The speakers of Windows' speaker setup round the listener, as SBC draws them: a click plays noise on that one
+/// speaker (Windows), the button below on each in turn.
+fn speakers_card(m: &Model) -> Card<'static> {
+    let mask = m
+        .mixer
+        .as_ref()
+        .and_then(MixerView::layout_index)
+        .map(|i| [0x3u32, 0x60F, 0x63F][i]);
+    let speakers: Vec<(u8, &'static str, &'static str)> = mask
+        .map(|mask| {
+            g6_osaudio::signal::channels_of_mask(mask)
+                .into_iter()
+                .filter_map(|(_, short, long)| {
+                    g6_osaudio::signal::SPEAKER_BITS
+                        .iter()
+                        .position(|(_, s, _)| *s == short)
+                        .map(|k| (k as u8, short, long))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let can = cfg!(windows) && !speakers.is_empty();
+    let note = if !cfg!(windows) {
+        "The speaker test plays through Windows: not available on this system."
+    } else if speakers.is_empty() {
+        "Windows' speaker setup isn't known, so there are no speakers to test."
+    } else {
+        "Click a speaker to hear noise from it alone, or test each in turn. Played by this window through Windows; nothing is sent to the G6."
+    };
+    let mut items = vec![Item::Note(note.into())];
+    if can {
+        items.push(Item::Inline(vec![(
+            String::new(),
+            Ctl::Button {
+                label: "Test all speakers".into(),
+                hit: Hit::Run(Job::SpeakerTest(kit::ALL_SPEAKERS)),
+            },
+        )]));
+    }
+    Card::new("Speaker test", vec![])
+        .then(Part::Draw(Draw {
+            h: 220.0,
+            f: Box::new(move |p, env, r| speaker_diagram(p, env, r, &speakers, can)),
+        }))
+        .then(Part::Items(items))
+        .span()
+}
+
+/// Where a speaker stands round the listener, in degrees clockwise from straight ahead.
+fn speaker_angle(short: &str) -> f32 {
+    match short {
+        "FL" => -30.0,
+        "FR" => 30.0,
+        "C" => 0.0,
+        "LFE" => 15.0,
+        "SL" => -90.0,
+        "SR" => 90.0,
+        "BL" => -145.0,
+        "BR" => 145.0,
+        _ => 180.0,
+    }
+}
+
+fn speaker_diagram(
+    p: &mut Painter,
+    env: &mut Env,
+    r: Rect,
+    speakers: &[(u8, &'static str, &'static str)],
+    can: bool,
+) {
+    let pal = env.pal;
+    let c = (r.cx(), r.y + r.h / 2.0);
+    let rad = (r.h / 2.0 - 26.0).max(20.0);
+    // the circle the speakers stand on, and the listener in the middle
+    p.rbox(
+        Rect::new(c.0 - rad, c.1 - rad, rad * 2.0, rad * 2.0),
+        rad,
+        mix(pal.text, pal.popup, 0.85),
+    );
+    p.rbox(
+        Rect::new(
+            c.0 - rad + 2.0,
+            c.1 - rad + 2.0,
+            rad * 2.0 - 4.0,
+            rad * 2.0 - 4.0,
+        ),
+        rad - 2.0,
+        pal.popup,
+    );
+    p.rbox(Rect::new(c.0 - 9.0, c.1 - 9.0, 18.0, 18.0), 9.0, pal.muted);
+    for (k, short, long) in speakers {
+        // the subwoofer sits a little inside the circle, beside the centre
+        let (a, d) = if *short == "LFE" {
+            (speaker_angle(short), rad * 0.55)
+        } else {
+            (speaker_angle(short), rad)
+        };
+        let t = a.to_radians();
+        // spread sideways, so the front three don't touch
+        let (x, y) = (c.0 + d * 1.8 * t.sin(), c.1 - d * t.cos());
+        let b = Rect::new(x - 22.0, y - 13.0, 44.0, 26.0);
+        if can {
+            env.button(p, &pal, b, short, Hit::Run(Job::SpeakerTest(*k)));
+            env.hits.add(Hit::Run(Job::SpeakerTest(*k)), b);
+            env.hits.add_tip(b, long);
+        } else {
+            p.rbox(b, 6.0, mix(pal.text, pal.popup, 0.85));
+            let w = p.measure(Face::Ui, 12.0, short);
+            p.text(Face::Ui, 12.0, x - w / 2.0, y, short, pal.muted, 44.0);
+        }
+    }
 }
 
 // ---- Mixer -------------------------------------------------------------------------------------
@@ -928,6 +1129,13 @@ fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'static>> {
                     "Windows gave no mixer, so every strip shows —. Levels and mutes are Windows' own (Core Audio).".into()
                 }),
             ],
+        )
+        .span(),
+        Card::new(
+            "Balance and default devices",
+            (0..crate::model::OS_ENDPOINTS as u8)
+                .flat_map(|i| endpoint_rows(m, i, true))
+                .collect(),
         )
         .span(),
     ]
@@ -1146,34 +1354,33 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
         let st = m.mixer.as_ref().map(|v| v.recording[i]);
         let vol = mixer_volume_bind(st.and_then(|s| s.volume), Setting::RecordingVolume(i as u8));
         let mute = mixer_mute_bind(st.and_then(|s| s.muted), Setting::RecordingMute(i as u8));
-        other_input.push(row(&format!("{} volume", RECORDING[i]), strip_slider(st, vol)).item());
         other_input.push(
-            toggle_row(
-                &format!("Mute {}", RECORDING[i]),
-                st.and_then(|s| s.muted),
-                mute,
-            )
-            .child()
-            .item(),
+            row(&format!("{} volume", RECORDING[i]), strip_slider(st, vol))
+                .mute(st.and_then(|s| s.muted), mute)
+                .item(),
         );
         other_input.extend(quality_row(
             m,
             Setting::RecordingQuality(i as u8),
             &format!("{} audio quality", RECORDING[i]),
         ));
+        other_input.extend(endpoint_rows(m, i as u8 + 1, true));
     }
     vec![
         Card::new(
             "Microphone",
             vec![
-                row("Mic recording volume", strip_slider(rec_mic, rec_vol)).item(),
-                toggle_row("Mute recording", rec_mic.and_then(|s| s.muted), rec_mute).item(),
+                row("Mic recording volume", strip_slider(rec_mic, rec_vol))
+                    .mute(rec_mic.and_then(|s| s.muted), rec_mute)
+                    .item(),
                 row("Microphone boost (dB)", seg(&facts::MIC_BOOSTS, facts::mic_boost_index(s), live(Setting::MicBoost))).item(),
-                row("Mic monitoring volume", db_slider(mon_mic, mon_level)).item(),
-                toggle_row("Mute monitoring", mon_mic.and_then(|s| s.muted), mon_mute).item(),
+                row("Mic monitoring volume", db_slider(mon_mic, mon_level))
+                    .mute(mon_mic.and_then(|s| s.muted), mon_mute)
+                    .item(),
             ]
             .into_iter()
             .chain(quality_row(m, Setting::RecordingQuality(1), "Audio Quality"))
+            .chain(endpoint_rows(m, 2, false))
             .chain([
                 Item::Note("Monitoring plays the microphone back on the output. Volumes and mutes are Windows' (the External Mic) and are written from here; they show — when Windows gave none, and the monitoring fader appears only where Windows reports the level range.".into()),
             ])
@@ -1228,6 +1435,14 @@ fn voice_morph(m: &Model) -> Card<'static> {
         "Voice Morph",
         vec![
             voice.item(),
+            Item::Inline(vec![(
+                String::new(),
+                Ctl::Button {
+                    label: "Test".into(),
+                    hit: Hit::Run(Job::VoiceTest),
+                },
+            )]),
+            Item::Note("Test records 3 s from the External Mic and plays it back here, with the G6's effects on it (Windows).".into()),
             Item::Note("A running Sound Blaster Command can turn Voice Morph back on.".into()),
         ],
     )
@@ -1290,7 +1505,36 @@ fn lighting(m: &Model) -> Vec<Card<'static>> {
                 )
                 .help("Sets the colour at once, without the picker.")
                 .item(),
-            ],
+            ]
+            .into_iter()
+            .chain((!m.saved.swatches.is_empty()).then(|| {
+                row(
+                    "Saved colours",
+                    Ctl::Swatches {
+                        colours: m.saved.swatches.clone(),
+                        bind: live(Setting::Colour),
+                    },
+                )
+                .help("Your own swatches, kept on this computer.")
+                .item()
+            }))
+            .chain([Item::Inline(vec![
+                (
+                    String::new(),
+                    Ctl::Button {
+                        label: "Save colour".into(),
+                        hit: Hit::Run(Job::SaveSwatch),
+                    },
+                ),
+                (
+                    String::new(),
+                    Ctl::Button {
+                        label: "Remove colour".into(),
+                        hit: Hit::Run(Job::RemoveSwatch),
+                    },
+                ),
+            ])])
+            .collect(),
         )
         .head(on, head_bind)
         .then(Part::Draw(Draw {
@@ -1325,7 +1569,63 @@ fn lighting(m: &Model) -> Vec<Card<'static>> {
                 Item::Note("Host-side effects: they run while this window is open and stop when it closes or a colour (or Off) is chosen; nothing is read back. A running one starts again when the window next opens and finds the G6, until a colour or Off is chosen. While one runs the window skips its quiet re-reads. Music follows the playback level (Windows).".into()),
             ],
         ),
+        lighting_profiles(m),
     ]
+}
+
+/// The lighting profiles kept on this computer (`g6_device::lighting_store`): each applied or deleted with a click,
+/// and the lighting shown saved as a new one.
+fn lighting_profiles(m: &Model) -> Card<'static> {
+    let mut items: Vec<Item> = m
+        .saved
+        .profiles
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let mut what = Vec::new();
+            match (p.on, p.rgb) {
+                (Some(false), _) => what.push("light off".to_string()),
+                (_, Some(c)) => what.push(intent::hex_of(c)),
+                _ => {}
+            }
+            if let Some(e) = &p.effect {
+                what.push(e.clone());
+            }
+            if let Some(r) = p.ring {
+                what.push(format!("ring {}", if r { "on" } else { "off" }));
+            }
+            Item::Inline(vec![
+                (
+                    format!("{} ({})", p.name, what.join(", ")),
+                    Ctl::Button {
+                        label: "Apply".into(),
+                        hit: Hit::Run(Job::ApplyLighting(i as u8)),
+                    },
+                ),
+                (
+                    String::new(),
+                    Ctl::Button {
+                        label: "Delete".into(),
+                        hit: Hit::Run(Job::DeleteLighting(i as u8)),
+                    },
+                ),
+            ])
+        })
+        .collect();
+    if items.is_empty() {
+        items.push(Item::Note("No lighting profile saved yet.".into()));
+    }
+    items.push(Item::Inline(vec![(
+        String::new(),
+        Ctl::Button {
+            label: "Save current lighting".into(),
+            hit: Hit::Run(Job::SaveLighting),
+        },
+    )]));
+    items.push(Item::Note(
+        "Kept on this computer (shared with the g6 command's --lighting-profile), as SBC keeps its own; the G6 stores none.".into(),
+    ));
+    Card::new("Lighting profiles", items).span()
 }
 
 fn light_ring(p: &mut Painter, env: &mut Env, r: Rect, on: Option<bool>, colour: Option<[u8; 3]>) {

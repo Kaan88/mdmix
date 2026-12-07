@@ -31,17 +31,17 @@ Playback volume and speaker layout:
       --playback-volume-channels <{Both|Left|Right}>
           Channels that --playback-volume applies to (default: both).
       --playback-speakers-to-stereo
-          Use stereo on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
+          Use stereo on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
       --playback-speakers-to-5-1
-          Use 5.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
+          Use 5.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
       --playback-speakers-to-7-1
-          Use 7.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
+          Use 7.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
       --playback-headphones-to-stereo
-          Use stereo on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
+          Use stereo on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
       --playback-headphones-to-5-1
-          Use 5.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
+          Use 5.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
       --playback-headphones-to-7-1
-          Use 7.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
+          Use 7.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
 
 Decoder:
       --decoder-mode <{Normal|Full|Night}>  Choose the decoder mode.
@@ -59,6 +59,14 @@ Lighting:
           Length of one round of the effect, in seconds. Defaults: pulsate 2, cycle 6, music colour change 12.
       --lighting-effect-duration <SECONDS>
           Stop the effect after this many seconds (default: keep going until Ctrl+C).
+      --lighting-profile <NAME>
+          Apply a lighting profile saved with --lighting-profile-save; lighting options given on the command line are applied after it.
+      --lighting-profile-save <NAME>
+          Save the lighting options of this command (--lighting-rgb or --lighting-disable, --lighting-effect, --lighting-effect-period, --lighting-volume-ring) as a named profile in the per-user data folder (shared with g6-gui), replacing one of the same name; they are applied as well. A dry run saves nothing.
+      --lighting-profile-delete <NAME>
+          Delete a saved lighting profile.
+      --lighting-profile-list
+          List the saved lighting profiles and colour swatches.
 
 Mixer:
       --mixer-playback-mute <{Enabled|Disabled}>
@@ -158,6 +166,10 @@ SBX effects:
           Main SBX switch. Cannot be on together with Scout mode.
       --scout-mode <{Enabled|Disabled}>
           Turn Scout mode on or off. Cannot be on together with SBX.
+      --sbx-profile <NAME>
+          Load one of SBC's SBX profiles: the five SBX effects' switches and levels, the Smart Volume mode, Scout Mode and the SBX switch, e.g. "Gaming" or "adventure and action". The other --sbx-* options in the same command are applied afterwards. The settings for the output currently in use are taken, as read from the G6. Profiles: Gaming, Music, Movie, AdventureAndAction, ApexLegend, ArenaOfValor, BattleRoyale, CallofDutySeries, CounterStrikeGlobalOffensive, Cyberpunk2077, DeathStranding, DoomEternal, Dota2, DrivingSimulation, EFT, Fortnite, FPS, GenshinImpact, LeagueOfLegends, MetalGearSolidVThePhantomPain, MOBA, Overwatch, PlayerUnknown, ProjectCars, Rainbow6Siege, RDR2, RealTimeStrategy, RocketLeague, RPG, Stadium, TheWitcher3WildHunt.
+      --sbx-profile-output <{Speakers,Headphones}>
+          Take the profile's settings for this output instead of the one in use.
 
 Equalizer:
       --eq <{Enabled|Disabled}>
@@ -170,6 +182,26 @@ Equalizer:
           Load a named equalizer preset (preamp and all ten bands), e.g. "Rock" or "hip hop". --eq-preamp and --eq-band in the same command are applied afterwards. The curve for the output currently in use is taken, as read from the G6. Presets: Acoustic, Classical, Country, Dance, Flat, HipHop, Jazz, Pop, RnB, Rock, Vocal, Gaming, AdventureAndAction, ApexLegend, ArenaOfValor, BattleRoyale, CallofDutySeries, CounterStrikeGlobalOffensive, Cyberpunk2077, DeathStranding, DoomEternal, Dota2, DrivingSimulation, EFT, Fortnite, FPS, GenshinImpact, LeagueOfLegends, MetalGearSolidVThePhantomPain, MOBA, Overwatch, PlayerUnknown, ProjectCars, RealTimeStrategy, RDR2, RocketLeague, RPG, Stadium, TheWitcher3WildHunt, Rainbow6Siege, Music, Movie, FootstepEnhancer.
       --eq-preset-output <{Speakers,Headphones}>
           Take the preset's curve for this output instead of the one in use.
+
+Windows sound settings (Windows only):
+      --set-default-endpoint <ENDPOINT>
+          Make a G6 endpoint the Windows default device and/or default communication device of its direction (as the Sound control panel's "Set as Default" does). ENDPOINT is the endpoint's name without the device part: Speakers, External Mic, SPDIF In, What U Hear or Line In. --status shows the current ones.
+      --set-default-endpoint-role <{Device|Communication|Both}>
+          Which default --set-default-endpoint sets. [default: Both]
+      --playback-balance <{-100..100}>
+          Left/right balance of the G6 playback endpoint (the default one when it is a G6, else the first) in Windows (-100 left only, 0 centred, 100 right only); --status shows it.
+      --mixer-recording-line-in-balance <{-100..100}>
+          Left/right balance of Line In in Windows (-100 left only, 0 centred, 100 right only); --status shows it.
+      --mixer-recording-external-mic-balance <{-100..100}>
+          Left/right balance of External Mic in Windows (-100 left only, 0 centred, 100 right only); --status shows it.
+      --mixer-recording-spdif-in-balance <{-100..100}>
+          Left/right balance of SPDIF In in Windows (-100 left only, 0 centred, 100 right only); --status shows it.
+      --mixer-recording-what-u-hear-balance <{-100..100}>
+          Left/right balance of What U Hear in Windows (-100 left only, 0 centred, 100 right only); --status shows it.
+      --playback-speaker-test <{all|FL|FR|C|LFE|BL|BR|SL|SR}>
+          Play a short burst of noise through the G6 playback endpoint on one channel, or on each channel of the current Windows speaker setup in turn (all), about 1.3 s per channel, at the Windows volume. Played by this program (WASAPI shared mode); nothing is sent to the G6.
+      --recording-voice-morph-test
+          Hear your microphone as others do (SBC's Voice Morph "Test"): record 3 s from the G6's External Mic, then play it back through the G6. The G6 applies its microphone effects, Voice Morph among them, before the sound reaches the computer, so the playback carries them. Nothing is sent to the G6.
 
 Saved settings:
       --profile-save <FILE>  Read the G6's settings and store them in FILE.

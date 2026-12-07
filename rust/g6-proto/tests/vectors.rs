@@ -212,3 +212,43 @@ fn status_live_transcript() {
     );
     assert_eq!(status_json(&status), v["parsed"]);
 }
+
+#[test]
+fn sbx_profiles_match_json() {
+    use g6_proto::sbx_profiles::{self, SbxProfile};
+    let v = vectors("sbx_profiles.json");
+    let profiles = v["profiles"].as_object().unwrap();
+    let text = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/vectors/sbx_profiles.json"),
+    )
+    .unwrap();
+    let ours = sbx_profiles::all();
+    let positions: Vec<usize> = ours
+        .iter()
+        .map(|(id, _, _)| text.find(&format!("\"{id}\": {{")).unwrap())
+        .collect();
+    assert!(positions.windows(2).all(|w| w[0] < w[1]), "order differs");
+    assert_eq!(ours.len(), profiles.len());
+    let check = |p: &SbxProfile, j: &Value| {
+        let keys = [
+            "surround",
+            "crystalizer",
+            "bass",
+            "smart_volume",
+            "dialog_plus",
+        ];
+        for (k, (on, level)) in keys.iter().zip(p.effects) {
+            assert_eq!(j[*k], json!([on, level]), "{k}");
+        }
+        assert_eq!(
+            j["smart_volume_mode"].as_f64().unwrap(),
+            f64::from(p.smart_volume_mode.value())
+        );
+        assert_eq!(j["scout_mode"], json!(p.scout_mode));
+        assert_eq!(j["sbx"], json!(p.sbx));
+    };
+    for (id, s, h) in ours {
+        check(s, &profiles[*id]["speakers"]);
+        check(h, &profiles[*id]["headphones"]);
+    }
+}

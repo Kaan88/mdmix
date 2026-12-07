@@ -7,7 +7,7 @@ use crate::args::{self, Cli, PROG, ParseError};
 use crate::env::Env;
 use crate::profile::{load_profile_argv, save_profile, settings_len};
 use crate::pyval::decode_text_file;
-use crate::status_fmt::format_status_with_mixer;
+use crate::status_fmt::format_status_full;
 use crate::transport::Transport;
 use crate::{CliError, Io, os_error_text};
 use g6_device::PendingMemory;
@@ -20,6 +20,7 @@ use g6_proto::memory::OutputSettings;
 use g6_proto::model::Output;
 use g6_proto::numtext::float_text;
 use g6_proto::plan::Host;
+use g6_proto::sbx_profiles::find_sbx_profile;
 use g6_proto::wire::{Batch, ProtoError};
 
 /// Reads the command line. Help and version go to stdout, a usage error to stderr.
@@ -60,6 +61,12 @@ pub fn parse_cli_args(argv: &[String], io: &mut Io) -> Result<Cli, CliError> {
             Err(e) => return usage_error(&e.to_string(), io),
         }
     }
+    if let Some(name) = &cli.sbx_profile {
+        match find_sbx_profile(name) {
+            Ok(id) => cli.sbx_profile = Some(id.to_string()),
+            Err(e) => return usage_error(&e.to_string(), io),
+        }
+    }
     Ok(cli)
 }
 
@@ -97,6 +104,15 @@ impl Cli {
         !c.has_action()
     }
 
+    /// Whether anything is left for the G6 once the status, a profile save and the Windows settings are taken out.
+    pub fn needs_device(&self) -> bool {
+        let mut c = self.clone();
+        c.status = false;
+        c.profile_save = None;
+        c.clear_os_settings();
+        c.has_action()
+    }
+
     /// `--status` and nothing else to do.
     pub fn only_status_requested(&self) -> bool {
         let mut c = self.clone();
@@ -127,8 +143,14 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
             settings_len(&profile)
         )?;
     }
+    // a lighting profile becomes its options, and a saved-settings profile below is loaded ahead of those
+    let mut argv: Vec<String> = argv.to_vec();
+    if let Some(full) = crate::lighting_profiles::expand_profile(&cli, &argv, env)? {
+        cli = parse_cli_args(&full, io)?;
+        argv = full;
+    }
     if let Some(path) = &cli.profile_load {
-        let rest = without_option(&without_option(argv, "--profile-load"), "--profile-save");
+        let rest = without_option(&without_option(&argv, "--profile-load"), "--profile-save");
         let mut full = load_profile_argv(path)?;
         full.extend(rest);
         cli = parse_cli_args(&full, io)?;
@@ -148,18 +170,24 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
     if cli.status {
         let status = env.read_status()?;
         let mixer = env.read_mixer();
+        let os = env.read_os_settings();
         writeln!(
             io.out,
             "{}",
-            format_status_with_mixer(&status, mixer.as_ref(), cli.json)
+            format_status_full(&status, mixer.as_ref(), os.as_ref(), cli.json)
         )?;
         if cli.only_status_requested() {
             return Ok(());
         }
     }
 
+    // the Windows settings need no G6 over HID: a command line with nothing else opens no device
+    if !cli.needs_device() {
+        return crate::os_settings::apply_os_settings(&cli, env, io);
+    }
     let mut device = env.open_device(cli.dry_run, cli.debug, io.out)?;
     apply_requested_changes(device.as_mut(), &cli, env, io)?;
+    crate::os_settings::apply_os_settings(&cli, env, io)?;
 
     if let Some(name) = &cli.lighting_effect {
         let effect = Effect::from_name(name)?;
@@ -330,6 +358,12 @@ pub fn apply_requested_changes(
 
     let applied = (|| -> Result<(), CliError> {
         for action in cli.to_request().actions() {
+            if cli.dry_run && matches!(action, g6_proto::plan::Action::SbxProfile(_, None)) {
+                writeln!(
+                    io.out,
+                    "dry run: the G6 is not read, so the profile's Headphones settings are shown (--sbx-profile-output picks)"
+                )?;
+            }
             let (batches, pending) = {
                 let mut host = CliHost {
                     out: &mut *io.out,
@@ -341,10 +375,7 @@ pub fn apply_requested_changes(
                 (batches, host.pending.take())
             };
             if batches.is_empty() && action.is_speaker_layout() {
-                writeln!(
-                    io.out,
-                    "speaker layout: nothing is sent to the G6 (SBC sets the layout on the computer's side); set it in the OS sound settings"
-                )?;
+                crate::os_settings::apply_speaker_layout(&action, cli.dry_run, env, io)?;
             }
             for batch in &batches {
                 send(device, batch, io.out)?;

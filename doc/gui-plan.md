@@ -59,9 +59,9 @@ When it is, the G6 app is a third real user for its design.
 
 The pages follow SBC's grouping (from the owner's SBC screenshots), in this app's own look; no SBC art.
 
-- Sidebar order: SBX Acoustic Engine, Equalizer, Playback, Recording (`Page::Microphone`, key `mic`), Mixer,
+- Sidebar order: Playback (the first page, and the one a new install opens on), SBX Acoustic Engine, Equalizer, Recording (`Page::Microphone`, key `mic`), Mixer,
   Lighting; then Signal chain and Settings after the rule. There is no separate Scout Mode or Decoder page.
-- SBX: a Scout Mode card with its own switch (a sound mode beside SBX; each turns the other off), then the
+- SBX: a Profile dropdown (SBC's 31 SBX profiles, `--sbx-profile` for the output in use; shows the profile whose settings are on the G6, else "Custom") in the Acoustic Engine card. A Scout Mode card with its own switch (a sound mode beside SBX; each turns the other off), then the
   Acoustic Engine card with the SBX master switch in its header and one row of five dials (Surround, Crystalizer,
   Bass, Smart Vol, Dialog+; `g6-gui/src/dial.rs`), each with its effect switch and name under it, then the Smart
   Volume mode (Normal / Loud / Night) as a segmented row. A dial is a slider underneath (same `Setting`, same flag,
@@ -70,7 +70,7 @@ The pages follow SBC's grouping (from the owner's SBC screenshots), in this app'
 - Equalizer: master switch in the header, preset, a smooth curve, Bass and Treble, preamp and ten bands. Bass and
   Treble are views of the 62 Hz and 8 kHz bands (`g6-sbc-mit-d`), not settings of their own: same setting and flag,
   moved in whole dB, each with its own keyboard focus apart from its band's upright slider.
-- Playback: Output (output, volume, mute, speaker setup per output); Signal path (Direct Mode | SPDIF-Out Direct
+- Playback: Output (output, volume, mute, speaker setup per output: the row of the output in use sets Windows' speaker setup of the G6 playback endpoint, `Setting::SpeakerSetup`, the other row is read only since Windows keeps one setup); Signal path (Direct Mode | SPDIF-Out Direct
   Mode side by side, Filters = DAC filter, headphone virtualization to Line Out); Decoder (Dolby DRC Normal / Full /
   Night). No Audio Quality: not supported.
 - Recording: Microphone (mic recording volume and mute, microphone boost, mic monitoring volume and mute); Voice
@@ -78,10 +78,25 @@ The pages follow SBC's grouping (from the owner's SBC screenshots), in this app'
   "Preset N - <SBC's name>", and a read-only line with the Voice Clarity state); Other Input (SPDIF In, What U Hear,
   Line In recording volume and mute: the same Windows controls as the Mixer's strips); Voice Morph (its switch in
   the card header, as SBC, and a Voice dropdown with SBC's 18 voices, inert with "Needs Voice Morph." while the switch
-  is off; values that are none of the voices show as "Custom"). No Test button.
+  is off; values that are none of the voices show as "Custom"), and a Test button (`Job::VoiceTest`: 3 s from the External Mic played back through the G6, on its own thread; Windows).
 - Mixer: Playback, Monitoring (Line In, External Mic, SPDIF In), Recording (External Mic, SPDIF In, What U Hear,
   Line In); the plain "Mic" endpoint, which SBC doesn't list, last in each.
-- Lighting: unchanged (master switch in the header, colour, effects as a segmented control).
+- Balance and Set Default (Windows): each endpoint (the playback master, External Mic, Line In, SPDIF In, What U
+  Hear, Mic) has a centred Balance slider (`Setting::Balance`, Windows' channel volumes) and two switches, Default
+  device and Default communication device (`Setting::DefaultDevice`/`DefaultComm`, `IPolicyConfig::SetDefaultEndpoint`;
+  a switch that is on is inert, since Windows has no "not default"). They sit under the endpoint's own rows on
+  Playback and Recording, and all together in the Mixer's "Balance and default devices" card (in place of a gear on
+  each strip).
+- Lighting: master switch in the header, colour, quick picks, the saved colours with Save colour / Remove colour, effects as a segmented control, and a Lighting profiles card (saved as "Profile N", each with Apply and Delete; `g6_device::lighting_store`, shared with the CLI's `--lighting-profile`).
+- Playback also has a Speaker test card: the speakers of Windows' setup round the listener, a click plays noise on one (`Job::SpeakerTest`, WASAPI on its own thread), and Test all speakers.
+- Settings dialog, Windows page: "Start with Windows" (the `mdmix G6` value under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, running `g6-gui --tray`; turning it on turns the icon on)
+  and "Icon in the notification area" (`Prefs::tray`). With the icon on, closing the window hides it; a left click on
+  the icon shows or hides the window, its menu has Speakers, Headphones, Open and Quit; the device worker and a running
+  lighting effect keep going while hidden. The tray icon is `g6-gui/assets/mdmix-tray.ico` (the size Windows asks for, `SM_CXSMICON`) and the window's
+  `mdmix.ico` (`WM_SETICON`, small and large), both built in with `include_bytes!`; their 1024 px PNG sources sit
+  beside them. The exe has no icon resource yet (that needs a resource compiler in the build); the glue is `g6_osaudio::desktop` (`Shell_NotifyIconW` on a message-only window of its own
+  thread). Not handled yet: Explorer restarting (the icon is not re-added on `TaskbarCreated`).
 - Footer: there is no footer bar; the sidebar is the global area (output switch, playback volume and mute, speaker
   setup). A mic volume there is not added yet.
 

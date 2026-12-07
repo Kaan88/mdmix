@@ -34,7 +34,7 @@ original Python version was removed on 2026-12-07 and lives in the git history).
 Full feature checklist: doc/parity.md. There is no capture reader any more (the Python `g6-probe` is in the history);
 never add guessed command bytes.
 
-- Speaker layout (stereo/5.1/7.1): no readback known.
+- Speaker layout (stereo/5.1/7.1): a Windows setting (speaker setup of the playback endpoint), nothing on the G6.
 - Decoder mode and DAC filter: an older note said they read back as 0 while Direct mode is on, but
   `tests/vectors/status_live.json` contradicts it. Unconfirmed; capture to check.
 - SBX, voice clarity, volume and mixer values: no readback yet.

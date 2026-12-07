@@ -121,6 +121,16 @@ pub fn busy_mixer() -> MixerView {
         speaker_layout: Some("5.1".into()),
         playback_format: Some(busy_formats(6, 0x60F)),
         recording_formats: [0, 1, 2, 3, 4].map(|i| (i < 4).then(|| busy_formats(2, 0x3))),
+        master_name: Some("Speakers".into()),
+        balance: [Some(0), Some(0), Some(-20), Some(0), Some(0), Some(0)],
+        defaults: [
+            Some((true, true)),
+            Some((false, false)),
+            Some((true, false)),
+            Some((false, true)),
+            Some((false, false)),
+            Some((false, false)),
+        ],
     }
 }
 

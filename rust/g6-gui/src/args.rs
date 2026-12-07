@@ -12,8 +12,9 @@ pub const USAGE: &str = "\
 g6-gui: the Sound BlasterX G6 control panel (steps G2 to G4: reads the device and writes the HID settings the g6 CLI writes)
 
 USAGE
-  g6-gui [--page <page>]
+  g6-gui [--page <page>] [--tray]
       Open the window. --page picks the page to start on (sbx, eq, playback, mixer, mic, lighting, chain, system).
+      --tray starts in the notification area with the window hidden (what \"Start with Windows\" runs).
 
   g6-gui --shot <page> <light|dark> [options]
       Render one page to a PNG without a window and without a device, from a fixed device state.
@@ -103,7 +104,11 @@ impl ShotArgs {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mode {
-    Run { page: Option<Page> },
+    /// `tray`: start hidden in the notification area (what "Start with Windows" runs).
+    Run {
+        page: Option<Page>,
+        tray: bool,
+    },
     Shot(ShotArgs),
     Shots(PathBuf),
     Help,
@@ -112,6 +117,7 @@ pub enum Mode {
 pub fn parse(args: &[String]) -> Result<Mode, String> {
     let mut it = args.iter().peekable();
     let mut page = None;
+    let mut tray = false;
     let mut shot: Option<ShotArgs> = None;
     let mut shots: Option<PathBuf> = None;
     let value = |it: &mut std::iter::Peekable<std::slice::Iter<String>>, flag: &str| {
@@ -122,6 +128,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--help" | "-h" => return Ok(Mode::Help),
+            "--tray" => tray = true,
             "--page" => {
                 let v = value(&mut it, a)?;
                 page = Some(Page::from_key(&v).ok_or_else(|| format!("unknown page {v:?}"))?);
@@ -187,7 +194,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
         (Some(_), Some(_)) => return Err("--shot and --shots don't go together".into()),
         (Some(s), None) => Mode::Shot(s),
         (None, Some(d)) => Mode::Shots(d),
-        (None, None) => Mode::Run { page },
+        (None, None) => Mode::Run { page, tray },
     })
 }
 
@@ -212,11 +219,25 @@ mod tests {
 
     #[test]
     fn no_arguments_open_the_window() {
-        assert_eq!(parse(&[]), Ok(Mode::Run { page: None }));
+        assert_eq!(
+            parse(&[]),
+            Ok(Mode::Run {
+                page: None,
+                tray: false
+            })
+        );
         assert_eq!(
             parse(&args("--page eq")),
             Ok(Mode::Run {
-                page: Some(Page::Equalizer)
+                page: Some(Page::Equalizer),
+                tray: false
+            })
+        );
+        assert_eq!(
+            parse(&args("--tray")),
+            Ok(Mode::Run {
+                page: None,
+                tray: true
             })
         );
     }

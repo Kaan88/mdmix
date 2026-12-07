@@ -156,6 +156,11 @@ impl Env for TestEnv {
         self.toggle.clone()
     }
 
+    /// Next to the toggle file: never the real per-user lighting store.
+    fn lighting_store_path(&self) -> Option<PathBuf> {
+        Some(self.toggle.with_file_name("lighting.txt"))
+    }
+
     /// Next to the toggle file, in the test's own temp folder.
     fn output_memory_path(&self) -> Option<PathBuf> {
         Some(self.toggle.with_file_name("output-memory.txt"))
@@ -389,7 +394,7 @@ fn every_write_vector() {
 
 /// Options that no case of writes.json uses, because they send nothing by themselves or change how a run behaves.
 /// (`--help` and `--version` are covered by their own tests; the `-channels` options by `channel_options`.)
-const NOT_IN_VECTORS: [&str; 14] = [
+const NOT_IN_VECTORS: [&str; 18] = [
     "--help",
     "--version",
     "--dry-run",
@@ -404,6 +409,11 @@ const NOT_IN_VECTORS: [&str; 14] = [
     "--lighting-effect-duration",
     "--profile-save",
     "--profile-load",
+    // they read or write the per-user lighting store (tests/os_settings.rs, with a store of its own)
+    "--lighting-profile",
+    "--lighting-profile-save",
+    "--lighting-profile-delete",
+    "--lighting-profile-list",
 ];
 
 /// Every flag of the command line is either exercised by a write vector or listed above (and then not in the
@@ -1294,7 +1304,8 @@ fn a_speaker_layout_says_it_sends_nothing() {
     let (sent, out) = real_run(&["--playback-speakers-to-5-1"], &tmp, live_exchanges());
     assert!(sent.is_empty());
     assert!(
-        out.contains("speaker layout: nothing is sent to the G6"),
+        out.contains("speaker layout: nothing is sent to the G6")
+            && out.contains("Windows' sound settings are not available here."),
         "{out}"
     );
 }
