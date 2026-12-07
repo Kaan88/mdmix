@@ -110,7 +110,7 @@ fn effects_card(
     let labels = if music {
         &intent::EFFECT_LABELS[..]
     } else {
-        &intent::EFFECT_LABELS[..3]
+        &intent::EFFECT_LABELS[..intent::EFFECT_LABELS.len() - 1]
     };
     let at = intent::effect_index(effect);
     let mut items = vec![

@@ -38,7 +38,7 @@ pub(crate) fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'stati
             (RECORDING[i].to_string(), st, vol, mute)
         })
         // Where only the selected input has a volume (macOS), the others have no strip.
-        .filter(|(_, st, ..)| m.os.every_input_volume || st.and_then(|x| x.volume).is_some())
+        .filter(|(_, st, ..)| !m.only_selected_input() || st.and_then(|x| x.volume).is_some())
         .collect();
     let master_strip = strip_of(&|v| v.master);
     let master: Vec<MixStrip> = vec![(
@@ -76,7 +76,6 @@ pub(crate) fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'stati
         groups.push(group("Monitoring", mon, None, false, None));
     }
     groups.push(group("Recording", rec, None, false, None));
-    let os = m.os.name;
     let mut bottom = vec![(
         "Output".into(),
         seg(
@@ -119,7 +118,7 @@ pub(crate) fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'stati
                         ])
                         .collect(),
                 ),
-                Item::Note(mixer_note(m, os)),
+                Item::Note(mixer_note(m)),
             ],
         )
         .span()])
@@ -127,14 +126,18 @@ pub(crate) fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'stati
 }
 
 /// The note under the mixer: whose levels these are, in the system's words.
-fn mixer_note(m: &Model, os: &str) -> String {
+fn mixer_note(m: &Model) -> String {
+    let os = m.os.name;
     let own = format!("{} own{}", m.os.owns(), m.os.api_note());
-    match (m.mixer.is_some(), m.os.monitoring, m.os.every_input_volume) {
+    if m.os.api.is_none() {
+        return format!("This build reads no mixer of {os} yet, so every strip shows —.");
+    }
+    match (m.mixer.is_some(), m.os.monitoring, m.only_selected_input()) {
         (true, true, _) => format!(
             "Levels and mutes are {own} and are written from here. Monitoring strips have a fader only where {os} reports the part's range."
         ),
-        (true, false, true) => format!("Levels and mutes are {own} and are written from here."),
-        (true, false, false) => format!(
+        (true, false, false) => format!("Levels and mutes are {own} and are written from here."),
+        (true, false, true) => format!(
             "Levels and mutes are {own} and are written from here. {os} sets the volume of the selected input only, so Recording shows that one."
         ),
         (false, ..) => {

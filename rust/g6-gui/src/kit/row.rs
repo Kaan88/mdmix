@@ -9,6 +9,7 @@
 //! rows set in under another row (an endpoint's settings behind its gear) are a grid of their own, so opening them
 //! does not move the rows above. A control that does not fit beside the column goes under its label.
 
+use crate::os::Os;
 use mdshared_ui::controls::button::Kind;
 use mdshared_ui::gfx::{Face, Painter, Rect};
 use mdshared_ui::layout::{Align, Flex, Item as Cell};
@@ -597,9 +598,17 @@ fn draw_gear(p: &mut Painter, env: &mut Env, cell: Rect, i: u8, open: bool) {
     env.hits.add_tip(
         r,
         if open {
-            "Hide this endpoint's Windows settings."
+            Os::says(
+                "Hide this endpoint's Windows settings.",
+                "Hide this endpoint's macOS settings.",
+                "Hide this endpoint's system settings.",
+            )
         } else {
-            "Audio Quality, balance and default device (Windows)."
+            Os::says(
+                "Audio Quality, balance and default device (Windows).",
+                "Audio Quality, balance and default device (macOS).",
+                "Audio Quality, balance and default device.",
+            )
         },
     );
 }

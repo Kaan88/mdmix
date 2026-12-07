@@ -9,6 +9,7 @@
 //! The lighting effects are the exception to a setting's one write: the G6 stores no effect, so the window streams
 //! frames from its own device worker ([`effect_cmds_in`] builds the commands) and nothing is read back.
 
+use crate::os::Os;
 use g6_osaudio::{DeviceFormat, Flow, FormatChoices};
 use g6_proto::effects::Effect;
 use g6_proto::eq_presets;
@@ -1252,16 +1253,22 @@ impl Setting {
                 })
             }
             S::PlaybackQuality | S::RecordingQuality(_) => {
-                let (fc, _) = self
-                    .formats(m.mixer.as_ref())
-                    .ok_or("Windows gave no formats for this endpoint.")?;
+                let (fc, _) = self.formats(m.mixer.as_ref()).ok_or(Os::says(
+                    "Windows gave no formats for this endpoint.",
+                    "macOS gave no formats for the G6.",
+                    "The system gave no formats for this endpoint.",
+                ))?;
                 // The container and speaker mask are the ones the endpoint took this choice in.
                 let format = *fc
                     .supported
                     .iter()
                     .find(|f| format_val(f) == v)
                     .ok_or_else(|| {
-                        format!("Windows doesn't list {} for this endpoint.", self.text(v))
+                        format!(
+                            "{} doesn't list {} for this endpoint.",
+                            Os::HERE.name,
+                            self.text(v)
+                        )
                     })?;
                 let (flow, endpoint) = match self {
                     S::RecordingQuality(i) => (Flow::Recording, Some(strip_of(&RECORDING, i))),
@@ -1342,9 +1349,12 @@ fn mixer_close(s: Setting, have: Val, want: Val, m: &Model) -> bool {
 }
 
 /// The writes that apply a saved lighting profile, in order: the light (off, or on in its colour), the effect and
-/// the volume ring. An effect's own period isn't one of the window's choices, so it is left as the effect's.
+/// the volume ring. An effect's own period isn't one of the window's choices, so it is left as the effect's. Without a
+/// playback meter (`meter` false, macOS) Music has nothing to follow, so a profile's Music applies as Off: the colour
+/// stays lit rather than going dark.
 pub fn lighting_profile_intents(
     p: &g6_device::lighting_store::LightingProfile,
+    meter: bool,
 ) -> Vec<(Setting, Val)> {
     let mut v = Vec::new();
     match (p.on, p.rgb) {
@@ -1356,7 +1366,11 @@ pub fn lighting_profile_intents(
         _ => {}
     }
     if p.on != Some(false) {
-        let effect = p.effect.as_deref().and_then(|e| Effect::from_name(e).ok());
+        let effect = p
+            .effect
+            .as_deref()
+            .and_then(|e| Effect::from_name(e).ok())
+            .filter(|e| meter || *e != Effect::Music);
         v.push((Setting::Effect, Val::Int(effect_index(effect) as i64)));
     }
     if let Some(ring) = p.ring {
@@ -1496,7 +1510,11 @@ pub fn effect_cmds_in(m: &mut Model, colour: Option<[u8; 3]>, s: Setting, v: Val
 /// running, in the colour and Music colour source it had, and the worker gets the run, whose colour put back at the
 /// end is that colour (the CLI's red only when none was set).
 pub fn resume_cmds(m: &mut Model, saved: SavedEffect) -> Vec<Cmd> {
-    if m.effect.is_some() || !crate::prefs::valid_period(saved.period) {
+    // Music isn't started where there is no meter for it to follow.
+    if m.effect.is_some()
+        || !crate::prefs::valid_period(saved.period)
+        || (saved.effect == Effect::Music && !m.os.meter)
+    {
         return Vec::new();
     }
     m.effect = Some(saved.effect);

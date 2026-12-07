@@ -199,7 +199,7 @@ impl App {
                 let Some(p) = self.model.saved.profiles.get(usize::from(i)).cloned() else {
                     return;
                 };
-                for (s, v) in intent::lighting_profile_intents(&p) {
+                for (s, v) in intent::lighting_profile_intents(&p, self.model.os.meter) {
                     self.intent(s, v, Phase::Click);
                 }
             }

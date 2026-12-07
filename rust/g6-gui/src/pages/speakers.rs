@@ -26,10 +26,9 @@ pub(crate) fn speakers_card(m: &Model) -> Card<'static> {
                 .collect()
         })
         .unwrap_or_default();
-    let can = m.os.speaker_test && !speakers.is_empty();
-    let note = if !m.os.speaker_test {
-        "The speaker test plays through Windows: not available on this system."
-    } else if speakers.is_empty() {
+    // The card is drawn only where the system has the test (`Os::speaker_test`).
+    let can = !speakers.is_empty();
+    let note = if speakers.is_empty() {
         "Windows' speaker setup isn't known, so there are no speakers to test."
     } else {
         "Click a speaker to hear noise from it alone, or test each in turn. Played by this window through Windows; nothing is sent to the G6."

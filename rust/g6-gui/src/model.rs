@@ -289,6 +289,17 @@ pub struct Model {
 }
 
 impl Model {
+    /// Whether the mixer says which input is selected, on a system where only that one has a volume: then an input
+    /// without a volume is one that isn't selected. Without a mixer, or with no input's volume read, nothing is
+    /// known, and every input shows dashes as on Windows.
+    pub fn only_selected_input(&self) -> bool {
+        self.os.selected_input_only
+            && self
+                .mixer
+                .as_ref()
+                .is_some_and(|v| v.recording.iter().any(|s| s.volume.is_some()))
+    }
+
     /// The period the effect `e` runs with: the one set from the page, else its default.
     pub fn period_of(&self, e: Effect) -> f64 {
         self.effect_period.unwrap_or_else(|| e.default_period())

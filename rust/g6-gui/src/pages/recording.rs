@@ -10,7 +10,7 @@ pub(crate) fn microphone(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
     // Where only the selected input has a volume (macOS), an input without one shows that it isn't selected; its
     // gear can still make it the default (and so the selected) input.
     let input_row = |label: &str, st: Option<Strip>, vol: Bind, mute: Bind| {
-        if m.os.every_input_volume || st.and_then(|s| s.volume).is_some() {
+        if !m.only_selected_input() || st.and_then(|s| s.volume).is_some() {
             row(label, strip_slider(st, vol)).mute(st.and_then(|s| s.muted), mute)
         } else {
             row(label, value("Not selected")).help(&format!(
@@ -63,7 +63,7 @@ pub(crate) fn microphone(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
             continue;
         }
         // An input the system doesn't list has no row (macOS lists no plain "Mic").
-        if !m.os.every_input_volume
+        if m.os.selected_input_only
             && m.mixer
                 .as_ref()
                 .is_some_and(|v| v.defaults[i + 1].is_none())

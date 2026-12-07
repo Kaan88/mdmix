@@ -550,6 +550,7 @@ fn the_prefs_remember_the_running_effect_until_a_colour_or_off() {
 #[test]
 fn a_remembered_effect_starts_again_with_its_period_and_colours() {
     let mut m = Sample::Live.model();
+    m.os = crate::os::Os::WINDOWS;
     assert_eq!(m.effect, None);
     m.status.rgb_enabled = Some(true);
     let saved = SavedEffect {
@@ -574,6 +575,7 @@ fn a_remembered_effect_starts_again_with_its_period_and_colours() {
     // Music with its colour source off keeps the colour; on, it cycles the wheel and still puts the colour back.
     for (wheel, rgb) in [(false, Some((7, 8, 9))), (true, None)] {
         let mut m = Sample::Live.model();
+        m.os = crate::os::Os::WINDOWS;
         let music = SavedEffect {
             effect: Effect::Music,
             period: 12.0,
@@ -603,6 +605,7 @@ fn a_remembered_effect_starts_again_with_its_period_and_colours() {
     assert!(resume_cmds(&mut m, saved).is_empty());
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         let mut m = Sample::Live.model();
+        m.os = crate::os::Os::WINDOWS;
         let s = SavedEffect {
             period: bad,
             ..saved
@@ -660,4 +663,41 @@ fn keys_nudge_a_slider_by_steps_pages_and_ends() {
     }
     // A setting with no slider has no nudge.
     assert_eq!(Setting::Colour.nudged(&m, Val::Int(0), N::Up), None);
+}
+
+/// The Lighting page drops Music by showing every effect label but the last, so Music has to be the last.
+#[test]
+fn music_is_the_last_effect_so_leaving_it_out_keeps_the_others_indexes() {
+    assert_eq!(effect_index(Some(Effect::Music)), EFFECT_LABELS.len() - 1);
+    assert_eq!(EFFECT_LABELS[EFFECT_LABELS.len() - 1], "Music");
+}
+
+/// Without a meter a saved profile's Music applies as Off and a remembered Music isn't started again.
+#[test]
+fn without_a_meter_music_is_neither_applied_nor_resumed() {
+    let p = g6_device::lighting_store::LightingProfile {
+        name: "A".into(),
+        rgb: Some([1, 2, 3]),
+        effect: Some("music".into()),
+        ..Default::default()
+    };
+    let effect_of = |meter| {
+        lighting_profile_intents(&p, meter)
+            .into_iter()
+            .find(|(s, _)| *s == Setting::Effect)
+            .map(|(_, v)| v)
+    };
+    assert_eq!(effect_of(true), Some(Val::Int(3)));
+    assert_eq!(effect_of(false), Some(Val::Int(0)));
+    let mut m = Sample::Live.model();
+    m.os = crate::os::Os::MACOS;
+    m.status.rgb_enabled = Some(true);
+    let saved = SavedEffect {
+        effect: Effect::Music,
+        period: Effect::Music.default_period(),
+        colour: None,
+        wheel: false,
+    };
+    assert!(resume_cmds(&mut m, saved).is_empty());
+    assert_eq!(m.effect, None);
 }

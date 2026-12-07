@@ -4,6 +4,7 @@
 //! Nothing here draws. The window owns the events: it asks [`Hits`] what is under the pointer and acts on the
 //! [`Hit`] it gets.
 
+use crate::os::Os;
 use mdshared_ui::gfx::Rect;
 
 use crate::intent::{Setting, Val};
@@ -127,7 +128,11 @@ impl Why {
             Why::Windows => {
                 "Read only: this is Windows' setting, and this one isn't changed from here. Change it in Windows' sound settings."
             }
-            Why::NoEndpoint => "Read only: Windows has no G6 endpoint for this strip on this PC.",
+            Why::NoEndpoint => Os::says(
+                "Read only: Windows has no G6 endpoint for this strip on this PC.",
+                "Read only: macOS shows no volume for this on the G6.",
+                "Read only: this system's sound settings aren't read here.",
+            ),
             Why::NoRange => {
                 "Read only: Windows doesn't report this part's level range, so its level can't be set."
             }
@@ -144,8 +149,16 @@ impl Why {
                 "The G6 can't be asked which colour it had: pick a colour below to turn the light on."
             }
             Why::NoOutput => "The output isn't known, so the preset's curve can't be chosen.",
-            Why::FormatsPending => "Asking Windows which formats this endpoint takes…",
-            Why::NoFormats => "Windows lists no format for this endpoint.",
+            Why::FormatsPending => Os::says(
+                "Asking Windows which formats this endpoint takes…",
+                "Asking macOS which formats the G6 takes…",
+                "Asking the system which formats this endpoint takes…",
+            ),
+            Why::NoFormats => Os::says(
+                "Windows lists no format for this endpoint.",
+                "macOS lists no format for the G6.",
+                "The system lists no format for this endpoint.",
+            ),
             Why::ExclusiveNotAllowed => {
                 "Windows won't list this endpoint's formats: \"Allow applications to take exclusive control\" is off in its Advanced properties."
             }
@@ -153,9 +166,11 @@ impl Why {
                 "Windows won't list this endpoint's formats: another application is using it in exclusive mode."
             }
             Why::NeedsVoiceMorph => "Needs Voice Morph.",
-            Why::AlreadyDefault => {
-                "Already the default. Windows has no \"not default\": make another device the default to change it."
-            }
+            Why::AlreadyDefault => Os::says(
+                "Already the default. Windows has no \"not default\": make another device the default to change it.",
+                "Already the default. macOS has no \"not default\": make another device the default to change it.",
+                "Already the default: make another device the default to change it.",
+            ),
             Why::NotWindows => "A Windows sound setting: not available on this system.",
         }
     }

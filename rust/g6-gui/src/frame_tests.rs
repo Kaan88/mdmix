@@ -49,13 +49,26 @@ fn render_meters(
     // The frames are drawn with Windows' controls, the fullest set, the same on every machine.
     let mut model = sample.model();
     model.os = crate::os::Os::WINDOWS;
+    render_model(&model, page, pal, size, scroll, meters, now)
+}
+
+/// A frame of `model` as it is, its system included.
+fn render_model(
+    model: &Model,
+    page: Page,
+    pal: mdshared_ui::theme::Palette,
+    size: (f32, f32),
+    scroll: f32,
+    meters: &Meters,
+    now: Instant,
+) -> (Bitmap, FrameOut) {
     let prefs = Prefs::default();
     let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
     let mut gfx = Gfx::new();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
     let input = FrameIn {
         gear: None,
-        model: &model,
+        model,
         prefs: &prefs,
         pal,
         page,
@@ -655,4 +668,61 @@ fn the_signal_path_and_the_speaker_setup_explain_themselves_in_tips() {
             .map(|(_, t)| t),
         Some(pages::DIRECT_HELP)
     );
+}
+
+/// On macOS only the selected input has a volume. With the mixer read, the others say they are not selected (by the
+/// tip of their row) and the Mixer has a strip for the selected one alone; with no mixer, or no input's volume
+/// read, nothing is known and no input claims to be unselected.
+#[test]
+fn macos_names_the_unselected_inputs_only_when_the_selection_is_known() {
+    let unselected = "macOS sets the volume of the selected input only.";
+    let mut m = Sample::Busy.model();
+    m.os = crate::os::Os::MACOS;
+    let draw = |m: &Model, page| {
+        render_model(
+            m,
+            page,
+            DARK,
+            (1180.0, 1400.0),
+            0.0,
+            &Meters::none(),
+            Instant::now(),
+        )
+        .1
+    };
+    // Line In (index 2) selected: the only input with a volume.
+    let mx = m.mixer.as_mut().unwrap();
+    for (i, s) in mx.recording.iter_mut().enumerate() {
+        if i != 2 {
+            s.volume = None;
+            s.db = None;
+        }
+    }
+    let rec = draw(&m, Page::Microphone);
+    assert!(
+        tips(&rec).iter().any(|t| t == unselected),
+        "{:?}",
+        tips(&rec)
+    );
+    let mixer = draw(&m, Page::Mixer);
+    let strips: Vec<Setting> = mixer
+        .hits
+        .iter()
+        .filter_map(|(h, _)| match h {
+            Hit::Slide(s @ Setting::RecordingVolume(_)) => Some(s),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(strips, [Setting::RecordingVolume(2)]);
+    // No volume read at all, or no mixer: no input is called unselected.
+    let none_read = m.mixer.clone().map(|mut v| {
+        v.recording[2].volume = None;
+        v
+    });
+    for mixer in [none_read, None] {
+        let mut m = m.clone();
+        m.mixer = mixer;
+        let rec = draw(&m, Page::Microphone);
+        assert!(!tips(&rec).iter().any(|t| t == unselected));
+    }
 }

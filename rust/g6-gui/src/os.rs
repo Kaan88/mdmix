@@ -24,8 +24,9 @@ pub struct Os {
     pub monitoring: bool,
     /// The playback level meter, and so the Music lighting effect that follows it.
     pub meter: bool,
-    /// Every input has a volume of its own; without, only the selected input has one (macOS).
-    pub every_input_volume: bool,
+    /// Only the selected input has a volume (macOS: the inputs are data sources of one device); elsewhere each input
+    /// has its own or none is read.
+    pub selected_input_only: bool,
     /// The mixer's "Mute mix" heading, Windows' own read-only state.
     pub mute_mix: bool,
     /// The Settings dialog's page of desktop options (start at sign-in, the tray icon).
@@ -43,7 +44,7 @@ impl Os {
         voice_test: true,
         monitoring: true,
         meter: true,
-        every_input_volume: true,
+        selected_input_only: false,
         mute_mix: true,
         desktop_page: true,
     };
@@ -60,7 +61,7 @@ impl Os {
         voice_test: false,
         monitoring: false,
         meter: false,
-        every_input_volume: false,
+        selected_input_only: true,
         mute_mix: false,
         desktop_page: false,
     };
@@ -83,7 +84,7 @@ impl Os {
         voice_test: false,
         monitoring: false,
         meter: false,
-        every_input_volume: false,
+        selected_input_only: false,
         mute_mix: false,
         desktop_page: false,
     };
@@ -99,6 +100,22 @@ impl Os {
         Os::OTHER
     };
 
+    /// One of three wordings of a fixed message, by the system this build runs on: Windows' (as it always read),
+    /// macOS's, or the one for a system without a backend. For the tips and errors that are `&'static str`.
+    pub const fn says(
+        windows: &'static str,
+        macos: &'static str,
+        other: &'static str,
+    ) -> &'static str {
+        if cfg!(windows) {
+            windows
+        } else if cfg!(target_os = "macos") {
+            macos
+        } else {
+            other
+        }
+    }
+
     /// " (Core Audio)" where the interface is known, else nothing.
     pub fn api_note(&self) -> String {
         self.api.map(|a| format!(" ({a})")).unwrap_or_default()
@@ -111,11 +128,5 @@ impl Os {
         } else {
             format!("{}'s", self.name)
         }
-    }
-}
-
-impl Default for Os {
-    fn default() -> Os {
-        Os::HERE
     }
 }
