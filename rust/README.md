@@ -32,14 +32,13 @@ cargo clippy --release --workspace --all-targets -- -D warnings
 
 The tests need no hardware and never open a device: they run on recording and transcript transports, never
 `SystemEnv` or `HidTransport`. They compare the port with what the Python version did, through two sets of **frozen
-data files** (the Python code and the scripts that generated them are gone from the tree; they are in the git history,
-`tools/export_vectors.py` and `tools/rust_fixtures.py`, no longer in the tree):
+data files** (the Python code and the scripts that generated them, `tools/export_vectors.py` and `tools/rust_fixtures.py`, are no
+longer in the tree; they are in the git history):
 
 - `../tests/vectors/*.json`: the bytes every command sends, lighting effect frames, EQ presets, a status transcript.
   An intended change to what a command sends now means editing these by hand, together with the Rust change.
-- `g6-cli/tests/fixtures/python_output.json`: what the Python CLI printed (`--status` text and JSON, dry runs with
-  stdout, stderr and exit code, profiles, option definitions, float formatting, how argparse reads awkward command
-  lines).
+- The CLI output is checked by `g6-cli/tests/cli.rs` against `g6-cli/tests/snapshots` (they replace the old
+  `python_output.json` fixture and `tests/parity.rs`).
 
 ## Try it
 

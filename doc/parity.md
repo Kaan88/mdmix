@@ -14,7 +14,7 @@ AudioControl interface (needs the kernel driver detached on Linux).
 | Output speakers / headphones | ✅ | ✅ | HID | |
 | Direct mode | ✅ | ✅ | HID | flags byte A bit 0x20 |
 | SPDIF-out direct mode | ✅ | ✅ | HID | flags byte B bit 0x20 |
-| DAC filter | ✅ | ✅ | HID | confirmed Fast→Slow min. phase in g6-sbc-startup-a/b (reads `0x00` only while Direct mode is on) |
+| DAC filter | ✅ | ✅ | HID | confirmed Fast→Slow min. phase in g6-sbc-startup-a/b (a note that it reads `0x00` while Direct mode is on is unconfirmed: `status_live.json` contradicts it) |
 | Decoder mode (Normal/Full/Night) | ✅ | ✅ | HID | confirmed Normal→Night in g6-sbc-startup-a/b |
 | SBX Surround on/off + level | ✅ | ✅ | HID | `5a110301 96<id>` float32, ids = `AudioFeature` |
 | SBX Crystalizer on/off + level | ✅ | ✅ | HID | as above |

@@ -1,13 +1,13 @@
-# Normalise text to LF in the repository.
+# Text files are stored with LF line endings.
 * text=auto
 
-# Binary data: no conversion, no diffs.
-*.pcap  binary
-*.pcapng binary
-*.hex   binary
-*.png   binary
-*.ico   binary
+# Binary data: never converted, never diffed as text.
+*.pcap    binary
+*.pcapng  binary
+*.hex     binary
+*.png     binary
+*.ico     binary
 
-# Line endings that must not change: shell scripts LF, PowerShell CRLF.
-*.sh  text eol=lf
-*.ps1 text eol=crlf
+# Fixed line endings: Unix shell scripts use LF, PowerShell scripts use CRLF.
+*.sh   text eol=lf
+*.ps1  text eol=crlf
