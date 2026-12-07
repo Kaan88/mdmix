@@ -104,12 +104,19 @@ impl Cli {
         !c.has_action()
     }
 
-    /// Whether anything is left for the G6 once the status, a profile save and the Windows settings are taken out.
+    /// Whether anything is left for the G6 once the status, a profile save and the Windows settings (the speaker
+    /// layouts among them: they send the G6 nothing) are taken out.
     pub fn needs_device(&self) -> bool {
         let mut c = self.clone();
         c.status = false;
         c.profile_save = None;
         c.clear_os_settings();
+        c.playback_speakers_to_stereo = false;
+        c.playback_speakers_to_5_1 = false;
+        c.playback_speakers_to_7_1 = false;
+        c.playback_headphones_to_stereo = false;
+        c.playback_headphones_to_5_1 = false;
+        c.playback_headphones_to_7_1 = false;
         c.has_action()
     }
 
@@ -181,8 +188,11 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
         }
     }
 
-    // the Windows settings need no G6 over HID: a command line with nothing else opens no device
+    // the Windows settings and speaker layouts need no G6 over HID: a command line with nothing else opens no device
     if !cli.needs_device() {
+        for action in cli.to_request().actions() {
+            crate::os_settings::apply_speaker_layout(&action, cli.dry_run, env, io)?;
+        }
         return crate::os_settings::apply_os_settings(&cli, env, io);
     }
     let mut device = env.open_device(cli.dry_run, cli.debug, io.out)?;
