@@ -186,8 +186,10 @@ values stay `PRESET_1`..`PRESET_10`, `PRESET_DM_1`):
 Voice Morph (`g6-sbc-mit-e`; `-d` has the switch and two voices): picking a voice writes `95 0b`, `0c`, .. `12` in that
 order, each a data report and its commit; the switch is `95 0a`. The G6 answers each commit with
 `5a 11 08 01 00 95 <id> <F32>`, and the commit is the same report as the parameter query, so status reads the switch
-and the eight values back with the existing query and matches them to a voice (`CUSTOM` when they are none; only the
-answers to commits were captured, not a status read on its own). The exact F32 bytes of every voice are in
+and the eight values back with the existing query and matches them to a voice (`CUSTOM` when they are none). A standalone status read of `95 0a`..`12`
+(nothing written before it) was confirmed against SBC on the real G6 on 2026-12-07: it answered `95 0a` =
+`00 00 80 3f` (on) and the Neutral values while SBC showed Voice Morph on with Neutral. SBC can turn Voice Morph
+back on by itself after it was turned off. The exact F32 bytes of every voice are in
 `g6-proto::model::VoiceMorphVoice` and its test. SBC sends no name: the names below are **inferred by order**. In
 `mit-e` the owner picked the voices top to bottom from Male, then Neutral, then turned Voice Morph off, so blocks
 1..17 are Male..Robot and block 18 is Neutral (17 blocks for the 17 names after Neutral). CLI values are the names in
@@ -304,8 +306,7 @@ audio-class units and the speaker layout). Still open:
 4. The re-send after Direct mode goes off (`96 09`, `95 00`, `95 04`, `95 2c`, `95 13`, then `95 0a` = 0.0, which
    turns Voice Morph off): where SBC's values come from and whether a readback taken while Direct mode is on is
    meaningful. mdmix sends none of it until this is known.
-6. Voice Morph: a status read on its own (`5a 11 03 01 95 0a`..`12` with nothing written before), and whether the
-   voice names match the blocks as inferred by order.
+6. Voice Morph: whether the voice names match the blocks as inferred by order.
 5. Whether switching "Apply headphone virtualisation to Line Out" (`5a 39 03 00 0a <on>`) makes SBC re-send the
    SBX switches and the EQ, as the output switch does. mdmix sends the switch alone.
 
