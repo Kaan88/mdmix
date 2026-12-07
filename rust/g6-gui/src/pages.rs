@@ -160,18 +160,16 @@ pub(crate) const EFFECTS: [(SbxControl, &str, &str); 5] = [
 fn sbx(m: &Model) -> Vec<Card<'static>> {
     let s = &m.status;
     let bypassed = m.direct();
+    // Scout Mode is a sound mode of its own beside SBX (each turns the other off), so it is a card with its own
+    // switch: under the Acoustic Engine card's switch it would fade with SBX off, when it is the one in use.
     let mut out = vec![
         Card::new(
-            "Processing mode",
-            vec![
-                toggle_row("SBX", s.sbx_enabled, live(Setting::Sbx))
-                    .help("Master switch for the five effects below. Turns Scout Mode off.")
-                    .item(),
-                toggle_row("Scout Mode", s.scout_mode, live(Setting::ScoutMode))
-                    .help("Makes footsteps and quiet cues easier to hear. Turns SBX off.")
-                    .item(),
-            ],
+            "Scout Mode",
+            vec![Item::Note(
+                "Makes footsteps and quiet cues easier to hear. Turns SBX off.".into(),
+            )],
         )
+        .head(s.scout_mode, live(Setting::ScoutMode))
         .span()
         .off(bypassed),
     ];
@@ -202,7 +200,8 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
         .collect::<Vec<_>>()
         .join(" ");
     out.push(
-        Card::new("Effects", vec![])
+        Card::new("Acoustic Engine", vec![])
+            .head(s.sbx_enabled, live(Setting::Sbx))
             .then(Part::Draw(Draw {
                 h: DIALS_H,
                 f: Box::new(move |p, env, r| sbx_dials(p, env, r, &dials, effects_off)),
@@ -215,11 +214,11 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
                 .help("The command line writes Loud and Night; Normal is read only.")
                 .item(),
                 Item::Note(format!(
-                    "{helps} Drag a dial up or down, or use the arrow keys, Page Up/Down, Home and End."
+                    "The switch above is SBX, the master switch for the five effects; it turns Scout Mode off. {helps} Drag a dial up or down, or use the arrow keys, Page Up/Down, Home and End."
                 )),
             ]))
             .span()
-            .off(effects_off),
+            .off(bypassed),
     );
     out
 }
