@@ -181,145 +181,37 @@
    "argv": [
     "--playback-speakers-to-stereo"
    ],
-   "hid": [],
-   "usb": [
-    {
-     "bmRequestType": "21",
-     "bRequest": "01",
-     "wValue": "0102",
-     "wIndex": "0001",
-     "wLength": "0200",
-     "data": "00f4"
-    },
-    {
-     "bmRequestType": "21",
-     "bRequest": "01",
-     "wValue": "0202",
-     "wIndex": "0001",
-     "wLength": "0200",
-     "data": "00f4"
-    }
-   ]
+   "hid": []
   },
   {
    "argv": [
     "--playback-speakers-to-5-1"
    ],
-   "hid": [],
-   "usb": [
-    {
-     "bmRequestType": "21",
-     "bRequest": "01",
-     "wValue": "0102",
-     "wIndex": "0001",
-     "wLength": "0200",
-     "data": "00f4"
-    },
-    {
-     "bmRequestType": "21",
-     "bRequest": "01",
-     "wValue": "0202",
-     "wIndex": "0001",
-     "wLength": "0200",
-     "data": "00f4"
-    }
-   ]
+   "hid": []
   },
   {
    "argv": [
     "--playback-speakers-to-7-1"
    ],
-   "hid": [],
-   "usb": [
-    {
-     "bmRequestType": "21",
-     "bRequest": "01",
-     "wValue": "0102",
-     "wIndex": "0001",
-     "wLength": "0200",
-     "data": "00f4"
-    },
-    {
-     "bmRequestType": "21",
-     "bRequest": "01",
-     "wValue": "0202",
-     "wIndex": "0001",
-     "wLength": "0200",
-     "data": "00f4"
-    }
-   ]
+   "hid": []
   },
   {
    "argv": [
     "--playback-headphones-to-stereo"
    ],
-   "hid": [],
-   "usb": [
-    {
-     "bmRequestType": "21",
-     "bRequest": "01",
-     "wValue": "0102",
-     "wIndex": "0001",
-     "wLength": "0200",
-     "data": "00f4"
-    },
-    {
-     "bmRequestType": "21",
-     "bRequest": "01",
-     "wValue": "0202",
-     "wIndex": "0001",
-     "wLength": "0200",
-     "data": "00f4"
-    }
-   ]
+   "hid": []
   },
   {
    "argv": [
     "--playback-headphones-to-5-1"
    ],
-   "hid": [],
-   "usb": [
-    {
-     "bmRequestType": "21",
-     "bRequest": "01",
-     "wValue": "0102",
-     "wIndex": "0001",
-     "wLength": "0200",
-     "data": "00f4"
-    },
-    {
-     "bmRequestType": "21",
-     "bRequest": "01",
-     "wValue": "0202",
-     "wIndex": "0001",
-     "wLength": "0200",
-     "data": "00f4"
-    }
-   ]
+   "hid": []
   },
   {
    "argv": [
     "--playback-headphones-to-7-1"
    ],
-   "hid": [],
-   "usb": [
-    {
-     "bmRequestType": "21",
-     "bRequest": "01",
-     "wValue": "0102",
-     "wIndex": "0001",
-     "wLength": "0200",
-     "data": "00f4"
-    },
-    {
-     "bmRequestType": "21",
-     "bRequest": "01",
-     "wValue": "0202",
-     "wIndex": "0001",
-     "wLength": "0200",
-     "data": "00f4"
-    }
-   ]
+   "hid": []
   },
   {
    "argv": [

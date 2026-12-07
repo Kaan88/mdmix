@@ -31,17 +31,17 @@ Playback volume and speaker layout:
       --playback-volume-channels <{Both|Left|Right}>
           Channels that --playback-volume applies to (default: both).
       --playback-speakers-to-stereo
-          Use stereo on the speaker output.
+          Use stereo on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
       --playback-speakers-to-5-1
-          Use 5.1 on the speaker output.
+          Use 5.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
       --playback-speakers-to-7-1
-          Use 7.1 on the speaker output.
+          Use 7.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
       --playback-headphones-to-stereo
-          Use stereo on the headphone output.
+          Use stereo on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
       --playback-headphones-to-5-1
-          Use 5.1 on the headphone output.
+          Use 5.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
       --playback-headphones-to-7-1
-          Use 7.1 on the headphone output.
+          Use 7.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing).
 
 Decoder:
       --decoder-mode <{Normal|Full|Night}>  Choose the decoder mode.

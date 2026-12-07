@@ -273,7 +273,9 @@ impl Action {
             | A::SpeakersTo7_1
             | A::HeadphonesToStereo
             | A::HeadphonesTo5_1
-            | A::HeadphonesTo7_1 => usb(cmd::legacy_speaker_layout()),
+            // SBC changes the layout on the computer's side only; the G6 gets nothing but a re-send of the playback
+            // volume it already has (g6-sbc-mit-a, "Speaker config"), so there is nothing to send
+            | A::HeadphonesTo7_1 => Vec::new(),
             A::DirectMode(on) => hid(cmd::direct_mode(*on)),
             A::SpdifOutDirectMode(on) => hid(cmd::spdif_direct(*on)),
             A::DacFilter(f) => hid(cmd::dac_filter(*f)),

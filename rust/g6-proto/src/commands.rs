@@ -277,15 +277,6 @@ pub fn volume(
         .collect())
 }
 
-/// What the speaker layout options send: the old `00 f4` on both playback channels.
-pub fn legacy_speaker_layout() -> Vec<UsbRequest> {
-    Channels::Both
-        .list()
-        .iter()
-        .map(|c| UsbRequest::set_cur(VOLUME, *c as u8, AudioUnit::Playback.id(), &[0x00, 0xf4]))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
