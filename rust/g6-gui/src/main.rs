@@ -50,11 +50,11 @@ fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match args::parse(&argv) {
         Err(e) => {
-            eprintln!("g6-gui: {e}\n\n{}", args::USAGE);
+            eprintln!("g6-gui: {e}\n\n{}", args::usage());
             ExitCode::from(2)
         }
         Ok(Mode::Help) => {
-            print!("{}", args::USAGE);
+            print!("{}", args::usage());
             ExitCode::SUCCESS
         }
         Ok(Mode::Run { page, tray }) => {

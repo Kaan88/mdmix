@@ -245,9 +245,6 @@ pub fn draw_frame(
 
 // ---- title row ---------------------------------------------------------------------------------
 
-/// Where the title row's name starts on a system frame whose buttons are at the row's left (macOS's traffic lights).
-const TITLE_AFTER_SYSTEM_BUTTONS: f32 = 80.0;
-
 fn draw_title(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
     let pal = chrome_pal(&env.pal, input.frosted);
     p.fill(r, pal.title);
@@ -259,9 +256,9 @@ fn draw_title(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         p.rbox(Rect::new(19.0, 17.0, 6.0, 6.0), 3.0, pal.muted);
         40.0
     } else {
-        // The system's three buttons are at the row's left: the name starts after them, without the mark (as
-        // `chrome::TABS_LEFT` places a tab strip on a Mac).
-        TITLE_AFTER_SYSTEM_BUTTONS
+        // The system's three buttons are at the row's left: the name starts after them, where the toolkit starts a
+        // tab strip on a Mac, without the mark.
+        chrome::TABS_LEFT
     };
     x += p.text(
         Face::Semibold,

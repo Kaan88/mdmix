@@ -59,7 +59,7 @@ const MACOS_WORDS: DesktopWords = DesktopWords {
     autostart: "Open at login",
     autostart_help: "Opens the app at login, with the window hidden in the menu bar.",
     start_min: "Start hidden",
-    start_min_help: "Opened at login, stay in the menu bar instead of opening the window.",
+    start_min_help: "Started in the background, stay in the menu bar instead of opening the window.",
     tray: "Show in menu bar",
     close: "Close to menu bar",
     close_help: "Closing the window hides it there; off, closing quits.",
@@ -144,7 +144,8 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
         }
     };
     let mut items = Vec::new();
-    // Left out where it can't be set yet (macOS: until the toolkit's login-item module).
+    // Left out where starting at sign-in can't be set yet (macOS: until the toolkit's login-item module), and with it
+    // starting hidden, which only such a start does.
     if model.os.autostart {
         items.push(Item::new(
             Row::choice(
@@ -155,9 +156,7 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
             )
             .help(&autostart_help),
         ));
-    }
-    items.extend([
-        Item::new(
+        items.push(Item::new(
             Row::choice(
                 START_MIN,
                 words.start_min,
@@ -165,7 +164,9 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
                 usize::from(prefs.start_minimized),
             )
             .help(words.start_min_help),
-        ),
+        ));
+    }
+    items.extend([
         Item::new(
             Row::choice(TRAY, words.tray, &OFF_ON, usize::from(prefs.tray))
                 .help("The app and a running lighting effect keep going there until Quit."),
@@ -249,8 +250,10 @@ mod tests {
         m.os = crate::os::Os::MACOS;
         let f = form(&Prefs::default(), &m);
         assert_eq!(f.page_names(), ["Appearance", "Device", "macOS"]);
-        assert_eq!(f.page_of(AUTOSTART), None);
-        for id in [TRAY, CLOSE_TRAY, MIN_TRAY, START_MIN] {
+        for id in [AUTOSTART, START_MIN] {
+            assert_eq!(f.page_of(id), None);
+        }
+        for id in [TRAY, CLOSE_TRAY, MIN_TRAY] {
             assert_eq!(f.page_of(id), Some(2));
         }
         // Without its desktop options the dialog has no page for them.

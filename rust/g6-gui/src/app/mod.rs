@@ -253,7 +253,11 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     {
         app.instance = Some(instance);
     }
-    app.start_hidden = app.prefs.starts_hidden(tray);
+    #[cfg(target_os = "macos")]
+    {
+        app.bundled = std::env::current_exe().is_ok_and(|exe| tray::in_app_bundle(&exe));
+    }
+    app.start_hidden = app.prefs.starts_hidden(tray) && app.may_hide();
     // On macOS the menu-bar item is made on the running loop's thread (AppKit's rule), when the window is.
     if tray || app.prefs.tray {
         if cfg!(target_os = "macos") {
@@ -358,6 +362,14 @@ struct App {
     tray: Option<tray::TrayIcon>,
     /// The icon is to be made once the loop runs (macOS).
     tray_at_start: bool,
+    /// macOS: this copy runs from an app bundle, so the window may hide into the menu bar (`tray::in_app_bundle`).
+    #[cfg(target_os = "macos")]
+    bundled: bool,
+    /// macOS: the window was shown from the menu bar and asks for the focus until it has it (`App::refocus`).
+    #[cfg(target_os = "macos")]
+    want_focus: bool,
+    /// The app's ending ran (`App::tear_down`): it runs once.
+    torn_down: bool,
     /// Started with `--tray`: the window stays hidden until the icon shows it.
     start_hidden: bool,
     /// The single-instance mutex this copy holds, and the record of the window a second start hands over to.
@@ -418,6 +430,11 @@ impl App {
             sound_stop: Default::default(),
             tray: None,
             tray_at_start: false,
+            #[cfg(target_os = "macos")]
+            bundled: false,
+            #[cfg(target_os = "macos")]
+            want_focus: false,
+            torn_down: false,
             start_hidden: false,
             #[cfg(windows)]
             instance: None,
@@ -645,6 +662,17 @@ impl App {
     }
 
     fn quit(&mut self, event_loop: &ActiveEventLoop) {
+        self.tear_down();
+        event_loop.exit();
+    }
+
+    /// What ending the app does, once, whichever way it ends: Quit (the menu, the icon, closing), or the loop ending
+    /// without it ([`ApplicationHandler::exiting`]: on macOS Cmd+Q, the Dock's Quit, logging out). Keeps the window's
+    /// size and place, puts a running effect's colour back and lets the meter go.
+    fn tear_down(&mut self) {
+        if std::mem::replace(&mut self.torn_down, true) {
+            return;
+        }
         // A speaker test still playing stops with the window.
         self.sound_stop
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -674,7 +702,6 @@ impl App {
         // poll interval at most, and the endpoint is let go before the window is.
         self.worker.stop();
         self.levels.stop();
-        event_loop.exit();
     }
 }
 
@@ -872,6 +899,8 @@ impl ApplicationHandler<UserEvent> for App {
                     self.maximized = w.is_maximized();
                 }
                 self.check_minimized();
+                #[cfg(target_os = "macos")]
+                self.refocus();
                 // A minimised window polls no level; a restored one starts again.
                 self.sync_meter();
                 self.redraw();
@@ -880,7 +909,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.occluded = o;
                 // macOS tells of a minimise (into the Dock) only by the window being covered.
                 #[cfg(target_os = "macos")]
-                self.check_minimized();
+                {
+                    self.check_minimized();
+                    self.refocus();
+                }
                 self.sync_meter();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -900,6 +932,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Focused(f) => {
                 self.focused = f;
+                #[cfg(target_os = "macos")]
+                if f {
+                    self.want_focus = false;
+                }
                 if !f {
                     self.focus_lost();
                 }
@@ -966,6 +1002,14 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::KeyboardInput { event, .. } => self.key(event_loop, &event),
             _ => {}
+        }
+    }
+
+    /// The loop ends without Quit (macOS: Cmd+Q, the Dock's Quit, logging out): the same ending runs, once. After
+    /// Quit it has run already; a window or surface that could not be made ends the loop with nothing to keep.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if !self.failed {
+            self.tear_down();
         }
     }
 

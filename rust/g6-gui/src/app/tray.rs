@@ -73,6 +73,24 @@ pub(super) mod menu_bar {
 /// How long a hidden start waits for Explorer to take the icon before it shows the window.
 const TRAY_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Whether `exe` runs from an app bundle (`<name>.app/Contents/MacOS/<exe>`). Only a bundle is sent the Dock's reopen,
+/// so on macOS the window hides into the menu bar only then: a copy started by its path keeps its window, whatever
+/// the prefs say, since a menu-bar item crowded out of the bar would leave it no way back.
+pub(super) fn in_app_bundle(exe: &std::path::Path) -> bool {
+    let named = |p: Option<&std::path::Path>, name: &str| {
+        p.and_then(std::path::Path::file_name)
+            .is_some_and(|n| n == name)
+    };
+    let macos = exe.parent();
+    let contents = macos.and_then(std::path::Path::parent);
+    let app = contents.and_then(std::path::Path::parent);
+    named(macos, "MacOS")
+        && named(contents, "Contents")
+        && app
+            .and_then(std::path::Path::extension)
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+}
+
 /// At the end of the grace period: a window still hidden by `--tray` shows when the icon isn't in the tray, so it
 /// can't be left with nothing to bring it back.
 pub(super) fn grace_shows(start_hidden: bool, icon_shown: bool) -> bool {
@@ -88,7 +106,32 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         {
-            self.tray.as_ref().is_some_and(TrayIcon::is_shown)
+            self.may_hide() && self.tray.as_ref().is_some_and(TrayIcon::is_shown)
+        }
+    }
+
+    /// Whether the window may hide at all (close to, minimise to, start hidden): on macOS only from an app bundle
+    /// ([`in_app_bundle`]), whose Dock icon brings it back even when the menu bar has no room for the item.
+    pub(super) fn may_hide(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.bundled
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            true
+        }
+    }
+
+    /// Hides the window into the icon. macOS: a full-screen window leaves full screen first (a hidden one would
+    /// leave an empty Space behind).
+    pub(super) fn hide_window(&self) {
+        if let Some(w) = &self.window {
+            #[cfg(target_os = "macos")]
+            if w.fullscreen().is_some() {
+                w.set_fullscreen(None);
+            }
+            w.set_visible(false);
         }
     }
 
@@ -118,13 +161,13 @@ impl App {
     fn make_tray(proxy: winit::event_loop::EventLoopProxy<UserEvent>) -> Option<TrayIcon> {
         use mdshared_ui::tray::{Identity, Tray};
         let glyphs = menu_bar::glyphs();
-        let first = glyphs.last()?;
+        let largest = glyphs.last()?;
         let made = Tray::new(
             &Identity {
                 name: crate::APP_NAME,
                 id: menu_bar::ID,
             },
-            first,
+            largest,
             move || {
                 let _ = proxy.send_event(UserEvent::MenuBar);
             },
@@ -205,11 +248,40 @@ impl App {
     pub(super) fn show_window(&mut self) {
         self.start_hidden = false;
         if let Some(w) = &self.window {
-            w.set_visible(true);
-            w.set_minimized(false);
-            w.focus_window();
+            // macOS: out of the Dock before it is shown and focused; a focus the system doesn't give at once is asked
+            // again when the window is back (`App::refocus`).
+            #[cfg(target_os = "macos")]
+            {
+                w.set_minimized(false);
+                w.set_visible(true);
+                w.focus_window();
+                self.want_focus = true;
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                w.set_visible(true);
+                w.set_minimized(false);
+                w.focus_window();
+            }
         }
         self.redraw();
+    }
+
+    /// macOS: a window shown from the menu bar that didn't get the focus yet asks for it again (after its restore
+    /// from the Dock, say). Called on its Resized and Occluded events; its Focused event ends the asking.
+    #[cfg(target_os = "macos")]
+    pub(super) fn refocus(&mut self) {
+        if !self.want_focus {
+            return;
+        }
+        if self.focused {
+            self.want_focus = false;
+        } else if let Some(w) = &self.window
+            && w.is_visible() == Some(true)
+            && w.is_minimized() != Some(true)
+        {
+            w.focus_window();
+        }
     }
 
     /// Follows the window's minimised state; a fresh minimise hides the window into the icon when the prefs say so
@@ -222,7 +294,7 @@ impl App {
         self.minimized = w.is_minimized() == Some(true);
         if self.minimized && !was && self.prefs.minimize_hides(self.icon_shown()) {
             self.prefs.save();
-            w.set_visible(false);
+            self.hide_window();
         }
     }
 
@@ -232,9 +304,7 @@ impl App {
         let shown = self.icon_shown() || (self.prefs.close_to_tray && self.icon_rechecked());
         if self.prefs.close_hides(shown) {
             self.prefs.save();
-            if let Some(w) = &self.window {
-                w.set_visible(false);
-            }
+            self.hide_window();
         } else {
             if self.prefs.close_to_tray && self.prefs.tray {
                 crate::log::append(&format!(
@@ -259,10 +329,10 @@ impl App {
         match e {
             T::Toggle => {
                 let shown = self.window.as_ref().and_then(|w| w.is_visible()) == Some(true);
-                if shown && !self.start_hidden {
-                    if let Some(w) = &self.window {
-                        w.set_visible(false);
-                    }
+                // macOS: a click hides only the window in front and focused; one behind others comes forward.
+                let in_front = cfg!(not(target_os = "macos")) || self.focused;
+                if shown && !self.start_hidden && in_front {
+                    self.hide_window();
                 } else {
                     self.show_window();
                 }
@@ -288,6 +358,32 @@ mod grace_tests {
         assert!(grace_shows(true, false));
         assert!(!grace_shows(true, true));
         assert!(!grace_shows(false, false));
+    }
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::in_app_bundle;
+    use std::path::Path;
+
+    #[test]
+    fn only_an_exe_in_an_app_bundle_counts() {
+        assert!(in_app_bundle(Path::new(
+            "/Applications/mdmix.app/Contents/MacOS/mdmix"
+        )));
+        assert!(in_app_bundle(Path::new(
+            "/Users/k/x/Mdmix.APP/Contents/MacOS/g6"
+        )));
+        for p in [
+            "/Users/k/mdmix/rust/target/debug/g6-gui",
+            "/Applications/mdmix.app/Contents/Resources/mdmix",
+            "/Applications/mdmix/Contents/MacOS/mdmix",
+            "/Contents/MacOS/mdmix",
+            "mdmix",
+            "",
+        ] {
+            assert!(!in_app_bundle(Path::new(p)), "{p}");
+        }
     }
 }
 

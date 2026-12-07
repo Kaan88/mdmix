@@ -14,8 +14,7 @@ g6-gui: the Sound BlasterX G6 control panel (steps G2 to G4: reads the device an
 USAGE
   g6-gui [--page <page>] [--tray]
       Open the window. --page picks the page to start on (sbx, eq, playback, mixer, mic, lighting, chain, system).
-      --tray starts with the window hidden in the notification area (Windows) or the menu bar (macOS); it is what
-      \"Start with Windows\" runs.
+      --tray starts in the notification area with the window hidden (what \"Start with Windows\" runs).
 
   g6-gui --shot <page> <light|dark> [options]
       Render one page to a PNG without a window and without a device, from a fixed device state.
@@ -37,6 +36,23 @@ USAGE
 
   g6-gui --help
 ";
+
+/// The `--tray` line of [`USAGE`], as Windows reads it, and as macOS does.
+const TRAY_WINDOWS: &str = "--tray starts in the notification area with the window hidden (what \"Start with Windows\" runs).";
+const TRAY_MACOS: &str = "--tray starts with the window hidden in the menu bar (from the app bundle; started by its path, the window opens).";
+
+/// The help, in this system's words.
+pub fn usage() -> String {
+    usage_for(cfg!(target_os = "macos"))
+}
+
+fn usage_for(macos: bool) -> String {
+    if macos {
+        USAGE.replace(TRAY_WINDOWS, TRAY_MACOS)
+    } else {
+        USAGE.to_string()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShotArgs {
@@ -233,6 +249,15 @@ fn parse_size(v: &str) -> Result<(u32, u32), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows' help is the text as it was; macOS's speaks of the menu bar and not of "Start with Windows".
+    #[test]
+    fn the_help_speaks_of_the_system_it_runs_on() {
+        assert_eq!(usage_for(false), USAGE);
+        assert!(USAGE.contains(TRAY_WINDOWS));
+        let mac = usage_for(true);
+        assert!(mac.contains("menu bar") && !mac.contains("Start with Windows"));
+    }
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
