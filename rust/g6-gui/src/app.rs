@@ -155,6 +155,8 @@ struct App {
     hits: Hits,
     pointer: Option<(f32, f32)>,
     pressed: Option<Hit>,
+    /// A press that began on the open dropdown's list: only a release after one chooses an item.
+    menu_down: bool,
     mods: Mods,
     last_click: Option<(Instant, (f32, f32), u8)>,
     dialog: Option<Form>,
@@ -201,6 +203,7 @@ impl App {
             hits: Hits::default(),
             pointer: None,
             pressed: None,
+            menu_down: false,
             mods: Mods::default(),
             last_click: None,
             dialog: None,
@@ -412,6 +415,7 @@ impl App {
             .map(|(label, v)| MenuItem::new(Hit::Set(s, v), label).checked(now == Some(v)))
             .collect();
         self.fx.menu = Some(Menu::new(items, r.x, r.bottom() + 2.0, false));
+        self.menu_down = false;
         self.redraw();
     }
 
@@ -795,6 +799,22 @@ impl App {
         }
     }
 
+    /// The window lost the focus: whatever the pointer had in hand is let go with no click, since winit sends no
+    /// release for a press the window lost and the press left behind would act on a later release.
+    /// A slider held is let go there, a colour marker too (its last colour goes, and the picker stays open without
+    /// one in hand); a control, a dropdown's item and the settings dialog's press and text drag are dropped. The click
+    /// count starts again, so click, Alt-Tab, back, click is not a double click.
+    fn focus_lost(&mut self) {
+        self.let_go();
+        self.picker_release();
+        self.pressed = None;
+        self.menu_down = false;
+        self.last_click = None;
+        if let Some(f) = &mut self.dialog {
+            let _ = f.cancel();
+        }
+    }
+
     fn clicks(&mut self, x: f32, y: f32) -> u8 {
         let now = Instant::now();
         let n = match self.last_click {
@@ -811,16 +831,18 @@ impl App {
         n
     }
 
-    fn pressed_at(&mut self, event_loop: &ActiveEventLoop, x: f32, y: f32) {
+    fn pressed_at(&mut self, x: f32, y: f32) {
         let clicks = self.clicks(x, y);
         if let Some(f) = &mut self.dialog {
             let out = f.press(x, y, self.mods, clicks);
-            self.dialog_outcome(event_loop, out);
+            self.dialog_outcome(out);
             return;
         }
         // An open dropdown takes the click: on it, the choice is made on release; beside it, it closes.
         if let Some(m) = &self.fx.menu {
-            if !m.contains(x, y) {
+            if m.contains(x, y) {
+                self.menu_down = true;
+            } else {
                 self.fx.menu = None;
                 self.redraw();
             }
@@ -859,33 +881,38 @@ impl App {
         }
     }
 
-    fn released_at(&mut self, event_loop: &ActiveEventLoop, x: f32, y: f32) {
+    /// A release at `x`, `y`. True when it asked to close the window.
+    fn released_at(&mut self, x: f32, y: f32) -> bool {
         if self.capture.is_some() {
             self.let_go();
-            return;
+            return false;
         }
         if self.fx.pick.is_some() {
             self.picker_release();
-            return;
+            return false;
         }
+        let pressed_on_menu = std::mem::take(&mut self.menu_down);
+        let mut quit = false;
         if let Some(m) = &mut self.fx.menu {
-            if m.contains(x, y) {
+            // Only a press that began on the list chooses: a release with no press of its own (the window lost the
+            // focus in between) picks nothing.
+            if pressed_on_menu && m.contains(x, y) {
                 m.pointer(x, y);
                 let chosen = m.chosen();
                 if chosen.is_some() {
                     self.fx.menu = None;
                 }
                 if let Some(hit) = chosen {
-                    self.activate(event_loop, hit);
+                    quit = self.activate_hit(hit);
                 }
                 self.redraw();
             }
-            return;
+            return quit;
         }
         if let Some(f) = &mut self.dialog {
             let out = f.release(x, y);
-            self.dialog_outcome(event_loop, out);
-            return;
+            self.dialog_outcome(out);
+            return false;
         }
         let pressed = self.pressed.take();
         let over = self.hits.at(x, y);
@@ -893,13 +920,21 @@ impl App {
         if let (Some(a), Some(b)) = (pressed, over)
             && a == b
         {
-            self.activate(event_loop, a);
+            return self.activate_hit(a);
         }
+        false
     }
 
     fn activate(&mut self, event_loop: &ActiveEventLoop, hit: Hit) {
+        if self.activate_hit(hit) {
+            self.quit(event_loop);
+        }
+    }
+
+    /// Acts on a hit. True when it was the close button: the caller owns the event loop that ends the run.
+    fn activate_hit(&mut self, hit: Hit) -> bool {
         if !hit.acts() {
-            return;
+            return false;
         }
         match hit {
             Hit::Nav(page) => self.set_page(page),
@@ -915,7 +950,7 @@ impl App {
                     w.set_maximized(!w.is_maximized());
                 }
             }
-            Hit::Close => self.quit(event_loop),
+            Hit::Close => return true,
             Hit::Theme(i) => self.apply_setting(dialog::THEME, &Value::Choice(i)),
             Hit::Backdrop(i) => self.apply_setting(dialog::BACKDROP, &Value::Choice(i)),
             Hit::Corners(i) => self.apply_setting(dialog::CORNERS, &Value::Choice(i)),
@@ -926,6 +961,7 @@ impl App {
             Hit::Slide(_) | Hit::Drag | Hit::Inert(_) | Hit::Blocked => {}
         }
         self.redraw();
+        false
     }
 
     fn open_dialog(&mut self, page: usize) {
@@ -936,7 +972,7 @@ impl App {
         self.fx.menu = None;
     }
 
-    fn dialog_outcome(&mut self, event_loop: &ActiveEventLoop, out: Outcome) {
+    fn dialog_outcome(&mut self, out: Outcome) {
         match out {
             Outcome::Changed { id, value } => self.apply_setting(id, &value),
             Outcome::Action(id) if id == dialog::READ => self.ask_read(true),
@@ -944,7 +980,6 @@ impl App {
             Outcome::Closed => self.fx.leaving = self.dialog.take(),
             Outcome::None | Outcome::Unused | Outcome::Redraw | Outcome::Action(_) => {}
         }
-        let _ = event_loop;
         self.redraw();
     }
 
@@ -1013,7 +1048,7 @@ impl App {
         if let Some(f) = &mut self.dialog {
             if let Some(name) = name {
                 let out = f.key(&name, self.mods, event.text.as_deref());
-                self.dialog_outcome(event_loop, out);
+                self.dialog_outcome(out);
             }
             return;
         }
@@ -1212,14 +1247,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Focused(f) => {
                 self.focused = f;
-                // A slider held while the window loses the focus is let go there, and so is a colour marker: its
-                // last colour goes, and the picker stays open without one in hand. A control pressed then is let go
-                // with no click: winit sends no release for a press the window lost, and the press left behind would
-                // act on a later release over the same control (one whose press hit nothing).
                 if !f {
-                    self.let_go();
-                    self.picker_release();
-                    self.pressed = None;
+                    self.focus_lost();
                 }
                 if f {
                     self.sync_motion();
@@ -1245,8 +1274,12 @@ impl ApplicationHandler<UserEvent> for App {
             } => {
                 let Some((x, y)) = self.pointer else { return };
                 match state {
-                    ElementState::Pressed => self.pressed_at(event_loop, x, y),
-                    ElementState::Released => self.released_at(event_loop, x, y),
+                    ElementState::Pressed => self.pressed_at(x, y),
+                    ElementState::Released => {
+                        if self.released_at(x, y) {
+                            self.quit(event_loop);
+                        }
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -1405,5 +1438,154 @@ mod tests {
         m.conn = Conn::Away("No G6 could be found.".into());
         assert!(effect_after_read(&mut m, None).is_none());
         assert_eq!(m.effect, None);
+    }
+
+    // ---- a press the window lost ----
+
+    use mdshared_ui::settings::Outcome as Out;
+    use std::sync::mpsc::Receiver;
+
+    fn test_app() -> (App, Receiver<Cmd>) {
+        let (worker, rx) = Worker::idle();
+        let mut app = App::new(Prefs::default(), worker, LevelsHandle::idle(), None);
+        app.model = crate::sample::Sample::Live.model();
+        app.page = Page::Playback;
+        app.fx = Fx::still();
+        (app, rx)
+    }
+
+    /// One frame at 1100 x 720, so the hits (and the dialog's layout) are there to press.
+    fn draw_now(app: &mut App) {
+        let shown = app.desk.shown(&app.model);
+        let pal = app.pal();
+        let mut bmp = Bitmap::new(1100, 720);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let input = FrameIn {
+            model: &shown,
+            prefs: &app.prefs,
+            pal,
+            page: app.page,
+            size: (1100.0, 720.0),
+            scroll: 0.0,
+            maximized: false,
+            hover: None,
+            pointer: None,
+            now: Instant::now(),
+            pressed: None,
+            dragging: None,
+            frosted: false,
+            meters: &app.meters,
+        };
+        app.hits = draw_frame(&mut p, &input, app.dialog.as_mut(), &mut app.fx).hits;
+    }
+
+    /// A point of the drawn page that is a control which writes something other than what is set.
+    fn a_writing_control(app: &App) -> (f32, f32) {
+        let shown = app.desk.shown(&app.model);
+        (0..1100)
+            .step_by(4)
+            .flat_map(|x| (60..720).step_by(4).map(move |y| (x as f32, y as f32)))
+            .find(|&(x, y)| {
+                matches!(app.hits.at(x, y), Some(Hit::Set(s, v)) if s.current(&shown) != Some(v))
+            })
+            .expect("a control that writes")
+    }
+
+    #[test]
+    fn a_press_the_window_lost_does_not_act_on_a_later_release() {
+        let (mut app, rx) = test_app();
+        draw_now(&mut app);
+        let (x, y) = a_writing_control(&app);
+        // The control, clicked whole, writes.
+        app.pressed_at(x, y);
+        assert!(!app.released_at(x, y));
+        assert!(rx.try_recv().is_ok(), "a whole click writes");
+        while rx.try_recv().is_ok() {}
+        // The press, the focus lost, then a release over the same control: nothing.
+        app.pressed_at(x, y);
+        app.focus_lost();
+        assert!(app.pressed.is_none());
+        assert!(!app.released_at(x, y));
+        assert!(rx.try_recv().is_err(), "the lost press must not write");
+    }
+
+    #[test]
+    fn a_press_in_the_dialog_the_window_lost_does_not_act_on_a_later_release() {
+        // Where a whole click in the dialog changes something.
+        let hot = {
+            let (mut app, _) = test_app();
+            app.dialog = Some(dialog::form_at(&app.prefs, &app.model, 0));
+            draw_now(&mut app);
+            let f = app.dialog.as_mut().unwrap();
+            (0..1100)
+                .step_by(3)
+                .flat_map(|x| (0..720).step_by(3).map(move |y| (x as f32, y as f32)))
+                .find(|&(x, y)| {
+                    f.press(x, y, Mods::default(), 1);
+                    matches!(f.release(x, y), Out::Changed { .. } | Out::Closed)
+                })
+                .expect("a control in the dialog")
+        };
+        let (mut app, _) = test_app();
+        app.dialog = Some(dialog::form_at(&app.prefs, &app.model, 0));
+        draw_now(&mut app);
+        app.pressed_at(hot.0, hot.1);
+        app.focus_lost();
+        let out = app.dialog.as_mut().unwrap().release(hot.0, hot.1);
+        assert!(
+            matches!(out, Out::None | Out::Unused | Out::Redraw),
+            "the lost press acted: {out:?}"
+        );
+    }
+
+    #[test]
+    fn a_click_before_the_focus_was_lost_is_not_half_of_a_double_click() {
+        let (mut app, _) = test_app();
+        assert_eq!(app.clicks(30.0, 30.0), 1);
+        assert_eq!(app.clicks(30.0, 30.0), 2);
+        app.focus_lost();
+        assert_eq!(app.clicks(30.0, 30.0), 1);
+    }
+
+    #[test]
+    fn a_dropdown_chooses_only_for_a_press_that_began_on_its_list() {
+        let (mut app, rx) = test_app();
+        let items = vec![
+            MenuItem::new(Hit::Set(Setting::DirectMode, Val::On(false)), "Off"),
+            MenuItem::new(Hit::Set(Setting::DirectMode, Val::On(true)), "On"),
+        ];
+        let model = app.model.clone();
+        let open = |app: &mut App| {
+            app.model = model.clone();
+            app.fx.menu = Some(Menu::new(items.clone(), 200.0, 200.0, false));
+            draw_now(app);
+        };
+        open(&mut app);
+        let m = app.fx.menu.as_mut().unwrap();
+        let (x, y) = (0..720)
+            .flat_map(|x| (0..720).map(move |y| (x as f32, y as f32)))
+            .find(|&(x, y)| {
+                m.pointer(x, y);
+                m.contains(x, y) && m.chosen().is_some()
+            })
+            .expect("a point on the list");
+        // A release with no press of its own picks nothing and leaves the list open.
+        app.released_at(x, y);
+        assert!(app.fx.menu.is_some());
+        assert!(rx.try_recv().is_err());
+        // A press and a release on the list choose, and close it.
+        app.pressed_at(x, y);
+        app.released_at(x, y);
+        assert!(app.fx.menu.is_none());
+        // A press the window lost, then a release: nothing again.
+        open(&mut app);
+        app.desk.pending.clear();
+        while rx.try_recv().is_ok() {}
+        app.pressed_at(x, y);
+        app.focus_lost();
+        app.released_at(x, y);
+        assert!(app.fx.menu.is_some());
+        assert!(rx.try_recv().is_err() && app.desk.pending.is_empty());
     }
 }

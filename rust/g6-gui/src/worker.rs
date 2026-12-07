@@ -463,6 +463,19 @@ impl Worker {
         }
     }
 
+    /// A worker with no thread behind it, for tests that must touch no device: the commands it is asked go to the
+    /// returned receiver.
+    #[cfg(test)]
+    pub fn idle() -> (Worker, Receiver<Cmd>) {
+        let (tx, rx) = mpsc::channel::<Cmd>();
+        let worker = Worker {
+            tx: Some(tx),
+            done: None,
+            leaving: Arc::new(AtomicBool::new(false)),
+        };
+        (worker, rx)
+    }
+
     /// Hands a command to the worker. False when the worker is gone.
     pub fn ask(&self, cmd: Cmd) -> bool {
         self.tx.as_ref().is_some_and(|tx| tx.send(cmd).is_ok())

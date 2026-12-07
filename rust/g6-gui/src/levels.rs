@@ -187,6 +187,16 @@ impl LevelsHandle {
         }
     }
 
+    /// A handle with no thread, for tests.
+    #[cfg(test)]
+    pub fn idle() -> LevelsHandle {
+        LevelsHandle {
+            tx: None,
+            join: None,
+            running: false,
+        }
+    }
+
     /// Starts or stops the polling. A request the thread is already on is not sent again, so a page drawn at 60 Hz
     /// doesn't fill its channel.
     pub fn set_wanted(&mut self, want: bool) {
