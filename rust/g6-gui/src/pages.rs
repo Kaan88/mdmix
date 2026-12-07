@@ -57,7 +57,7 @@ pub(crate) const DIRECT_HELP: &str =
 
 /// SBC's "Audio Quality": Windows' default format of the endpoint, as a dropdown of the formats it takes. Windows
 /// only (`None` elsewhere): it is the endpoint's format, and SBC sends the G6 nothing for it (`g6-sbc-mit-d`).
-fn quality_row(m: &Model, s: Setting) -> Option<Item> {
+fn quality_row(m: &Model, s: Setting, label: &str) -> Option<Item> {
     if !cfg!(windows) {
         return None;
     }
@@ -70,7 +70,7 @@ fn quality_row(m: &Model, s: Setting) -> Option<Item> {
         _ => Bind::Off(Why::NoEndpoint),
     };
     Some(
-        row("Audio Quality", dd(text, &options, bind))
+        row(label, dd(text, &options, bind))
             .help("Windows' default format for this endpoint (shared mode).")
             .item(),
     )
@@ -693,7 +693,7 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
                 row("Mute", Ctl::Toggle(master.and_then(|x| x.muted), mute_bind)).item(),
             ]
             .into_iter()
-            .chain(quality_row(m, Setting::PlaybackQuality))
+            .chain(quality_row(m, Setting::PlaybackQuality, "Audio Quality"))
             .chain([
                 Item::Sub("Speaker setup".into()),
                 layout_row(0),
@@ -1074,6 +1074,11 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
             .child()
             .item(),
         );
+        other_input.extend(quality_row(
+            m,
+            Setting::RecordingQuality(i as u8),
+            &format!("{} audio quality", RECORDING[i]),
+        ));
     }
     vec![
         Card::new(
@@ -1086,7 +1091,7 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
                 toggle_row("Mute monitoring", mon_mic.and_then(|s| s.muted), mon_mute).item(),
             ]
             .into_iter()
-            .chain(quality_row(m, Setting::MicQuality))
+            .chain(quality_row(m, Setting::RecordingQuality(1), "Audio Quality"))
             .chain([
                 Item::Note("Monitoring plays the microphone back on the output. Volumes and mutes are Windows' (the External Mic) and are written from here; they show — when Windows gave none, and the monitoring fader appears only where Windows reports the level range.".into()),
             ])

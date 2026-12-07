@@ -2111,7 +2111,7 @@ mod tests {
         assert_eq!(s.current(&rig.m), Some(v));
         assert_eq!(s.text(v), "24 bit, 96 kHz");
         // The mic's labels name the channels, and its write goes to the External Mic endpoint.
-        let mic = Setting::MicQuality;
+        let mic = Setting::RecordingQuality(1);
         let v = format_val(&DeviceFormat::pcm(2, 16, 16, 44_100));
         assert_eq!(mic.text(v), "2 channel, 16 bit, 44.1 kHz");
         rig.click(mic, v);
@@ -2120,6 +2120,22 @@ mod tests {
             Some(OsWrite::DeviceFormat { flow: Flow::Recording, endpoint: Some(e), .. }) if e == "External Mic"
         ));
         assert_eq!(mic.current(&rig.m), Some(v));
+        // Other Input: each endpoint its own, by name.
+        for (i, name) in [(0u8, "Line In"), (2, "SPDIF In"), (3, "What U Hear")] {
+            let s = Setting::RecordingQuality(i);
+            let v = format_val(&DeviceFormat::pcm(2, 24, 24, 96_000));
+            assert_eq!(s.label(), format!("{name} audio quality"));
+            rig.click(s, v);
+            assert!(matches!(
+                rig.dev.os_writes.last(),
+                Some(OsWrite::DeviceFormat { flow: Flow::Recording, endpoint: Some(e), .. }) if e == name
+            ));
+            assert_eq!(s.current(&rig.m), Some(v));
+        }
+        // An endpoint Windows gave no formats for writes nothing.
+        let mut m = rig.m.clone();
+        m.mixer.as_mut().unwrap().recording_formats[2] = None;
+        assert!(Setting::RecordingQuality(2).target(v, &m).is_err());
     }
 
     #[test]

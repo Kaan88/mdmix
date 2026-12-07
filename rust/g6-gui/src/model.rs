@@ -146,12 +146,13 @@ pub struct MixerView {
     /// Windows' default format of the playback master's endpoint and the ones it takes ("Audio Quality"); Windows
     /// only, read with the mixer and not cached.
     pub playback_format: Option<g6_osaudio::FormatChoices>,
-    /// The same for the External Mic recording endpoint.
-    pub mic_format: Option<g6_osaudio::FormatChoices>,
+    /// The same for each recording endpoint, in [`RECORDING`]'s order.
+    pub recording_formats: [Option<g6_osaudio::FormatChoices>; 5],
 }
 
-/// The recording endpoint SBC's Recording > Microphone "Audio Quality" is (`RECORDING[1]`).
-pub const MIC_ENDPOINT: &str = "External Mic";
+/// The recording endpoints with an "Audio Quality" in SBC: External Mic (Microphone), then Line In, SPDIF In and
+/// What U Hear (Other Input), as indexes into [`RECORDING`].
+pub const QUALITY_INPUTS: [u8; 4] = [1, 0, 2, 3];
 
 pub const MONITORING: [&str; 4] = ["Line In", "External Mic", "SPDIF In", "Mic"];
 pub const RECORDING: [&str; 5] = ["Line In", "External Mic", "SPDIF In", "What U Hear", "Mic"];

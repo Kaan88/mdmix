@@ -116,7 +116,7 @@ pub fn busy_mixer() -> MixerView {
         mix_muted: Some(false),
         speaker_layout: Some("5.1".into()),
         playback_format: Some(busy_formats(6, 0x60F)),
-        mic_format: Some(busy_formats(2, 0x3)),
+        recording_formats: [0, 1, 2, 3, 4].map(|i| (i < 4).then(|| busy_formats(2, 0x3))),
     }
 }
 

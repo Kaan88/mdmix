@@ -275,7 +275,7 @@ mod tests {
         // The "Audio Quality" formats are read fresh each time, never cached.
         let uncached = MixerView {
             playback_format: None,
-            mic_format: None,
+            recording_formats: Default::default(),
             ..busy_mixer()
         };
         for (status, mixer) in [(live_status(), None), (busy_status(), Some(uncached))] {
@@ -312,7 +312,7 @@ mod tests {
             status: busy_status(),
             mixer: Some(MixerView {
                 playback_format: None,
-                mic_format: None,
+                recording_formats: Default::default(),
                 ..busy_mixer()
             }),
         };

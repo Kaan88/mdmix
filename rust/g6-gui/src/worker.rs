@@ -546,7 +546,7 @@ impl Worker {
                     held: None,
                     leaving: flag,
                     pending: None,
-                    formats: [None, None],
+                    formats: Default::default(),
                 };
                 run(&mut dev, &rx, &peak, &mut deliver);
                 let _ = done_tx.send(());
@@ -600,8 +600,11 @@ struct RealDevice {
     leaving: Arc<AtomicBool>,
     /// The output memory of the switch being sent, written once it went out.
     pending: Option<g6_device::PendingMemory>,
-    /// The last "Audio Quality" reads (playback, mic): their lists are kept between polls.
-    formats: [Option<g6_osaudio::FormatChoices>; 2],
+    /// The last "Audio Quality" reads (playback, each recording endpoint): their lists are kept between polls.
+    formats: (
+        Option<g6_osaudio::FormatChoices>,
+        [Option<g6_osaudio::FormatChoices>; 5],
+    ),
 }
 
 impl RealDevice {
@@ -701,15 +704,15 @@ impl Device for RealDevice {
 
     fn mixer(&mut self) -> Option<MixerView> {
         let mut v = g6_osaudio::read_mixer().as_ref().map(MixerView::from_os)?;
-        let [play, mic] = &mut self.formats;
+        let (play, rec) = &mut self.formats;
         *play = g6_osaudio::read_formats(g6_osaudio::Flow::Playback, None, play.as_ref());
-        *mic = g6_osaudio::read_formats(
-            g6_osaudio::Flow::Recording,
-            Some(crate::model::MIC_ENDPOINT),
-            mic.as_ref(),
-        );
+        for i in crate::model::QUALITY_INPUTS {
+            let (k, name) = (usize::from(i), crate::model::RECORDING[usize::from(i)]);
+            rec[k] =
+                g6_osaudio::read_formats(g6_osaudio::Flow::Recording, Some(name), rec[k].as_ref());
+        }
         v.playback_format = play.clone();
-        v.mic_format = mic.clone();
+        v.recording_formats = rec.clone();
         Some(v)
     }
 

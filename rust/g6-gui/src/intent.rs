@@ -75,8 +75,9 @@ pub enum Setting {
     /// Windows' default format of the playback master's endpoint (SBC's Playback "Audio Quality"); the value is
     /// [`format_val`]. Windows only.
     PlaybackQuality,
-    /// The same for the External Mic (SBC's Recording > Microphone "Audio Quality").
-    MicQuality,
+    /// The same for a recording endpoint (index into [`RECORDING`]): the External Mic is SBC's Recording >
+    /// Microphone "Audio Quality", Line In, SPDIF In and What U Hear its Other Input ones.
+    RecordingQuality(u8),
 }
 
 /// One Windows mixer change: what Core Audio writes instead of an HID report.
@@ -213,6 +214,12 @@ fn strip_name(names: &[&str], i: u8) -> String {
         .to_string()
 }
 
+/// The entry at `i` of a per-strip list; the settings only make indexes the list has.
+fn strip_mut_any<T>(list: &mut [T], i: u8) -> &mut T {
+    list.get_mut(usize::from(i))
+        .expect("a strip index within its list")
+}
+
 /// The strip at `i`; the page and the settings only make indexes the strips have.
 fn strip_mut(list: &mut [crate::model::Strip], i: u8) -> &mut crate::model::Strip {
     list.get_mut(usize::from(i))
@@ -307,7 +314,8 @@ impl Setting {
         v.extend((0..5).map(S::RecordingMute));
         v.extend((0..4).map(S::MonitoringMute));
         v.extend((0..4).map(S::MonitoringLevel));
-        v.extend([S::PlaybackQuality, S::MicQuality]);
+        v.push(S::PlaybackQuality);
+        v.extend((0..4).map(S::RecordingQuality));
         v
     }
 
@@ -323,7 +331,7 @@ impl Setting {
                 | S::MonitoringMute(_)
                 | S::MonitoringLevel(_)
                 | S::PlaybackQuality
-                | S::MicQuality
+                | S::RecordingQuality(_)
         )
     }
 
@@ -332,7 +340,9 @@ impl Setting {
     pub fn formats(self, mx: Option<&MixerView>) -> Option<(&FormatChoices, bool)> {
         match self {
             Setting::PlaybackQuality => Some((mx?.playback_format.as_ref()?, false)),
-            Setting::MicQuality => Some((mx?.mic_format.as_ref()?, true)),
+            Setting::RecordingQuality(i) => {
+                Some((mx?.recording_formats.get(usize::from(i))?.as_ref()?, true))
+            }
             _ => None,
         }
     }
@@ -391,7 +401,7 @@ impl Setting {
             S::MonitoringMute(i) => format!("{} mute", strip_name(&MONITORING, i)),
             S::MonitoringLevel(i) => format!("{} level", strip_name(&MONITORING, i)),
             S::PlaybackQuality => "Playback audio quality".into(),
-            S::MicQuality => "Microphone audio quality".into(),
+            S::RecordingQuality(i) => format!("{} audio quality", strip_name(&RECORDING, i)),
         }
     }
 
@@ -440,7 +450,7 @@ impl Setting {
             | S::MonitoringMute(_)
             | S::MonitoringLevel(_)
             | S::PlaybackQuality
-            | S::MicQuality => return None,
+            | S::RecordingQuality(_) => return None,
         })
     }
 
@@ -602,9 +612,9 @@ impl Setting {
                 .find(|(_, o)| *o == Val::Int(n))
                 .map_or_else(|| n.to_string(), |(l, _)| l),
             (S::Colour, v) => rgb_of(v).map_or_else(|| format!("{v:?}"), hex_of),
-            (S::PlaybackQuality | S::MicQuality, v) => format_of_val(v).map_or_else(
+            (S::PlaybackQuality | S::RecordingQuality(_), v) => format_of_val(v).map_or_else(
                 || format!("{v:?}"),
-                |f| format_label(&f, self == S::MicQuality),
+                |f| format_label(&f, self != S::PlaybackQuality),
             ),
             (S::Effect, v) => pick(&EFFECT_LABELS, effect_index(effect_at(v)) as i64),
             (_, Val::Int(n)) => n.to_string(),
@@ -695,7 +705,7 @@ impl Setting {
             S::MonitoringLevel(i) => strip(&mixer?.monitoring, i)?
                 .db
                 .map(|d| Val::Int(tenths(d))),
-            S::PlaybackQuality | S::MicQuality => {
+            S::PlaybackQuality | S::RecordingQuality(_) => {
                 self.formats(mixer)?.0.current.as_ref().map(format_val)
             }
         }
@@ -833,7 +843,7 @@ impl Setting {
             S::MasterVolume | S::MasterMute => {}
             S::RecordingVolume(_) | S::RecordingMute(_) => {}
             S::MonitoringMute(_) | S::MonitoringLevel(_) => {}
-            S::PlaybackQuality | S::MicQuality => {}
+            S::PlaybackQuality | S::RecordingQuality(_) => {}
         }
     }
 
@@ -864,11 +874,10 @@ impl Setting {
             S::MonitoringLevel(i) => {
                 strip(&mut mx.monitoring, i).db = Some(int as f64 / 10.0);
             }
-            S::PlaybackQuality | S::MicQuality => {
-                let fc = if self == S::PlaybackQuality {
-                    &mut mx.playback_format
-                } else {
-                    &mut mx.mic_format
+            S::PlaybackQuality | S::RecordingQuality(_) => {
+                let fc = match self {
+                    S::RecordingQuality(i) => strip_mut_any(&mut mx.recording_formats, i),
+                    _ => &mut mx.playback_format,
                 };
                 if let Some(fc) = fc.as_mut()
                     && let Some(f) = fc.supported.iter().find(|f| format_val(f) == v)
@@ -978,7 +987,7 @@ impl Setting {
             | S::MonitoringMute(_)
             | S::MonitoringLevel(_)
             | S::PlaybackQuality
-            | S::MicQuality => {
+            | S::RecordingQuality(_) => {
                 return Err(format!("{} is set through Windows, not HID.", self.label()));
             }
         })
@@ -1042,7 +1051,7 @@ impl Setting {
                     db: g6_osaudio::clamp_db(db, range),
                 })
             }
-            S::PlaybackQuality | S::MicQuality => {
+            S::PlaybackQuality | S::RecordingQuality(_) => {
                 let (fc, _) = self
                     .formats(m.mixer.as_ref())
                     .ok_or("Windows gave no formats for this endpoint.")?;
@@ -1054,13 +1063,9 @@ impl Setting {
                     .ok_or_else(|| {
                         format!("Windows doesn't list {} for this endpoint.", self.text(v))
                     })?;
-                let (flow, endpoint) = if self == S::PlaybackQuality {
-                    (Flow::Playback, None)
-                } else {
-                    (
-                        Flow::Recording,
-                        Some(crate::model::MIC_ENDPOINT.to_string()),
-                    )
+                let (flow, endpoint) = match self {
+                    S::RecordingQuality(i) => (Flow::Recording, Some(strip_of(&RECORDING, i))),
+                    _ => (Flow::Playback, None),
                 };
                 Target::Os(OsWrite::DeviceFormat {
                     flow,
@@ -1081,7 +1086,7 @@ fn mixer_close(s: Setting, have: Val, want: Val, m: &Model) -> bool {
     let (Val::Int(h), Val::Int(w)) = (have, want) else {
         return have == want;
     };
-    if matches!(s, Setting::PlaybackQuality | Setting::MicQuality) {
+    if matches!(s, Setting::PlaybackQuality | Setting::RecordingQuality(_)) {
         return h == w;
     }
     let tol = match s {
