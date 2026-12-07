@@ -505,9 +505,13 @@ fn a_format_is_written_as_offered_and_read_back() {
         DeviceFormat::pcm(2, 24, 24, 48_000),
     )
     .unwrap_err();
+    // The shared check names the system the build runs on (these tests run on every system).
     assert_eq!(
         e,
-        "macOS did not take 2 channel, 24 bit, 48 kHz (the format did not change); it uses 2 channel, 24 bit, 44.1 kHz."
+        format!(
+            "{} did not take 2 channel, 24 bit, 48 kHz (the format did not change); it uses 2 channel, 24 bit, 44.1 kHz.",
+            crate::OS_NAME
+        )
     );
 }
 
