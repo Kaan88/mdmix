@@ -143,9 +143,9 @@ pub trait Host {
         let _ = target;
         Ok(None)
     }
-    /// Right before Direct mode goes off: the switches to write again after it, as SBC does, or `None` to send
-    /// the switch alone.
-    fn direct_off_resend(&mut self) -> Result<Option<cmd::DirectOffResend>, ProtoError> {
+    /// Right before S/PDIF-out Direct goes on: whether Direct mode is on now (`None`: not known). Only a known
+    /// `Some(true)` makes the switch turn Direct mode off as well, as SBC does.
+    fn direct_mode_on(&mut self) -> Result<Option<bool>, ProtoError> {
         Ok(None)
     }
 }
@@ -262,16 +262,6 @@ fn output_switch(o: Output, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoErro
     Ok(hid(r))
 }
 
-/// Direct mode off, then the switches SBC writes again after it.
-fn direct_off(host: &mut dyn Host) -> Result<Vec<HidReport>, ProtoError> {
-    let resend = host.direct_off_resend()?;
-    let mut r = cmd::direct_mode(false);
-    if let Some(v) = resend {
-        r.extend(cmd::direct_off_resend(&v));
-    }
-    Ok(r)
-}
-
 impl Action {
     /// The batches this action sends, in order.
     pub fn batches(&self, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoError> {
@@ -292,12 +282,14 @@ impl Action {
             // SBC changes the layout on the computer's side only; the G6 gets nothing but a re-send of the playback
             // volume it already has (g6-sbc-mit-a, "Speaker config"), so there is nothing to send
             | A::HeadphonesTo7_1 => Vec::new(),
-            A::DirectMode(true) => hid(cmd::direct_mode(true)),
-            A::DirectMode(false) => hid(direct_off(host)?),
-            // the two Direct modes exclude each other: SBC switches Direct mode off right after
+            A::DirectMode(on) => hid(cmd::direct_mode(*on)),
+            // the two Direct modes exclude each other: SBC switches Direct mode off right after, when it is on
             A::SpdifOutDirectMode(true) => {
+                let direct_on = host.direct_mode_on()?;
                 let mut r = cmd::spdif_direct(true);
-                r.extend(direct_off(host)?);
+                if direct_on == Some(true) {
+                    r.extend(cmd::direct_mode(false));
+                }
                 hid(r)
             }
             A::SpdifOutDirectMode(false) => hid(cmd::spdif_direct(false)),
@@ -347,5 +339,43 @@ impl Action {
             }
             A::LineOutHeadphoneVirtualization(on) => hid(cmd::line_out_virtualization(*on)),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Direct(Option<bool>);
+
+    impl Host for Direct {
+        fn toggle_target(&mut self) -> Result<Output, ProtoError> {
+            Ok(Output::Speakers)
+        }
+        fn current_output(&mut self) -> Output {
+            Output::Speakers
+        }
+        fn direct_mode_on(&mut self) -> Result<Option<bool>, ProtoError> {
+            Ok(self.0)
+        }
+    }
+
+    #[test]
+    fn spdif_direct_on_turns_direct_off_only_when_known_on() {
+        let reports = |d| match &Action::SpdifOutDirectMode(true)
+            .batches(&mut Direct(d))
+            .unwrap()[..]
+        {
+            [Batch::Hid(r)] => r.len(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(reports(Some(true)), 4);
+        assert_eq!(reports(Some(false)), 2);
+        assert_eq!(reports(None), 2);
+        // Direct mode off is the switch alone
+        let off = Action::DirectMode(false)
+            .batches(&mut Direct(Some(true)))
+            .unwrap();
+        assert_eq!(off, vec![Batch::Hid(cmd::direct_mode(false))]);
     }
 }

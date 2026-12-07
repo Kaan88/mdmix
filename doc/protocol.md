@@ -86,9 +86,11 @@ Read: SBC sends the query `5a 3901 01` and gets `5a 3905 01 <A> <B> ...`, where 
 `0x20` = S/PDIF-out Direct mode, B bit `0x04` = headphone virtualisation to Line Out, B bit `0x40` set = volume ring
 light **off**. Only this answer carries the flags: `5a 39 01 02` is answered `5a 39 09 02 ...`, another layout.
 The writes are confirmed by `g6-sbc-mit-a`. The two Direct modes exclude each other: S/PDIF-out Direct on is
-followed by Direct off (`5a 39 03 00 0d 01`, `5a 39 01 01`, `5a 39 03 00 05 00`, `5a 39 01 01`). After Direct
-mode goes off SBC writes again `96 09`, `95 00`, `95 04`, `95 2c`, `95 13` with the values it keeps and `95 0a` =
-0.0 (the only value seen; its meaning is unknown); mdmix sends the same from a status read (`commands::direct_off_resend`).
+followed by Direct off (`5a 39 03 00 0d 01`, `5a 39 01 01`, `5a 39 03 00 05 00`, `5a 39 01 01`). mdmix sends the
+Direct off only when a status read just before says Direct mode is on (a dry run does not read and does not send it).
+After Direct mode goes off SBC writes again `96 09`, `95 00`, `95 04`, `95 2c`, `95 13` with the values it keeps and
+`95 0a` = 0.0; mdmix does not, because the only values it could send come from a read taken while Direct mode was on
+(open question below).
 
 DAC filter: write `5a 6c03 00 <code> 00...` then `5a 6c01 01 00`. Read: query `5a 6c01 01`, answer
 `5a 6c03 01 <code>`. Codes: `01` Fast roll-off / minimum phase and `02` Slow roll-off / minimum phase were seen only in readback
@@ -245,9 +247,9 @@ audio-class units and the speaker layout). Still open:
 1. Monitoring curves below the top (units `09`, `0a`, `0c`), and the top of S/PDIF-in monitoring (`0c`).
 2. The recording curve below 68 %, and the top of units `03` and `05`.
 3. When SBC sends the SBX part of its output-switch re-send, and when only part of it.
-4. The meaning of recording parameter `95 0a`, which SBC sets to 0.0 after Direct mode goes off.
-5. Whether the readback of the switches re-sent after Direct off (`96 09`, `95 ..`) is meaningful while Direct mode
-   is on.
+4. The re-send after Direct mode goes off (`96 09`, `95 00`, `95 04`, `95 2c`, `95 13`, then `95 0a` = 0.0): where
+   SBC's values come from, whether a readback taken while Direct mode is on is meaningful, and what `95 0a` is. mdmix
+   sends none of it until this is known.
 
 ## Open code questions
 

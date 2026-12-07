@@ -27,7 +27,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use g6_device::{DeviceError, Handle, Hid, Lookup, STATUS_NOT_FOUND};
-use g6_proto::commands::DirectOffResend;
 use g6_proto::commands::colour_frame;
 use g6_proto::effects::{
     Effect, FRAME_INTERVAL_S, LevelFollower, MUSIC_FLOOR_DB, Rgb, effect_frame, level_to_brightness,
@@ -182,16 +181,16 @@ struct NoHost(Before);
 struct Before {
     /// For an output switch: what to write back on the output switched to.
     restore: Option<OutputSettings>,
-    /// For Direct mode going off: the switches to write again after it.
-    resend: Option<DirectOffResend>,
+    /// For S/PDIF-out Direct going on: whether Direct mode was on.
+    direct_on: Option<bool>,
 }
 
 impl Host for NoHost {
     fn output_restore(&mut self, _target: Output) -> Result<Option<OutputSettings>, ProtoError> {
         Ok(self.0.restore.take())
     }
-    fn direct_off_resend(&mut self) -> Result<Option<DirectOffResend>, ProtoError> {
-        Ok(self.0.resend.take())
+    fn direct_mode_on(&mut self) -> Result<Option<bool>, ProtoError> {
+        Ok(self.0.direct_on)
     }
 
     fn toggle_target(&mut self) -> Result<Output, ProtoError> {
@@ -225,16 +224,16 @@ fn reports_with(action: &Action, before: Before) -> Result<Vec<HidReport>, Strin
 }
 
 /// The read some writes need first: an output switch keeps the settings of the output it leaves and writes back
-/// those kept for the one it enters; Direct mode going off writes the switches again, as SBC does.
+/// those kept for the one it enters; S/PDIF-out Direct going on turns Direct mode off when it was on.
 fn read_before(dev: &mut dyn Device, action: &Action) -> Before {
     match action {
         Action::SetOutput(to) => Before {
             restore: dev.read().ok().and_then(|s| dev.output_memory(&s, *to)),
-            resend: None,
+            direct_on: None,
         },
-        Action::DirectMode(false) | Action::SpdifOutDirectMode(true) => Before {
+        Action::SpdifOutDirectMode(true) => Before {
             restore: None,
-            resend: dev.read().ok().map(|s| DirectOffResend::from_status(&s)),
+            direct_on: dev.read().ok().and_then(|s| s.direct_mode),
         },
         _ => Before::default(),
     }
@@ -796,24 +795,23 @@ mod tests {
     }
 
     #[test]
-    fn direct_mode_off_writes_the_switches_again() {
+    fn spdif_direct_on_turns_direct_off_when_it_was_on() {
+        // the live sample has Direct mode on
+        assert_eq!(sample::live_status().direct_mode, Some(true));
         let mut dev = Remembers {
             sent: Vec::new(),
             asked: None,
         };
         let mut q = Queue::default();
         q.add(Cmd::Write(Write {
-            setting: Setting::DirectMode,
-            val: Val::On(false),
-            target: Target::Hid(Action::DirectMode(false)),
+            setting: Setting::SpdifDirect,
+            val: Val::On(true),
+            target: Target::Hid(Action::SpdifOutDirectMode(true)),
         }));
         serve(&mut dev, &q);
-        let mut want = g6_proto::commands::direct_mode(false);
-        want.extend(g6_proto::commands::direct_off_resend(
-            &DirectOffResend::from_status(&sample::live_status()),
-        ));
+        let mut want = g6_proto::commands::spdif_direct(true);
+        want.extend(g6_proto::commands::direct_mode(false));
         assert_eq!(dev.sent, want);
-        assert!(dev.sent.len() > 4);
     }
 
     #[test]
