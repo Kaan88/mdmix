@@ -986,7 +986,15 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
         let vol = mixer_volume_bind(st.and_then(|s| s.volume), Setting::RecordingVolume(i as u8));
         let mute = mixer_mute_bind(st.and_then(|s| s.muted), Setting::RecordingMute(i as u8));
         other_input.push(row(&format!("{} volume", RECORDING[i]), strip_slider(st, vol)).item());
-        other_input.push(toggle_row(&format!("Mute {}", RECORDING[i]), st.and_then(|s| s.muted), mute).child().item());
+        other_input.push(
+            toggle_row(
+                &format!("Mute {}", RECORDING[i]),
+                st.and_then(|s| s.muted),
+                mute,
+            )
+            .child()
+            .item(),
+        );
     }
     vec![
         Card::new(
