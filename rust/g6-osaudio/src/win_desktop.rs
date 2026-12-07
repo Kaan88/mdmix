@@ -19,15 +19,16 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON,
-    LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+    GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON,
+    SendMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP,
-    WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    WM_NULL, WM_RBUTTONUP, WM_SETICON, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::desktop::{AUTOSTART_NAME, TrayEvent, first_icon_image};
+use crate::desktop::{AUTOSTART_NAME, TrayEvent, icon_image_for};
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const TRAY_MESSAGE: u32 = WM_APP + 1;
@@ -189,6 +190,43 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     }
 }
 
+/// An icon of `ico` at `size` px, or `None`.
+fn icon_of(ico: &[u8], size: u32) -> Option<HICON> {
+    let (off, len) = icon_image_for(ico, size)?;
+    // SAFETY: the image bytes are read during the call only.
+    unsafe {
+        CreateIconFromResourceEx(
+            &ico[off..off + len],
+            true,
+            0x0003_0000,
+            size as i32,
+            size as i32,
+            LR_DEFAULTCOLOR,
+        )
+    }
+    .ok()
+}
+
+pub fn set_window_icon(hwnd: isize, ico: &'static [u8]) {
+    // SAFETY: plain metric queries; WM_SETICON hands our icons to the window, which keeps them for its life (made
+    // once per window, never destroyed while it is there).
+    unsafe {
+        let small = GetSystemMetrics(SM_CXSMICON).max(16) as u32;
+        let big = GetSystemMetrics(SM_CXICON).max(32) as u32;
+        let h = HWND(hwnd as *mut std::ffi::c_void);
+        for (kind, size) in [(ICON_SMALL, small), (ICON_BIG, big)] {
+            if let Some(icon) = icon_of(ico, size) {
+                SendMessageW(
+                    h,
+                    WM_SETICON,
+                    Some(WPARAM(kind as usize)),
+                    Some(LPARAM(icon.0 as isize)),
+                );
+            }
+        }
+    }
+}
+
 /// The icon's thread and its window (as a number: a window handle isn't `Send`).
 pub struct TrayThread {
     hwnd: isize,
@@ -197,7 +235,10 @@ pub struct TrayThread {
 
 impl TrayThread {
     pub fn start(ico: &'static [u8], tip: &str, handler: Handler) -> Option<TrayThread> {
-        let (off, len) = first_icon_image(ico)?;
+        // The notification area's icon size on this system (and its DPI, as this process sees it).
+        // SAFETY: a plain query.
+        let small = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
+        let (off, len) = icon_image_for(ico, small)?;
         let tip: Vec<u16> = tip.encode_utf16().take(127).collect();
         let (tx, rx) = mpsc::channel::<Option<isize>>();
         let thread = std::thread::Builder::new()
@@ -249,8 +290,8 @@ impl TrayThread {
                         &ico[off..off + len],
                         true,
                         0x0003_0000,
-                        0,
-                        0,
+                        small as i32,
+                        small as i32,
                         LR_DEFAULTCOLOR,
                     ) {
                         Ok(i) => i,

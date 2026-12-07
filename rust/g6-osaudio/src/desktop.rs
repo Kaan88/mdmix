@@ -118,6 +118,51 @@ pub fn autostart_command(exe: &std::path::Path, args: &str) -> String {
     }
 }
 
+/// The image of an .ico file for `size` px: the smallest at least that big, else the biggest. (offset, length) of
+/// its bytes (a PNG or a DIB, both of which `CreateIconFromResourceEx` takes), or `None` when it is not an icon.
+pub fn icon_image_for(ico: &[u8], size: u32) -> Option<(usize, usize)> {
+    let u16_at = |i: usize| Some(u16::from_le_bytes([*ico.get(i)?, *ico.get(i + 1)?]));
+    let count = usize::from(u16_at(4)?);
+    if u16_at(0)? != 0 || u16_at(2)? != 1 || count == 0 {
+        return None;
+    }
+    let mut entries = Vec::new();
+    for k in 0..count {
+        let e = 6 + 16 * k;
+        let w = match *ico.get(e)? {
+            0 => 256,
+            w => u32::from(w),
+        };
+        let at = |i: usize| -> Option<usize> {
+            Some(u32::from_le_bytes([
+                *ico.get(i)?,
+                *ico.get(i + 1)?,
+                *ico.get(i + 2)?,
+                *ico.get(i + 3)?,
+            ]) as usize)
+        };
+        let (len, off) = (at(e + 8)?, at(e + 12)?);
+        if off.checked_add(len)? <= ico.len() {
+            entries.push((w, off, len));
+        }
+    }
+    let pick = entries
+        .iter()
+        .filter(|(w, _, _)| *w >= size)
+        .min_by_key(|(w, _, _)| *w)
+        .or_else(|| entries.iter().max_by_key(|(w, _, _)| *w))?;
+    Some((pick.1, pick.2))
+}
+
+/// Gives the window `hwnd` (a Win32 window handle) the icons of `ico`: the small one for the title and the
+/// large one for the taskbar and Alt+Tab. Nothing on other platforms.
+pub fn set_window_icon(hwnd: isize, ico: &'static [u8]) {
+    #[cfg(windows)]
+    crate::win_desktop::set_window_icon(hwnd, ico);
+    #[cfg(not(windows))]
+    let _ = (hwnd, ico);
+}
+
 /// The first image of an .ico file: (offset, length) of its bytes, or `None` when it is not one.
 pub fn first_icon_image(ico: &[u8]) -> Option<(usize, usize)> {
     let u16_at = |i: usize| Some(u16::from_le_bytes([*ico.get(i)?, *ico.get(i + 1)?]));
@@ -173,5 +218,17 @@ mod tests {
         assert_eq!(first_icon_image(&ico), Some((22, 4)));
         assert_eq!(first_icon_image(&ico[..20]), None);
         assert_eq!(first_icon_image(b"not an icon at all"), None);
+        // two entries, 16 and 32 px: the smallest at least as big as asked, else the biggest
+        let mut two = vec![0, 0, 1, 0, 2, 0];
+        two.extend([16, 16, 0, 0, 1, 0, 32, 0]);
+        two.extend(1u32.to_le_bytes());
+        two.extend(38u32.to_le_bytes());
+        two.extend([32, 32, 0, 0, 1, 0, 32, 0]);
+        two.extend(1u32.to_le_bytes());
+        two.extend(39u32.to_le_bytes());
+        two.extend([7, 9]);
+        assert_eq!(icon_image_for(&two, 16), Some((38, 1)));
+        assert_eq!(icon_image_for(&two, 20), Some((39, 1)));
+        assert_eq!(icon_image_for(&two, 64), Some((39, 1)));
     }
 }

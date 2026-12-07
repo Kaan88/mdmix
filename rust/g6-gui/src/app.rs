@@ -112,8 +112,10 @@ pub enum UserEvent {
 
 const WHEEL_LINE: f32 = 48.0;
 
-/// The notification-area icon: a placeholder until the owner's own replaces `assets/icon.ico`.
-const TRAY_ICON: &[u8] = include_bytes!("../assets/icon.ico");
+/// The notification-area icon (a glyph on transparent, hand-tuned at 16 and 32 px).
+const TRAY_ICON: &[u8] = include_bytes!("../assets/mdmix-tray.ico");
+/// The app's icon: the window's title, the taskbar and Alt+Tab.
+const APP_ICON: &[u8] = include_bytes!("../assets/mdmix.ico");
 
 /// Adds or removes the "Start with Windows" entry, which runs this program with `--tray`. The tests write nothing.
 fn set_autostart(on: bool) -> Result<(), String> {
@@ -961,6 +963,10 @@ impl App {
             return;
         };
         #[cfg(windows)]
+        #[cfg(windows)]
+        if let Some(h) = hwnd(&window) {
+            g6_osaudio::desktop::set_window_icon(h, APP_ICON);
+        }
         let mut sys = frost::WindowSystem(hwnd(&window));
         #[cfg(not(windows))]
         let mut sys = frost::BlurSystem(&window);
