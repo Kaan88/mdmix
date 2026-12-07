@@ -144,6 +144,10 @@ pub fn format_settings_rows(s: &OsSettings) -> Vec<(String, String)> {
                 d.default_communication
             }),
         ] {
+            // macOS has no default communication device.
+            if label == "default communication" && cfg!(target_os = "macos") {
+                continue;
+            }
             let mut parts = Vec::new();
             for (flow, word) in [(Flow::Playback, "playback"), (Flow::Recording, "recording")] {
                 let names = pick(f, flow);
@@ -290,7 +294,11 @@ pub fn set_default_endpoint(endpoint: &str, role: DefaultRole) -> Result<(), Str
     {
         crate::win_settings::set_default_endpoint(endpoint, role)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac_logic::set_default_endpoint(&mut crate::mac::CoreAudio, endpoint, role)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (endpoint, role);
         Err(NOT_AVAILABLE.into())
@@ -305,7 +313,11 @@ pub fn set_balance(flow: Flow, endpoint: Option<&str>, balance: i64) -> Result<(
     {
         crate::win_settings::set_balance(flow, endpoint, balance)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac_logic::set_balance(&mut crate::mac::CoreAudio, flow, endpoint, balance)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (flow, endpoint, balance);
         Err(NOT_AVAILABLE.into())
@@ -385,7 +397,11 @@ pub fn set_default_endpoint_of(
     {
         crate::win_settings::set_default_endpoint_of(flow, endpoint, role)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac_logic::set_default_endpoint_of(&mut crate::mac::CoreAudio, flow, endpoint, role)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (flow, endpoint, role);
         Err(NOT_AVAILABLE.into())
@@ -398,7 +414,11 @@ pub fn read_settings() -> Option<OsSettings> {
     {
         Some(crate::win_settings::read_settings())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        Some(crate::mac_logic::read_settings(&mut crate::mac::CoreAudio))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         None
     }
@@ -437,10 +457,14 @@ mod tests {
         };
         let rows = format_settings_rows(&s);
         assert_eq!(rows[0].1, "playback Speakers; recording External Mic");
-        assert_eq!(
-            rows[1].1,
-            "playback not a G6 endpoint; recording External Mic"
-        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(rows.len(), 1, "macOS has no default communication device");
+        } else {
+            assert_eq!(
+                rows[1].1,
+                "playback not a G6 endpoint; recording External Mic"
+            );
+        }
         assert!(format_settings_rows(&OsSettings::default()).is_empty());
         let s = OsSettings {
             balance: Some(vec![

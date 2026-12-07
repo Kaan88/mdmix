@@ -17,6 +17,11 @@
 
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod mac;
+#[cfg(any(target_os = "macos", test))]
+mod mac_logic;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win;
@@ -29,6 +34,13 @@ mod win_settings;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win_stream;
+
+/// The system the OS audio settings belong to, as messages name it.
+pub(crate) const OS_NAME: &str = if cfg!(target_os = "macos") {
+    "macOS"
+} else {
+    "Windows"
+};
 
 pub mod desktop;
 
@@ -352,15 +364,23 @@ pub fn read_mixer() -> Option<Mixer> {
     {
         win::read_mixer()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_logic::read_mixer(&mut mac::CoreAudio)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         None
     }
 }
 
 /// What a write says when this platform has no Core Audio.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 const NOT_AVAILABLE: &str = "Windows' mixer can't be changed on this platform.";
+
+/// What a monitoring write says on macOS.
+#[cfg(target_os = "macos")]
+const NO_MONITORING: &str = "macOS shows no monitoring controls of the G6.";
 
 /// Sets the Windows volume of a G6 endpoint: 0..100 %, clamped, as the Windows mixer's slider does.
 /// `endpoint` is the short name the read keys by ('Speakers', 'External Mic'); `None` is the default (or first) G6
@@ -371,7 +391,11 @@ pub fn set_endpoint_volume(flow: Flow, endpoint: Option<&str>, percent: i64) -> 
     {
         win::set_endpoint_volume(flow, endpoint, percent)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_logic::set_endpoint_volume(&mut mac::CoreAudio, flow, endpoint, percent)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (flow, endpoint, percent);
         Err(NOT_AVAILABLE.into())
@@ -390,7 +414,17 @@ pub fn set_endpoint_channel_volume(
     {
         win::set_endpoint_channel_volume(flow, endpoint, channel, percent)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_logic::set_endpoint_channel_volume(
+            &mut mac::CoreAudio,
+            flow,
+            endpoint,
+            channel,
+            percent,
+        )
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (flow, endpoint, channel, percent);
         Err(NOT_AVAILABLE.into())
@@ -403,7 +437,11 @@ pub fn set_endpoint_mute(flow: Flow, endpoint: Option<&str>, muted: bool) -> Res
     {
         win::set_endpoint_mute(flow, endpoint, muted)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_logic::set_endpoint_mute(&mut mac::CoreAudio, flow, endpoint, muted)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (flow, endpoint, muted);
         Err(NOT_AVAILABLE.into())
@@ -417,7 +455,12 @@ pub fn set_monitoring_mute(strip: &str, muted: bool) -> Result<(), String> {
     {
         win::set_monitoring_mute(strip, muted)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (strip, muted);
+        Err(NO_MONITORING.into())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (strip, muted);
         Err(NOT_AVAILABLE.into())
@@ -430,7 +473,12 @@ pub fn set_monitoring_channel_level(strip: &str, channel: u32, db: f64) -> Resul
     {
         win::set_monitoring_channel_level(strip, channel, db)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (strip, channel, db);
+        Err(NO_MONITORING.into())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (strip, channel, db);
         Err(NOT_AVAILABLE.into())
@@ -444,7 +492,12 @@ pub fn set_monitoring_level(strip: &str, db: f64) -> Result<(), String> {
     {
         win::set_monitoring_level(strip, db)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (strip, db);
+        Err(NO_MONITORING.into())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (strip, db);
         Err(NOT_AVAILABLE.into())
@@ -814,7 +867,12 @@ pub fn read_formats(
     {
         win::read_formats(flow, endpoint, cache, probe)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (cache, probe);
+        mac_logic::read_formats(&mut mac::CoreAudio, flow, endpoint)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (flow, endpoint, cache, probe);
         None
@@ -823,7 +881,7 @@ pub fn read_formats(
 
 /// The two calls a format change makes on one endpoint: `IPolicyConfig::SetDeviceFormat` and a read of the device
 /// format back from the property store; fakes in the tests.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) trait FormatEndpoint {
     fn set_format(&mut self, f: &DeviceFormat) -> Result<(), String>;
     /// The device format Windows holds now, and when it is no PCM choice its description.
@@ -833,7 +891,7 @@ pub(crate) trait FormatEndpoint {
 /// The format write, judged by what Windows holds afterwards rather than by the call's HRESULT (which can be an
 /// error with the format stored, or success with it left alone): `Ok` when the device format read back is the
 /// requested choice, otherwise an error that names what Windows actually uses.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) fn apply_device_format<E: FormatEndpoint>(
     ep: &mut E,
     want: DeviceFormat,
@@ -851,7 +909,7 @@ pub(crate) fn apply_device_format<E: FormatEndpoint>(
         .or(text)
         .unwrap_or_else(|| "a format that could not be read".into());
     Err(format!(
-        "Windows did not take {} ({why}); it uses {have}.",
+        "{OS_NAME} did not take {} ({why}); it uses {have}.",
         want.label_with_channels()
     ))
 }
@@ -869,7 +927,11 @@ pub fn set_device_format(
     {
         win::set_device_format(flow, endpoint, format)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_logic::set_device_format(&mut mac::CoreAudio, flow, endpoint, format)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (flow, endpoint, format);
         Err(NOT_AVAILABLE.into())
@@ -1393,7 +1455,8 @@ mod tests {
         assert_eq!(two_channel_peaks(&[0.25, 0.5, 1.0]), Some([0.25, 0.5]));
     }
 
-    #[cfg(not(windows))]
+    // Only where there is no backend: on Windows and macOS these would reach the real system.
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn not_available_off_windows() {
         assert!(read_mixer().is_none());
