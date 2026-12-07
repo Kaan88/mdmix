@@ -134,7 +134,11 @@ impl Env for TestEnv {
         debug: bool,
         out: &mut dyn Write,
     ) -> Result<Box<dyn Transport>, CliError> {
-        assert!(dry_run, "tests only run dry");
+        match &self.device {
+            // a real run only ever reaches the recording transport
+            Device::DryRun(_) => assert!(dry_run, "only a recording device runs for real"),
+            Device::Recording(_) => {}
+        }
         match &self.device {
             Device::Recording(r) => Ok(Box::new(r.clone())),
             Device::DryRun(lookup) => open_dry_run_device(Ok(lookup.clone()), debug, out),
@@ -150,6 +154,11 @@ impl Env for TestEnv {
 
     fn toggle_state_path(&self) -> PathBuf {
         self.toggle.clone()
+    }
+
+    /// Next to the toggle file, in the test's own temp folder.
+    fn output_memory_path(&self) -> Option<PathBuf> {
+        Some(self.toggle.with_file_name("output-memory.txt"))
     }
 
     fn reload_audio_services(
@@ -1143,4 +1152,128 @@ fn mixer_rounding() {
         assert_eq!(round_percent(x), r["percent"].as_i64(), "percent of {x}");
         assert_eq!(round2(x), r["db"].as_f64().unwrap(), "db of {x}");
     }
+}
+
+/// The live transcript, answering the output query with `code` instead.
+fn live_on(code: u8) -> Exchanges {
+    let mut ex = live_exchanges();
+    for (q, a) in ex.iter_mut() {
+        if q.as_slice() == [0x5a, 0x2c, 0x01, 0x01] {
+            *a = Some(pad_report(&[0x5a, 0x2c, 0x05, 0x01, code]).unwrap());
+        }
+    }
+    ex
+}
+
+/// A real (not dry) run on a recording device that answers status reads from `status`; the HID reports sent.
+fn real_run(args: &[&str], tmp: &TempDir, status: Exchanges) -> (Vec<HidReport>, String) {
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: Some(status),
+        toggle: tmp.0.join("toggle"),
+    };
+    let o = run(&argv(args), &mut env);
+    assert!(
+        o.result.is_ok(),
+        "{args:?}: {:?}
+{}",
+        o.result,
+        o.err
+    );
+    let sent = rec.log.borrow().hid.clone();
+    (sent, o.out)
+}
+
+#[test]
+fn set_output_keeps_and_restores_each_output_s_settings() {
+    use g6_proto::commands::select_output;
+    use g6_proto::memory::{OutputSettings, restore};
+    use g6_proto::model::Output;
+    let tmp = TempDir::new("memory-set");
+    let memory = tmp.0.join("output-memory.txt");
+    let on_speakers = live_on(0x02);
+    let on_headphones = live_on(0x04);
+
+    // Speakers -> Headphones: nothing kept for Headphones yet, so the switch goes alone; Speakers is kept
+    let (sent, out) = real_run(&["--set-output", "Headphones"], &tmp, on_speakers.clone());
+    assert_eq!(sent, select_output(Output::Headphones));
+    assert!(
+        out.contains("no SBX and EQ settings kept for Headphones yet"),
+        "{out}"
+    );
+    let text = std::fs::read_to_string(&memory).unwrap();
+    assert!(
+        text.starts_with(
+            "last Headphones
+Speakers "
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.contains(
+            "
+Headphones "
+        ),
+        "{text}"
+    );
+
+    // Headphones -> Speakers: Headphones is kept, Speakers is written back as it was read
+    let (sent, _) = real_run(&["--set-output", "Speakers"], &tmp, on_headphones.clone());
+    let kept = OutputSettings::from_status(&status_from(&on_speakers));
+    let mut want = select_output(Output::Speakers);
+    want.extend(restore(&kept).unwrap());
+    assert_eq!(sent, want);
+    assert!(sent.len() > 20);
+    let text = std::fs::read_to_string(&memory).unwrap();
+    assert!(
+        text.starts_with(
+            "last Speakers
+"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "
+Headphones "
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn toggle_output_writes_back_what_was_kept_for_the_target() {
+    use g6_proto::commands::{eq_switch, select_output};
+    use g6_proto::model::Output;
+    let tmp = TempDir::new("memory-toggle");
+    // the toggle file says Speakers was set last, so the toggle goes to Headphones
+    std::fs::write(tmp.0.join("toggle"), "Speakers").unwrap();
+    std::fs::write(
+        tmp.0.join("output-memory.txt"),
+        "last Speakers
+Headphones sbx=-,-,-,-,- master=- eq=1 preamp=- bands=-,-,-,-,-,-,-,-,-,-
+",
+    )
+    .unwrap();
+    let (sent, _) = real_run(&["--toggle-output"], &tmp, live_on(0x02));
+    let mut want = select_output(Output::Headphones);
+    want.extend(eq_switch(true));
+    want.extend(eq_switch(true));
+    assert_eq!(sent, want);
+}
+
+#[test]
+fn a_memory_that_cannot_be_saved_warns_and_still_switches() {
+    use g6_proto::commands::select_output;
+    use g6_proto::model::Output;
+    let tmp = TempDir::new("memory-unwritable");
+    // a folder where the file should be: the save fails
+    std::fs::create_dir_all(tmp.0.join("output-memory.txt")).unwrap();
+    let (sent, out) = real_run(&["--set-output", "Headphones"], &tmp, live_on(0x02));
+    assert_eq!(sent, select_output(Output::Headphones));
+    assert!(
+        out.contains("warning: the output settings could not be saved"),
+        "{out}"
+    );
 }
