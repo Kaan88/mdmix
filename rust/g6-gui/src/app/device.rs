@@ -1,0 +1,320 @@
+//! The window's side of the device: asking for a read, taking its result, running a one-off job (a test sound, the
+//! saved lighting), and passing a control's intent to the desk and the worker.
+
+use super::*;
+
+impl App {
+    /// Asks the worker for a status read. `user` says a person asked, so the result is announced.
+    pub(super) fn ask_read(&mut self, user: bool) {
+        if !self.model.have_status || matches!(self.model.conn, Conn::Away(_)) {
+            self.model.conn = Conn::Reading;
+        }
+        if !self.worker.ask(Cmd::Read { user }) {
+            self.model.conn = Conn::Away("The device worker is not running.".into());
+        }
+        self.sync_dialog();
+    }
+
+    /// Saves the status on screen as what the next start opens on (in tests, keeps it in `cached_out`).
+    pub(super) fn store_cache(&mut self) {
+        let c = Cached {
+            status: self.model.status.clone(),
+            mixer: self.model.mixer.clone(),
+        };
+        // No file in tests: `Prefs::path`, which the cache's path follows, is None there.
+        cache::save(&c);
+        #[cfg(test)]
+        {
+            self.cached_out = Some(c);
+        }
+    }
+
+    pub(super) fn read_done(&mut self, r: ReadResult) {
+        // The writes of the turn are settled against its read; a read the user asked for says how it went.
+        let read_ok = r.status.is_ok();
+        let ended = r.effect_ended.clone();
+        if let Some(t) = self.desk.reconcile(&mut self.model, r, Instant::now()) {
+            self.say(t);
+        }
+        // An effect the worker stopped by itself (a frame failed: the G6 went away), or one whose G6 is now away,
+        // is gone from the window too. The worker is told to stop whenever the window drops the effect: a read can
+        // fail while the frames still go (a status query timed out), and an effect chosen while the worker was
+        // reading after a failed frame would start there after this result. Then the window and the worker agree.
+        let had = self.model.effect.is_some();
+        if let Some(t) = effect_after_read(&mut self.model, ended) {
+            self.say(t);
+        }
+        if had && self.model.effect.is_none() {
+            self.send(Cmd::StopEffect { restore: false });
+        }
+        // A full status read is what the next start opens on.
+        if read_ok && self.model.conn == Conn::Connected {
+            self.store_cache();
+            // The app found the G6: the effect that ran when it was last open starts again, once, unless the light
+            // is off now (a G6 that powers up dark). Then nothing starts but the effect stays in the prefs: only a
+            // static colour or Off the user chooses clears it. After the cache is saved: the light the effect turns
+            // on is not a reading.
+            if let Some(saved) = self.resume.take()
+                && self.model.status.rgb_enabled != Some(false)
+            {
+                for cmd in intent::resume_cmds(&mut self.model, saved) {
+                    self.send(cmd);
+                }
+            }
+        }
+        if matches!(self.model.conn, Conn::Away(_)) {
+            self.capture = None;
+            self.fx.pick = None;
+        }
+        self.sync_meter();
+        self.sync_dialog();
+        self.redraw();
+    }
+
+    /// A user action on a device control: the desk decides what goes to the worker, except the lighting effects,
+    /// which this window streams itself.
+    /// A [`Hit::Run`]: a test sound on its own thread (its end comes back as [`UserEvent::Job`]), or a change to
+    /// the saved lighting, written at once.
+    pub(super) fn run_job(&mut self, job: Job) {
+        use g6_device::lighting_store::LightingProfile;
+        match job {
+            Job::SpeakerTest(_) | Job::VoiceTest => {
+                if self.sounding {
+                    self.say(Toast::plain("A test sound is still playing."));
+                    return;
+                }
+                let Some(proxy) = self.jobs.clone() else {
+                    return;
+                };
+                self.sounding = true;
+                let task = move || -> String {
+                    let mut steps = Vec::new();
+                    let r = match job {
+                        Job::SpeakerTest(k) => {
+                            let channel = g6_osaudio::signal::SPEAKER_BITS
+                                .get(usize::from(k))
+                                .map(|(_, short, _)| *short);
+                            g6_osaudio::settings::speaker_test(channel, &mut |s| {
+                                steps.push(s.to_string())
+                            })
+                        }
+                        _ => g6_osaudio::settings::voice_test(3.0, &mut |s| {
+                            steps.push(s.to_string())
+                        }),
+                    };
+                    match r {
+                        Ok(()) if matches!(job, Job::VoiceTest) => {
+                            "Voice test done: that was your microphone as others hear it.".into()
+                        }
+                        Ok(()) => "Speaker test done.".into(),
+                        Err(e) => e,
+                    }
+                };
+                let spawned = std::thread::Builder::new()
+                    .name("g6-test-sound".into())
+                    .spawn(move || {
+                        // A panic in the test still ends it: the window must not wait for it forever.
+                        let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task))
+                            .unwrap_or_else(|_| "The test sound stopped with an error.".into());
+                        let _ = proxy.send_event(UserEvent::Job(text));
+                    });
+                if spawned.is_err() {
+                    self.sounding = false;
+                    self.say(Toast::plain("The test sound could not start."));
+                } else if matches!(job, Job::VoiceTest) {
+                    self.say(Toast::plain(
+                        "Recording 3 s from the External Mic, then playing it back…",
+                    ));
+                } else {
+                    self.say(Toast::plain("Playing the speaker test…"));
+                }
+            }
+            Job::SaveSwatch | Job::RemoveSwatch => {
+                self.reload_lighting();
+                let Some(c) = self.model.colour else {
+                    self.say(Toast::plain("Pick a colour first."));
+                    return;
+                };
+                if job == Job::SaveSwatch {
+                    self.model.saved.add_swatch(c);
+                } else {
+                    self.model.saved.remove_swatch(c);
+                }
+                self.save_lighting();
+            }
+            Job::SaveLighting => {
+                self.reload_lighting();
+                let m = &self.model;
+                let n = (1..)
+                    .map(|i| format!("Profile {i}"))
+                    .find(|name| m.saved.profile(name).is_none())
+                    .unwrap_or_default();
+                let p = LightingProfile {
+                    name: n.clone(),
+                    on: m.status.rgb_enabled,
+                    rgb: m.colour,
+                    effect: m.effect.map(|e| e.name().to_string()),
+                    period: m.effect.and(m.effect_period),
+                    ring: m.status.ring_enabled,
+                };
+                match self.model.saved.save_profile(p) {
+                    Ok(()) => {
+                        self.save_lighting();
+                        self.say(Toast::plain(format!("Saved the lighting as {n}.")));
+                    }
+                    Err(e) => self.say(Toast::plain(e)),
+                }
+            }
+            Job::DeleteLighting(i) => {
+                // By the name shown: the file may have changed under the window since.
+                let shown = self
+                    .model
+                    .saved
+                    .profiles
+                    .get(usize::from(i))
+                    .map(|p| p.name.clone());
+                self.reload_lighting();
+                if let Some(name) = shown {
+                    self.model.saved.delete_profile(&name);
+                    self.save_lighting();
+                    self.say(Toast::plain(format!("Deleted {name}.")));
+                }
+            }
+            Job::ApplyLighting(i) => {
+                let Some(p) = self.model.saved.profiles.get(usize::from(i)).cloned() else {
+                    return;
+                };
+                for (s, v) in intent::lighting_profile_intents(&p) {
+                    self.intent(s, v, Phase::Click);
+                }
+            }
+        }
+    }
+
+    /// Reads the saved lighting again before a change, so one made meanwhile (by the `g6` command, or another
+    /// window) is kept rather than overwritten.
+    pub(super) fn reload_lighting(&mut self) {
+        #[cfg(not(test))]
+        if let Some(path) = g6_device::lighting_store::lighting_store_path() {
+            match g6_device::lighting_store::LightingStore::load(&path) {
+                Ok(s) => self.model.saved = s,
+                Err(e) => self.say(Toast::plain(format!(
+                    "The saved lighting could not be read: {e}"
+                ))),
+            }
+        }
+    }
+
+    /// Writes the saved lighting to the per-user data folder.
+    pub(super) fn save_lighting(&mut self) {
+        #[cfg(test)]
+        let path: Option<std::path::PathBuf> = None;
+        #[cfg(not(test))]
+        let path = g6_device::lighting_store::lighting_store_path();
+        if let Some(path) = path
+            && let Err(e) = self.model.saved.save(&path)
+        {
+            self.say(Toast::plain(format!(
+                "The saved lighting could not be written: {e}"
+            )));
+        }
+    }
+
+    pub(super) fn intent(&mut self, s: Setting, v: Val, phase: Phase) {
+        // An effect is not one write: the worker streams its frames, and choosing one starts or stops that stream.
+        if matches!(
+            s,
+            Setting::Effect | Setting::EffectPeriod | Setting::MusicWheel
+        ) {
+            self.send_effect(s, v);
+            return;
+        }
+        match self.desk.intent(&self.model, s, v, phase, Instant::now()) {
+            Ok(cmd) => {
+                // A static colour, or the light going off, stops a running effect before the desk writes. A click on
+                // the colour already set writes nothing, so the effect puts that colour back itself: stopped without
+                // it, the light would stay on whatever frame went last.
+                let mut stops = self.effect_cmds(s, v);
+                self.remember_effect(s, v);
+                if cmd.is_none() && phase == Phase::Click && s == Setting::Colour {
+                    for c in &mut stops {
+                        if let Cmd::StopEffect { restore } = c {
+                            *restore = true;
+                            self.model.status.rgb_enabled = Some(true);
+                        }
+                    }
+                }
+                for c in stops {
+                    self.send(c);
+                }
+                if let Some(cmd) = cmd {
+                    self.send(cmd);
+                }
+                self.sync_meter();
+            }
+            Err(t) => self.say(t),
+        }
+        self.redraw();
+    }
+
+    /// The effect commands a change of `s` to `v` asks for, a new run taking the colour the window shows (a pick
+    /// still pending included).
+    pub(super) fn effect_cmds(&mut self, s: Setting, v: Val) -> Vec<Cmd> {
+        let colour = self.desk.shown(&self.model).colour;
+        intent::effect_cmds_in(&mut self.model, colour, s, v)
+    }
+
+    /// The effect commands (if any) a change of `s` to `v` asks for, sent in order; a page on which the meter can
+    /// run is re-evaluated, since Music needs it wherever the window is.
+    pub(super) fn send_effect(&mut self, s: Setting, v: Val) {
+        for cmd in self.effect_cmds(s, v) {
+            self.send(cmd);
+        }
+        self.remember_effect(s, v);
+        self.sync_meter();
+        self.redraw();
+    }
+
+    /// Keeps the prefs' effect as the user's last choice left it ([`intent::effect_pref_after`]); a change is saved at
+    /// once, as a crash must not forget it. Called after the model took the change.
+    pub(super) fn remember_effect(&mut self, s: Setting, v: Val) {
+        if matches!(
+            s,
+            Setting::Effect | Setting::EffectPeriod | Setting::Colour | Setting::Lighting
+        ) {
+            self.resume = None;
+        }
+        let colour = self.desk.shown(&self.model).colour;
+        let now = intent::effect_pref_after(self.prefs.effect, &self.model, colour, s, v);
+        if now != self.prefs.effect {
+            self.prefs.effect = now;
+            self.prefs.save();
+        }
+    }
+
+    pub(super) fn send(&mut self, cmd: Cmd) {
+        if !self.worker.ask(cmd) {
+            self.model.conn = Conn::Away("The device worker is not running.".into());
+            self.desk.pending.clear();
+            // No worker streams an effect any more, and Music must not keep the meter polling for it.
+            self.model.effect = None;
+            self.sync_meter();
+        }
+    }
+
+    /// Ctrl+Z: the last single setting back to what it was, as a new write. Undoing back to a static colour stops a
+    /// running effect first, as picking that colour would.
+    pub(super) fn undo(&mut self) {
+        match self.desk.undo(&self.model, Instant::now()) {
+            Ok(Some(cmd)) => {
+                if let Cmd::Write(w) = &cmd {
+                    self.send_effect(w.setting, w.val);
+                }
+                self.send(cmd);
+            }
+            Ok(None) => {}
+            Err(t) => self.say(t),
+        }
+        self.redraw();
+    }
+}
