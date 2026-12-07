@@ -284,6 +284,8 @@ pub struct Model {
     /// The swatches and lighting profiles kept in the per-user data folder (`g6_device::lighting_store`), loaded
     /// when the window opens and saved on each change. Not the G6's: nothing of it is read from the device.
     pub saved: g6_device::lighting_store::LightingStore,
+    /// What this system's sound settings and desktop offer; the pages show only what it can do.
+    pub os: crate::os::Os,
 }
 
 impl Model {
@@ -306,6 +308,7 @@ impl Model {
             effect_period: None,
             music_wheel: true,
             saved: Default::default(),
+            os: crate::os::Os::HERE,
         }
     }
 
@@ -325,6 +328,7 @@ impl Model {
             effect_period: None,
             music_wheel: true,
             saved: Default::default(),
+            os: crate::os::Os::HERE,
         }
     }
 
@@ -342,6 +346,7 @@ impl Model {
             effect_period: None,
             music_wheel: true,
             saved: Default::default(),
+            os: crate::os::Os::HERE,
         }
     }
 

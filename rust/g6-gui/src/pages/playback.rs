@@ -34,7 +34,7 @@ pub(crate) fn playback(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
             seg(
                 &facts::LAYOUTS,
                 if out_idx == Some(i) { layout_now } else { None },
-                if out_idx == Some(i) && cfg!(windows) && m.mixer.is_some() {
+                if out_idx == Some(i) && m.os.speaker_setup && m.mixer.is_some() {
                     live(Setting::SpeakerSetup)
                 } else {
                     Bind::Off(Why::SpeakerSetup)
@@ -105,12 +105,21 @@ pub(crate) fn playback(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
                 0,
                 gear,
             ))
-            .chain([
-                Item::Sub("Speaker setup".into(), LAYOUT_HELP.into()),
-                layout_row(0),
-                layout_row(1),
-            ])
-            .chain(layout_note(m).map(Item::Note))
+            // A system without a speaker setup (macOS: the G6 is stereo there) shows none.
+            .chain(
+                m.os.speaker_setup
+                    .then(|| {
+                        [
+                            Item::Sub("Speaker setup".into(), LAYOUT_HELP.into()),
+                            layout_row(0),
+                            layout_row(1),
+                        ]
+                        .into_iter()
+                        .chain(layout_note(m).map(Item::Note))
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
             .collect(),
         ),
         Card::new(
@@ -152,6 +161,9 @@ pub(crate) fn playback(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
         )
         .span(),
         Card::new("Decoder", decoder).span(),
-        speakers_card(m),
     ]
+    .into_iter()
+    // The speaker test plays through the system's audio; where it can't, there is no card.
+    .chain(m.os.speaker_test.then(|| speakers_card(m)))
+    .collect()
 }

@@ -145,7 +145,12 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
             )),
         ],
     );
-    vec![appearance, device, windows]
+    // The desktop page only where its options work (macOS gets its own with the menu-bar item).
+    if model.os.desktop_page {
+        vec![appearance, device, windows]
+    } else {
+        vec![appearance, device]
+    }
 }
 
 pub fn form(prefs: &Prefs, model: &Model) -> Form {
@@ -185,7 +190,9 @@ mod tests {
 
     #[test]
     fn a_choice_comes_back_with_its_id() {
-        let f = form(&Prefs::default(), &Sample::Live.model());
+        let mut m = Sample::Live.model();
+        m.os = crate::os::Os::WINDOWS;
+        let f = form(&Prefs::default(), &m);
         assert_eq!(f.page_names(), ["Appearance", "Device", "Windows"]);
         assert_eq!(f.page_of(READ), Some(1));
         assert_eq!(f.page_of(AUTOSTART), Some(2));
@@ -193,6 +200,11 @@ mod tests {
         for id in [CLOSE_TRAY, MIN_TRAY, START_MIN] {
             assert_eq!(f.page_of(id), Some(2));
         }
+        // Without its desktop options the dialog has no page for them.
+        m.os = crate::os::Os::MACOS;
+        let f = form(&Prefs::default(), &m);
+        assert_eq!(f.page_names(), ["Appearance", "Device"]);
+        assert_eq!(f.page_of(AUTOSTART), None);
         assert_eq!(f.page_of(THEME), Some(0));
     }
 

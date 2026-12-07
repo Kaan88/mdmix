@@ -7,6 +7,18 @@ pub(crate) fn microphone(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
     let rec = s.recording.unwrap_or_default();
     let mic_eq = rec.mic_eq;
     let rec_mic = m.mixer.as_ref().map(|v| v.recording[1]);
+    // Where only the selected input has a volume (macOS), an input without one shows that it isn't selected; its
+    // gear can still make it the default (and so the selected) input.
+    let input_row = |label: &str, st: Option<Strip>, vol: Bind, mute: Bind| {
+        if m.os.every_input_volume || st.and_then(|s| s.volume).is_some() {
+            row(label, strip_slider(st, vol)).mute(st.and_then(|s| s.muted), mute)
+        } else {
+            row(label, value("Not selected")).help(&format!(
+                "{} sets the volume of the selected input only.",
+                m.os.name
+            ))
+        }
+    };
     let mon_mic = m.mixer.as_ref().map(|v| v.monitoring[1]);
     let rec_vol = mixer_volume_bind(rec_mic.and_then(|s| s.volume), Setting::RecordingVolume(1));
     let rec_mute = mixer_mute_bind(rec_mic.and_then(|s| s.muted), Setting::RecordingMute(1));
@@ -50,11 +62,20 @@ pub(crate) fn microphone(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
         if i == 4 && st.and_then(|s| s.volume).is_none() {
             continue;
         }
+        // An input the system doesn't list has no row (macOS lists no plain "Mic").
+        if !m.os.every_input_volume
+            && m.mixer
+                .as_ref()
+                .is_some_and(|v| v.defaults[i + 1].is_none())
+            && st.and_then(|s| s.volume).is_none()
+        {
+            continue;
+        }
         let vol = mixer_volume_bind(st.and_then(|s| s.volume), Setting::RecordingVolume(i as u8));
         let mute = mixer_mute_bind(st.and_then(|s| s.muted), Setting::RecordingMute(i as u8));
         other_input.extend(with_gear(
             m,
-            row(RECORDING[i], strip_slider(st, vol)).mute(st.and_then(|s| s.muted), mute),
+            input_row(RECORDING[i], st, vol, mute),
             i as u8 + 1,
             gear,
         ));
@@ -62,33 +83,57 @@ pub(crate) fn microphone(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
     vec![
         Card::new(
             "Microphone",
-            vec![
-            ]
-            .into_iter()
-            .chain(with_gear(
-                m,
-                row("Mic recording volume", strip_slider(rec_mic, rec_vol))
-                    .mute(rec_mic.and_then(|s| s.muted), rec_mute),
-                2,
-                gear,
-            ))
-            .chain([
-                row("Microphone boost (dB)", seg(&facts::MIC_BOOSTS, facts::mic_boost_index(s), live(Setting::MicBoost))).item(),
-                row("Mic monitoring volume", db_slider(mon_mic, mon_level))
-                    .mute(mon_mic.and_then(|s| s.muted), mon_mute)
-                    .help("Plays the microphone back on the output (Windows' External Mic monitoring).")
-                    .item(),
-            ])
-            .collect(),
+            vec![]
+                .into_iter()
+                .chain(with_gear(
+                    m,
+                    input_row("Mic recording volume", rec_mic, rec_vol, rec_mute),
+                    2,
+                    gear,
+                ))
+                .chain([row(
+                    "Microphone boost (dB)",
+                    seg(
+                        &facts::MIC_BOOSTS,
+                        facts::mic_boost_index(s),
+                        live(Setting::MicBoost),
+                    ),
+                )
+                .item()])
+                // Monitoring only where the system has the part.
+                .chain(m.os.monitoring.then(|| {
+                    row("Mic monitoring volume", db_slider(mon_mic, mon_level))
+                        .mute(mon_mic.and_then(|s| s.muted), mon_mute)
+                        .help(&format!(
+                            "Plays the microphone back on the output ({} External Mic monitoring).",
+                            m.os.owns()
+                        ))
+                        .item()
+                }))
+                .collect(),
         ),
         Card::new(
             "Voice Clarity",
             vec![
-                toggle_row("Noise reduction", rec.noise_reduction, live(Setting::NoiseReductionSwitch)).item(),
-                nr_level_row
+                toggle_row(
+                    "Noise reduction",
+                    rec.noise_reduction,
+                    live(Setting::NoiseReductionSwitch),
+                )
                 .item(),
-                toggle_row("Acoustic echo cancellation", rec.acoustic_echo_cancellation, live(Setting::Aec)).item(),
-                toggle_row("Smart Volume", rec.smart_volume, live(Setting::MicSmartVolume)).item(),
+                nr_level_row.item(),
+                toggle_row(
+                    "Acoustic echo cancellation",
+                    rec.acoustic_echo_cancellation,
+                    live(Setting::Aec),
+                )
+                .item(),
+                toggle_row(
+                    "Smart Volume",
+                    rec.smart_volume,
+                    live(Setting::MicSmartVolume),
+                )
+                .item(),
                 toggle_row("Mic EQ", mic_eq, live(Setting::MicEq)).item(),
                 preset_row.item(),
                 Item::Note(format!(
@@ -126,20 +171,20 @@ pub(crate) fn voice_morph(m: &Model) -> Card<'static> {
     if on == Some(false) {
         voice = voice.help("Needs Voice Morph.");
     }
-    Card::new(
-        "Voice Morph",
-        vec![
-            voice.item(),
-            Item::inline(vec![(
-                String::new(),
-                Ctl::Button {
-                    label: "Test".into(),
-                    hit: Hit::Run(Job::VoiceTest),
-                },
-            )]),
-            Item::Note("Test records 3 s from the External Mic and plays it back here, with the G6's effects on it (Windows).".into()),
-            Item::Note("A running Sound Blaster Command can turn Voice Morph back on.".into()),
-        ],
-    )
-    .head(on, live(Setting::VoiceMorph))
+    let mut items = vec![voice.item()];
+    // The Test records and plays through the system's audio; where it can't, there is no button.
+    if m.os.voice_test {
+        items.push(Item::inline(vec![(
+            String::new(),
+            Ctl::Button {
+                label: "Test".into(),
+                hit: Hit::Run(Job::VoiceTest),
+            },
+        )]));
+        items.push(Item::Note(format!("Test records 3 s from the External Mic and plays it back here, with the G6's effects on it ({}).", m.os.name)));
+    }
+    items.push(Item::Note(
+        "A running Sound Blaster Command can turn Voice Morph back on.".into(),
+    ));
+    Card::new("Voice Morph", items).head(on, live(Setting::VoiceMorph))
 }

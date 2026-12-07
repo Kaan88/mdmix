@@ -92,14 +92,33 @@ pub(crate) fn lighting(m: &Model) -> Vec<Card<'static>> {
             h: 112.0,
             f: Box::new(move |p, env, r| light_ring(p, env, r, on, colour)),
         })),
-        Card::new(
-            "Effects",
-            vec![
+        effects_card(m, effect, period, period_bind, wheel_bind),
+        lighting_profiles(m),
+    ]
+}
+
+/// The host-side effects. Music follows the playback meter, so a system without one (macOS) has no Music: its
+/// segment, switch and words are left out. Music is the last segment, so the others keep their indexes.
+fn effects_card(
+    m: &Model,
+    effect: Option<g6_proto::effects::Effect>,
+    period: String,
+    period_bind: Bind,
+    wheel_bind: Bind,
+) -> Card<'static> {
+    let music = m.os.meter;
+    let labels = if music {
+        &intent::EFFECT_LABELS[..]
+    } else {
+        &intent::EFFECT_LABELS[..3]
+    };
+    let at = intent::effect_index(effect);
+    let mut items = vec![
                 row(
                     "Effect",
                     seg(
-                        &intent::EFFECT_LABELS,
-                        Some(intent::effect_index(effect)),
+                        labels,
+                        (at < labels.len()).then_some(at),
                         live(Setting::Effect),
                     ),
                 )
@@ -114,14 +133,22 @@ pub(crate) fn lighting(m: &Model) -> Vec<Card<'static>> {
                 )
                 .help("Halves or doubles the period of Pulsate or Cycle (the CLI's --lighting-effect-period takes any number above 0). Kept for the next start.")
                 .item(),
-                toggle_row("Music: cycle colours", Some(m.music_wheel), wheel_bind)
-                    .help("Music follows the playback level (Windows), in the wheel's colours or in the colour above.")
-                    .item(),
-                Item::Note("Host-side effects: they run while this window is open and stop when it closes or a colour (or Off) is chosen; nothing is read back. A running one starts again when the window next opens and finds the G6, until a colour or Off is chosen. While one runs the window skips its quiet re-reads. Music follows the playback level (Windows).".into()),
-            ],
-        ),
-        lighting_profiles(m),
-    ]
+    ];
+    let note = "Host-side effects: they run while this window is open and stop when it closes or a colour (or Off) is chosen; nothing is read back. A running one starts again when the window next opens and finds the G6, until a colour or Off is chosen. While one runs the window skips its quiet re-reads.";
+    if music {
+        items.push(
+            toggle_row("Music: cycle colours", Some(m.music_wheel), wheel_bind)
+                .help(&format!("Music follows the playback level ({}), in the wheel's colours or in the colour above.", m.os.name))
+                .item(),
+        );
+        items.push(Item::Note(format!(
+            "{note} Music follows the playback level ({}).",
+            m.os.name
+        )));
+    } else {
+        items.push(Item::Note(note.into()));
+    }
+    Card::new("Effects", items)
 }
 
 /// The lighting profiles kept on this computer (`g6_device::lighting_store`): each applied or deleted with a click,

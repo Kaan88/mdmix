@@ -1,0 +1,121 @@
+//! What the computer's own sound settings and desktop offer the window, per system. The pages show a control only
+//! where its system can do it: a control that would do nothing is left out, not shown disabled. The model carries
+//! one [`Os`] (this system's, [`Os::HERE`]), so the tests can draw either system's pages on any machine.
+
+/// One system's capabilities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Os {
+    /// As messages name the system: "Windows", "macOS".
+    pub name: &'static str,
+    /// The audio interface the window talks to, as notes name it: "Core Audio" on Windows and macOS, `None` where
+    /// there is none yet (a Linux backend would name ALSA or PipeWire here).
+    pub api: Option<&'static str>,
+    /// An endpoint's settings behind its gear: Audio Quality, the balance and "Set Default".
+    pub endpoint_settings: bool,
+    /// A default communication device besides the default device.
+    pub communication_role: bool,
+    /// A speaker setup (stereo, 5.1, 7.1) of the G6's playback endpoint.
+    pub speaker_setup: bool,
+    /// The speaker test sound.
+    pub speaker_test: bool,
+    /// Voice Morph's Test (record, then play back).
+    pub voice_test: bool,
+    /// The monitoring parts (Line In, External Mic, SPDIF In played on the output).
+    pub monitoring: bool,
+    /// The playback level meter, and so the Music lighting effect that follows it.
+    pub meter: bool,
+    /// Every input has a volume of its own; without, only the selected input has one (macOS).
+    pub every_input_volume: bool,
+    /// The mixer's "Mute mix" heading, Windows' own read-only state.
+    pub mute_mix: bool,
+    /// The Settings dialog's page of desktop options (start at sign-in, the tray icon).
+    pub desktop_page: bool,
+}
+
+impl Os {
+    pub const WINDOWS: Os = Os {
+        name: "Windows",
+        api: Some("Core Audio"),
+        endpoint_settings: true,
+        communication_role: true,
+        speaker_setup: true,
+        speaker_test: true,
+        voice_test: true,
+        monitoring: true,
+        meter: true,
+        every_input_volume: true,
+        mute_mix: true,
+        desktop_page: true,
+    };
+
+    /// macOS: one stereo device each way, its inputs as data sources of which one is selected; no monitoring
+    /// controls, meter or test sounds (the owner's choice, 2026-12-07). The desktop page waits for the menu-bar item.
+    pub const MACOS: Os = Os {
+        name: "macOS",
+        api: Some("Core Audio"),
+        endpoint_settings: true,
+        communication_role: false,
+        speaker_setup: false,
+        speaker_test: false,
+        voice_test: false,
+        monitoring: false,
+        meter: false,
+        every_input_volume: false,
+        mute_mix: false,
+        desktop_page: false,
+    };
+
+    /// Linux before its backend (`doc/linux.md`): none of the system's settings yet. A backend turns on here what
+    /// it can do; the pages follow.
+    pub const LINUX: Os = Os {
+        name: "Linux",
+        ..Os::OTHER
+    };
+
+    /// A system without a backend: none of the system's settings.
+    pub const OTHER: Os = Os {
+        name: "this system",
+        api: None,
+        endpoint_settings: false,
+        communication_role: false,
+        speaker_setup: false,
+        speaker_test: false,
+        voice_test: false,
+        monitoring: false,
+        meter: false,
+        every_input_volume: false,
+        mute_mix: false,
+        desktop_page: false,
+    };
+
+    /// This system's.
+    pub const HERE: Os = if cfg!(windows) {
+        Os::WINDOWS
+    } else if cfg!(target_os = "macos") {
+        Os::MACOS
+    } else if cfg!(target_os = "linux") {
+        Os::LINUX
+    } else {
+        Os::OTHER
+    };
+
+    /// " (Core Audio)" where the interface is known, else nothing.
+    pub fn api_note(&self) -> String {
+        self.api.map(|a| format!(" ({a})")).unwrap_or_default()
+    }
+
+    /// The system's name as a possessive: "Windows'", "macOS's".
+    pub fn owns(&self) -> String {
+        if self.name.ends_with('s') && self.name != "macOS" {
+            format!("{}'", self.name)
+        } else {
+            format!("{}'s", self.name)
+        }
+    }
+}
+
+impl Default for Os {
+    fn default() -> Os {
+        Os::HERE
+    }
+}

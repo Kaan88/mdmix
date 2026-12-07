@@ -57,7 +57,9 @@ pub(crate) fn settings(m: &Model, prefs: &Prefs) -> Vec<Card<'static>> {
             }
         })
         .collect();
-    status.push(dl("Speaker setup", DASH));
+    if m.os.speaker_setup {
+        status.push(dl("Speaker setup", DASH));
+    }
     status.push(dl("Transport", "HID, interface 4"));
     status.push(
         row(

@@ -26,8 +26,8 @@ pub(crate) fn speakers_card(m: &Model) -> Card<'static> {
                 .collect()
         })
         .unwrap_or_default();
-    let can = cfg!(windows) && !speakers.is_empty();
-    let note = if !cfg!(windows) {
+    let can = m.os.speaker_test && !speakers.is_empty();
+    let note = if !m.os.speaker_test {
         "The speaker test plays through Windows: not available on this system."
     } else if speakers.is_empty() {
         "Windows' speaker setup isn't known, so there are no speakers to test."

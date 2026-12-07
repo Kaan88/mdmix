@@ -4,6 +4,7 @@ use super::*;
 use crate::intent::OsWrite;
 use crate::sample::Sample;
 use crate::worker::{Device, Queue, serve};
+use std::collections::HashSet;
 
 use g6_proto::wire::HidReport;
 
@@ -1139,20 +1140,21 @@ fn setting_of(h: Hit) -> Option<Setting> {
     }
 }
 
-#[test]
-fn every_setting_has_a_live_control_and_the_rest_say_why_not() {
-    // Music runs in the busy sample (its colour switch is live); the period's buttons need Pulsate or Cycle.
-    let busy = Sample::Busy.model();
-    let mut pulsing = Sample::Busy.model();
+/// The settings with a live control and the reasons shown on inert ones, over every page and open gear of the busy
+/// sample (Music runs, its colour switch live) and a copy pulsing (the period's buttons) with no endpoint default.
+fn controls_on(os: crate::os::Os) -> (HashSet<Setting>, HashSet<Why>) {
+    let mut busy = Sample::Busy.model();
+    busy.os = os;
+    let mut pulsing = busy.clone();
     pulsing.effect = Some(g6_proto::effects::Effect::Pulsate);
     // An endpoint that is already the default has nothing to write (Why::AlreadyDefault).
     if let Some(mx) = pulsing.mixer.as_mut() {
         mx.defaults = [Some((false, false)); crate::model::OS_ENDPOINTS];
     }
-    let mut live = std::collections::HashSet::new();
-    let mut why = std::collections::HashSet::new();
+    let mut live = HashSet::new();
+    let mut why = HashSet::new();
     for m in [&busy, &pulsing] {
-        // Each endpoint's Windows settings show under its row while its gear is open.
+        // Each endpoint's system settings show under its row while its gear is open.
         let gears = std::iter::once(None).chain((0..crate::model::OS_ENDPOINTS as u8).map(Some));
         for (page, gear) in Page::ALL
             .into_iter()
@@ -1166,9 +1168,48 @@ fn every_setting_has_a_live_control_and_the_rest_say_why_not() {
             }
         }
     }
+    (live, why)
+}
+
+#[test]
+fn every_setting_has_a_live_control_and_the_rest_say_why_not() {
+    let (live, why) = controls_on(crate::os::Os::WINDOWS);
     for s in Setting::all() {
-        // Elsewhere an endpoint's Windows settings (behind its gear) and the speaker setup have no control yet.
-        let windows_only = matches!(
+        assert!(live.contains(&s), "{s:?} has no control");
+    }
+    // Windows' volumes and mutes and the speaker setup stay read only; an endpoint already default has no write.
+    for w in [Why::Windows, Why::SpeakerSetup, Why::AlreadyDefault] {
+        assert!(why.contains(&w), "{w:?}");
+    }
+}
+
+/// macOS has an endpoint's format, balance and default device, but no communication role, speaker setup, monitoring
+/// or Music: those have no control at all rather than an inert one.
+#[test]
+fn macos_shows_only_the_settings_it_can_write() {
+    let (live, why) = controls_on(crate::os::Os::MACOS);
+    for s in Setting::all() {
+        // Music follows the playback meter, which macOS doesn't have.
+        let absent = matches!(
+            s,
+            Setting::SpeakerSetup
+                | Setting::DefaultComm(_)
+                | Setting::MusicWheel
+                | Setting::MonitoringMute(_)
+                | Setting::MonitoringLevel(_)
+        );
+        assert_eq!(live.contains(&s), !absent, "{s:?}");
+    }
+    assert!(!why.contains(&Why::SpeakerSetup));
+    assert!(why.contains(&Why::AlreadyDefault));
+}
+
+/// A system without a backend shows none of its settings: no gear, no speaker setup, no monitoring, no Music.
+#[test]
+fn a_system_without_a_backend_shows_none_of_its_settings() {
+    let (live, _) = controls_on(crate::os::Os::OTHER);
+    for s in Setting::all() {
+        let system = matches!(
             s,
             Setting::PlaybackQuality
                 | Setting::RecordingQuality(_)
@@ -1176,26 +1217,16 @@ fn every_setting_has_a_live_control_and_the_rest_say_why_not() {
                 | Setting::Balance(_)
                 | Setting::DefaultDevice(_)
                 | Setting::DefaultComm(_)
+                | Setting::MusicWheel
+                | Setting::MonitoringMute(_)
+                | Setting::MonitoringLevel(_)
         );
-        if cfg!(windows) || !windows_only {
-            assert!(live.contains(&s), "{s:?} has no control");
-        } else {
-            assert!(!live.contains(&s), "{s:?} has a control off Windows");
-        }
-    }
-    // Windows' volumes and mutes and the speaker setup stay read only; only Windows has endpoint defaults to show.
-    let whys: &[Why] = if cfg!(windows) {
-        &[Why::Windows, Why::SpeakerSetup, Why::AlreadyDefault]
-    } else {
-        &[Why::Windows, Why::SpeakerSetup]
-    };
-    for w in whys {
-        assert!(why.contains(w), "{w:?}");
+        assert_eq!(live.contains(&s), !system, "{s:?}");
     }
 }
 
 /// On Windows the speaker test has a button per speaker of Windows' setup (5.1 in the busy sample) and one for all
-/// (elsewhere none yet); the Recording page has Voice Morph's Test; the Lighting page saves swatches and profiles and applies saved ones.
+/// (macOS has none); the Recording page has Voice Morph's Test; the Lighting page saves swatches and profiles and applies saved ones.
 #[test]
 fn the_test_sounds_and_saved_lighting_have_their_buttons() {
     use crate::kit::{ALL_SPEAKERS, Job};
@@ -1210,6 +1241,7 @@ fn the_test_sounds_and_saved_lighting_have_their_buttons() {
             .collect()
     };
     let mut m = Sample::Busy.model();
+    m.os = crate::os::Os::WINDOWS;
     let play = runs(&m, Page::Playback);
     let speakers: Vec<&str> = play
         .iter()
@@ -1220,15 +1252,18 @@ fn the_test_sounds_and_saved_lighting_have_their_buttons() {
             _ => None,
         })
         .collect();
-    // The speaker test plays through Windows; elsewhere it has no buttons yet.
-    if cfg!(windows) {
-        assert_eq!(speakers, ["FL", "FR", "C", "LFE", "SL", "SR"]);
-        assert!(play.contains(&Job::SpeakerTest(ALL_SPEAKERS)));
-    } else {
-        assert!(speakers.is_empty());
-        assert!(!play.contains(&Job::SpeakerTest(ALL_SPEAKERS)));
-    }
+    assert_eq!(speakers, ["FL", "FR", "C", "LFE", "SL", "SR"]);
+    assert!(play.contains(&Job::SpeakerTest(ALL_SPEAKERS)));
     assert!(runs(&m, Page::Microphone).contains(&Job::VoiceTest));
+    // macOS has neither test sound: no button for either.
+    let mut mac = m.clone();
+    mac.os = crate::os::Os::MACOS;
+    assert!(
+        !runs(&mac, Page::Playback)
+            .iter()
+            .any(|j| matches!(j, Job::SpeakerTest(_)))
+    );
+    assert!(!runs(&mac, Page::Microphone).contains(&Job::VoiceTest));
     m.saved
         .save_profile(g6_device::lighting_store::LightingProfile {
             name: "A".into(),
@@ -1250,7 +1285,8 @@ fn the_test_sounds_and_saved_lighting_have_their_buttons() {
 
 #[test]
 fn the_mixer_strips_write_windows_and_the_lower_row_writes_hid() {
-    let m = Sample::Busy.model();
+    let mut m = Sample::Busy.model();
+    m.os = crate::os::Os::WINDOWS;
     let out = frame_of(&m, Page::Mixer);
     let written: std::collections::HashSet<Setting> =
         out.hits.iter().filter_map(|(h, _)| setting_of(h)).collect();
@@ -1273,12 +1309,32 @@ fn the_mixer_strips_write_windows_and_the_lower_row_writes_hid() {
     assert!(out.hits.iter().any(|(h, _)| h == Hit::Inert(Why::Windows)));
 }
 
+/// Without a playback meter (macOS) there is no Music: the segment has Off, Pulsate and Cycle, and no Music switch,
+/// even while the G6 runs Music (set from elsewhere).
+#[test]
+fn without_a_meter_the_lighting_has_no_music() {
+    let mut m = Sample::Busy.model();
+    m.os = crate::os::Os::MACOS;
+    assert_eq!(m.effect, Some(g6_proto::effects::Effect::Music));
+    let out = frame_of(&m, Page::Lighting);
+    let has = |want: Hit| out.hits.iter().any(|(h, _)| h == want);
+    for k in 0..3 {
+        assert!(has(Hit::Set(Setting::Effect, Val::Int(k))), "choice {k}");
+    }
+    assert!(!has(Hit::Set(Setting::Effect, Val::Int(3))));
+    assert!(!out.hits.iter().any(|(h, _)| matches!(
+        h,
+        Hit::Set(Setting::MusicWheel, _) | Hit::Inert(Why::NeedsMusic)
+    )));
+}
+
 /// The Lighting page's effect segment is the window's own stream: live with the G6 there, inert with the reason
 /// when it is away or still being read. Music's colour switch is live only while Music runs.
 #[test]
 fn the_lighting_effects_are_live_with_the_g6_and_music_s_switch_waits_for_music() {
     // Music running: every choice of the segment writes, and the colour switch is live just below it.
-    let music = Sample::Busy.model();
+    let mut music = Sample::Busy.model();
+    music.os = crate::os::Os::WINDOWS;
     assert_eq!(music.effect, Some(g6_proto::effects::Effect::Music));
     let out = frame_of(&music, Page::Lighting);
     for k in 0..4 {
@@ -1297,7 +1353,7 @@ fn the_lighting_effects_are_live_with_the_g6_and_music_s_switch_waits_for_music(
     );
 
     // No effect: the switch is inert and says what it needs, and Off is what the segment is on.
-    let mut idle = Sample::Busy.model();
+    let mut idle = music.clone();
     idle.effect = None;
     let out = frame_of(&idle, Page::Lighting);
     assert!(
@@ -1319,7 +1375,7 @@ fn the_lighting_effects_are_live_with_the_g6_and_music_s_switch_waits_for_music(
         (Some(g6_proto::effects::Effect::Music), false),
         (None, false),
     ] {
-        let mut m = Sample::Busy.model();
+        let mut m = music.clone();
         m.effect = effect;
         let out = frame_of(&m, Page::Lighting);
         for k in 0..2 {

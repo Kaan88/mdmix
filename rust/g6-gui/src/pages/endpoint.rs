@@ -6,7 +6,7 @@ use super::prelude::*;
 /// SBC's "Audio Quality": Windows' default format of the endpoint, as a dropdown of the formats it takes. Windows
 /// only (`None` elsewhere): it is the endpoint's format, and SBC sends the G6 nothing for it (`g6-sbc-mit-d`).
 pub(crate) fn quality_row(m: &Model, s: Setting, label: &str) -> Option<Item> {
-    if !cfg!(windows) {
+    if !m.os.endpoint_settings {
         return None;
     }
     let found = s.formats(m.mixer.as_ref());
@@ -24,7 +24,10 @@ pub(crate) fn quality_row(m: &Model, s: Setting, label: &str) -> Option<Item> {
     };
     Some(
         row(label, dd(text, &options, bind))
-            .help("Windows' default format for this endpoint (shared mode).")
+            .help(&format!(
+                "{} default format for this endpoint (shared mode).",
+                m.os.owns()
+            ))
             .child()
             .item(),
     )
@@ -50,7 +53,7 @@ pub(crate) fn quality_bind(
 /// Whether Windows gave anything of endpoint `i` (`model::OS_ENDPOINTS`) that its gear would show: an endpoint it
 /// doesn't expose has no gear rather than a panel of dashes.
 pub(crate) fn has_endpoint_settings(m: &Model, i: u8) -> bool {
-    let Some(mx) = m.mixer.as_ref().filter(|_| cfg!(windows)) else {
+    let Some(mx) = m.mixer.as_ref().filter(|_| m.os.endpoint_settings) else {
         return false;
     };
     let k = usize::from(i);
@@ -91,7 +94,7 @@ pub(crate) fn endpoint_settings(m: &Model, i: u8) -> Vec<Item> {
     let bal = mx.and_then(|x| x.balance[k]);
     let defaults = mx.and_then(|x| x.defaults[k]);
     let gate = |present: bool, s: Setting| {
-        if !cfg!(windows) {
+        if !m.os.endpoint_settings {
             Bind::Off(Why::NotWindows)
         } else if present {
             live(s)
@@ -118,7 +121,10 @@ pub(crate) fn endpoint_settings(m: &Model, i: u8) -> Vec<Item> {
                     bind: gate(bal.is_some(), Setting::Balance(i)),
                 },
             )
-            .help("Windows' left/right balance of this endpoint.")
+            .help(&format!(
+                "{} left/right balance of this endpoint.",
+                m.os.owns()
+            ))
             .child()
             .item(),
         );
@@ -130,10 +136,16 @@ pub(crate) fn endpoint_settings(m: &Model, i: u8) -> Vec<Item> {
                 defaults.map(|d| d.0),
                 role(defaults.map(|d| d.0), Setting::DefaultDevice(i)),
             )
-            .help("Windows' default device of this direction.")
+            .help(&format!(
+                "{} default device of this direction.",
+                m.os.owns()
+            ))
             .child()
             .item(),
         );
+    }
+    // A system without a communication role shows no switch for it.
+    if defaults.is_some() && m.os.communication_role {
         out.push(
             toggle_row(
                 "Set as Default Communication Device",

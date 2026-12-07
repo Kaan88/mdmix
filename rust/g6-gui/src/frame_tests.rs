@@ -46,7 +46,9 @@ fn render_meters(
     meters: &Meters,
     now: Instant,
 ) -> (Bitmap, FrameOut) {
-    let model = sample.model();
+    // The frames are drawn with Windows' controls, the fullest set, the same on every machine.
+    let mut model = sample.model();
+    model.os = crate::os::Os::WINDOWS;
     let prefs = Prefs::default();
     let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
     let mut gfx = Gfx::new();

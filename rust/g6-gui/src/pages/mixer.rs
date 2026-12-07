@@ -37,6 +37,8 @@ pub(crate) fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'stati
             let mute = mixer_mute_bind(st.and_then(|x| x.muted), Setting::RecordingMute(i as u8));
             (RECORDING[i].to_string(), st, vol, mute)
         })
+        // Where only the selected input has a volume (macOS), the others have no strip.
+        .filter(|(_, st, ..)| m.os.every_input_volume || st.and_then(|x| x.volume).is_some())
         .collect();
     let master_strip = strip_of(&|v| v.master);
     let master: Vec<MixStrip> = vec![(
@@ -57,7 +59,7 @@ pub(crate) fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'stati
         let names: Vec<String> = strips.iter().map(|(n, ..)| n.clone()).collect();
         let mut c = Card::new(title, Vec::new()).rack(names.clone(), wide);
         c.parts.clear();
-        if let Some(h) = head {
+        if let Some(h) = head.filter(|_| m.os.mute_mix) {
             c = c.head(h, Bind::Off(Why::Windows)).head_label("Mute mix");
         }
         c.then(Part::Draw(Draw {
@@ -68,44 +70,77 @@ pub(crate) fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'stati
             }),
         }))
     };
-    vec![
-        group("Playback", master, Some(mix_muted), true, level),
-        group("Monitoring", mon, None, false, None),
-        group("Recording", rec, None, false, None),
-        Card::new(
+    let mut groups = vec![group("Playback", master, Some(mix_muted), true, level)];
+    // The monitoring parts only where the system has them.
+    if m.os.monitoring {
+        groups.push(group("Monitoring", mon, None, false, None));
+    }
+    groups.push(group("Recording", rec, None, false, None));
+    let os = m.os.name;
+    let mut bottom = vec![(
+        "Output".into(),
+        seg(
+            &facts::OUTPUTS,
+            facts::output_index(s),
+            live(Setting::Output),
+        ),
+    )];
+    if m.os.speaker_setup {
+        bottom.push((
+            "Speaker setup".into(),
+            seg(
+                &facts::LAYOUTS,
+                mx.as_ref().and_then(MixerView::layout_index),
+                Bind::Off(Why::SpeakerSetup),
+            ),
+        ));
+    }
+    groups
+        .into_iter()
+        .chain([Card::new(
             "",
             vec![
-                Item::inline(vec![
-                    (
-                        "Output".into(),
-                        seg(&facts::OUTPUTS, facts::output_index(s), live(Setting::Output)),
-                    ),
-                    (
-                        "Speaker setup".into(),
-                        seg(
-                            &facts::LAYOUTS,
-                            mx.as_ref().and_then(MixerView::layout_index),
-                            Bind::Off(Why::SpeakerSetup),
-                        ),
-                    ),
-                    (
-                        "Mic boost (dB)".into(),
-                        seg(&facts::MIC_BOOSTS, facts::mic_boost_index(s), live(Setting::MicBoost)),
-                    ),
-                    (
-                        "Direct mode".into(),
-                        Ctl::Toggle(s.direct_mode, live(Setting::DirectMode)),
-                    ),
-                ]),
-                Item::Note(if m.mixer.is_some() {
-                    "Levels and mutes are Windows' own (Core Audio) and are written from here. Monitoring strips have a fader only where Windows reports the part's range.".into()
-                } else {
-                    "Windows gave no mixer, so every strip shows —. Levels and mutes are Windows' own (Core Audio).".into()
-                }),
+                Item::inline(
+                    bottom
+                        .into_iter()
+                        .chain([
+                            (
+                                "Mic boost (dB)".into(),
+                                seg(
+                                    &facts::MIC_BOOSTS,
+                                    facts::mic_boost_index(s),
+                                    live(Setting::MicBoost),
+                                ),
+                            ),
+                            (
+                                "Direct mode".into(),
+                                Ctl::Toggle(s.direct_mode, live(Setting::DirectMode)),
+                            ),
+                        ])
+                        .collect(),
+                ),
+                Item::Note(mixer_note(m, os)),
             ],
         )
-        .span(),
-    ]
+        .span()])
+        .collect()
+}
+
+/// The note under the mixer: whose levels these are, in the system's words.
+fn mixer_note(m: &Model, os: &str) -> String {
+    let own = format!("{} own{}", m.os.owns(), m.os.api_note());
+    match (m.mixer.is_some(), m.os.monitoring, m.os.every_input_volume) {
+        (true, true, _) => format!(
+            "Levels and mutes are {own} and are written from here. Monitoring strips have a fader only where {os} reports the part's range."
+        ),
+        (true, false, true) => format!("Levels and mutes are {own} and are written from here."),
+        (true, false, false) => format!(
+            "Levels and mutes are {own} and are written from here. {os} sets the volume of the selected input only, so Recording shows that one."
+        ),
+        (false, ..) => {
+            format!("{os} gave no mixer, so every strip shows —. Levels and mutes are {own}.")
+        }
+    }
 }
 
 /// How tall the words on a strip without a level are, logical px.
