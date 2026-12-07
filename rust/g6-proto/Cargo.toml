@@ -1,6 +1,6 @@
 [package]
 name = "g6-proto"
-version = "0.1.0"
+version.workspace = true
 description = "Sound BlasterX G6 protocol: packet builders, status parsers, EQ presets and lighting effects. No I/O."
 edition.workspace = true
 license = "MIT"

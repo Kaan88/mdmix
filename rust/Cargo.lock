@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "g6-cli"
-version = "1.1.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "ctrlc",
@@ -1128,7 +1128,7 @@ dependencies = [
 
 [[package]]
 name = "g6-device"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "g6-proto",
  "hidapi",
@@ -1136,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "g6-gui"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "g6-device",
  "g6-osaudio",
@@ -1151,21 +1151,21 @@ dependencies = [
 
 [[package]]
 name = "g6-osaudio"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "g6-proto"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "g6-testui"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "eframe",
  "g6-cli",

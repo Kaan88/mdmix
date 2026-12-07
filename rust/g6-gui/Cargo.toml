@@ -1,6 +1,6 @@
 [package]
 name = "g6-gui"
-version = "0.1.0"
+version.workspace = true
 description = "The Sound BlasterX G6 control panel, drawn with mdshared-ui: it reads the device, shows every page with motion, and writes the HID settings the g6 CLI writes."
 edition.workspace = true
 license = "MIT"
