@@ -174,6 +174,11 @@ pub trait Device {
     fn formats_put_off(&mut self) -> bool {
         false
     }
+    /// Whether the G6's HID interface is listed now, by enumeration alone (nothing is opened or written); `None`
+    /// when that can't be told. The idle worker asks it every [`PRESENCE_EVERY`] to notice an unplug or replug.
+    fn present(&mut self) -> Option<bool> {
+        None
+    }
     /// After an output switch: whether it went out, so the memory from [`Device::output_memory`] is written (or
     /// dropped).
     fn switch_sent(&mut self, sent: bool) {
@@ -391,14 +396,23 @@ enum Wake {
     Frame,
     /// The window closed: the sender is gone.
     HungUp,
+    /// Idle for [`PRESENCE_EVERY`]: time to see whether the G6 is still (or again) there.
+    Check,
 }
+
+/// How often the idle worker looks for the G6 being plugged in or out.
+#[cfg(not(test))]
+pub const PRESENCE_EVERY: Duration = Duration::from_secs(3);
+#[cfg(test)]
+pub const PRESENCE_EVERY: Duration = Duration::from_millis(20);
 
 /// Waits for the next command, or for the running effect's next frame, whichever comes first.
 fn next_wake(rx: &Receiver<Cmd>, running: Option<&Effector>) -> Wake {
     let Some(e) = running else {
-        return match rx.recv() {
+        return match rx.recv_timeout(PRESENCE_EVERY) {
             Ok(c) => Wake::Cmd(c),
-            Err(_) => Wake::HungUp,
+            Err(RecvTimeoutError::Timeout) => Wake::Check,
+            Err(RecvTimeoutError::Disconnected) => Wake::HungUp,
         };
     };
     // A command waiting is taken before a frame that is due: frames that keep running late (a slow write) must not
@@ -436,6 +450,12 @@ fn put_back(dev: &mut dyn Device, rgb: [u8; 3]) {
 
 /// A frame that failed (the G6 went away): the effect stops without putting a colour back, and the window is told why,
 /// with a fresh read so it also sees where the device now stands.
+/// Hands a result to the window, noting whether it found the G6 for the presence check.
+fn hand(deliver: &mut dyn FnMut(ReadResult), there: &mut Option<bool>, r: ReadResult) {
+    *there = Some(r.status.is_ok());
+    deliver(r);
+}
+
 fn stop_without_restore(
     dev: &mut dyn Device,
     running: &mut Option<Effector>,
@@ -457,8 +477,34 @@ fn stop_without_restore(
 /// one per interval, with no status read of their own.
 fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn FnMut(ReadResult)) {
     let mut running: Option<Effector> = None;
+    // Whether the G6 was there at the last read or check; `None` before the first.
+    let mut there: Option<bool> = None;
     loop {
         match next_wake(rx, running.as_ref()) {
+            Wake::Check => {
+                let Some(now) = dev.present() else { continue };
+                match (there, now) {
+                    // plugged back in: read it, as a start would
+                    (Some(false), true) => {
+                        let mut q = Queue::default();
+                        q.add(Cmd::Read { user: false });
+                        hand(deliver, &mut there, serve(dev, &q));
+                    }
+                    // unplugged: the window shows it away without waiting for a write to fail
+                    (Some(true), false) => hand(
+                        deliver,
+                        &mut there,
+                        ReadResult {
+                            user: false,
+                            status: Err(NO_DEVICE.into()),
+                            mixer: dev.mixer(),
+                            writes: Vec::new(),
+                            effect_ended: None,
+                        },
+                    ),
+                    _ => {}
+                }
+            }
             Wake::HungUp => {
                 // The window closed: a running effect puts its colour back before the thread leaves.
                 if let Some(e) = running.take() {
@@ -514,12 +560,12 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
                 if q.writes.is_empty() && !q.read {
                     continue;
                 }
-                deliver(serve(dev, &q));
+                hand(deliver, &mut there, serve(dev, &q));
                 // The first read lists the formats in use alone; their probe follows, in a read of its own.
                 if dev.formats_put_off() {
                     let mut again = Queue::default();
                     again.add(Cmd::Read { user: false });
-                    deliver(serve(dev, &again));
+                    hand(deliver, &mut there, serve(dev, &again));
                 }
             }
         }
@@ -671,6 +717,15 @@ impl Device for RealDevice {
         let (restore, pending) = g6_device::switch_output_memory(&path, before, target);
         self.pending = Some(pending);
         restore
+    }
+
+    fn present(&mut self) -> Option<bool> {
+        let hid = self.hid().ok()?;
+        match hid.lookup() {
+            Ok(Lookup::Found(_)) => Some(true),
+            Ok(_) => Some(false),
+            Err(_) => None,
+        }
     }
 
     fn switch_sent(&mut self, sent: bool) {

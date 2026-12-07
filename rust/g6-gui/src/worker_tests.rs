@@ -735,3 +735,66 @@ fn a_read_cut_short_by_quitting_is_no_read() {
     assert!(finished_read(s.clone(), false).is_ok());
     assert!(finished_read(s, true).is_err());
 }
+
+/// A G6 that can be unplugged: `present` is shared with the test, and reads fail while it is out.
+struct Pluggable {
+    there: Arc<AtomicBool>,
+    writes: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Device for Pluggable {
+    fn send(&mut self, _w: &Write, _r: &[HidReport]) -> Result<(), String> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn read(&mut self) -> Result<DeviceStatus, String> {
+        if self.there.load(Ordering::SeqCst) {
+            Ok(sample::live_status())
+        } else {
+            Err("gone".into())
+        }
+    }
+    fn mixer(&mut self) -> Option<MixerView> {
+        None
+    }
+    fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn end_frames(&mut self) {}
+    fn present(&mut self) -> Option<bool> {
+        Some(self.there.load(Ordering::SeqCst))
+    }
+}
+
+#[test]
+fn an_unplug_and_a_replug_are_noticed_without_a_write() {
+    let there = Arc::new(AtomicBool::new(true));
+    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (cmds, rx) = mpsc::channel::<Cmd>();
+    let (res_tx, results) = mpsc::channel::<ReadResult>();
+    let mut dev = Pluggable {
+        there: Arc::clone(&there),
+        writes: Arc::clone(&writes),
+    };
+    let thread = thread::spawn(move || {
+        run(&mut dev, &rx, &Peak::default(), &mut |r| {
+            let _ = res_tx.send(r);
+        });
+    });
+    cmds.send(Cmd::Read { user: false }).unwrap();
+    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
+    there.store(false, Ordering::SeqCst);
+    assert!(results.recv_timeout(LONG).unwrap().status.is_err());
+    there.store(true, Ordering::SeqCst);
+    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
+    // nothing more while it stays plugged in
+    assert!(results.recv_timeout(PRESENCE_EVERY * 5).is_err());
+    drop(cmds);
+    thread.join().unwrap();
+    assert_eq!(writes.load(Ordering::SeqCst), 0, "the check writes nothing");
+}
