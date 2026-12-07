@@ -14,7 +14,7 @@ AudioControl interface (needs the kernel driver detached on Linux).
 | Output speakers / headphones | ✅ | ✅ | HID | |
 | Direct mode | ✅ | ✅ | HID | flags byte A bit 0x20 |
 | SPDIF-out direct mode | ✅ | ✅ | HID | flags byte B bit 0x20 |
-| DAC filter | ✅ | ✅ | HID | confirmed Fast→Slow min. phase in g6-sbc-startup-a/b (reads `0x00` only while Direct mode is on) |
+| DAC filter | ✅ | ✅ | HID | confirmed Fast→Slow min. phase in g6-sbc-startup-a/b (a note that it reads `0x00` while Direct mode is on is unconfirmed: `status_live.json` contradicts it) |
 | Decoder mode (Normal/Full/Night) | ✅ | ✅ | HID | confirmed Normal→Night in g6-sbc-startup-a/b |
 | SBX Surround on/off + level | ✅ | ✅ | HID | `5a110301 96<id>` float32, ids = `AudioFeature` |
 | SBX Crystalizer on/off + level | ✅ | ✅ | HID | as above |
@@ -28,7 +28,7 @@ AudioControl interface (needs the kernel driver detached on Linux).
 | RGB light on/off | ✅ | ✅ | HID | |
 | RGB static colour | ✅ | – | HID | SBC never reads the colour back either: its startup queries (`5a3a01…`, `5a3a02…`, `5a3a03…`) don't contain it, SBC keeps it host-side |
 | RGB effects pulsate, cycle | ✅ | – | HID | **host-side**, like SBC: `--lighting-effect {pulsate,cycle}` streams frames `5a3a020601`, `5a3a06040003010001`, `5a3a090a00030101 <brightness> <b> <g> <r>` (the byte `lighting_enable_set_rgb` fixed to `ff` is the brightness). Pulsate ramps brightness, cycle crossfades red→blue→green. Runs in the foreground at 30 frames/s (the HID handle stays open for the run: `HidInterface.held_open`). GUI: Lighting tab → Lighting Effects, kept running by the window |
-| RGB effect music reactive | ✅ | – | HID | host-side, own design (SBC sent no frames in the capture, nothing was playing): `--lighting-effect music`, peak level of the G6 playback endpoint (Core Audio `IAudioMeterInformation`, Windows only) on a −45…0 dB scale → brightness, instant attack, 0.25 s decay; the `--lighting-rgb` colour or a 12 s colour cycle. Linux: ❌ (no meter yet) |
+| RGB effect music reactive | ✅ | – | HID | host-side, own design (SBC streams zero-brightness frames at about 64 per second when nothing is playing: 2079 groups in 32.6 s before the Solo marker in g6-sbc-session-c): `--lighting-effect music`, peak level of the G6 playback endpoint (Core Audio `IAudioMeterInformation`, Windows only) on a −45…0 dB scale → brightness, instant attack, 0.25 s decay; the `--lighting-rgb` colour or a 12 s colour cycle. Linux: ❌ (no meter yet) |
 | RGB effect solo | ✅ | – | HID | = static colour (`--lighting-rgb`) |
 | Volume ring light (SBC: LED indicator) | ✅ | ✅ | HID | write `5a3903 00 0e <00 on / 01 off>` |
 | Playback volume L/R | ✅ | 🟡 | UAC | Windows: read through Core Audio (`g6_os_audio`), since libusb can't GET_CUR an interface the audio driver owns. Linux: `amixer -c <G6> scontents`, parser unit-tested only, the G6's ALSA control names are unconfirmed |

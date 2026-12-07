@@ -1,8 +1,8 @@
 # Rust port plan
 
 > **2026-12-07: the Python code (`src/g6_cli`, its tests, `tools/export_vectors.py`, `tools/rust_fixtures.py`) was removed
-> from the tree.** It is in the git history. `tests/vectors/` and `g6-cli/tests/fixtures/python_output.json` are kept as
-> frozen data. The rest of this page is the plan and record as written, so Python names in it refer to that history.
+> from the tree.** It is in the git history. `tests/vectors/` is kept as frozen data; the CLI's `python_output.json` and `tests/parity.rs` were later
+> replaced by `g6-cli/tests/cli.rs` and `tests/snapshots`. The rest of this page is the plan and record as written, so Python names in it refer to that history.
 
 This is the plan for rewriting `g6_cli` in Rust. The Python code stays the reference until the Rust binary passes
 every vector in `tests/vectors/` and has been checked on a real G6 on Windows and Linux.
@@ -60,7 +60,7 @@ What was run (2026-11-24, Windows, cargo 1.99.1, Python 3.13.17):
   - every `writes.json` case through the real argument parser and the recording transport, compared exactly and
     in order;
   - `effects.json` (floats to 1e-9), `eq_presets.json` and `status_live.json`;
-  - `rust/g6-cli/tests/fixtures/python_output.json` from `tools/rust_fixtures.py`: `--status` text and `--json`
+  - `rust/g6-cli/tests/fixtures/python_output.json` (since replaced by `tests/cli.rs` and `tests/snapshots`) from `tools/rust_fixtures.py` (removed; git history): `--status` text and `--json`
     for five transcripts, dry-run output, lighting effect writes, every option's definition, profile save and
     load, float formatting, and 93 awkward command lines.
 - `cargo fmt --all --check` and `cargo clippy --release --workspace --all-targets -- -D warnings`: clean.
@@ -76,7 +76,7 @@ read-back after each change matched SBC. One read showed DAC filter and decoder 
 next start read them fine.
 
 What wasn't run, on purpose: the
-hardware tests, `tools/export_vectors.py --live`, and Python's `--claim-and-release` and `--reload-audio-services`,
+hardware tests, the removed `tools/export_vectors.py --live`, and Python's `--claim-and-release` and `--reload-audio-services`,
 not even as dry runs. The Rust claim/release/reload paths were written from reading the Python source and are
 unverified.
 

@@ -21,7 +21,7 @@ original Python version was removed on 2026-12-07 and lives in the git history).
 ## Conventions
 
 - Packet builders in `g6-proto` stay pure (bytes in, bytes out) and get unit tests.
-- `tests/vectors/*.json` and `rust/g6-cli/tests/fixtures/python_output.json` are frozen data from the removed Python
+- `tests/vectors/*.json` are frozen data from the removed Python
   version (their generators are in the git history only). After an intended change to what a command sends, edit the
   JSON by hand together with the Rust change.
 - New readback: add the query and parser in `g6-proto::status`, plus a test using the captured response bytes.
@@ -34,8 +34,8 @@ Full feature checklist: doc/parity.md. There is no capture reader any more (the 
 never add guessed command bytes.
 
 - Speaker layout (stereo/5.1/7.1): no readback known.
-- Decoder mode and DAC filter read back as 0 while Direct mode is on. Unconfirmed whether that means "not
-  applicable"; capture with Direct mode off to check.
+- Decoder mode and DAC filter: an older note said they read back as 0 while Direct mode is on, but
+  `tests/vectors/status_live.json` contradicts it. Unconfirmed; capture to check.
 - SBX, voice clarity, volume and mixer values: no readback yet.
 - `--toggle-output` in the CLI toggles from a temp file, not from the device. The GUI already uses readback; the CLI
   could too.
