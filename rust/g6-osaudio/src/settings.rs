@@ -82,6 +82,48 @@ pub fn balance_levels(loud: f32, balance: i64) -> [f32; 2] {
     [loud * (1.0 - b.max(0.0)), loud * (1.0 + b.min(0.0))]
 }
 
+/// The two channel volumes a balance write sets, from the endpoint's current ones: the louder side keeps the louder
+/// current volume. An endpoint at volume 0 has no ratio left to keep (Windows' master volume is the loudest
+/// channel, so every channel is 0) and any ratio written there would read back as balance 0, so it is refused with
+/// a reason rather than written as a silent no-op.
+pub fn balance_write(levels: &[f32], balance: i64) -> Result<[f32; 2], String> {
+    let [l, r] = match levels {
+        [l, r, ..] => [*l, *r],
+        _ => return Err("This G6 endpoint has one channel, so it has no balance.".into()),
+    };
+    let loud = l.max(r);
+    if loud <= 0.0 {
+        return Err(
+            "This G6 endpoint's volume is 0, so it has no balance to set; raise its volume first."
+                .into(),
+        );
+    }
+    Ok(balance_levels(loud, balance))
+}
+
+/// Whether Windows now holds `want` (an endpoint id) as the default endpoint in every role asked for: `got` has, per
+/// role set, its name and the default endpoint's id read back (`None`: none could be read).
+pub fn check_defaults(
+    short: &str,
+    want: &str,
+    got: &[(&str, Option<String>)],
+) -> Result<(), String> {
+    let missed: Vec<&str> = got
+        .iter()
+        .filter(|(_, id)| id.as_deref() != Some(want))
+        .map(|(role, _)| *role)
+        .collect();
+    if missed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Windows took the call but {short} is not the default for the {} role{}.",
+            missed.join(", "),
+            if missed.len() == 1 { "" } else { "s" }
+        ))
+    }
+}
+
 /// The rows `--status` adds to its Mixer section.
 pub fn format_settings_rows(s: &OsSettings) -> Vec<(String, String)> {
     let mut rows = Vec::new();
@@ -424,6 +466,44 @@ mod tests {
         for b in [-100, -37, 0, 12, 100] {
             assert_eq!(balance_of(&balance_levels(0.6, b)), Some(b));
         }
+    }
+
+    #[test]
+    fn a_balance_at_volume_0_is_refused() {
+        assert_eq!(balance_write(&[0.8, 0.4], 0), Ok([0.8, 0.8]));
+        assert_eq!(balance_write(&[0.4, 0.8], -100), Ok([0.8, 0.0]));
+        let e = balance_write(&[0.0, 0.0], 50).unwrap_err();
+        assert!(e.contains("volume is 0"), "{e}");
+        assert!(
+            balance_write(&[0.5], 0)
+                .unwrap_err()
+                .contains("one channel")
+        );
+    }
+
+    #[test]
+    fn defaults_are_judged_by_reading_them_back() {
+        let id = "{0.0.0.00000000}.{g6}";
+        let ok = [
+            ("console", Some(id.to_string())),
+            ("multimedia", Some(id.to_string())),
+        ];
+        assert_eq!(check_defaults("Speakers", id, &ok), Ok(()));
+        let half = [
+            ("console", Some(id.to_string())),
+            ("communications", Some("{other}".to_string())),
+        ];
+        let e = check_defaults("Speakers", id, &half).unwrap_err();
+        assert!(
+            e.contains("communications role") && e.contains("Speakers"),
+            "{e}"
+        );
+        let none = [("console", None), ("multimedia", None)];
+        assert!(
+            check_defaults("Speakers", id, &none)
+                .unwrap_err()
+                .contains("console, multimedia roles")
+        );
     }
 
     /// A fake endpoint: formats are just masks; `fail_format` errors SetDeviceFormat after (`stores`) or without
