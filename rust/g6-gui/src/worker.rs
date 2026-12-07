@@ -685,10 +685,10 @@ impl Device for RealDevice {
     fn read(&mut self) -> Result<DeviceStatus, String> {
         let path = self.path()?;
         let leaving = Arc::clone(&self.leaving);
-        status_of(
-            self.hid()?
-                .read_status_unless(&path, || leaving.load(Ordering::SeqCst)),
-        )
+        let s = self
+            .hid()?
+            .read_status_unless(&path, || leaving.load(Ordering::SeqCst));
+        finished_read(s, self.leaving.load(Ordering::SeqCst))
     }
 
     fn os_write(&mut self, _w: &Write, os: &OsWrite) -> Result<(), String> {
@@ -790,6 +790,15 @@ pub fn status_of(s: DeviceStatus) -> Result<DeviceStatus, String> {
     } else {
         Ok(s)
     }
+}
+
+/// A read the window's closing cut short (`left`) is no read: its unasked queries came back empty, and an output
+/// switch under way must not keep those blanks as the settings of the output it leaves (`read_before`).
+pub fn finished_read(s: DeviceStatus, left: bool) -> Result<DeviceStatus, String> {
+    if left {
+        return Err("The window is closing; the read was cut short.".into());
+    }
+    status_of(s)
 }
 
 fn describe(e: DeviceError) -> String {

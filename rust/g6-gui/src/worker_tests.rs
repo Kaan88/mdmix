@@ -724,3 +724,14 @@ fn a_frame_that_fails_ends_the_effect_and_says_why() {
     assert!(matches!(seen[0], Seen::EndFrames));
     assert!(matches!(seen[1], Seen::Read));
 }
+
+#[test]
+fn a_read_cut_short_by_quitting_is_no_read() {
+    let s = DeviceStatus {
+        firmware: Some("2.1".into()),
+        output: Some("Speakers".into()),
+        ..DeviceStatus::default()
+    };
+    assert!(finished_read(s.clone(), false).is_ok());
+    assert!(finished_read(s, true).is_err());
+}
