@@ -23,8 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG,
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON,
     SendMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP,
-    WM_NULL, WM_RBUTTONUP, WM_SETICON, WNDCLASSW, WS_OVERLAPPED,
+    TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETICON, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -36,40 +36,7 @@ const MENU_SPEAKERS: usize = 1;
 const MENU_HEADPHONES: usize = 2;
 const MENU_OPEN: usize = 3;
 const MENU_QUIT: usize = 4;
-/// Another copy asks this one to come to the front.
-const SHOW_MESSAGE: u32 = WM_APP + 2;
 const TRAY_CLASS: PCWSTR = w!("g6-gui-tray");
-
-pub fn claim_single_instance(window_title: &str) -> bool {
-    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
-    use windows::Win32::System::Threading::CreateMutexW;
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, ShowWindow};
-    let name = HSTRING::from(crate::desktop::INSTANCE_MUTEX);
-    // SAFETY: creates (or opens) a named mutex; the handle is kept open for the whole process on purpose, so the
-    // name stays taken until it ends. GetLastError is read right after the call.
-    let (handle, existed) = unsafe {
-        let h = CreateMutexW(None, false, &name);
-        (h, GetLastError() == ERROR_ALREADY_EXISTS)
-    };
-    if !existed {
-        // a failure to make it at all is no reason not to run
-        std::mem::forget(handle);
-        return true;
-    }
-    // SAFETY: looks up the other copy's windows by class and title, and posts to or raises them; a window that
-    // went meanwhile just makes the call fail.
-    unsafe {
-        if let Ok(tray) = FindWindowW(TRAY_CLASS, PCWSTR::null()) {
-            let _ = PostMessageW(Some(tray), SHOW_MESSAGE, WPARAM(0), LPARAM(0));
-        } else if let Ok(w) = FindWindowW(PCWSTR::null(), &HSTRING::from(window_title)) {
-            if IsIconic(w).as_bool() {
-                let _ = ShowWindow(w, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(w);
-        }
-    }
-    false
-}
 
 pub fn autostart_value() -> Option<String> {
     let name = HSTRING::from(AUTOSTART_NAME);
@@ -209,9 +176,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             LRESULT(0)
         }
-        SHOW_MESSAGE => {
-            emit(TrayEvent::Open);
-            LRESULT(0)
+        // Another copy was started: it hands over its (unused) command line, and this one comes to the front.
+        WM_COPYDATA => {
+            // SAFETY: `msg` and `lparam` are the ones this procedure was called with.
+            if unsafe {
+                mdshared_app::single_mutex::received(crate::desktop::INSTANCE_ID, msg, lparam.0)
+            }
+            .is_some()
+            {
+                emit(TrayEvent::Open);
+                LRESULT(1)
+            } else {
+                // SAFETY: the default handling of a message of our window.
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
         }
         WM_CLOSE => {
             // SAFETY: our own window, on its own thread.
@@ -376,6 +354,11 @@ impl TrayThread {
                 None
             }
         }
+    }
+
+    /// The icon's hidden window, which hears a second copy's hand-over.
+    pub fn hwnd(&self) -> isize {
+        self.hwnd
     }
 
     pub fn stop(&mut self) {

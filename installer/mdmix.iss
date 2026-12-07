@@ -30,8 +30,9 @@
 #define AppName "mdmix"
 #define AppExe "g6-gui.exe"
 #define RunValue "mdmix G6"
-; The GUI creates the session-local mutex; the Global\ name is listed too in case it later creates that one.
-#define AppMutexes "mdmix-g6-gui,Global\mdmix-g6-gui"
+; The GUI holds the toolkit's single-instance mutex (mdshared_app::single_mutex, id mdmix-g6-gui), which is
+; session-local; mdmix-g6-gui is the name versions up to 0.5.0 held, for an upgrade over one that runs.
+#define AppMutexes "Local\mdshared-single.mdmix-g6-gui.mutex,mdmix-g6-gui"
 ; Icon from the tray branch (f/sbc-windows); without it Setup keeps Inno's default icon.
 #define IconFile AddBackslash(SourcePath) + "..\rust\g6-gui\assets\mdmix.ico"
 

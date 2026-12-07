@@ -10,6 +10,8 @@ rust-version.workspace = true
 [target.'cfg(windows)'.dependencies]
 # already in the workspace through `windows`; named here because its `interface` macro (IPolicyConfig) refers to it
 windows-core = { version = "=0.62.2", default-features = false }
+# the toolkit's single-instance hand-over (`single_mutex::received`), at the commit g6-gui pins
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7613c96608f83d49789684baf8a3e8a60936b0d6" }
 windows = { version = "=0.62.2", default-features = false, features = [
     "Win32_Foundation",
     "Win32_Devices_FunctionDiscovery",
@@ -23,8 +25,6 @@ windows = { version = "=0.62.2", default-features = false, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Registry",
-    "Win32_System_Threading",
-    "Win32_Security",
     "Win32_System_LibraryLoader",
     "Win32_Graphics_Gdi",
 ] }

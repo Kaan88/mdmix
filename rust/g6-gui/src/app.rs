@@ -112,7 +112,7 @@ pub enum UserEvent {
 
 const WHEEL_LINE: f32 = 48.0;
 
-/// The window's title (also how a second start finds it when there is no tray icon).
+/// The window's title.
 const WINDOW_TITLE: &str = "SoundBlaster X G6";
 
 /// The notification-area icon (a glyph on transparent, hand-tuned at 16 and 32 px).
@@ -142,9 +142,10 @@ fn set_autostart(on: bool) -> Result<(), String> {
 
 pub fn run(page: Option<Page>, tray: bool) -> i32 {
     // One window at a time: a second start brings the first to the front and ends.
-    if !g6_osaudio::desktop::claim_single_instance(WINDOW_TITLE) {
+    #[cfg(windows)]
+    let Some(instance) = claim_single_instance() else {
         return 0;
-    }
+    };
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {
@@ -175,6 +176,10 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     }
     let mut app = App::new(prefs, worker, levels, cache::load());
     app.jobs = Some(job_proxy);
+    #[cfg(windows)]
+    {
+        app.instance = Some(instance);
+    }
     app.start_hidden = tray;
     if tray || app.prefs.tray {
         app.start_tray();
@@ -266,6 +271,9 @@ struct App {
     tray: Option<g6_osaudio::desktop::Tray>,
     /// Started with `--tray`: the window stays hidden until the icon shows it.
     start_hidden: bool,
+    /// The single-instance mutex this copy holds, and the record of the window a second start hands over to.
+    #[cfg(windows)]
+    instance: Option<mdshared_app::single_mutex::Guard>,
 }
 
 impl App {
@@ -317,6 +325,8 @@ impl App {
             sounding: false,
             tray: None,
             start_hidden: false,
+            #[cfg(windows)]
+            instance: None,
         }
     }
 
@@ -331,12 +341,28 @@ impl App {
         self.tray = g6_osaudio::desktop::Tray::start(TRAY_ICON, "SoundBlaster X G6", move |e| {
             let _ = proxy.send_event(UserEvent::Tray(e));
         });
+        self.publish_window();
         if self.tray.is_none() {
             crate::log::report("the notification-area icon could not be made");
             // Nothing to bring a hidden window back with: show it.
             if self.start_hidden {
                 self.show_window();
             }
+        }
+    }
+
+    /// Tells a second start which window to reach: the icon's hidden one while it is on (its procedure takes the
+    /// hand-over and shows this window, even from the tray), else this window, which the second start brings forward.
+    fn publish_window(&self) {
+        #[cfg(windows)]
+        if let Some(g) = &self.instance {
+            let h = self
+                .tray
+                .as_ref()
+                .map(|t| t.hwnd())
+                .or_else(|| self.window.as_ref().and_then(|w| hwnd(w)))
+                .unwrap_or(0);
+            g.publish_window(h);
         }
     }
 
@@ -1459,6 +1485,7 @@ impl App {
                     self.start_tray();
                 } else {
                     self.tray = None;
+                    self.publish_window();
                 }
             }
             dialog::AUTOSTART => {
@@ -1808,6 +1835,33 @@ fn effect_after_read(model: &mut Model, ended: Option<String>) -> Option<Toast> 
     Some(Toast::plain(msg))
 }
 
+/// Takes the single-instance mutex (`mdshared_app::single_mutex`, id [`g6_osaudio::desktop::INSTANCE_ID`]). `None`
+/// when another copy runs in this session: it has been handed over to (its tray window shows its window) or
+/// brought forward, and this start should end.
+#[cfg(windows)]
+fn claim_single_instance() -> Option<mdshared_app::single_mutex::Guard> {
+    use mdshared_app::single_mutex::{self as single, Instance};
+    let id = g6_osaudio::desktop::INSTANCE_ID;
+    // A second try only when the first copy went away while this one waited for its window.
+    for _ in 0..2 {
+        let running = match single::acquire(id) {
+            Instance::First(guard) => return Some(guard),
+            Instance::Running(r) => r,
+        };
+        let Some(window) = running.wait_window(Duration::from_secs(2)) else {
+            continue;
+        };
+        // Sent once, never again (a late answer may still be handled). Not taken (the copy has no tray icon, so
+        // its published window is the winit one; or it is hung): bring its visible main window forward instead.
+        if !single::send(id, window, &[]) {
+            let main = running.pid().and_then(single::main_window_of);
+            single::bring_forward(main.unwrap_or(window));
+        }
+        return None;
+    }
+    None
+}
+
 #[cfg(windows)]
 fn hwnd(w: &Window) -> Option<isize> {
     match w.window_handle().ok()?.as_raw() {
@@ -1893,6 +1947,7 @@ impl ApplicationHandler<UserEvent> for App {
                 .set_frame_interval(Duration::from_nanos(1_000_000_000_000 / u64::from(mhz)));
         }
         self.window = Some(window);
+        self.publish_window();
         self.sync_motion();
         self.sync_style();
         self.sync_frost();
