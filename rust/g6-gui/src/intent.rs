@@ -692,10 +692,22 @@ impl Setting {
             }
             S::SmartMode => {
                 s.smart_volume_mode = facts::SMART_MODES.get(idx).map(|n| n.to_string());
+                // Normal also sets the Smart Volume level to 50 % (the write sends 96 05 = 0.5 after it)
+                if idx == 0 {
+                    let mut all = s.sbx.unwrap_or_default();
+                    all[SbxFeature::SmartVolume.index()].level = Some(50);
+                    s.sbx = Some(all);
+                }
             }
             S::Output => s.output = facts::OUTPUTS.get(idx).map(|n| n.to_string()),
             S::DirectMode => s.direct_mode = Some(on),
-            S::SpdifDirect => s.spdif_direct = Some(on),
+            S::SpdifDirect => {
+                s.spdif_direct = Some(on);
+                // the write turns Direct mode off when it is on
+                if on && s.direct_mode == Some(true) {
+                    s.direct_mode = Some(false);
+                }
+            }
             S::LineOutVirt => s.line_out_headphone_virtualization = Some(on),
             S::DecoderMode => {
                 s.decoder_mode = facts::DECODER_MODES.get(idx).map(|n| n.to_string());
@@ -1376,6 +1388,18 @@ mod tests {
         m.mixer = None;
         assert!(s.target(Val::Int(-60), &m).is_err());
         assert_eq!(s.range_in(&m), None);
+    }
+
+    #[test]
+    fn normal_and_spdif_direct_show_their_side_effects_at_once() {
+        let mut m = Sample::Live.model();
+        Setting::SmartMode.put(Val::Int(0), &mut m);
+        let sv = m.status.sbx_effect(SbxFeature::SmartVolume).unwrap();
+        assert_eq!(sv.level, Some(50));
+        m.status.direct_mode = Some(true);
+        Setting::SpdifDirect.put(Val::On(true), &mut m);
+        assert_eq!(m.status.direct_mode, Some(false));
+        assert_eq!(m.status.spdif_direct, Some(true));
     }
 
     #[test]
