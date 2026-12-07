@@ -352,6 +352,20 @@ fn lighting_profiles_save_apply_list_delete() {
     assert!(r.is_ok(), "{out}");
     let log = rec.log.borrow().hid.clone();
     assert_eq!(log[sent..], log[before..sent]);
+    // the command line's --lighting-disable wins over the profile's colour
+    let before_off = rec.log.borrow().hid.len();
+    let (r, out) = run(
+        &["--lighting-profile", "Blue", "--lighting-disable"],
+        &mut env,
+    );
+    assert!(r.is_ok(), "{out}");
+    let off: Vec<_> = rec.log.borrow().hid[before_off..].to_vec();
+    let (_, _) = run(
+        &["--lighting-disable", "--lighting-volume-ring", "Disabled"],
+        &mut env,
+    );
+    let alone: Vec<_> = rec.log.borrow().hid[before_off + off.len()..].to_vec();
+    assert_eq!(off, alone);
     let (r, _) = run(&["--lighting-profile", "Red"], &mut env);
     assert!(matches!(r, Err(CliError::Msg(m)) if m.contains("expected one of Blue")));
     let (r, _) = run(&["--lighting-profile-save", "Empty"], &mut env);

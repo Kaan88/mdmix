@@ -86,7 +86,17 @@ pub fn expand_profile(
             )
         }));
     };
-    let mut full = profile_argv(p);
+    let mut p = p.clone();
+    // the command line's own light wins: its --lighting-disable over the profile's colour, its colour over the
+    // profile's off
+    if cli.lighting_disable {
+        p.rgb = None;
+        p.on = None;
+    } else if cli.lighting_rgb.is_some() {
+        p.on = None;
+        p.rgb = None;
+    }
+    let mut full = profile_argv(&p);
     full.extend(crate::run::without_option(argv, "--lighting-profile"));
     Ok(Some(full))
 }
