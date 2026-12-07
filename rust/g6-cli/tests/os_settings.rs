@@ -98,14 +98,6 @@ impl Env for FakeOs {
     fn toggle_state_path(&self) -> PathBuf {
         unreachable!()
     }
-    fn reload_audio_services(
-        &mut self,
-        _: bool,
-        _: bool,
-        _: &mut dyn Write,
-    ) -> Result<(), CliError> {
-        unreachable!()
-    }
     fn monotonic(&mut self) -> f64 {
         0.0
     }

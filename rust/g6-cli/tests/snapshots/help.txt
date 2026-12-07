@@ -6,14 +6,11 @@ Options:
   -h, --help  Print this help and exit.
 
 General:
-      --dry-run                        Show what would be sent instead of sending it. --status and --profile-save still read from the G6.
-      --debug                          Also print the raw bytes that are sent (and any replies).
-      --version                        Print the version and exit.
-      --claim-and-release              Take the G6's USB audio control interface away from the kernel driver while the command runs and hand it back afterwards. Linux only. Until it is handed back the G6 has no audio output; --reload-audio-services restores it.
-      --reload-audio-services          Re-initialise the ALSA driver and restart this user's PipeWire audio services.
-      --reload-audio-services-no-sudo  Like --reload-audio-services, but reload ALSA without sudo.
-      --status                         Read the G6's state (read-only) and print it. This happens before any change given in the same command.
-      --json                           With --status: print JSON instead of text.
+      --dry-run  Show what would be sent instead of sending it. --status and --profile-save still read from the G6.
+      --debug    Also print the raw bytes that are sent (and any replies).
+      --version  Print the version and exit.
+      --status   Read the G6's state (read-only) and print it. This happens before any change given in the same command.
+      --json     With --status: print JSON instead of text.
 
 Playback device settings:
       --toggle-output                                                                                                                      Flip between Speakers and Headphones, away from the output the G6 reports now (when the G6 can't be read, away from the one the previous --toggle-output chose). Like --set-output, it writes back the SBX switches and EQ kept for that output.

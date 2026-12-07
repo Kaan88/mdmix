@@ -2,9 +2,6 @@
 --dry-run | values - | names - | default -
 --debug | values - | names - | default -
 --version | values - | names - | default -
---claim-and-release | values - | names - | default -
---reload-audio-services | values - | names - | default -
---reload-audio-services-no-sudo | values - | names - | default -
 --status | values - | names - | default -
 --json | values - | names - | default -
 --toggle-output | values - | names - | default -

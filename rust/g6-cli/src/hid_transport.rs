@@ -157,18 +157,6 @@ impl Transport for HidTransport {
         self.check_hid_available(out, err)
     }
 
-    fn is_audio_available(&mut self) -> bool {
-        false
-    }
-
-    fn claim_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
-        Err(CliError::msg(USB_NOT_BUILT))
-    }
-
-    fn release_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
-        Ok(())
-    }
-
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError> {
         // the held handle (a lighting effect) and a fresh one fail alike: the error ends the run with exit code 1
         if let Some(h) = &self.held {

@@ -42,7 +42,7 @@ harness. Build, test and fixture commands are in `rust/README.md`.
   then closes, as `G6Device.HidInterface` does. `g6-cli::hid_transport::HidTransport` puts it behind `Transport`
   and prints Python's non-dry-run messages (a failed availability check goes to stderr, as in Python).
 - **Without `--dry-run`** the binary uses the G6 over HID. USB Audio Control writes (volumes, mutes, speaker
-  layout) and `--claim-and-release` stop with an error until phase 4.
+  layout) are not built; `--claim-and-release` and `--reload-audio-services[-no-sudo]` were removed.
 - **Dry runs** look for the G6 the way Python's `detect_device` does, reading only (`hidapi` enumeration, nothing
   opened). Found: "Device with HID interface detected at path: ..." and the dry run goes by that path. Not found:
   "This is a dry run. G6 not detected (...); using a placeholder device." with Python's wording. stdout, stderr and
@@ -173,8 +173,8 @@ Crates to start with: `hidapi`, `rusb`, `clap`, `serde` / `serde_json`, `anyhow`
 3. **`g6-device` on Windows.** Use HID only. `--status` on the real device must match Python's `--status --json`.
    Then do one write the user asks for, read it back, and restore.
 4. **USB Audio Control and Linux.** On Linux, use `rusb` with kernel-driver detach/claim/release. This phase needs
-   the user at a Linux machine, because claiming the interface cuts system audio. Port `--reload-audio-services`
-   last, and keep it opt-in.
+   the user at a Linux machine, because claiming the interface cuts system audio. The CLI's `--claim-and-release` and
+   `--reload-audio-services` were removed; any claim or reload comes back only as an explicit opt-in.
 5. **`g6-osaudio`.** Port the mixer readback (Windows COM) and the output meter for the music effect.
    *Built (Windows, read only):* `rust/g6-osaudio` reads what `g6_os_audio.py` reads, through the `windows` crate
    (`=0.62.2`, only the Media_Audio, Endpoints, Com, PropertiesSystem, FunctionDiscovery and Variant features):

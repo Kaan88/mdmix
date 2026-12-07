@@ -97,13 +97,6 @@ pub trait Env {
     fn output_memory_path(&self) -> Option<PathBuf> {
         g6_device::output_memory_path()
     }
-    /// Reloads ALSA and restarts the user's PipeWire services.
-    fn reload_audio_services(
-        &mut self,
-        sudo: bool,
-        dry_run: bool,
-        out: &mut dyn Write,
-    ) -> Result<(), CliError>;
     /// Seconds on a monotonic clock.
     fn monotonic(&mut self) -> f64;
     fn sleep(&mut self, seconds: f64);
@@ -264,21 +257,6 @@ impl Env for SystemEnv {
 
     fn toggle_state_path(&self) -> PathBuf {
         temp_dir().join(TOGGLE_STATE_FILE_NAME)
-    }
-
-    fn reload_audio_services(
-        &mut self,
-        _sudo: bool,
-        dry_run: bool,
-        out: &mut dyn Write,
-    ) -> Result<(), CliError> {
-        if dry_run {
-            writeln!(out, "dry run: not reloading ALSA and PipeWire")?;
-            return Ok(());
-        }
-        Err(CliError::msg(
-            "reloading ALSA and PipeWire isn't built yet in the Rust port (phase 4)",
-        ))
     }
 
     fn monotonic(&mut self) -> f64 {

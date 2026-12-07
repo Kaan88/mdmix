@@ -183,17 +183,6 @@ impl Env for TestEnv {
         Some(self.toggle.with_file_name("output-memory.txt"))
     }
 
-    fn reload_audio_services(
-        &mut self,
-        _sudo: bool,
-        dry_run: bool,
-        out: &mut dyn Write,
-    ) -> Result<(), CliError> {
-        assert!(dry_run, "never reload audio services here");
-        writeln!(out, "(audio services not reloaded in tests)")?;
-        Ok(())
-    }
-
     fn monotonic(&mut self) -> f64 {
         0.0
     }
@@ -215,15 +204,6 @@ impl Transport for Failing {
         _err: &mut dyn Write,
     ) -> Result<bool, CliError> {
         Ok(true)
-    }
-    fn is_audio_available(&mut self) -> bool {
-        false
-    }
-    fn claim_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
-        Err(CliError::msg("no"))
-    }
-    fn release_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
-        Ok(())
     }
     fn send_hid(&mut self, _r: &[HidReport], _out: &mut dyn Write) -> Result<(), CliError> {
         Err(CliError::msg(
@@ -248,15 +228,6 @@ impl Transport for NoUsb {
         err: &mut dyn Write,
     ) -> Result<bool, CliError> {
         self.0.is_hid_available_to(out, err)
-    }
-    fn is_audio_available(&mut self) -> bool {
-        false
-    }
-    fn claim_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
-        Err(CliError::msg("no"))
-    }
-    fn release_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
-        Ok(())
     }
     fn send_hid(&mut self, r: &[HidReport], out: &mut dyn Write) -> Result<(), CliError> {
         self.0.send_hid(r, out)
@@ -479,14 +450,11 @@ fn every_write_vector() {
 
 /// Options that no case of writes.json uses, because they send nothing by themselves or change how a run behaves.
 /// (`--help` and `--version` are covered by their own tests; the `-channels` options by `channel_options`.)
-const NOT_IN_VECTORS: [&str; 18] = [
+const NOT_IN_VECTORS: [&str; 15] = [
     "--help",
     "--version",
     "--dry-run",
     "--debug",
-    "--claim-and-release",
-    "--reload-audio-services",
-    "--reload-audio-services-no-sudo",
     "--status",
     "--json",
     "--lighting-effect",
@@ -624,7 +592,7 @@ fn dry_run_output() {
         &["--eq-band", "1k", "-2.5"],
         &["--toggle-output"],
         &["--sbx-bass", "Enabled", "--sbx-bass-value", "60"],
-        &["--claim-and-release", "--playback-mute", "Enabled"],
+        &["--playback-mute", "Enabled"],
     ];
     let mut text = String::new();
     for case in cases {
@@ -834,14 +802,6 @@ impl Env for ClockEnv {
     }
     fn toggle_state_path(&self) -> PathBuf {
         panic!("no toggle here");
-    }
-    fn reload_audio_services(
-        &mut self,
-        _sudo: bool,
-        _dry_run: bool,
-        _out: &mut dyn Write,
-    ) -> Result<(), CliError> {
-        panic!("never reload audio services here");
     }
     fn monotonic(&mut self) -> f64 {
         self.now

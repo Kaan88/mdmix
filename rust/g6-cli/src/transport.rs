@@ -18,10 +18,6 @@ pub trait Transport {
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> Result<bool, CliError>;
-    /// Whether the USB Audio Control interface is claimed and usable.
-    fn is_audio_available(&mut self) -> bool;
-    fn claim_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError>;
-    fn release_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError>;
     /// Write the 64-byte reports, in order (the report id 0 goes in front on the wire).
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError>;
     /// Send the SET_CUR requests, in order.
@@ -46,7 +42,6 @@ pub trait Transport {
 pub struct DryRunTransport {
     debug: bool,
     hid_checked_at: Option<Instant>,
-    audio_claimed: bool,
 }
 
 impl DryRunTransport {
@@ -54,7 +49,6 @@ impl DryRunTransport {
         DryRunTransport {
             debug,
             hid_checked_at: None,
-            audio_claimed: false,
         }
     }
 }
@@ -76,29 +70,6 @@ impl Transport for DryRunTransport {
             writeln!(out, "dry run: skipping the HID availability check")?;
         }
         Ok(true)
-    }
-
-    fn is_audio_available(&mut self) -> bool {
-        self.audio_claimed
-    }
-
-    // Never run for real by the tests or the maintainers' dry runs: claiming cuts system audio on Linux.
-    fn claim_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError> {
-        writeln!(
-            out,
-            "dry run: not claiming the USB audio interface from the kernel driver"
-        )?;
-        self.audio_claimed = true;
-        Ok(())
-    }
-
-    fn release_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError> {
-        writeln!(
-            out,
-            "dry run: not releasing the USB audio interface (nothing was claimed)"
-        )?;
-        self.audio_claimed = false;
-        Ok(())
     }
 
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError> {
@@ -175,18 +146,6 @@ impl Transport for RecordingTransport {
         Ok(true)
     }
 
-    fn is_audio_available(&mut self) -> bool {
-        true
-    }
-
-    fn claim_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
-        Ok(())
-    }
-
-    fn release_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
-        Ok(())
-    }
-
     fn send_hid(&mut self, reports: &[HidReport], _out: &mut dyn Write) -> Result<(), CliError> {
         self.log.borrow_mut().hid.extend_from_slice(reports);
         Ok(())
@@ -225,18 +184,6 @@ impl Transport for FakeTransport {
         err: &mut dyn Write,
     ) -> Result<bool, CliError> {
         self.writes.is_hid_available_to(out, err)
-    }
-
-    fn is_audio_available(&mut self) -> bool {
-        self.writes.is_audio_available()
-    }
-
-    fn claim_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError> {
-        self.writes.claim_audio(out)
-    }
-
-    fn release_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError> {
-        self.writes.release_audio(out)
     }
 
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError> {

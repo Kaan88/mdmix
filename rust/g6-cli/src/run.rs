@@ -39,9 +39,6 @@ pub fn parse_cli_args(argv: &[String], io: &mut Io) -> Result<Cli, CliError> {
             return Err(CliError::Exit(e.exit_code()));
         }
     };
-    if cli.reload_audio_services_no_sudo {
-        cli.reload_audio_services = true;
-    }
     let refuse = |message: &str, io: &mut Io| -> Result<Cli, CliError> {
         writeln!(io.out, "{message}")?;
         write!(io.out, "{}", args::render_help())?;
@@ -384,8 +381,7 @@ fn send(device: &mut dyn Transport, batch: &Batch, out: &mut dyn Write) -> Resul
     }
 }
 
-/// Every requested change in order, then release and reload as asked, even after an error. An error while releasing
-/// or reloading wins over an earlier one.
+/// Every requested change in order.
 pub fn apply_requested_changes(
     device: &mut dyn Transport,
     cli: &Cli,
@@ -399,69 +395,50 @@ pub fn apply_requested_changes(
     if !device.sends_usb() && cli.to_request().actions().iter().any(Action::is_usb) {
         return Err(CliError::msg(crate::transport::USB_REFUSED));
     }
-    // claim_and_release cuts system audio on Linux, so it is never run unattended (see CLAUDE.md)
-    if cli.claim_and_release {
-        device.claim_audio(io.out)?;
-        if !device.is_audio_available() {
-            return Err(CliError::msg(
-                "claiming the G6's USB audio interface failed",
-            ));
-        }
-    }
 
-    let applied = (|| -> Result<(), CliError> {
-        for action in cli.to_request().actions() {
-            if cli.dry_run && matches!(action, Action::SbxProfile(_, None)) {
-                writeln!(
-                    io.out,
-                    "dry run: the G6 is not read, so the profile's Headphones settings are shown (--sbx-profile-output picks)"
-                )?;
-            }
-            let (batches, pending, toggled) = {
-                let mut host = CliHost {
-                    out: &mut *io.out,
-                    env: &mut *env,
-                    dry_run: cli.dry_run,
-                    pending: None,
-                    toggled: None,
-                };
-                let batches = action.batches(&mut host)?;
-                (batches, host.pending.take(), host.toggled.take())
+    for action in cli.to_request().actions() {
+        if cli.dry_run && matches!(action, Action::SbxProfile(_, None)) {
+            writeln!(
+                io.out,
+                "dry run: the G6 is not read, so the profile's Headphones settings are shown (--sbx-profile-output picks)"
+            )?;
+        }
+        let (batches, pending, toggled) = {
+            let mut host = CliHost {
+                out: &mut *io.out,
+                env: &mut *env,
+                dry_run: cli.dry_run,
+                pending: None,
+                toggled: None,
             };
-            if batches.is_empty() && action.is_speaker_layout() {
-                crate::os_settings::apply_speaker_layout(&action, cli.dry_run, env, io)?;
-            }
-            for batch in &batches {
-                send(device, batch, io.out)?;
-            }
-            // the switch went out: only now is it recorded
-            if let Some(Err(e)) = toggled
-                .filter(|_| !cli.dry_run)
-                .map(|next| record_toggle(env, next))
-            {
-                writeln!(
-                    io.out,
-                    "warning: the toggle state could not be saved ({e}); the switch was sent"
-                )?;
-            }
-            if let Some(Err(e)) = pending.map(PendingMemory::commit) {
-                // the switch went; only the memory for next time is lost
-                writeln!(
-                    io.out,
-                    "warning: the output settings could not be saved ({e}); the switch was sent"
-                )?;
-            }
+            let batches = action.batches(&mut host)?;
+            (batches, host.pending.take(), host.toggled.take())
+        };
+        if batches.is_empty() && action.is_speaker_layout() {
+            crate::os_settings::apply_speaker_layout(&action, cli.dry_run, env, io)?;
         }
-        Ok(())
-    })();
-
-    if cli.claim_and_release && device.is_audio_available() {
-        device.release_audio(io.out)?;
+        for batch in &batches {
+            send(device, batch, io.out)?;
+        }
+        // the switch went out: only now is it recorded
+        if let Some(Err(e)) = toggled
+            .filter(|_| !cli.dry_run)
+            .map(|next| record_toggle(env, next))
+        {
+            writeln!(
+                io.out,
+                "warning: the toggle state could not be saved ({e}); the switch was sent"
+            )?;
+        }
+        if let Some(Err(e)) = pending.map(PendingMemory::commit) {
+            // the switch went; only the memory for next time is lost
+            writeln!(
+                io.out,
+                "warning: the output settings could not be saved ({e}); the switch was sent"
+            )?;
+        }
     }
-    if cli.reload_audio_services {
-        env.reload_audio_services(!cli.reload_audio_services_no_sudo, cli.dry_run, io.out)?;
-    }
-    applied
+    Ok(())
 }
 
 /// Streams frames until the duration runs out or Ctrl+C, then sets the static colour (red without one). A dry run
