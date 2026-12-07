@@ -203,11 +203,12 @@ fn read_part(part: &IPart) -> Result<Option<TopologyControl>> {
             let (mut lo, mut hi, mut step) = (0.0f32, 0.0f32, 0.0f32);
             // A part that doesn't report a range keeps its level read only; it doesn't make the whole mixer fail.
             if level.GetLevelRange(0, &mut lo, &mut hi, &mut step).is_ok() {
-                ctl.level_range = Some(LevelRange {
+                ctl.level_range = LevelRange {
                     min_db: f64::from(lo),
                     max_db: f64::from(hi),
                     step_db: f64::from(step),
-                });
+                }
+                .checked();
             }
         }
         if let Some(mute) = mute {
@@ -220,13 +221,14 @@ fn read_part(part: &IPart) -> Result<Option<TopologyControl>> {
 /// Every volume/mute part on the playback endpoints' upstream paths, in the read's order.
 fn monitoring_parts(en: &IMMDeviceEnumerator) -> Result<Vec<IPart>> {
     let mut parts = Vec::new();
+    // Global IDs seen on any endpoint: a part upstream of both Speakers and SPDIF Out is listed once.
+    let mut seen: Vec<String> = Vec::new();
     for (_name, dev) in g6_devices(en, eRender)? {
         // SAFETY: COM calls on pointers we own; part indexes stay below the count the list reported.
         unsafe {
             let topo: IDeviceTopology = dev.Activate(CLSCTX_ALL, None)?;
             let device_side = topo.GetConnector(0)?.GetConnectedTo()?;
             let start: IPart = device_side.cast()?;
-            let mut seen: Vec<String> = Vec::new();
             let mut stack = vec![start];
             while let Some(part) = stack.pop() {
                 let pid = take_string(part.GetGlobalId()?);
@@ -414,6 +416,9 @@ pub fn set_monitoring_level(strip: &str, db: f64) -> std::result::Result<(), Str
             max_db: f64::from(hi),
             step_db: f64::from(step),
         };
+        let range = range
+            .checked()
+            .ok_or_else(|| format!("Windows reported an unusable {strip} level range."))?;
         level
             .SetLevelUniform(crate::clamp_db(db, range) as f32, None)
             .map_err(|e| format!("Windows did not take the {strip} level: {e}"))

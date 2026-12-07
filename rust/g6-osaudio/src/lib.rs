@@ -64,6 +64,17 @@ pub struct LevelRange {
     pub step_db: f64,
 }
 
+impl LevelRange {
+    /// The range if it can be clamped into (finite ends, min not above max, finite step), else `None`.
+    pub fn checked(self) -> Option<Self> {
+        let ok = self.min_db.is_finite()
+            && self.max_db.is_finite()
+            && self.step_db.is_finite()
+            && self.min_db <= self.max_db;
+        ok.then_some(self)
+    }
+}
+
 /// A volume and/or mute control inside the device topology (`TopologyControl`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TopologyControl {
@@ -152,14 +163,15 @@ pub fn group_monitoring(controls: &[TopologyControl]) -> Vec<(String, Monitoring
         };
         let entry = &mut out[idx].1;
         // Python: `if ctl.level_db:` tests the list, so a lone 0.0 still counts
-        if let Some(first) = ctl.level_db.first() {
+        // The first part of a label wins, as it does for the write (`monitoring_part`), so both act on one part.
+        if let (Some(first), None) = (ctl.level_db.first(), entry.level_db) {
             entry.level_db = Some(*first);
         }
-        if ctl.muted.is_some() && ctl.name.ends_with(" Mute") {
+        if ctl.muted.is_some() && ctl.name.ends_with(" Mute") && entry.muted.is_none() {
             entry.muted = ctl.muted;
         }
         // The level part is the one that reports a range; a mute part doesn't clear it.
-        if let Some(range) = ctl.level_range {
+        if let (Some(range), None) = (ctl.level_range, entry.level_range) {
             entry.level_range = Some(range);
         }
     }
@@ -240,6 +252,9 @@ pub fn percent_of_scalar(scalar: f64) -> Option<i64> {
 
 /// `db` brought into `range` (both ends included).
 pub fn clamp_db(db: f64, range: LevelRange) -> f64 {
+    if range.checked().is_none() {
+        return db;
+    }
     db.clamp(range.min_db, range.max_db)
 }
 
@@ -545,6 +560,34 @@ mod tests {
         assert_eq!(percent_of_scalar(0.0), Some(0));
         assert_eq!(percent_of_scalar(1.0), Some(100));
         assert_eq!(percent_of_scalar(0.37), Some(37));
+    }
+
+    #[test]
+    fn a_bad_range_is_not_a_range_and_does_not_panic() {
+        let r = |lo, hi| LevelRange {
+            min_db: lo,
+            max_db: hi,
+            step_db: 0.5,
+        };
+        assert!(r(-60.0, 0.0).checked().is_some());
+        assert!(r(0.0, -60.0).checked().is_none());
+        assert!(r(f64::NAN, 0.0).checked().is_none());
+        assert!(r(-60.0, f64::INFINITY).checked().is_none());
+        assert_eq!(clamp_db(-9.0, r(0.0, -60.0)), -9.0);
+        assert_eq!(clamp_db(-9.0, r(f64::NAN, 0.0)), -9.0);
+        assert_eq!(db_fraction(-9.0, r(0.0, -60.0)), 0.0);
+    }
+
+    #[test]
+    fn the_first_part_of_a_label_wins() {
+        let part = |db: f64| TopologyControl {
+            name: "Line Volume".into(),
+            level_db: vec![db],
+            ..Default::default()
+        };
+        let got = group_monitoring(&[part(-3.0), part(-9.0)]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].1.level_db, Some(-3.0));
     }
 
     #[test]

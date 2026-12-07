@@ -205,11 +205,12 @@ fn strip_of(v: &Value) -> Strip {
 
 fn level_range_of(v: &Value) -> Option<g6_osaudio::LevelRange> {
     let a = v.as_array()?;
-    Some(g6_osaudio::LevelRange {
+    g6_osaudio::LevelRange {
         min_db: a.first()?.as_f64()?,
         max_db: a.get(1)?.as_f64()?,
         step_db: a.get(2)?.as_f64()?,
-    })
+    }
+    .checked()
 }
 
 fn mixer_json(m: &MixerView) -> Value {
