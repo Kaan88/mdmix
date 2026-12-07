@@ -720,9 +720,9 @@ The profile was already `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`,
 `g6-gui` has `windows_subsystem = "windows"` in release builds (PE subsystem 2; `g6.exe` stays console, 3), so no console
 opens; the cost is that `--help`, argument errors and the `--shots` summary print nowhere in a release build (the PNGs are
 still written). Sizes: g6.exe 1.41 MB, g6-gui.exe 4.51 MB.
-**Not done:** an icon and version resource (needs `winres`/`embed-resource` or an `rc.exe` step in a build script plus an
-`.ico` that does not exist yet: ask first); code signing; the Linux build; **retiring `src/g6_cli/gui/` is left to the
-user's approval and Python is untouched** (README still points to the Python GUI until then). Not verified: the GUI exe
+**Not done:** an icon and version resource (decided 2026-12-07: none for now; it would need `winres`/`embed-resource` or an `rc.exe` step plus an
+`.ico` that does not exist yet); code signing; the Linux build; **the README now leads with the Rust build and keeps the Python GUI as a short legacy section; Python code is untouched
+and `src/g6_cli/gui/` is not retired**. Not verified: the GUI exe
 launched (not started, to stay away from the device).
 
 ## Tests

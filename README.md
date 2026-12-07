@@ -4,27 +4,34 @@
 Linux.** It's an alternative to Sound Blaster Command: one small native app, no account, no background
 services, no telemetry.
 
-> **Status: in development.** The Rust app described below has no release yet. What works today is the Python
-> CLI and GUI in this repository ([Use it today](#use-it-today)). mdmix is unofficial and not affiliated with,
-> endorsed by or supported by Creative Technology Ltd.
+> **Status: in development.** The Rust app (`g6.exe` command line and `g6-gui.exe` control panel) builds for Windows
+> but has no published release yet, and the GUI has not been tried against a real G6 in a release build. mdmix is
+> unofficial and not affiliated with, endorsed by or supported by Creative Technology Ltd.
 
 ## Use it today
 
-The Python version can already set and read back nearly everything listed below, from a command line or a simple GUI.
-It runs on Windows and Linux and needs Python 3.12+:
+**Windows (first):** needs the Rust toolchain (1.99+, target `x86_64-pc-windows-msvc`) and Visual Studio Build Tools
+(Desktop development with C++). From the repository root:
+
+```powershell
+powershell -File tools/release.ps1     # builds, then writes dist/mdmix-<version>-windows-x64.zip
+```
+
+The zip holds `g6.exe` (command line, `g6 --help`, `g6 --status`; `--dry-run` shows the bytes without sending them) and
+`g6-gui.exe` (the control panel, no console window). Nothing is installed. Linux and macOS builds come later.
+Build notes and what is checked are in [rust/README.md](rust/README.md) and [doc/gui-plan.md](doc/gui-plan.md).
+
+### Legacy: the Python version
+
+The Python CLI and a simple GUI are still here, on Windows and Linux (Python 3.12+):
 
 ```shell
-git clone https://github.com/Kaan88/mdmix && cd mdmix
-python -m venv venv
-pip install -e ".[gui]"
-g6 --status                 # read everything back from the G6
-g6 --eq Enabled --eq-preset Acoustic   # an SBC preset, for the current output
+pip install -e ".[gui]"     # in a venv
+g6 --status
 soundblaster-x-g6-gui
 ```
 
-Activate the venv before `pip install`: `venv\Scripts\activate` on Windows, `. venv/bin/activate` on Linux.
-Linux needs a udev rule first. The full guide, with every flag and what each one does, is in
-[doc/python.md](doc/python.md).
+Linux needs a udev rule first. Every flag is in [doc/python.md](doc/python.md).
 
 ## What it does
 
