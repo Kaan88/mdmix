@@ -326,6 +326,12 @@ pub fn apply_requested_changes(
                 };
                 action.batches(&mut host)?
             };
+            if batches.is_empty() && action.is_speaker_layout() {
+                writeln!(
+                    io.out,
+                    "speaker layout: nothing is sent to the G6 (SBC sets the layout on the computer's side); set it in the OS sound settings"
+                )?;
+            }
             for batch in &batches {
                 send(device, batch, io.out)?;
             }

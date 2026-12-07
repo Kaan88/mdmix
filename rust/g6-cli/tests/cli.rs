@@ -1287,3 +1287,11 @@ fn a_memory_that_cannot_be_saved_warns_and_still_switches() {
         "{out}"
     );
 }
+
+#[test]
+fn a_speaker_layout_says_it_sends_nothing() {
+    let tmp = TempDir::new("layout");
+    let (sent, out) = real_run(&["--playback-speakers-to-5-1"], &tmp, live_exchanges());
+    assert!(sent.is_empty());
+    assert!(out.contains("speaker layout: nothing is sent to the G6"), "{out}");
+}

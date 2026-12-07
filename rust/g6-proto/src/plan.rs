@@ -263,6 +263,19 @@ fn output_switch(o: Output, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoErro
 }
 
 impl Action {
+    /// One of the six speaker layout actions, which send nothing.
+    pub fn is_speaker_layout(&self) -> bool {
+        matches!(
+            self,
+            Action::SpeakersToStereo
+                | Action::SpeakersTo5_1
+                | Action::SpeakersTo7_1
+                | Action::HeadphonesToStereo
+                | Action::HeadphonesTo5_1
+                | Action::HeadphonesTo7_1
+        )
+    }
+
     /// The batches this action sends, in order.
     pub fn batches(&self, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoError> {
         use Action as A;
