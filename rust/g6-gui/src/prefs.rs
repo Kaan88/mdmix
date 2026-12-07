@@ -92,6 +92,9 @@ pub struct Prefs {
     pub pos: Option<(i32, i32)>,
     /// The window was maximized when it closed.
     pub maximized: bool,
+    /// The notification-area icon is on: closing the window hides it there and the app (and a running lighting
+    /// effect) keeps going until Quit.
+    pub tray: bool,
     /// The lighting effect that was running (kind and period in seconds), started again when the app opens and
     /// finds the G6. A static colour or Off clears it; closing the window or unplugging the G6 does not.
     pub effect: Option<SavedEffect>,
@@ -108,6 +111,7 @@ impl Default for Prefs {
             size: None,
             pos: None,
             maximized: false,
+            tray: false,
             effect: None,
         }
     }
@@ -134,6 +138,7 @@ impl Prefs {
                 "x" => x = v.parse().ok(),
                 "y" => y = v.parse().ok(),
                 "maximized" => p.maximized = v == "true",
+                "tray" => p.tray = v == "true",
                 "effect" => effect = Effect::from_name(v).ok(),
                 "effect_period" => period = v.parse::<f64>().ok(),
                 "effect_colour" => colour = Some(parse_hex(v)),
@@ -181,6 +186,9 @@ impl Prefs {
         }
         if self.maximized {
             w.line("maximized", "true");
+        }
+        if self.tray {
+            w.line("tray", "true");
         }
         if let Some(e) = self.effect {
             w.line("effect", e.effect.name());
@@ -285,6 +293,7 @@ backdrop=off
             size: Some((1000, 700)),
             pos: Some((-1200, 40)),
             maximized: true,
+            tray: true,
             effect: Some(SavedEffect {
                 effect: Effect::Pulsate,
                 period: 1.5,

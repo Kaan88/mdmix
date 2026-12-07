@@ -53,8 +53,8 @@ fn main() -> ExitCode {
             print!("{}", args::USAGE);
             ExitCode::SUCCESS
         }
-        Ok(Mode::Run { page }) => {
-            let code = app::run(page);
+        Ok(Mode::Run { page, tray }) => {
+            let code = app::run(page, tray);
             if code != 0 {
                 log::append(&format!("the window ended with exit code {code}"));
             }

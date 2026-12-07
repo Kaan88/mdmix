@@ -22,10 +22,15 @@ use std::time::{Duration, Instant};
 mod win;
 #[cfg(windows)]
 #[allow(unsafe_code)]
+mod win_desktop;
+#[cfg(windows)]
+#[allow(unsafe_code)]
 mod win_settings;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win_stream;
+
+pub mod desktop;
 
 pub mod settings;
 pub mod signal;

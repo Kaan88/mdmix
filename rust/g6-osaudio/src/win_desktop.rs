@@ -1,0 +1,281 @@
+//! Windows glue for [`crate::desktop`]: the Run key and the tray icon. The icon lives on a thread of its own with a
+//! message-only window that receives its clicks; nothing here touches the app's own window.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use std::cell::RefCell;
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+};
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON,
+    HWND_MESSAGE, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
+    WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+};
+use windows::core::{HSTRING, PCWSTR, w};
+
+use crate::desktop::{AUTOSTART_NAME, TrayEvent, first_icon_image};
+
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const TRAY_MESSAGE: u32 = WM_APP + 1;
+const MENU_SPEAKERS: usize = 1;
+const MENU_HEADPHONES: usize = 2;
+const MENU_OPEN: usize = 3;
+const MENU_QUIT: usize = 4;
+
+pub fn autostart_value() -> Option<String> {
+    let name = HSTRING::from(AUTOSTART_NAME);
+    let mut buf = [0u16; 1024];
+    let mut len = std::mem::size_of_val(&buf) as u32;
+    // SAFETY: reads a string value into our buffer, whose size in bytes we pass; Windows writes at most that.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            RUN_KEY,
+            &name,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    if r.is_err() {
+        return None;
+    }
+    let n = (len as usize / 2).saturating_sub(1).min(buf.len());
+    Some(String::from_utf16_lossy(&buf[..n]))
+}
+
+pub fn set_autostart(command: Option<&str>) -> Result<(), String> {
+    let mut key = HKEY::default();
+    // SAFETY: opens our own user's Run key for writing; `key` is closed below.
+    unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_SET_VALUE, &mut key) }
+        .ok()
+        .map_err(|e| format!("Windows' Run key could not be opened: {e}"))?;
+    let name = HSTRING::from(AUTOSTART_NAME);
+    let r = match command {
+        Some(cmd) => {
+            let wide: Vec<u16> = cmd.encode_utf16().chain(Some(0)).collect();
+            // SAFETY: REG_SZ data is the NUL-terminated UTF-16 string, as bytes.
+            let bytes =
+                unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
+            // SAFETY: `key` is open for writing; the name and data outlive the call.
+            unsafe { RegSetValueExW(key, &name, None, REG_SZ, Some(bytes)) }
+        }
+        // SAFETY: as above; a value that isn't there is not an error for us.
+        None => match unsafe { RegDeleteValueW(key, &name) } {
+            e if e.0 == 2 => windows::Win32::Foundation::WIN32_ERROR(0),
+            e => e,
+        },
+    };
+    // SAFETY: closes the key opened above.
+    let _ = unsafe { RegCloseKey(key) };
+    r.ok()
+        .map_err(|e| format!("Windows did not take the Start with Windows entry: {e}"))
+}
+
+/// What the icon's clicks are handed to.
+type Handler = Box<dyn Fn(TrayEvent) + Send>;
+
+thread_local! {
+    /// The tray thread's handler (the window procedure runs on that thread).
+    static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
+}
+
+fn emit(e: TrayEvent) {
+    HANDLER.with(|h| {
+        if let Some(f) = h.borrow().as_ref() {
+            f(e);
+        }
+    });
+}
+
+fn show_menu(hwnd: HWND) {
+    // SAFETY: a popup menu made, shown and destroyed on this thread, owned by our message-only window, which is
+    // brought to the foreground first so the menu closes when the user clicks elsewhere.
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let _ = AppendMenuW(menu, MF_STRING, MENU_SPEAKERS, w!("Speakers"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_HEADPHONES, w!("Headphones"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit"));
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            pt.x,
+            pt.y,
+            None,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        match cmd.0 as usize {
+            MENU_SPEAKERS => emit(TrayEvent::Output(0)),
+            MENU_HEADPHONES => emit(TrayEvent::Output(1)),
+            MENU_OPEN => emit(TrayEvent::Open),
+            MENU_QUIT => emit(TrayEvent::Quit),
+            _ => {}
+        }
+    }
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        TRAY_MESSAGE => {
+            match lparam.0 as u32 {
+                WM_LBUTTONUP => emit(TrayEvent::Toggle),
+                WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            // SAFETY: our own window, on its own thread.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            // SAFETY: ends this thread's message loop.
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        // SAFETY: the default handling of every other message of our window.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// The icon's thread and its window (as a number: a window handle isn't `Send`).
+pub struct TrayThread {
+    hwnd: isize,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl TrayThread {
+    pub fn start(ico: &'static [u8], tip: &str, handler: Handler) -> Option<TrayThread> {
+        let (off, len) = first_icon_image(ico)?;
+        let tip: Vec<u16> = tip.encode_utf16().take(127).collect();
+        let (tx, rx) = mpsc::channel::<Option<isize>>();
+        let thread = std::thread::Builder::new()
+            .name("g6-tray".into())
+            .spawn(move || {
+                HANDLER.with(|h| *h.borrow_mut() = Some(handler));
+                // SAFETY: a window class and a message-only window of our own on this thread; the icon is made from
+                // the image bytes (which are 'static) and destroyed after the icon is taken out of the tray; the
+                // NOTIFYICONDATAW is filled in full before each call.
+                unsafe {
+                    let Ok(module) = GetModuleHandleW(None) else {
+                        let _ = tx.send(None);
+                        return;
+                    };
+                    let class = WNDCLASSW {
+                        lpfnWndProc: Some(wndproc),
+                        hInstance: module.into(),
+                        lpszClassName: w!("g6-gui-tray"),
+                        ..Default::default()
+                    };
+                    RegisterClassW(&class);
+                    let hwnd = match CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        w!("g6-gui-tray"),
+                        w!("g6-gui tray"),
+                        WINDOW_STYLE(0),
+                        0,
+                        0,
+                        0,
+                        0,
+                        Some(HWND_MESSAGE),
+                        None,
+                        Some(module.into()),
+                        None,
+                    ) {
+                        Ok(h) => h,
+                        Err(_) => {
+                            let _ = tx.send(None);
+                            return;
+                        }
+                    };
+                    let icon: HICON = match CreateIconFromResourceEx(
+                        &ico[off..off + len],
+                        true,
+                        0x0003_0000,
+                        0,
+                        0,
+                        LR_DEFAULTCOLOR,
+                    ) {
+                        Ok(i) => i,
+                        Err(_) => {
+                            let _ = DestroyWindow(hwnd);
+                            let _ = tx.send(None);
+                            return;
+                        }
+                    };
+                    let mut nid = NOTIFYICONDATAW {
+                        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                        hWnd: hwnd,
+                        uID: 1,
+                        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+                        uCallbackMessage: TRAY_MESSAGE,
+                        hIcon: icon,
+                        ..Default::default()
+                    };
+                    nid.szTip[..tip.len()].copy_from_slice(&tip);
+                    if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+                        let _ = DestroyIcon(icon);
+                        let _ = DestroyWindow(hwnd);
+                        let _ = tx.send(None);
+                        return;
+                    }
+                    let _ = tx.send(Some(hwnd.0 as isize));
+                    let mut msg = MSG::default();
+                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                        DispatchMessageW(&msg);
+                    }
+                    let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                    let _ = DestroyIcon(icon);
+                }
+            })
+            .ok()?;
+        match rx.recv() {
+            Ok(Some(hwnd)) => Some(TrayThread {
+                hwnd,
+                thread: Some(thread),
+            }),
+            _ => {
+                let _ = thread.join();
+                None
+            }
+        }
+    }
+
+    pub fn stop(&mut self) {
+        // SAFETY: posts a message to the icon's window, which belongs to its thread; a window that is already gone
+        // just makes the post fail.
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(self.hwnd as *mut std::ffi::c_void)),
+                WM_CLOSE,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}

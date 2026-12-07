@@ -106,11 +106,36 @@ pub enum UserEvent {
     Levels(MeterEvent),
     /// A test sound's thread is done: what to say.
     Job(String),
+    /// A click on the notification-area icon or its menu.
+    Tray(g6_osaudio::desktop::TrayEvent),
 }
 
 const WHEEL_LINE: f32 = 48.0;
 
-pub fn run(page: Option<Page>) -> i32 {
+/// The notification-area icon: a placeholder until the owner's own replaces `assets/icon.ico`.
+const TRAY_ICON: &[u8] = include_bytes!("../assets/icon.ico");
+
+/// Adds or removes the "Start with Windows" entry, which runs this program with `--tray`. The tests write nothing.
+fn set_autostart(on: bool) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        let _ = on;
+        Ok(())
+    }
+    #[cfg(not(test))]
+    {
+        let cmd = if on {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("This program's path isn't known: {e}"))?;
+            Some(g6_osaudio::desktop::autostart_command(&exe, "--tray"))
+        } else {
+            None
+        };
+        g6_osaudio::desktop::set_autostart(cmd.as_deref())
+    }
+}
+
+pub fn run(page: Option<Page>, tray: bool) -> i32 {
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {
@@ -141,6 +166,10 @@ pub fn run(page: Option<Page>) -> i32 {
     }
     let mut app = App::new(prefs, worker, levels, cache::load());
     app.jobs = Some(job_proxy);
+    app.start_hidden = tray;
+    if tray || app.prefs.tray {
+        app.start_tray();
+    }
     if let Some(path) = g6_device::lighting_store::lighting_store_path() {
         match g6_device::lighting_store::LightingStore::load(&path) {
             Ok(s) => app.model.saved = s,
@@ -224,6 +253,10 @@ struct App {
     jobs: Option<winit::event_loop::EventLoopProxy<UserEvent>>,
     /// A test sound is playing: another waits for it.
     sounding: bool,
+    /// The notification-area icon, while it is on.
+    tray: Option<g6_osaudio::desktop::Tray>,
+    /// Started with `--tray`: the window stays hidden until the icon shows it.
+    start_hidden: bool,
 }
 
 impl App {
@@ -273,6 +306,66 @@ impl App {
             drawn_once: false,
             jobs: None,
             sounding: false,
+            tray: None,
+            start_hidden: false,
+        }
+    }
+
+    /// Puts the icon in the notification area (once). Its clicks come back as [`UserEvent::Tray`].
+    fn start_tray(&mut self) {
+        if self.tray.is_some() {
+            return;
+        }
+        let Some(proxy) = self.jobs.clone() else {
+            return;
+        };
+        self.tray = g6_osaudio::desktop::Tray::start(TRAY_ICON, "SoundBlaster X G6", move |e| {
+            let _ = proxy.send_event(UserEvent::Tray(e));
+        });
+        if self.tray.is_none() {
+            crate::log::report("the notification-area icon could not be made");
+        }
+    }
+
+    /// Shows the window (from the tray), in front.
+    fn show_window(&mut self) {
+        self.start_hidden = false;
+        if let Some(w) = &self.window {
+            w.set_visible(true);
+            w.set_minimized(false);
+            w.focus_window();
+        }
+        self.redraw();
+    }
+
+    /// Closing: with the icon on, the window only hides; otherwise the app ends.
+    fn close_or_hide(&mut self, event_loop: &ActiveEventLoop) {
+        if self.tray.is_some() {
+            self.prefs.save();
+            if let Some(w) = &self.window {
+                w.set_visible(false);
+            }
+        } else {
+            self.quit(event_loop);
+        }
+    }
+
+    fn tray_event(&mut self, event_loop: &ActiveEventLoop, e: g6_osaudio::desktop::TrayEvent) {
+        use g6_osaudio::desktop::TrayEvent as T;
+        match e {
+            T::Toggle => {
+                let shown = self.window.as_ref().and_then(|w| w.is_visible()) == Some(true);
+                if shown && !self.start_hidden {
+                    if let Some(w) = &self.window {
+                        w.set_visible(false);
+                    }
+                } else {
+                    self.show_window();
+                }
+            }
+            T::Open => self.show_window(),
+            T::Output(i) => self.intent(Setting::Output, Val::Int(i64::from(i)), Phase::Click),
+            T::Quit => self.quit(event_loop),
         }
     }
 
@@ -967,7 +1060,10 @@ impl App {
         self.present();
         if !self.drawn_once {
             self.drawn_once = true;
-            window.set_visible(true);
+            // Started in the tray: the icon shows the window.
+            if !self.start_hidden {
+                window.set_visible(true);
+            }
         }
         // The toasts' own times and the tooltip's delay ride on the animator's deadline: one wake-up serves them all.
         self.deadline = self.fx.wake();
@@ -1235,7 +1331,7 @@ impl App {
 
     fn activate(&mut self, event_loop: &ActiveEventLoop, hit: Hit) {
         if self.activate_hit(hit) {
-            self.quit(event_loop);
+            self.close_or_hide(event_loop);
         }
     }
 
@@ -1316,6 +1412,28 @@ impl App {
             dialog::THEME => self.prefs.theme = Theme::from_index(*i),
             dialog::BACKDROP => self.prefs.backdrop = Backdrop::from_index(*i),
             dialog::CORNERS => self.prefs.corners = Corners::from_index(*i),
+            dialog::TRAY => {
+                self.prefs.tray = *i == 1;
+                if self.prefs.tray {
+                    self.start_tray();
+                } else {
+                    self.tray = None;
+                }
+            }
+            dialog::AUTOSTART => {
+                if let Err(e) = set_autostart(*i == 1) {
+                    self.say(Toast::plain(e));
+                    return;
+                }
+                // What starts with Windows lives in the tray, so the icon goes on with it.
+                if *i == 1 && !self.prefs.tray {
+                    self.prefs.tray = true;
+                    self.start_tray();
+                    if let Some(f) = &mut self.dialog {
+                        f.set_value(dialog::TRAY, Value::Choice(1));
+                    }
+                }
+            }
             _ => return,
         }
         if let Some(f) = &mut self.dialog {
@@ -1740,9 +1858,10 @@ impl ApplicationHandler<UserEvent> for App {
         self.draw();
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Read(r) => self.read_done(*r),
+            UserEvent::Tray(e) => self.tray_event(event_loop, e),
             UserEvent::Job(text) => {
                 self.sounding = false;
                 self.say(Toast::plain(text));
@@ -1766,7 +1885,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => self.quit(event_loop),
+            WindowEvent::CloseRequested => self.close_or_hide(event_loop),
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Resized(s) => {
                 self.size = (s.width, s.height);

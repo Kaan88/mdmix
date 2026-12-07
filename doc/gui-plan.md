@@ -89,6 +89,13 @@ The pages follow SBC's grouping (from the owner's SBC screenshots), in this app'
   each strip).
 - Lighting: master switch in the header, colour, quick picks, the saved colours with Save colour / Remove colour, effects as a segmented control, and a Lighting profiles card (saved as "Profile N", each with Apply and Delete; `g6_device::lighting_store`, shared with the CLI's `--lighting-profile`).
 - Playback also has a Speaker test card: the speakers of Windows' setup round the listener, a click plays noise on one (`Job::SpeakerTest`, WASAPI on its own thread), and Test all speakers.
+- Settings dialog, Windows page: "Start with Windows" (the `mdmix G6` value under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, running `g6-gui --tray`; turning it on turns the icon on)
+  and "Icon in the notification area" (`Prefs::tray`). With the icon on, closing the window hides it; a left click on
+  the icon shows or hides the window, its menu has Speakers, Headphones, Open and Quit; the device worker and a running
+  lighting effect keep going while hidden. The icon is `g6-gui/assets/icon.ico` (a placeholder, built in with
+  `include_bytes!`); the glue is `g6_osaudio::desktop` (`Shell_NotifyIconW` on a message-only window of its own
+  thread). Not handled yet: Explorer restarting (the icon is not re-added on `TaskbarCreated`).
 - Footer: there is no footer bar; the sidebar is the global area (output switch, playback volume and mute, speaker
   setup). A mic volume there is not added yet.
 
