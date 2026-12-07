@@ -103,7 +103,7 @@ impl Why {
                 "Read only: Windows doesn't report this part's level range, so its level can't be set."
             }
             Why::SpeakerSetup => {
-                "Read only: how SoundBlaster Command writes the speaker setup isn't known yet."
+                "Windows keeps one speaker setup for the G6's playback endpoint: it is set on the Playback page, on the row of the output in use."
             }
             Why::NeedsMusic => "Needs the Music effect.",
             Why::NeedsPeriodEffect => "Needs the Pulsate or Cycle effect running.",

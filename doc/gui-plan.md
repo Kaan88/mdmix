@@ -70,7 +70,7 @@ The pages follow SBC's grouping (from the owner's SBC screenshots), in this app'
 - Equalizer: master switch in the header, preset, a smooth curve, Bass and Treble, preamp and ten bands. Bass and
   Treble are views of the 62 Hz and 8 kHz bands (`g6-sbc-mit-d`), not settings of their own: same setting and flag,
   moved in whole dB, each with its own keyboard focus apart from its band's upright slider.
-- Playback: Output (output, volume, mute, speaker setup per output); Signal path (Direct Mode | SPDIF-Out Direct
+- Playback: Output (output, volume, mute, speaker setup per output: the row of the output in use sets Windows' speaker setup of the G6 playback endpoint, `Setting::SpeakerSetup`, the other row is read only since Windows keeps one setup); Signal path (Direct Mode | SPDIF-Out Direct
   Mode side by side, Filters = DAC filter, headphone virtualization to Line Out); Decoder (Dolby DRC Normal / Full /
   Night). No Audio Quality: not supported.
 - Recording: Microphone (mic recording volume and mute, microphone boost, mic monitoring volume and mute); Voice

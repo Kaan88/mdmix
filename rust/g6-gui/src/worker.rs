@@ -712,6 +712,7 @@ impl Device for RealDevice {
                 endpoint,
                 format,
             } => g6_osaudio::set_device_format(*flow, endpoint.as_deref(), *format),
+            OsWrite::SpeakerSetup(setup) => g6_osaudio::settings::set_speaker_setup(*setup),
         }
     }
 

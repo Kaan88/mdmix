@@ -712,10 +712,10 @@ fn layout_note(m: &Model) -> String {
     let layout = m.mixer.as_ref().and_then(|v| v.speaker_layout.as_deref());
     match layout {
         Some(l) if m.mixer.as_ref().and_then(MixerView::layout_index).is_none() => {
-            format!("Kept per output. Windows has the output set to {l}, which is none of these.")
+            format!("Windows has the output set to {l}, which is none of these.")
         }
-        Some(_) => "Kept per output. The choice shown is the one Windows has for the output in use; the other output's isn't read.".into(),
-        None => "Kept per output. The speaker setup is read from Windows; it isn't known here, so none is chosen.".into(),
+        Some(_) => "Windows' speaker setup of the G6, set and read for the output in use (nothing is sent to the G6, as with SBC); the other output's isn't read.".into(),
+        None => "The speaker setup is read from Windows; it isn't known here, so none is chosen.".into(),
     }
 }
 
@@ -733,7 +733,11 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
             seg(
                 &facts::LAYOUTS,
                 if out_idx == Some(i) { layout_now } else { None },
-                Bind::Off(Why::SpeakerSetup),
+                if out_idx == Some(i) && cfg!(windows) && m.mixer.is_some() {
+                    live(Setting::SpeakerSetup)
+                } else {
+                    Bind::Off(Why::SpeakerSetup)
+                },
             ),
         );
         if out_idx == Some(i) {

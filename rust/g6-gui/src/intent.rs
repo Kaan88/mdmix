@@ -85,6 +85,9 @@ pub enum Setting {
     /// The same for a recording endpoint (index into [`RECORDING`]): the External Mic is SBC's Recording >
     /// Microphone "Audio Quality", Line In, SPDIF In and What U Hear its Other Input ones.
     RecordingQuality(u8),
+    /// Windows' speaker setup of the G6 playback endpoint: an index into `facts::LAYOUTS` (the CLI's
+    /// `--playback-speakers-to-*`). Windows keeps one for the endpoint, so it is set for the output in use.
+    SpeakerSetup,
 }
 
 /// One Windows mixer change: what Core Audio writes instead of an HID report.
@@ -107,6 +110,8 @@ pub enum OsWrite {
     MonitoringMute { strip: String, muted: bool },
     /// `IAudioVolumeLevel::SetLevelUniform`, already clamped to the part's range.
     MonitoringLevel { strip: String, db: f64 },
+    /// `IPolicyConfig` `SetPropertyValue` and `SetDeviceFormat`: the playback endpoint's speaker setup.
+    SpeakerSetup(g6_osaudio::settings::SpeakerSetup),
     /// `IPolicyConfig::SetDeviceFormat`: the endpoint's default format; `endpoint` as above.
     DeviceFormat {
         flow: Flow,
@@ -330,6 +335,7 @@ impl Setting {
         v.extend((0..4).map(S::MonitoringLevel));
         v.push(S::PlaybackQuality);
         v.extend((0..4).map(S::RecordingQuality));
+        v.push(S::SpeakerSetup);
         v
     }
 
@@ -346,6 +352,7 @@ impl Setting {
                 | S::MonitoringLevel(_)
                 | S::PlaybackQuality
                 | S::RecordingQuality(_)
+                | S::SpeakerSetup
         )
     }
 
@@ -419,6 +426,7 @@ impl Setting {
             S::MonitoringLevel(i) => format!("{} level", strip_name(&MONITORING, i)),
             S::PlaybackQuality => "Playback audio quality".into(),
             S::RecordingQuality(i) => format!("{} audio quality", strip_name(&RECORDING, i)),
+            S::SpeakerSetup => "Speaker setup".into(),
         }
     }
 
@@ -470,7 +478,8 @@ impl Setting {
             | S::MonitoringMute(_)
             | S::MonitoringLevel(_)
             | S::PlaybackQuality
-            | S::RecordingQuality(_) => return None,
+            | S::RecordingQuality(_)
+            | S::SpeakerSetup => return None,
         })
     }
 
@@ -591,6 +600,7 @@ impl Setting {
             // Faster, Slower.
             Setting::EffectPeriod => (k < PERIOD_LABELS.len()).then_some(Val::Int(k as i64)),
             Setting::Output => (k < 2).then_some(Val::Int(k as i64)),
+            Setting::SpeakerSetup => (k < facts::LAYOUTS.len()).then_some(Val::Int(k as i64)),
             Setting::DecoderMode => (k < 3).then_some(Val::Int(k as i64)),
             Setting::MicBoost => facts::MIC_BOOSTS
                 .get(k)
@@ -649,6 +659,7 @@ impl Setting {
             (S::MicBoost, Val::Int(n)) => format!("{n} dB"),
             (S::SmartMode, Val::Int(n)) => pick(&facts::SMART_MODES, n),
             (S::Output, Val::Int(n)) => pick(&facts::OUTPUTS, n),
+            (S::SpeakerSetup, Val::Int(n)) => pick(&facts::LAYOUTS, n),
             (S::DecoderMode, Val::Int(n)) => pick(&facts::DECODER_MODES, n),
             (
                 S::DacFilter | S::EqPreset | S::SbxProfile | S::MicEqPreset | S::VoiceMorphVoice,
@@ -763,6 +774,7 @@ impl Setting {
             S::PlaybackQuality | S::RecordingQuality(_) => {
                 self.formats(mixer)?.0.current.as_ref().map(format_val)
             }
+            S::SpeakerSetup => index(mixer?.layout_index()),
         }
     }
 
@@ -928,7 +940,7 @@ impl Setting {
             S::MasterVolume | S::MasterMute => {}
             S::RecordingVolume(_) | S::RecordingMute(_) => {}
             S::MonitoringMute(_) | S::MonitoringLevel(_) => {}
-            S::PlaybackQuality | S::RecordingQuality(_) => {}
+            S::PlaybackQuality | S::RecordingQuality(_) | S::SpeakerSetup => {}
         }
     }
 
@@ -969,6 +981,12 @@ impl Setting {
                 {
                     fc.current = Some(*f);
                 }
+            }
+            S::SpeakerSetup => {
+                mx.speaker_layout = usize::try_from(int)
+                    .ok()
+                    .and_then(|i| facts::LAYOUTS.get(i))
+                    .map(|l| l.to_string());
             }
             _ => unreachable!("not a mixer setting"),
         }
@@ -1087,7 +1105,8 @@ impl Setting {
             | S::MonitoringMute(_)
             | S::MonitoringLevel(_)
             | S::PlaybackQuality
-            | S::RecordingQuality(_) => {
+            | S::RecordingQuality(_)
+            | S::SpeakerSetup => {
                 return Err(format!("{} is set through Windows, not HID.", self.label()));
             }
         })
@@ -1172,6 +1191,15 @@ impl Setting {
                     endpoint,
                     format,
                 })
+            }
+            S::SpeakerSetup => {
+                use g6_osaudio::settings::SpeakerSetup as Sp;
+                Target::Os(OsWrite::SpeakerSetup(match number(v) {
+                    Some(0) => Sp::Stereo,
+                    Some(1) => Sp::FivePointOne,
+                    Some(2) => Sp::SevenPointOne,
+                    _ => return Err(bad()),
+                }))
             }
             _ => Target::Hid(self.action(v, m)?),
         })
