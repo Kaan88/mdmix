@@ -33,6 +33,10 @@ pub trait Env {
     }
     /// Where `--toggle-output` remembers the last state.
     fn toggle_state_path(&self) -> PathBuf;
+    /// Where the output switch keeps each output's SBX switches and EQ (shared with the window).
+    fn output_memory_path(&self) -> Option<PathBuf> {
+        g6_device::output_memory_path()
+    }
     /// Reloads ALSA and restarts the user's PipeWire services.
     fn reload_audio_services(
         &mut self,

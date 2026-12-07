@@ -10,7 +10,10 @@
 
 use std::ffi::{CStr, CString};
 use std::fmt;
+use std::path::{Path, PathBuf};
 
+use g6_proto::memory::{Memory, OutputSettings};
+use g6_proto::model::Output;
 use g6_proto::status::{DeviceStatus, collect_status};
 use g6_proto::wire::{HidReport, REPORT_LEN};
 use hidapi::{HidApi, HidDevice};
@@ -24,6 +27,59 @@ pub const HID_READ_TIMEOUT_MS: i32 = 500;
 
 /// What a status read says when the G6's HID interface cannot be found.
 pub const STATUS_NOT_FOUND: &str = "no G6 HID interface found; check that the G6 is plugged in (on Linux, that a udev rule lets this user open it)";
+
+/// The per-output memory file (`g6_proto::memory`), shared by the `g6` CLI and the window.
+pub const OUTPUT_MEMORY_FILE: &str = "output-memory.txt";
+
+/// The folder both programs keep per-user data in: the window's data folder, `%LOCALAPPDATA%\g6-gui` on Windows,
+/// `~/Library/Application Support/g6-gui` on macOS, `$XDG_DATA_HOME/g6-gui` or `~/.local/share/g6-gui` elsewhere.
+/// A base that is not an absolute path counts as not set. `None` when no base is known.
+pub fn data_dir() -> Option<PathBuf> {
+    let env = |k: &str| {
+        std::env::var_os(k)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let base = if cfg!(windows) {
+        env("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        env("HOME").map(|h| h.join("Library/Application Support"))
+    } else {
+        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share")))
+    };
+    base.map(|b| b.join("g6-gui"))
+}
+
+/// Where the per-output memory is kept.
+pub fn output_memory_path() -> Option<PathBuf> {
+    data_dir().map(|d| d.join(OUTPUT_MEMORY_FILE))
+}
+
+/// Before a switch to `target`: reads the memory at `path`, keeps the settings `before` shows for the output in
+/// use, writes the memory back and returns what is kept for `target`. A file that can't be read is an empty memory;
+/// one that can't be written comes back as the error next to the result, which still stands.
+pub fn switch_output_memory(
+    path: &Path,
+    before: &DeviceStatus,
+    target: Output,
+) -> (Option<OutputSettings>, Result<(), String>) {
+    let mut memory = std::fs::read_to_string(path)
+        .map(|t| Memory::from_text(&t))
+        .unwrap_or_default();
+    let restore = memory.switching(before, target);
+    (restore, write_atomic(path, &memory.to_text()))
+}
+
+/// Writes `text` to a file next to `path` and renames it over `path`, creating the folder.
+fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    let shown = |e: std::io::Error| format!("{}: {e}", path.display());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(shown)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text).map_err(shown)?;
+    std::fs::rename(&tmp, path).map_err(shown)
+}
 
 /// Why the G6 could not be used over HID: `g6_seen` is whether its USB ids were listed at all.
 pub fn detect_error(g6_seen: bool) -> String {

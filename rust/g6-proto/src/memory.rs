@@ -68,11 +68,13 @@ pub fn restore(s: &OutputSettings) -> Vec<HidReport> {
     out
 }
 
-/// The settings kept for both outputs.
+/// The settings kept for both outputs, and the output the last switch went to.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Memory {
     pub speakers: Option<OutputSettings>,
     pub headphones: Option<OutputSettings>,
+    /// The target of the last switch made through this memory.
+    pub last_target: Option<Output>,
 }
 
 impl Memory {
@@ -80,6 +82,13 @@ impl Memory {
         match o {
             Output::Speakers => self.speakers,
             Output::Headphones => self.headphones,
+        }
+    }
+
+    pub fn clear(&mut self, o: Output) {
+        match o {
+            Output::Speakers => self.speakers = None,
+            Output::Headphones => self.headphones = None,
         }
     }
 
@@ -93,8 +102,15 @@ impl Memory {
 
     /// Keeps the settings of the output the status says is in use, and returns what is kept for `target`. `None`
     /// when the status doesn't say which output is in use, or when it already is `target` (nothing to put back).
+    ///
+    /// When the G6 is not on the output the last switch went to, something else (SBC, the knob) switched it, and the
+    /// output that was left then was never read: what is kept for it is stale and is dropped.
     pub fn switching(&mut self, before: &DeviceStatus, target: Output) -> Option<OutputSettings> {
         let current = before.output.as_deref().and_then(Output::from_name)?;
+        if let Some(last) = self.last_target.filter(|l| *l != current) {
+            self.clear(last);
+        }
+        self.last_target = Some(target);
         self.set(current, OutputSettings::from_status(before));
         if current == target {
             return None;
@@ -102,11 +118,15 @@ impl Memory {
         self.get(target)
     }
 
-    /// One line per output: `<Output> sbx=1,0,-,0,0 master=1 eq=0 preamp=0.0 bands=0.0,...`, `-` for unknown.
+    /// `last <Output>`, then one line per output: `<Output> sbx=1,0,-,0,0 master=1 eq=0 preamp=0.0 bands=0.0,...`,
+    /// `-` for unknown.
     pub fn to_text(&self) -> String {
         let flag = |v: Option<bool>| v.map_or("-", |b| if b { "1" } else { "0" }).to_string();
         let num = |v: Option<f64>| v.map_or_else(|| "-".to_string(), float_text);
         let mut text = String::new();
+        if let Some(o) = self.last_target {
+            text += &format!("last {}\n", o.name());
+        }
         for o in Output::BOTH {
             let Some(s) = self.get(o) else { continue };
             text += &format!(
@@ -126,7 +146,12 @@ impl Memory {
     pub fn from_text(text: &str) -> Memory {
         let mut m = Memory::default();
         for line in text.lines() {
-            if let Some((o, s)) = parse_line(line) {
+            if let Some(o) = line
+                .strip_prefix("last ")
+                .and_then(|o| Output::from_name(o.trim()))
+            {
+                m.last_target = Some(o);
+            } else if let Some((o, s)) = parse_line(line) {
                 m.set(o, s);
             }
         }
@@ -307,6 +332,25 @@ mod tests {
         assert_eq!(m.headphones.unwrap().eq, Some(false));
         // to the output in use: nothing to put back
         assert_eq!(m.switching(&before, Output::Headphones), None);
+    }
+
+    #[test]
+    fn a_switch_made_elsewhere_drops_what_was_kept_for_the_output_left() {
+        let mut m = Memory::default();
+        let on = |o: &str, eq| DeviceStatus {
+            output: Some(o.into()),
+            eq_enabled: Some(eq),
+            ..DeviceStatus::default()
+        };
+        m.switching(&on("Speakers", true), Output::Headphones);
+        m.switching(&on("Headphones", false), Output::Speakers);
+        assert_eq!(m.last_target, Some(Output::Speakers));
+        // SBC switched back to Headphones without us: Speakers was left unread, its entry is stale
+        assert_eq!(m.switching(&on("Headphones", true), Output::Speakers), None);
+        assert_eq!(m.speakers, None);
+        assert_eq!(m.headphones.unwrap().eq, Some(true));
+        let round = Memory::from_text(&m.to_text());
+        assert_eq!(round, m);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use g6_proto::effects::{
     Effect, FRAME_INTERVAL_S, LevelFollower, MUSIC_FLOOR_DB, effect_frame, level_to_brightness,
 };
 use g6_proto::eq_presets::find_eq_preset;
-use g6_proto::memory::{Memory, OutputSettings};
+use g6_proto::memory::OutputSettings;
 use g6_proto::model::Output;
 use g6_proto::numtext::float_text;
 use g6_proto::plan::Host;
@@ -210,9 +210,6 @@ impl CliHost<'_> {
     }
 }
 
-/// The file next to the toggle state that keeps each output's SBX switches and EQ for the output switch.
-pub const OUTPUT_MEMORY_FILE_NAME: &str = "g6-cli-output-settings";
-
 impl CliHost<'_> {
     /// Reads the G6, keeps the settings of the output in use, and gives what was kept for `target`. A dry run reads
     /// nothing and puts nothing back.
@@ -226,17 +223,14 @@ impl CliHost<'_> {
             )?;
             return Ok(None);
         }
-        let path = self
-            .env
-            .toggle_state_path()
-            .with_file_name(OUTPUT_MEMORY_FILE_NAME);
-        let shown = path.to_string_lossy().into_owned();
+        let Some(path) = self.env.output_memory_path() else {
+            return Err(
+                "no per-user data folder is known, so the output's settings can't be kept".into(),
+            );
+        };
         let status = self.env.read_status().map_err(|e| e.to_string())?;
-        let mut memory = std::fs::read_to_string(&path)
-            .map(|t| Memory::from_text(&t))
-            .unwrap_or_default();
-        let restore = memory.switching(&status, target);
-        std::fs::write(&path, memory.to_text()).map_err(|e| os_error_text(&e, &shown))?;
+        let (restore, saved) = g6_device::switch_output_memory(&path, &status, target);
+        saved?;
         if restore.is_none() && status.output.as_deref() != Some(target.name()) {
             say(
                 self.out,

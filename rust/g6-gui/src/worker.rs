@@ -31,7 +31,7 @@ use g6_proto::commands::colour_frame;
 use g6_proto::effects::{
     Effect, FRAME_INTERVAL_S, LevelFollower, MUSIC_FLOOR_DB, Rgb, effect_frame, level_to_brightness,
 };
-use g6_proto::memory::{Memory, OutputSettings};
+use g6_proto::memory::OutputSettings;
 use g6_proto::model::Output;
 use g6_proto::plan::{Action, Host};
 use g6_proto::status::DeviceStatus;
@@ -566,9 +566,6 @@ impl Worker {
     }
 }
 
-/// The file next to the status cache that keeps each output's SBX switches and EQ.
-const OUTPUT_MEMORY_FILE: &str = "output-settings.txt";
-
 /// The G6 through `g6-device`.
 struct RealDevice {
     hid: Option<Hid>,
@@ -625,12 +622,9 @@ impl Device for RealDevice {
     }
 
     fn output_memory(&mut self, before: &DeviceStatus, target: Output) -> Option<OutputSettings> {
-        let path = crate::cache::path()?.with_file_name(OUTPUT_MEMORY_FILE);
-        let mut memory = std::fs::read_to_string(&path)
-            .map(|t| Memory::from_text(&t))
-            .unwrap_or_default();
-        let restore = memory.switching(before, target);
-        if let Err(e) = mdshared_app::settings::write_atomic(&path, &memory.to_text()) {
+        let path = g6_device::output_memory_path()?;
+        let (restore, saved) = g6_device::switch_output_memory(&path, before, target);
+        if let Err(e) = saved {
             eprintln!("g6-gui: output settings not saved: {e}");
         }
         restore

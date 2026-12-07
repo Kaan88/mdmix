@@ -158,7 +158,7 @@ pub struct Cli {
     pub toggle_output: bool,
     #[arg(long, help_heading = PLAYBACK_HID, value_name = "{Speakers|Headphones}",
           value_parser = ["Speakers", "Headphones"], hide_possible_values = true,
-          help = "Select the sound output. As SBC does, the SBX switches and EQ of the output left are kept (in the temp directory, next to the toggle state) and those kept for the output selected are written back after the switch; a dry run reads nothing and writes nothing back.")]
+          help = "Select the sound output. As SBC does, the SBX switches and EQ of the output left are kept (in the per-user data folder, shared with g6-gui) and those kept for the output selected are written back after the switch; a dry run reads nothing and writes nothing back.")]
     pub set_output: Option<String>,
     #[arg(long, help_heading = PLAYBACK_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true, help = "Turn Direct mode on or off.")]

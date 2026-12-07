@@ -17,7 +17,7 @@ General:
 
 Playback device settings:
       --toggle-output                                                                                                                      Flip between Speakers and Headphones, based on the state remembered from the previous --toggle-output (not on what the G6 is set to now). Like --set-output, it writes back the SBX switches and EQ kept for that output.
-      --set-output <{Speakers|Headphones}>                                                                                                 Select the sound output. As SBC does, the SBX switches and EQ of the output left are kept (in the temp directory, next to the toggle state) and those kept for the output selected are written back after the switch; a dry run reads nothing and writes nothing back.
+      --set-output <{Speakers|Headphones}>                                                                                                 Select the sound output. As SBC does, the SBX switches and EQ of the output left are kept (in the per-user data folder, shared with g6-gui) and those kept for the output selected are written back after the switch; a dry run reads nothing and writes nothing back.
       --playback-direct-mode <{Enabled|Disabled}>                                                                                          Turn Direct mode on or off.
       --playback-spdif-out-direct-mode <{Enabled|Disabled}>                                                                                Turn Direct mode for the S/PDIF output on or off.
       --playback-filter <{FAST_ROLL_OFF_MINIMUM_PHASE|SLOW_ROLL_OFF_MINIMUM_PHASE|FAST_ROLL_OFF_LINEAR_PHASE|SLOW_ROLL_OFF_LINEAR_PHASE}>  Choose the DAC filter.
