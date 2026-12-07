@@ -510,7 +510,10 @@ impl App {
                 let spawned = std::thread::Builder::new()
                     .name("g6-test-sound".into())
                     .spawn(move || {
-                        let _ = proxy.send_event(UserEvent::Job(task()));
+                        // A panic in the test still ends it: the window must not wait for it forever.
+                        let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task))
+                            .unwrap_or_else(|_| "The test sound stopped with an error.".into());
+                        let _ = proxy.send_event(UserEvent::Job(text));
                     });
                 if spawned.is_err() {
                     self.sounding = false;
