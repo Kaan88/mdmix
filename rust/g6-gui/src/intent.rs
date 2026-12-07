@@ -513,8 +513,18 @@ impl Setting {
     /// The value a key moves a slider to from `cur`, or `None` when the slider can't move that way (no range, or already
     /// at the end). A step is the slider's own step, a page about a tenth of its travel (at least a step), Home and
     /// End its ends. The result is clamped to the range and made a `Val` as a dragged value is.
+    #[cfg(test)]
     pub fn nudged(self, m: &Model, cur: Val, by: Nudge) -> Option<Val> {
-        let (lo, hi, step) = self.range_in(m)?;
+        self.nudged_by(m, cur, by, None)
+    }
+
+    /// [`Setting::nudged`] for a control whose step is its own (`step`, the Bass and Treble sliders' whole dB)
+    /// rather than the setting's.
+    pub fn nudged_by(self, m: &Model, cur: Val, by: Nudge, step: Option<f32>) -> Option<Val> {
+        let (lo, hi, own) = self.range_in(m)?;
+        // A control's own step also lands on its own grid: Bass at +2.5 dB goes to +4 (or +2), not +3.5.
+        let snap = step.is_some();
+        let step = step.unwrap_or(own);
         // A step is never less than what a value can say: a tenth of a dB, one percent.
         let unit = if matches!(
             self,
@@ -536,6 +546,11 @@ impl Setting {
             Nudge::Max => hi,
         }
         .clamp(lo, hi);
+        let to = if snap {
+            (lo + ((to - lo) / step).round() * step).clamp(lo, hi)
+        } else {
+            to
+        };
         let v = self.val_of(to);
         (v != self.val_of(now)).then_some(v)
     }

@@ -1827,7 +1827,9 @@ mod tests {
     /// The setting a region writes, if it writes one.
     fn setting_of(h: Hit) -> Option<Setting> {
         match h {
-            Hit::Set(s, _) | Hit::Slide(s) | Hit::Handle(s) | Hit::Open(s) => Some(s),
+            Hit::Set(s, _) | Hit::Slide(s) | Hit::Tone(s) | Hit::Handle(s) | Hit::Open(s) => {
+                Some(s)
+            }
             _ => None,
         }
     }

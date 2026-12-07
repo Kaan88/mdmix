@@ -38,6 +38,9 @@ pub enum Hit {
     Set(Setting, Val),
     /// A slider of this setting: pressed, it is taken hold of and dragged.
     Slide(Setting),
+    /// The Equalizer page's Bass or Treble slider: a second slider of its band, moved in whole dB, with a focus of its
+    /// own (`pages::TONE_BANDS`).
+    Tone(Setting),
     /// An EQ band's handle on the curve: pressed near the handle, it is taken hold of and dragged up and down.
     Handle(Setting),
     /// A dropdown of this setting: a click opens its choices.
@@ -137,6 +140,8 @@ pub enum Bind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     Slide(Setting),
+    /// The Bass or Treble slider of this band (`Hit::Tone`).
+    Tone(Setting),
     Stage(Page, u8),
     Switch(Setting),
     Back,
@@ -147,9 +152,18 @@ impl Focus {
     pub fn of(hit: Hit) -> Option<Focus> {
         match hit {
             Hit::Slide(s) => Some(Focus::Slide(s)),
+            Hit::Tone(s) => Some(Focus::Tone(s)),
             Hit::Stage(p, i) => Some(Focus::Stage(p, i)),
             Hit::Set(s, _) => Some(Focus::Switch(s)),
             Hit::Back => Some(Focus::Back),
+            _ => None,
+        }
+    }
+
+    /// The setting of a slider that has the keyboard (an upright one or a Bass/Treble one).
+    pub fn slider(self) -> Option<Setting> {
+        match self {
+            Focus::Slide(s) | Focus::Tone(s) => Some(s),
             _ => None,
         }
     }
@@ -179,10 +193,8 @@ impl Hits {
     pub fn add(&mut self, hit: Hit, r: Rect) {
         // A slider keeps where it was drawn, whole: `clip_from` cuts the regions to the view, and the keyboard
         // reaches a slider scrolled out of sight.
-        if matches!(hit, Hit::Slide(_)) {
+        if matches!(hit, Hit::Slide(_) | Hit::Tone(_)) {
             self.1.push((hit, r));
-        }
-        if matches!(hit, Hit::Slide(_)) {
             self.3.push((hit, r));
         }
         self.0.push((hit, r));
@@ -201,7 +213,7 @@ impl Hits {
     /// A region the keyboard reaches with Tab (a chain stage, a switch, the back button), kept whole like a slider's
     /// so one scrolled out of view is reached and scrolled to. An inert region is added but not reachable.
     pub fn add_focusable(&mut self, hit: Hit, r: Rect) {
-        if hit.acts() && !matches!(hit, Hit::Slide(_)) && Focus::of(hit).is_some() {
+        if hit.acts() && !matches!(hit, Hit::Slide(_) | Hit::Tone(_)) && Focus::of(hit).is_some() {
             self.3.push((hit, r));
         }
         self.add(hit, r);
@@ -301,11 +313,17 @@ impl Hits {
     /// The page's live sliders and where they were drawn, in drawing order, whether or not they are in view (the
     /// regions in `self.0` are cut to the view, and a slider scrolled out of it is not there to be hit). The
     /// sidebar's comes last.
+    #[cfg(test)]
     pub fn slides(&self) -> impl Iterator<Item = (Setting, Rect)> + '_ {
         self.1.iter().filter_map(|(h, r)| match h {
             Hit::Slide(s) => Some((*s, *r)),
             _ => None,
         })
+    }
+
+    /// Whether the slider a focus names was drawn live this frame, in view or not.
+    pub fn has_slider(&self, f: Focus) -> bool {
+        self.1.iter().any(|(h, _)| Focus::of(*h) == Some(f))
     }
 
     pub fn rect_of(&self, hit: Hit) -> Option<Rect> {
@@ -459,9 +477,23 @@ impl<'a> Env<'a> {
 
     /// Rings a bound slider's `r` when the keyboard has it. Drawn before the slider, which sits on `ground`.
     pub fn focus_ring(&self, p: &mut Painter, bind: Bind, r: Rect, ground: Rgb) {
-        if matches!(bind, Bind::Live(s) if self.focus == Some(Focus::Slide(s)))
-            && self.gate(bind).is_ok()
-        {
+        self.ring_for(p, bind, Focus::Slide, r, ground);
+    }
+
+    /// [`Env::focus_ring`] for a Bass or Treble slider, which has a focus of its own.
+    pub fn tone_ring(&self, p: &mut Painter, bind: Bind, r: Rect, ground: Rgb) {
+        self.ring_for(p, bind, Focus::Tone, r, ground);
+    }
+
+    fn ring_for(
+        &self,
+        p: &mut Painter,
+        bind: Bind,
+        kind: fn(Setting) -> Focus,
+        r: Rect,
+        ground: Rgb,
+    ) {
+        if matches!(bind, Bind::Live(s) if self.focus == Some(kind(s))) && self.gate(bind).is_ok() {
             p.frame(r.inset(-2.0), 7.0, ground, self.pal.accent);
         }
     }

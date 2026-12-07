@@ -387,12 +387,12 @@ fn tone_sliders(p: &mut Painter, env: &mut Env, r: Rect, bands: [Option<f64>; 10
         let bind = live(Setting::EqBand(*band));
         let held = env.held(bind);
         let frac = env.glide(v.map(db_frac), held);
-        env.focus_ring(p, bind, track, pal.popup);
+        env.tone_ring(p, bind, track, pal.popup);
         kit::slider(p, &dim, track, frac, true, pal.popup);
         let text = v.map_or(DASH.to_string(), facts::db);
         p.text_right(Face::Ui, 11.0, row_r.right(), row_r.cy(), &text, dim.text);
         let hit = match (env.gate(bind), frac) {
-            (Ok(s), Some(_)) => Hit::Slide(s),
+            (Ok(s), Some(_)) => Hit::Tone(s),
             (Ok(_), None) => Hit::Inert(Why::NotRead),
             (Err(why), _) => Hit::Inert(why),
         };
