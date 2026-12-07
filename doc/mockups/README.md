@@ -8,7 +8,7 @@ One static mockup of the G6 control app in the look of `mdshared-ui`
 
 It is one app with the Sound Blaster Command layout: a device header (name, output, master volume, speaker setup) over
 a page list, and the chosen page at the right. Pages: SBX Acoustic Engine, Equalizer, Playback and decoder, Mixer (a live
-console of channel strips), Microphone, Lighting, Signal chain (the sound's path as stages) and Settings.
+console of channel strips), Recording, Lighting, Signal chain (the sound's path as stages) and Settings.
 
 - The file is self-contained (inline CSS and JS, system fonts, no network). Nothing talks to a real device.
 - Sample state: firmware 2.1.250903.1324, Speakers, Direct mode on, EQ preset Rock. With Direct mode on, SBX and Scout
@@ -81,11 +81,11 @@ A page of the same app, in the sidebar above Settings. It draws where the sound 
 - Device: Lighting and the G6 itself (firmware).
 - Each stage shows its state in a line (preset name, "Bypassed", "Muted", volume and speaker setup) and a lamp.
 - **A stage opens its page**: Decoder, DAC and the output open Playback and decoder; SBX, Equalizer,
-  Lighting open their own pages; Mic boost and Voice Clarity open Microphone; Recording, Monitoring and Mixer open
+  Lighting open their own pages; Mic boost and Voice Clarity open Recording; Recording, Monitoring and Mixer open
   Mixer; G6 opens Settings. A page opened this way shows a "Signal chain" button in its header to go back; opening a
   page from the sidebar does not.
 - Stages that have one switch carry it (SBX, Equalizer, Lighting; Voice Clarity has no write of its own, so its
-  stage has none, and the noise reduction switch is on the Microphone page). They and the Direct mode button
+  stage has none, and the noise reduction switch is on the Recording page). They and the Direct mode button
   apply at once, like every other control. The chain holds no settings of its own.
 - Wide, a lane runs from left to right and its stages share the width. When the page area is narrower than 730 px,
   each lane is a column from top to bottom and the bypass runs down the right of the SBX stage. Nothing scrolls sideways.
