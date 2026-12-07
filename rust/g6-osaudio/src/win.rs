@@ -131,9 +131,10 @@ pub(crate) fn g6_devices(
         let devices = en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         for i in 0..devices.GetCount()? {
             let dev = devices.Item(i)?;
-            let name = match property(&dev, &PKEY_Device_FriendlyName)? {
-                Prop::Text(t) => t,
-                _ => String::new(),
+            // an endpoint whose property store can't be read is skipped, not a failure of the whole list
+            let name = match property(&dev, &PKEY_Device_FriendlyName) {
+                Ok(Prop::Text(t)) => t,
+                _ => continue,
             };
             if is_g6_endpoint(&name) {
                 out.push((name, dev));
@@ -542,6 +543,7 @@ pub fn read_formats(
     };
     let mut taken = Vec::new();
     let mut state = Probe::Done;
+    let mut unexpected = false;
     for f in crate::format_candidates(&channels, mask) {
         let wf = wave_format(&f, false);
         // SAFETY: `wf` lives across the call; exclusive mode gives no closest match, so none is asked for.
@@ -552,6 +554,7 @@ pub fn read_formats(
                 None,
             )
         };
+        unexpected |= !crate::probe_answer_expected(hr.0);
         match crate::probe_answer(hr.0) {
             Ok(true) => taken.push(f),
             Ok(false) => {}
@@ -563,7 +566,10 @@ pub fn read_formats(
         }
     }
     let supported = crate::supported_list(taken);
-    cache.remember(&id, flow, current.as_ref(), now, supported.clone(), state);
+    // a probe that met an unexpected answer is shown but not kept: the next read probes again
+    if !unexpected {
+        cache.remember(&id, flow, current.as_ref(), now, supported.clone(), state);
+    }
     Some(shown(crate::choices(current, &supported, state)))
 }
 

@@ -755,6 +755,19 @@ pub fn probe_answer(hr: i32) -> Result<bool, ProbeError> {
     }
 }
 
+/// Whether an `IsFormatSupported` answer is one of the expected ones (taken, not taken, can't be asked). A probe
+/// that met any other HRESULT (the device going away mid-probe, say) is not cached, so the next read asks again.
+pub fn probe_answer_expected(hr: i32) -> bool {
+    const S_FALSE: i32 = 1;
+    matches!(
+        hr,
+        0 | S_FALSE
+            | AUDCLNT_E_UNSUPPORTED_FORMAT
+            | AUDCLNT_E_DEVICE_IN_USE
+            | AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED
+    )
+}
+
 /// The default format of a G6 endpoint and the formats it takes; `endpoint` as for [`set_endpoint_volume`].
 /// A list `cache` holds for the endpoint is used as it is, so a read costs one property read; otherwise it is
 /// probed when `probe` is true, and with `probe` false only the current format is listed ([`Probe::NotYet`]).
@@ -1271,6 +1284,18 @@ mod tests {
             probe_answer(AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED),
             Err(ProbeError::ExclusiveNotAllowed)
         );
+        for hr in [
+            0,
+            1,
+            AUDCLNT_E_UNSUPPORTED_FORMAT,
+            AUDCLNT_E_DEVICE_IN_USE,
+            AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED,
+        ] {
+            assert!(probe_answer_expected(hr), "{hr:x}");
+        }
+        // AUDCLNT_E_DEVICE_INVALIDATED, E_FAIL: not cached
+        assert!(!probe_answer_expected(0x8889_0004_u32 as i32));
+        assert!(!probe_answer_expected(0x8000_4005_u32 as i32));
     }
 
     /// A fake endpoint: `stores` says whether SetDeviceFormat keeps the format, `fails` whether it says so.
