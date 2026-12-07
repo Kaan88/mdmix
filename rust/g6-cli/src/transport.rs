@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::CliError;
-use g6_proto::wire::{HidReport, UsbRequest, hex};
+use g6_proto::wire::{HidReport, hex};
 
 /// The G6 as the CLI uses it. `out` takes the progress lines; a lighting effect passes a sink for its frames.
 pub trait Transport {
@@ -18,14 +18,8 @@ pub trait Transport {
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> Result<bool, CliError>;
-    /// Whether the USB Audio Control interface is claimed and usable.
-    fn is_audio_available(&mut self) -> bool;
-    fn claim_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError>;
-    fn release_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError>;
     /// Write the 64-byte reports, in order (the report id 0 goes in front on the wire).
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError>;
-    /// Send the SET_CUR requests, in order.
-    fn send_usb(&mut self, requests: &[UsbRequest], out: &mut dyn Write) -> Result<(), CliError>;
     /// Keep the HID handle open across sends (a lighting effect streams 30 frames a second).
     fn hold_hid_open(&mut self) -> Result<(), CliError> {
         Ok(())
@@ -41,7 +35,6 @@ pub trait Transport {
 pub struct DryRunTransport {
     debug: bool,
     hid_checked_at: Option<Instant>,
-    audio_claimed: bool,
 }
 
 impl DryRunTransport {
@@ -49,7 +42,6 @@ impl DryRunTransport {
         DryRunTransport {
             debug,
             hid_checked_at: None,
-            audio_claimed: false,
         }
     }
 }
@@ -73,29 +65,6 @@ impl Transport for DryRunTransport {
         Ok(true)
     }
 
-    fn is_audio_available(&mut self) -> bool {
-        self.audio_claimed
-    }
-
-    // Never run for real by the tests or the maintainers' dry runs: claiming cuts system audio on Linux.
-    fn claim_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError> {
-        writeln!(
-            out,
-            "dry run: not claiming the USB audio interface from the kernel driver"
-        )?;
-        self.audio_claimed = true;
-        Ok(())
-    }
-
-    fn release_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError> {
-        writeln!(
-            out,
-            "dry run: not releasing the USB audio interface (nothing was claimed)"
-        )?;
-        self.audio_claimed = false;
-        Ok(())
-    }
-
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError> {
         writeln!(
             out,
@@ -111,31 +80,6 @@ impl Transport for DryRunTransport {
         }
         Ok(())
     }
-
-    fn send_usb(&mut self, requests: &[UsbRequest], out: &mut dyn Write) -> Result<(), CliError> {
-        writeln!(
-            out,
-            "dry run: would send {} USB control {}",
-            requests.len(),
-            plural(requests.len(), "request", "requests")
-        )?;
-        if self.debug {
-            for (i, r) in requests.iter().enumerate() {
-                writeln!(
-                    out,
-                    "  usb {}: type {:02x}, request {:02x}, value {}, index {}, length {}, data {}",
-                    i + 1,
-                    r.bm_request_type,
-                    r.b_request,
-                    hex(&r.w_value),
-                    hex(&r.w_index),
-                    hex(&r.w_length),
-                    hex(&r.data)
-                )?;
-            }
-        }
-        Ok(())
-    }
 }
 
 /// `one` for 1, `many` otherwise.
@@ -147,7 +91,6 @@ pub(crate) fn plural(n: usize, one: &'static str, many: &'static str) -> &'stati
 #[derive(Default, Debug)]
 pub struct Recorded {
     pub hid: Vec<HidReport>,
-    pub usb: Vec<UsbRequest>,
 }
 
 /// Records every write and prints nothing (the vectors in `tests/vectors/writes.json` are what it is compared with).
@@ -166,25 +109,8 @@ impl Transport for RecordingTransport {
         Ok(true)
     }
 
-    fn is_audio_available(&mut self) -> bool {
-        true
-    }
-
-    fn claim_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
-        Ok(())
-    }
-
-    fn release_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
-        Ok(())
-    }
-
     fn send_hid(&mut self, reports: &[HidReport], _out: &mut dyn Write) -> Result<(), CliError> {
         self.log.borrow_mut().hid.extend_from_slice(reports);
-        Ok(())
-    }
-
-    fn send_usb(&mut self, requests: &[UsbRequest], _out: &mut dyn Write) -> Result<(), CliError> {
-        self.log.borrow_mut().usb.extend_from_slice(requests);
         Ok(())
     }
 }
@@ -218,24 +144,8 @@ impl Transport for FakeTransport {
         self.writes.is_hid_available_to(out, err)
     }
 
-    fn is_audio_available(&mut self) -> bool {
-        self.writes.is_audio_available()
-    }
-
-    fn claim_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError> {
-        self.writes.claim_audio(out)
-    }
-
-    fn release_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError> {
-        self.writes.release_audio(out)
-    }
-
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError> {
         self.writes.send_hid(reports, out)
-    }
-
-    fn send_usb(&mut self, requests: &[UsbRequest], out: &mut dyn Write) -> Result<(), CliError> {
-        self.writes.send_usb(requests, out)
     }
 
     fn query(&mut self, payload: &[u8]) -> Option<HidReport> {

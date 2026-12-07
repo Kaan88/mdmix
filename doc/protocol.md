@@ -319,7 +319,7 @@ audio-class units and the speaker layout). Still open:
 
 ## Open code questions
 
-- `--toggle-output` in the CLI still toggles from its state file, not from the output the G6 reports.
+- `--toggle-output` in the CLI toggles from the output the G6 reports (one `5a 2c 01 01` query); its state file is only a fallback when the G6 can't be read, and is written only after a real switch was sent.
 - Settled: the GUI's "Voice Clarity" switch showed mode bit `0x04` but wrote the noise reduction switch `95 04`.
   The GUI now has a "Noise reduction" switch (SBC: Noise Reduction) beside the level slider that reads and writes `95 04` (still
   `--recording-voice-clarity`); Voice Clarity has no switch and is shown as a status line, since the G6 sets the bit

@@ -98,14 +98,6 @@ impl Env for FakeOs {
     fn toggle_state_path(&self) -> PathBuf {
         unreachable!()
     }
-    fn reload_audio_services(
-        &mut self,
-        _: bool,
-        _: bool,
-        _: &mut dyn Write,
-    ) -> Result<(), CliError> {
-        unreachable!()
-    }
     fn monotonic(&mut self) -> f64 {
         0.0
     }
@@ -230,12 +222,8 @@ fn balance_flags_set_each_endpoint() {
 
 #[test]
 fn speaker_layout_sets_the_windows_speaker_setup() {
-    // a speaker layout goes through the G6 path, which opens the device (and sends it nothing)
-    let rec = RecordingTransport::default();
-    let mut env = FakeOs {
-        device: Some(rec.clone()),
-        ..FakeOs::default()
-    };
+    // a speaker layout alone opens no G6 (FakeOs panics if one is opened)
+    let mut env = FakeOs::default();
     let (r, out) = run(&["--dry-run", "--playback-speakers-to-7-1"], &mut env);
     assert!(r.is_ok());
     assert!(env.calls.is_empty());
@@ -249,10 +237,22 @@ fn speaker_layout_sets_the_windows_speaker_setup() {
     assert!(r.is_ok(), "{out}");
     assert_eq!(env.calls, ["speakers 5.1"]);
     assert!(out.contains("Windows: speaker setup set to 5.1"));
-    assert!(rec.log.borrow().hid.is_empty());
     env.fail = true;
     let (r, _) = run(&["--playback-speakers-to-stereo"], &mut env);
     assert!(r.is_err());
+}
+
+#[test]
+fn a_speaker_layout_with_a_g6_setting_still_opens_the_g6() {
+    let rec = RecordingTransport::default();
+    let mut env = FakeOs {
+        device: Some(rec.clone()),
+        ..FakeOs::default()
+    };
+    let (r, out) = run(&["--playback-speakers-to-5-1", "--eq", "Enabled"], &mut env);
+    assert!(r.is_ok(), "{out}");
+    assert_eq!(env.calls, ["speakers 5.1"]);
+    assert!(!rec.log.borrow().hid.is_empty());
 }
 
 #[test]

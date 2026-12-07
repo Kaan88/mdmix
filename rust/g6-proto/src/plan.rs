@@ -146,6 +146,11 @@ pub trait Host {
     fn toggle_target(&mut self) -> Result<Output, ProtoError>;
     /// For a preset without an output: the output in use, Headphones when it can't be told.
     fn current_output(&mut self) -> Output;
+    /// [`Host::current_output`] for a host that refuses a preset when the output can't be told, rather than
+    /// taking Headphones. By default the same as `current_output`.
+    fn known_output(&mut self) -> Result<Output, ProtoError> {
+        Ok(self.current_output())
+    }
     /// Right before switching to `target`: the settings to write back on it after the switch (see
     /// [`crate::memory`]), or `None` to send the switch alone. A host that keeps no memory sends the switch alone.
     fn output_restore(&mut self, target: Output) -> Result<Option<OutputSettings>, ProtoError> {
@@ -300,6 +305,23 @@ impl Action {
         )
     }
 
+    /// One of the volume and mute actions, which send USB Audio Control requests rather than HID reports.
+    pub fn is_usb(&self) -> bool {
+        use Action as A;
+        matches!(
+            self,
+            A::PlaybackMute(_)
+                | A::MixerPlaybackMute(_)
+                | A::PlaybackVolume(_)
+                | A::MixerMute(..)
+                | A::MixerVolume(..)
+                | A::RecordingMute(_)
+                | A::MicRecordingVolume(_)
+                | A::MicMonitoringMute(_)
+                | A::MicMonitoringVolume(_)
+        )
+    }
+
     /// The batches this action sends, in order.
     pub fn batches(&self, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoError> {
         use Action as A;
@@ -353,7 +375,10 @@ impl Action {
             A::MicEq(on) => hid(cmd::mic_eq(*on)),
             A::MicEqPreset(p) => hid(cmd::mic_eq_preset(*p)),
             A::SbxProfile(name, output) => {
-                let output = output.unwrap_or_else(|| host.current_output());
+                let output = match output {
+                    Some(o) => *o,
+                    None => host.known_output()?,
+                };
                 let mut v = Vec::new();
                 for a in sbx_profiles::sbx_profile(name, output)?.actions() {
                     v.extend(a.batches(host)?);
@@ -368,7 +393,10 @@ impl Action {
             A::ModeSwitch(which, on) => hid(cmd::mode_switch(*which, *on)),
             A::Eq(on) => hid(cmd::eq_switch(*on)),
             A::EqPreset(name, output) => {
-                let output = output.unwrap_or_else(|| host.current_output());
+                let output = match output {
+                    Some(o) => *o,
+                    None => host.known_output()?,
+                };
                 let (preamp, bands) = eq_presets::eq_preset_values(name, output)?;
                 let mut v = hid(cmd::eq_preamp(preamp)?);
                 for (label, db) in bands {
@@ -404,6 +432,42 @@ mod tests {
         }
         fn direct_mode_on(&mut self) -> Result<Option<bool>, ProtoError> {
             Ok(self.0)
+        }
+    }
+
+    #[test]
+    fn is_usb_says_which_actions_send_usb_requests() {
+        use crate::model::{AudioUnit, Channels};
+        let v = Volume {
+            percent: 40,
+            channels: Channels::default(),
+        };
+        let all = [
+            Action::PlaybackMute(true),
+            Action::MixerPlaybackMute(false),
+            Action::PlaybackVolume(v),
+            Action::MixerMute(AudioUnit::RecordMic, true),
+            Action::MixerVolume(AudioUnit::MonitorMic, v),
+            Action::RecordingMute(true),
+            Action::MicRecordingVolume(v),
+            Action::MicMonitoringMute(true),
+            Action::MicMonitoringVolume(v),
+            Action::SetOutput(Output::Headphones),
+            Action::ToggleOutput,
+            Action::SpeakersTo5_1,
+            Action::DirectMode(true),
+            Action::SpdifOutDirectMode(true),
+            Action::Eq(true),
+            Action::MicBoost(10),
+            Action::LightingRgb([1, 2, 3]),
+            Action::SbxProfile("GAMING".into(), None),
+        ];
+        for a in all {
+            let usb = a
+                .batches(&mut Direct(Some(true)))
+                .map(|b| b.iter().any(|b| matches!(b, Batch::Usb(_))))
+                .unwrap_or(false);
+            assert_eq!(a.is_usb(), usb, "{a:?}");
         }
     }
 

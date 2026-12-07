@@ -1,90 +1,80 @@
 --playback-volume-channels
 [both]
-usb 21 01 0102 0001 0200 68f2
-usb 21 01 0202 0001 0200 68f2
+dry run: would set the Windows volume of the G6 playback endpoint to 40%
 [left]
-usb 21 01 0102 0001 0200 68f2
+dry run: would set the Windows volume of the G6 playback endpoint (left channel) to 40%
 [right]
-usb 21 01 0202 0001 0200 68f2
+dry run: would set the Windows volume of the G6 playback endpoint (right channel) to 40%
 
 --mixer-monitoring-line-in-volume-channels
 [both]
-usb 21 01 0102 0009 0200 68f2
-usb 21 01 0202 0009 0200 68f2
+dry run: would set the Windows monitoring level of Line In to -13.59375 dB (within the range Windows reports)
 [left]
-usb 21 01 0102 0009 0200 68f2
+dry run: would set the Windows monitoring level of Line In (left channel) to -13.59375 dB (within the range Windows reports)
 [right]
-usb 21 01 0202 0009 0200 68f2
+dry run: would set the Windows monitoring level of Line In (right channel) to -13.59375 dB (within the range Windows reports)
 
 --mixer-monitoring-external-mic-volume-channels
 [both]
-usb 21 01 0102 000a 0200 68f2
-usb 21 01 0202 000a 0200 68f2
+dry run: would set the Windows monitoring level of External Mic to -13.59375 dB (within the range Windows reports)
 [left]
-usb 21 01 0102 000a 0200 68f2
+dry run: would set the Windows monitoring level of External Mic (left channel) to -13.59375 dB (within the range Windows reports)
 [right]
-usb 21 01 0202 000a 0200 68f2
+dry run: would set the Windows monitoring level of External Mic (right channel) to -13.59375 dB (within the range Windows reports)
 
 --mixer-monitoring-spdif-in-volume-channels
 [both]
-usb 21 01 0102 000c 0200 68f2
-usb 21 01 0202 000c 0200 68f2
+dry run: would set the Windows monitoring level of SPDIF In to -13.59375 dB (within the range Windows reports)
 [left]
-usb 21 01 0102 000c 0200 68f2
+dry run: would set the Windows monitoring level of SPDIF In (left channel) to -13.59375 dB (within the range Windows reports)
 [right]
-usb 21 01 0202 000c 0200 68f2
+dry run: would set the Windows monitoring level of SPDIF In (right channel) to -13.59375 dB (within the range Windows reports)
 
 --mixer-recording-line-in-volume-channels
 [both]
-usb 21 01 0102 0003 0200 57f8
-usb 21 01 0202 0003 0200 57f8
+dry run: would set the Windows volume of Line In to 40%
 [left]
-usb 21 01 0102 0003 0200 57f8
+dry run: would set the Windows volume of Line In (left channel) to 40%
 [right]
-usb 21 01 0202 0003 0200 57f8
+dry run: would set the Windows volume of Line In (right channel) to 40%
 
 --mixer-recording-external-mic-volume-channels
 [both]
-usb 21 01 0102 0004 0200 57f8
-usb 21 01 0202 0004 0200 57f8
+dry run: would set the Windows volume of External Mic to 40%
 [left]
-usb 21 01 0102 0004 0200 57f8
+dry run: would set the Windows volume of External Mic (left channel) to 40%
 [right]
-usb 21 01 0202 0004 0200 57f8
+dry run: would set the Windows volume of External Mic (right channel) to 40%
 
 --mixer-recording-spdif-in-volume-channels
 [both]
-usb 21 01 0102 0005 0200 57f8
-usb 21 01 0202 0005 0200 57f8
+dry run: would set the Windows volume of SPDIF In to 40%
 [left]
-usb 21 01 0102 0005 0200 57f8
+dry run: would set the Windows volume of SPDIF In (left channel) to 40%
 [right]
-usb 21 01 0202 0005 0200 57f8
+dry run: would set the Windows volume of SPDIF In (right channel) to 40%
 
 --mixer-recording-what-u-hear-volume-channels
 [both]
-usb 21 01 0102 0006 0200 57f8
-usb 21 01 0202 0006 0200 57f8
+dry run: would set the Windows volume of What U Hear to 40%
 [left]
-usb 21 01 0102 0006 0200 57f8
+dry run: would set the Windows volume of What U Hear (left channel) to 40%
 [right]
-usb 21 01 0202 0006 0200 57f8
+dry run: would set the Windows volume of What U Hear (right channel) to 40%
 
 --recording-mic-recording-volume-channels
 [both]
-usb 21 01 0102 0004 0200 57f8
-usb 21 01 0202 0004 0200 57f8
+dry run: would set the Windows volume of External Mic to 40%
 [left]
-usb 21 01 0102 0004 0200 57f8
+dry run: would set the Windows volume of External Mic (left channel) to 40%
 [right]
-usb 21 01 0202 0004 0200 57f8
+dry run: would set the Windows volume of External Mic (right channel) to 40%
 
 --recording-mic-monitoring-volume-channels
 [both]
-usb 21 01 0102 000a 0200 68f2
-usb 21 01 0202 000a 0200 68f2
+dry run: would set the Windows monitoring level of External Mic to -13.59375 dB (within the range Windows reports)
 [left]
-usb 21 01 0102 000a 0200 68f2
+dry run: would set the Windows monitoring level of External Mic (left channel) to -13.59375 dB (within the range Windows reports)
 [right]
-usb 21 01 0202 000a 0200 68f2
+dry run: would set the Windows monitoring level of External Mic (right channel) to -13.59375 dB (within the range Windows reports)
 

@@ -31,8 +31,9 @@ use windows::Win32::System::Variant::{VT_BLOB, VT_LPWSTR, VT_UI4};
 use windows::core::{Interface, PCWSTR, PWSTR, Result};
 
 use crate::{
-    DeviceFormat, EndpointVolume, Flow, FormatCache, FormatChoices, LevelRange, Probe,
-    TopologyControl, build_mixer, is_g6_endpoint, monitoring_label, round_percent, round2,
+    DeviceFormat, EndpointVolume, Flow, FormatCache, FormatChoices, FormatEndpoint, LevelRange,
+    Probe, TopologyControl, apply_device_format, build_mixer, is_g6_endpoint, monitoring_label,
+    round_percent, round2,
 };
 
 /// Joins the calling thread to the MTA and leaves it again on drop (only when this guard joined it). The raw-pointer
@@ -130,9 +131,10 @@ pub(crate) fn g6_devices(
         let devices = en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         for i in 0..devices.GetCount()? {
             let dev = devices.Item(i)?;
-            let name = match property(&dev, &PKEY_Device_FriendlyName)? {
-                Prop::Text(t) => t,
-                _ => String::new(),
+            // an endpoint whose property store can't be read is skipped, not a failure of the whole list
+            let name = match property(&dev, &PKEY_Device_FriendlyName) {
+                Ok(Prop::Text(t)) => t,
+                _ => continue,
             };
             if is_g6_endpoint(&name) {
                 out.push((name, dev));
@@ -280,20 +282,20 @@ fn monitoring(en: &IMMDeviceEnumerator) -> Result<Vec<TopologyControl>> {
     Ok(controls.into_iter().map(|(_, c)| c).collect())
 }
 
-/// `speaker_mask`: the speaker setup of the first G6 playback endpoint that names one: the channel mask of the
-/// device format Windows uses (what the Configure speakers dialog shows), else PKEY_AudioEndpoint_PhysicalSpeakers.
-fn speaker_mask(en: &IMMDeviceEnumerator) -> Result<Option<u32>> {
-    for (_name, dev) in g6_devices(en, eRender)? {
-        if let (Some(f), _) = current_format(&dev)
-            && f.mask != 0
-        {
-            return Ok(Some(f.mask));
-        }
-        if let Prop::U32(mask) = property(&dev, &PKEY_AudioEndpoint_PhysicalSpeakers)? {
-            return Ok(Some(mask));
-        }
+/// `speaker_mask`: the speaker setup of the G6 playback endpoint the writes pick (`endpoint_of(eRender, None)`, as
+/// the speaker setup write does): the channel mask of the device format Windows uses (what the Configure speakers
+/// dialog shows), else PKEY_AudioEndpoint_PhysicalSpeakers. `None` without one.
+fn speaker_mask() -> Option<u32> {
+    let dev = endpoint_of(eRender, None).ok()?;
+    if let (Some(f), _) = current_format(&dev)
+        && f.mask != 0
+    {
+        return Some(f.mask);
     }
-    Ok(None)
+    match property(&dev, &PKEY_AudioEndpoint_PhysicalSpeakers) {
+        Ok(Prop::U32(mask)) => Some(mask),
+        _ => None,
+    }
 }
 
 /// `read_mixer` on Windows: `None` on any Core Audio error.
@@ -303,7 +305,7 @@ pub fn read_mixer() -> Option<crate::Mixer> {
         let en = enumerator()?;
         let eps = endpoints(&en)?;
         let mon = monitoring(&en)?;
-        let mask = speaker_mask(&en)?;
+        let mask = speaker_mask();
         Ok(build_mixer(&eps, &mon, mask))
     }
     all().ok()
@@ -361,6 +363,30 @@ pub fn set_endpoint_volume(
         let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).map_err(core_error)?;
         vol.SetMasterVolumeLevelScalar(crate::scalar_of_percent(percent), std::ptr::null())
             .map_err(|e| format!("Windows did not take the volume: {e}"))
+    }
+}
+
+/// `set_endpoint_channel_volume`: `IAudioEndpointVolume::SetChannelVolumeLevelScalar` on one channel.
+pub fn set_endpoint_channel_volume(
+    flow: Flow,
+    short: Option<&str>,
+    channel: u32,
+    percent: i64,
+) -> std::result::Result<(), String> {
+    let _com = ComGuard::new();
+    let dev = endpoint_of(flow_of(flow), short)?;
+    // SAFETY: as `set_endpoint_volume`; the channel is checked against the count the endpoint reports.
+    unsafe {
+        let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).map_err(core_error)?;
+        if channel >= vol.GetChannelCount().map_err(core_error)? {
+            return Err(format!("This G6 endpoint has no channel {}.", channel + 1));
+        }
+        vol.SetChannelVolumeLevelScalar(
+            channel,
+            crate::scalar_of_percent(percent),
+            std::ptr::null(),
+        )
+        .map_err(|e| format!("Windows did not take the volume: {e}"))
     }
 }
 
@@ -425,6 +451,19 @@ pub fn set_monitoring_mute(strip: &str, muted: bool) -> std::result::Result<(), 
 /// `set_monitoring_level`: `IAudioVolumeLevel::SetLevelUniform` on the part the read groups under `strip`, with the
 /// level clamped to the range the part reports right now.
 pub fn set_monitoring_level(strip: &str, db: f64) -> std::result::Result<(), String> {
+    monitoring_level(strip, None, db)
+}
+
+/// As `set_monitoring_level`, on one channel (`IAudioVolumeLevel::SetLevel`).
+pub fn set_monitoring_channel_level(
+    strip: &str,
+    channel: u32,
+    db: f64,
+) -> std::result::Result<(), String> {
+    monitoring_level(strip, Some(channel), db)
+}
+
+fn monitoring_level(strip: &str, channel: Option<u32>, db: f64) -> std::result::Result<(), String> {
     let _com = ComGuard::new();
     let part = monitoring_part(strip, false)?;
     let level = part_activate::<IAudioVolumeLevel>(&part)
@@ -443,9 +482,20 @@ pub fn set_monitoring_level(strip: &str, db: f64) -> std::result::Result<(), Str
         let range = range
             .checked()
             .ok_or_else(|| format!("Windows reported an unusable {strip} level range."))?;
-        level
-            .SetLevelUniform(crate::clamp_db(db, range) as f32, None)
-            .map_err(|e| format!("Windows did not take the {strip} level: {e}"))
+        let db = crate::clamp_db(db, range) as f32;
+        match channel {
+            None => level.SetLevelUniform(db, None),
+            Some(ch) => {
+                let count = level
+                    .GetChannelCount()
+                    .map_err(|e| format!("Windows did not report the {strip} channels: {e}"))?;
+                if ch >= count {
+                    return Err(format!("Windows' {strip} part has no channel {}.", ch + 1));
+                }
+                level.SetLevel(ch, db, None)
+            }
+        }
+        .map_err(|e| format!("Windows did not take the {strip} level: {e}"))
     }
 }
 
@@ -464,32 +514,24 @@ impl Meter {
     }
 
     /// The peak of each metering channel (0..1), left first. An endpoint that meters one channel gives that reading
-    /// for both; a failed read gives `[0.0, 0.0]`.
-    pub fn peaks(&self) -> [f64; 2] {
+    /// for both; a failed read is an error.
+    pub fn peaks(&self) -> std::result::Result<[f64; 2], String> {
         // SAFETY: COM calls on a pointer this struct owns, used only on the thread that created it (`Meter` is
         // `!Send` because the interface pointer is). `values` is sized to the count the endpoint reported.
-        let channels = unsafe { self.meter.GetMeteringChannelCount() }
-            .map(|n| n.min(8) as usize)
-            .unwrap_or(0);
-        if channels == 0 {
-            return [0.0, 0.0];
+        let channels = unsafe { self.meter.GetMeteringChannelCount() }.map_err(core_error)?;
+        let mut values = vec![0.0f32; channels.min(8) as usize];
+        if !values.is_empty() {
+            // SAFETY: as above; the slice has room for every channel asked for.
+            unsafe { self.meter.GetChannelsPeakValues(&mut values) }.map_err(core_error)?;
         }
-        let mut values = vec![0.0f32; channels];
-        if unsafe { self.meter.GetChannelsPeakValues(&mut values) }.is_err() {
-            return [0.0, 0.0];
-        }
-        if channels == 1 {
-            [f64::from(values[0]); 2]
-        } else {
-            [f64::from(values[0]), f64::from(values[1])]
-        }
+        crate::two_channel_peaks(&values).ok_or_else(|| "The G6 meters no channel.".into())
     }
 }
 
+/// The meter of the G6 playback endpoint the writes pick (the default one when it is a G6, else the first).
 pub fn open_meter() -> Option<Meter> {
     let com = ComGuard::new();
-    let en = enumerator().ok()?;
-    let (_name, dev) = g6_devices(&en, eRender).ok()?.into_iter().next()?;
+    let dev = endpoint_of(eRender, None).ok()?;
     // SAFETY: Activate gives us our own reference to the meter interface.
     let meter: IAudioMeterInformation = unsafe { dev.Activate(CLSCTX_ALL, None) }.ok()?;
     Some(Meter { meter, _com: com })
@@ -549,6 +591,7 @@ pub fn read_formats(
     };
     let mut taken = Vec::new();
     let mut state = Probe::Done;
+    let mut unexpected = false;
     for f in crate::format_candidates(&channels, mask) {
         let wf = wave_format(&f, false);
         // SAFETY: `wf` lives across the call; exclusive mode gives no closest match, so none is asked for.
@@ -559,6 +602,7 @@ pub fn read_formats(
                 None,
             )
         };
+        unexpected |= !crate::probe_answer_expected(hr.0);
         match crate::probe_answer(hr.0) {
             Ok(true) => taken.push(f),
             Ok(false) => {}
@@ -570,11 +614,44 @@ pub fn read_formats(
         }
     }
     let supported = crate::supported_list(taken);
-    cache.remember(&id, flow, current.as_ref(), now, supported.clone(), state);
+    // a probe that met an unexpected answer is shown but not kept: the next read probes again
+    if !unexpected {
+        cache.remember(&id, flow, current.as_ref(), now, supported.clone(), state);
+    }
     Some(shown(crate::choices(current, &supported, state)))
 }
 
-/// `set_device_format`: `IPolicyConfig::SetDeviceFormat` with the PCM format and its float mix format.
+/// One endpoint's format through `IPolicyConfig`, read back from its property store, for [`apply_device_format`].
+struct PolicyFormat {
+    dev: IMMDevice,
+    id: Vec<u16>,
+    policy: crate::win_settings::IPolicyConfig,
+}
+
+impl FormatEndpoint for PolicyFormat {
+    fn set_format(&mut self, format: &DeviceFormat) -> std::result::Result<(), String> {
+        let (mut endpoint, mut mix) = (wave_format(format, false), wave_format(format, true));
+        // SAFETY: the id and both formats outlive the call; the formats are full WAVEFORMATEXTENSIBLE values that the
+        // call only reads.
+        unsafe {
+            self.policy
+                .SetDeviceFormat(
+                    PCWSTR(self.id.as_ptr()),
+                    (&raw mut endpoint).cast::<WAVEFORMATEX>(),
+                    (&raw mut mix).cast::<WAVEFORMATEX>(),
+                )
+                .ok()
+                .map_err(|e| e.to_string())
+        }
+    }
+
+    fn current(&mut self) -> (Option<DeviceFormat>, Option<String>) {
+        current_format(&self.dev)
+    }
+}
+
+/// `set_device_format`: `IPolicyConfig::SetDeviceFormat` with the PCM format and its float mix format, judged by
+/// the device format read back.
 pub fn set_device_format(
     flow: Flow,
     short: Option<&str>,
@@ -587,20 +664,10 @@ pub fn set_device_format(
         .encode_utf16()
         .chain(Some(0))
         .collect();
-    let endpoint = wave_format(&format, false);
-    let mix = wave_format(&format, true);
-    let policy = crate::win_settings::policy_config()?;
-    let (mut endpoint, mut mix) = (endpoint, mix);
-    // SAFETY: the id and both formats outlive the call; the formats are full WAVEFORMATEXTENSIBLE values that the
-    // call only reads.
-    unsafe {
-        policy
-            .SetDeviceFormat(
-                PCWSTR(id.as_ptr()),
-                (&raw mut endpoint).cast::<WAVEFORMATEX>(),
-                (&raw mut mix).cast::<WAVEFORMATEX>(),
-            )
-            .ok()
-            .map_err(|e| format!("Windows did not take the format: {e}"))
-    }
+    let mut ep = PolicyFormat {
+        dev,
+        id,
+        policy: crate::win_settings::policy_config()?,
+    };
+    apply_device_format(&mut ep, format)
 }

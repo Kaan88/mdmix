@@ -4,7 +4,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
@@ -15,16 +16,18 @@ use windows::Win32::System::Registry::{
     RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON,
-    SendMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY,
-    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETICON, WNDCLASSW, WS_OVERLAPPED,
+    GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, KillTimer, LR_DEFAULTCOLOR, MF_SEPARATOR,
+    MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SM_CXICON, SM_CXSMICON, SendMessageW, SetForegroundWindow, SetTimer, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETICON,
+    WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -95,23 +98,53 @@ type Handler = Box<dyn Fn(TrayEvent) + Send>;
 thread_local! {
     /// The tray thread's handler (the window procedure runs on that thread).
     static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
-    /// The icon as it was added, to add again when Explorer restarts ("TaskbarCreated").
+    /// The icon as it is added, to add again when Explorer restarts ("TaskbarCreated").
     static ICON: RefCell<Option<NOTIFYICONDATAW>> = const { RefCell::new(None) };
+    /// Whether the icon is in the notification area now; shared with [`TrayThread::icon_shown`].
+    static SHOWN: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
 }
 
 /// The message Explorer broadcasts when the taskbar is made again (0 until registered).
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
-/// Adds the icon, trying a few times: right after sign-in Explorer may not be ready yet.
-fn add_icon(nid: &NOTIFYICONDATAW) -> bool {
-    for _ in 0..10 {
-        // SAFETY: a fully filled NOTIFYICONDATAW for our own window.
-        if unsafe { Shell_NotifyIconW(NIM_ADD, nid) }.as_bool() {
-            return true;
+/// The timer that tries the icon again while Explorer won't take it, and how often.
+const RETRY_TIMER: usize = 1;
+const RETRY_MS: u32 = 2000;
+
+/// Adds the icon once (or, when it is there already, updates it). When Explorer won't take it (right after sign-in it may not be ready yet), the retry timer
+/// tries again every [`RETRY_MS`], and "TaskbarCreated" tries at once; the window and its thread stay either way.
+fn add_icon(hwnd: HWND) {
+    let added = ICON.with(|i| {
+        i.borrow().as_ref().is_some_and(|nid| {
+            // SAFETY: a fully filled NOTIFYICONDATAW for our own window. An icon of ours that is already there
+            // (NIM_ADD refuses a second one) takes NIM_MODIFY and counts as shown.
+            unsafe {
+                Shell_NotifyIconW(NIM_ADD, nid).as_bool()
+                    || Shell_NotifyIconW(NIM_MODIFY, nid).as_bool()
+            }
+        })
+    });
+    SHOWN.with(|s| {
+        if let Some(s) = s.borrow().as_ref() {
+            s.store(added, Ordering::SeqCst);
         }
-        std::thread::sleep(std::time::Duration::from_millis(500));
+    });
+    // SAFETY: a timer of our own window, on its thread; setting it again just resets it.
+    unsafe {
+        if added {
+            let _ = KillTimer(Some(hwnd), RETRY_TIMER);
+        } else {
+            SetTimer(Some(hwnd), RETRY_TIMER, RETRY_MS, None);
+        }
     }
-    false
+}
+
+fn icon_shown() -> bool {
+    SHOWN.with(|s| {
+        s.borrow()
+            .as_ref()
+            .is_some_and(|s| s.load(Ordering::SeqCst))
+    })
 }
 
 fn emit(e: TrayEvent) {
@@ -160,14 +193,20 @@ fn show_menu(hwnd: HWND) {
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let created = TASKBAR_CREATED.load(Ordering::Relaxed);
     if created != 0 && msg == created {
-        ICON.with(|i| {
-            if let Some(nid) = i.borrow().as_ref() {
-                add_icon(nid);
-            }
-        });
+        // Explorer started again: its tray holds none of the old icons
+        add_icon(hwnd);
         return LRESULT(0);
     }
     match msg {
+        WM_TIMER if wparam.0 == RETRY_TIMER => {
+            if icon_shown() {
+                // SAFETY: our own window's timer.
+                let _ = unsafe { KillTimer(Some(hwnd), RETRY_TIMER) };
+            } else {
+                add_icon(hwnd);
+            }
+            LRESULT(0)
+        }
         TRAY_MESSAGE => {
             match lparam.0 as u32 {
                 WM_LBUTTONUP => emit(TrayEvent::Toggle),
@@ -247,6 +286,7 @@ pub fn set_window_icon(hwnd: isize, ico: &'static [u8]) {
 pub struct TrayThread {
     hwnd: isize,
     thread: Option<JoinHandle<()>>,
+    shown: Arc<AtomicBool>,
 }
 
 impl TrayThread {
@@ -257,10 +297,13 @@ impl TrayThread {
         let (off, len) = icon_image_for(ico, small)?;
         let tip: Vec<u16> = tip.encode_utf16().take(127).collect();
         let (tx, rx) = mpsc::channel::<Option<isize>>();
+        let shown = Arc::new(AtomicBool::new(false));
+        let shown_here = Arc::clone(&shown);
         let thread = std::thread::Builder::new()
             .name("g6-tray".into())
             .spawn(move || {
                 HANDLER.with(|h| *h.borrow_mut() = Some(handler));
+                SHOWN.with(|s| *s.borrow_mut() = Some(shown_here));
                 // SAFETY: a window class and a message-only window of our own on this thread; the icon is made from
                 // the image bytes (which are 'static) and destroyed after the icon is taken out of the tray; the
                 // NOTIFYICONDATAW is filled in full before each call.
@@ -327,14 +370,10 @@ impl TrayThread {
                         ..Default::default()
                     };
                     nid.szTip[..tip.len()].copy_from_slice(&tip);
-                    if !add_icon(&nid) {
-                        let _ = DestroyIcon(icon);
-                        let _ = DestroyWindow(hwnd);
-                        let _ = tx.send(None);
-                        return;
-                    }
                     ICON.with(|i| *i.borrow_mut() = Some(nid));
+                    // the caller hears back at once; an icon Explorer doesn't take yet is retried from the loop
                     let _ = tx.send(Some(hwnd.0 as isize));
+                    add_icon(hwnd);
                     let mut msg = MSG::default();
                     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                         DispatchMessageW(&msg);
@@ -348,6 +387,7 @@ impl TrayThread {
             Ok(Some(hwnd)) => Some(TrayThread {
                 hwnd,
                 thread: Some(thread),
+                shown,
             }),
             _ => {
                 let _ = thread.join();
@@ -359,6 +399,12 @@ impl TrayThread {
     /// The icon's hidden window, which hears a second copy's hand-over.
     pub fn hwnd(&self) -> isize {
         self.hwnd
+    }
+
+    /// Whether the icon is in the notification area now. False while Explorer won't take it yet; it is retried
+    /// every few seconds and when Explorer (re)starts.
+    pub fn icon_shown(&self) -> bool {
+        self.shown.load(Ordering::SeqCst)
     }
 
     pub fn stop(&mut self) {

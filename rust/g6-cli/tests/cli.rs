@@ -105,6 +105,8 @@ fn status_from(ex: &Exchanges) -> DeviceStatus {
 
 enum Device {
     Recording(RecordingTransport),
+    /// A real G6 whose every HID write fails, as an open or write error does.
+    Failing,
     /// A dry run whose device lookup found this.
     DryRun(Lookup),
 }
@@ -137,10 +139,11 @@ impl Env for TestEnv {
         match &self.device {
             // a real run only ever reaches the recording transport
             Device::DryRun(_) => assert!(dry_run, "only a recording device runs for real"),
-            Device::Recording(_) => {}
+            Device::Recording(_) | Device::Failing => {}
         }
         match &self.device {
             Device::Recording(r) => Ok(Box::new(r.clone())),
+            Device::Failing => Ok(Box::new(Failing)),
             Device::DryRun(lookup) => open_dry_run_device(Ok(lookup.clone()), debug, out),
         }
     }
@@ -149,6 +152,26 @@ impl Env for TestEnv {
         match &self.status {
             Some(ex) => Ok(status_from(ex)),
             None => panic!("this run shouldn't read the status"),
+        }
+    }
+
+    /// Recorded, never made.
+    fn os_volume(&mut self, write: &g6_cli::os_volume::OsVolume) -> Result<(), String> {
+        if OS_FAIL.with(|f| f.get()) {
+            return Err("Windows said no".into());
+        }
+        OS_WRITES.with(|w| w.borrow_mut().push(write.clone()));
+        Ok(())
+    }
+
+    /// No transcript: the G6 can't be read (a dry run without one).
+    fn read_output(&mut self) -> Result<Option<g6_proto::model::Output>, CliError> {
+        match &self.status {
+            Some(ex) => Ok(status_from(ex)
+                .output
+                .as_deref()
+                .and_then(g6_proto::model::Output::from_name)),
+            None => Err(CliError::msg("no G6 in this test")),
         }
     }
 
@@ -166,17 +189,6 @@ impl Env for TestEnv {
         Some(self.toggle.with_file_name("output-memory.txt"))
     }
 
-    fn reload_audio_services(
-        &mut self,
-        _sudo: bool,
-        dry_run: bool,
-        out: &mut dyn Write,
-    ) -> Result<(), CliError> {
-        assert!(dry_run, "never reload audio services here");
-        writeln!(out, "(audio services not reloaded in tests)")?;
-        Ok(())
-    }
-
     fn monotonic(&mut self) -> f64 {
         0.0
     }
@@ -186,6 +198,32 @@ impl Env for TestEnv {
     fn output_meter(&mut self) -> Option<Box<dyn FnMut() -> f64>> {
         None
     }
+}
+
+/// Every write fails.
+struct Failing;
+
+impl Transport for Failing {
+    fn is_hid_available_to(
+        &mut self,
+        _out: &mut dyn Write,
+        _err: &mut dyn Write,
+    ) -> Result<bool, CliError> {
+        Ok(true)
+    }
+    fn send_hid(&mut self, _r: &[HidReport], _out: &mut dyn Write) -> Result<(), CliError> {
+        Err(CliError::msg(
+            "could not open the G6 at test: access denied",
+        ))
+    }
+}
+
+thread_local! {
+    /// The Windows volume and mute writes a test's runs made (each test runs on its own thread).
+    static OS_WRITES: std::cell::RefCell<Vec<g6_cli::os_volume::OsVolume>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether those writes fail.
+    static OS_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 struct Output {
@@ -224,6 +262,39 @@ fn dry(args: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The USB Audio Control requests g6-proto builds for a command line's volume and mute options.
+fn usb_of(args: &[String]) -> Vec<g6_proto::wire::UsbRequest> {
+    struct NoHost;
+    impl g6_proto::plan::Host for NoHost {
+        fn toggle_target(&mut self) -> Result<g6_proto::model::Output, g6_proto::wire::ProtoError> {
+            Ok(g6_proto::model::Output::Speakers)
+        }
+        fn current_output(&mut self) -> g6_proto::model::Output {
+            g6_proto::model::Output::Headphones
+        }
+    }
+    let Ok(cli) = g6_cli::args::parse(args) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for a in cli.to_request().actions().iter().filter(|a| a.is_usb()) {
+        for b in a.batches(&mut NoHost).unwrap_or_default() {
+            if let g6_proto::wire::Batch::Usb(r) = b {
+                out.extend(r);
+            }
+        }
+    }
+    out
+}
+
+/// The Windows writes a run printed (a dry run's "would set", a real run's "Windows: set").
+fn windows_lines(out: &str) -> Vec<String> {
+    out.lines()
+        .filter(|l| l.starts_with("dry run: would set") || l.starts_with("Windows: set"))
+        .map(str::to_string)
+        .collect()
+}
+
 /// The vectors store a report without its trailing zeros.
 fn stripped_hex(r: &HidReport) -> String {
     let end = r.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
@@ -250,8 +321,9 @@ fn replay(case: &Value, tmp: &TempDir) -> (Option<String>, Option<Value>) {
     let log = rec.log.borrow();
     let hid: Vec<String> = log.hid.iter().map(stripped_hex).collect();
     let want_hid = strings(&case["hid"]);
-    let usb: Vec<Vec<String>> = log
-        .usb
+    // the vectors keep the USB requests the Python tool sent; the CLI now writes these through Windows, so they are
+    // checked against what g6-proto builds for the same command line
+    let usb: Vec<Vec<String>> = usb_of(&args)
         .iter()
         .map(|u| {
             vec![
@@ -394,14 +466,11 @@ fn every_write_vector() {
 
 /// Options that no case of writes.json uses, because they send nothing by themselves or change how a run behaves.
 /// (`--help` and `--version` are covered by their own tests; the `-channels` options by `channel_options`.)
-const NOT_IN_VECTORS: [&str; 18] = [
+const NOT_IN_VECTORS: [&str; 15] = [
     "--help",
     "--version",
     "--dry-run",
     "--debug",
-    "--claim-and-release",
-    "--reload-audio-services",
-    "--reload-audio-services-no-sudo",
     "--status",
     "--json",
     "--lighting-effect",
@@ -539,7 +608,7 @@ fn dry_run_output() {
         &["--eq-band", "1k", "-2.5"],
         &["--toggle-output"],
         &["--sbx-bass", "Enabled", "--sbx-bass-value", "60"],
-        &["--claim-and-release", "--playback-mute", "Enabled"],
+        &["--playback-mute", "Enabled"],
     ];
     let mut text = String::new();
     for case in cases {
@@ -646,34 +715,86 @@ fn status_with_a_mixer() {
 }
 
 #[test]
-fn toggle_output_follows_the_state_file() {
+fn toggle_output_goes_by_the_g6_s_output() {
+    use g6_proto::commands::select_output;
+    use g6_proto::model::Output as Out;
     let tmp = TempDir::new("toggle");
     let toggle = tmp.0.join("toggle");
+    let first = |rec: &RecordingTransport| stripped_hex(&rec.log.borrow().hid[0]);
+    let speakers = stripped_hex(&select_output(Out::Speakers)[0]);
+    let headphones = stripped_hex(&select_output(Out::Headphones)[0]);
+
+    // a dry run without a G6 or a state file: Speakers, and nothing is recorded
     let rec = RecordingTransport::default();
     let mut env = TestEnv {
         device: Device::Recording(rec.clone()),
         status: None,
         toggle: toggle.clone(),
     };
-    let args = dry(&argv(&["--toggle-output"]));
-    let speakers =
-        stripped_hex(&g6_proto::commands::select_output(g6_proto::model::Output::Speakers)[0]);
-    let headphones =
-        stripped_hex(&g6_proto::commands::select_output(g6_proto::model::Output::Headphones)[0]);
-
-    // no state file yet: Speakers
-    let o = run(&args, &mut env);
+    let o = run(&dry(&argv(&["--toggle-output"])), &mut env);
     assert!(o.result.is_ok());
     assert!(o.out.contains("Speakers"), "{}", o.out);
-    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Speakers");
-    assert_eq!(stripped_hex(&rec.log.borrow().hid[0]), speakers);
+    assert!(!toggle.exists());
+    assert_eq!(first(&rec), speakers);
 
-    // then the other one
-    rec.log.borrow_mut().hid.clear();
-    let o = run(&args, &mut env);
-    assert!(o.out.contains("Headphones"), "{}", o.out);
+    // a real run: the G6 says Speakers, whatever the file says, so the toggle goes to Headphones and is recorded
+    std::fs::write(&toggle, "Headphones").unwrap();
+    let (sent, out) = real_run(&["--toggle-output"], &tmp, live_on(0x02));
+    assert_eq!(stripped_hex(&sent[0]), headphones);
+    assert!(out.contains("Speakers -> Headphones"), "{out}");
     assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Headphones");
-    assert_eq!(stripped_hex(&rec.log.borrow().hid[0]), headphones);
+
+    // the G6 says Headphones: Speakers
+    let (sent, _) = real_run(&["--toggle-output"], &tmp, live_on(0x04));
+    assert_eq!(stripped_hex(&sent[0]), speakers);
+    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Speakers");
+
+    // a dry run without a G6 goes by the file, and leaves it alone
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: None,
+        toggle: toggle.clone(),
+    };
+    assert!(
+        run(&dry(&argv(&["--toggle-output"])), &mut env)
+            .result
+            .is_ok()
+    );
+    assert_eq!(first(&rec), headphones);
+    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Speakers");
+
+    // a send that fails records nothing
+    let mut env = TestEnv {
+        device: Device::Failing,
+        status: Some(live_on(0x04)),
+        toggle: toggle.clone(),
+    };
+    assert!(run(&argv(&["--toggle-output"]), &mut env).result.is_err());
+    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Speakers");
+}
+
+#[test]
+fn a_preset_without_an_output_is_refused_when_the_output_cannot_be_read() {
+    let tmp = TempDir::new("preset-unread");
+    let rec = RecordingTransport::default();
+    // the G6 answers nothing
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: Some(Vec::new()),
+        toggle: tmp.0.join("toggle"),
+    };
+    let (_, err, code) = shown(run(&argv(&["--eq-preset", "Rock"]), &mut env));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("--eq-preset-output"), "{err}");
+    assert!(rec.log.borrow().hid.is_empty());
+    // with the output given, it goes
+    let (sent, _) = real_run(
+        &["--eq-preset", "Rock", "--eq-preset-output", "Speakers"],
+        &tmp,
+        Vec::new(),
+    );
+    assert!(!sent.is_empty());
 }
 
 /// A clock that moves 1/30 s per sleep and says Ctrl+C was pressed after `interrupt_at` seconds.
@@ -697,14 +818,6 @@ impl Env for ClockEnv {
     }
     fn toggle_state_path(&self) -> PathBuf {
         panic!("no toggle here");
-    }
-    fn reload_audio_services(
-        &mut self,
-        _sudo: bool,
-        _dry_run: bool,
-        _out: &mut dyn Write,
-    ) -> Result<(), CliError> {
-        panic!("never reload audio services here");
     }
     fn monotonic(&mut self) -> f64 {
         self.now
@@ -828,7 +941,10 @@ fn profile_round_trip() {
     );
     let direct = rec.log.borrow();
     assert_eq!(loaded.hid, direct.hid);
-    assert_eq!(loaded.usb, direct.usb);
+    assert_eq!(
+        windows_lines(&via_profile.out),
+        windows_lines(&direct_run.out)
+    );
 }
 
 #[test]
@@ -993,17 +1109,7 @@ fn channel_options() {
         assert!(o.result.is_ok(), "{args:?}: {:?}", o.result);
         let log = rec.log.borrow();
         let mut lines: Vec<String> = log.hid.iter().map(stripped_hex).collect();
-        lines.extend(log.usb.iter().map(|u| {
-            format!(
-                "usb {:02x} {:02x} {} {} {} {}",
-                u.bm_request_type,
-                u.b_request,
-                hex(&u.w_value),
-                hex(&u.w_index),
-                hex(&u.w_length),
-                hex(&u.data)
-            )
-        }));
+        lines.extend(windows_lines(&o.out));
         lines.join("\n")
     };
     let mut text = String::new();
@@ -1281,6 +1387,117 @@ Headphones sbx=-,-,-,-,- master=- eq=1 preamp=- bands=-,-,-,-,-,-,-,-,-,-
     want.extend(eq_switch(true));
     want.extend(eq_switch(true));
     assert_eq!(sent, want);
+}
+
+#[test]
+fn a_failed_send_exits_1_and_keeps_no_memory() {
+    let tmp = TempDir::new("memory-failed-send");
+    let mut env = TestEnv {
+        device: Device::Failing,
+        status: Some(live_on(0x02)),
+        toggle: tmp.0.join("toggle"),
+    };
+    let (_, err, code) = shown(run(&argv(&["--set-output", "Headphones"]), &mut env));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("access denied"), "{err}");
+    assert!(!tmp.0.join("output-memory.txt").exists());
+}
+
+#[test]
+fn volumes_and_mutes_go_through_windows_in_order() {
+    use g6_cli::os_volume::OsVolume;
+    use g6_osaudio::Flow;
+    let tmp = TempDir::new("os-volume");
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: None,
+        toggle: tmp.0.join("toggle"),
+    };
+    let o = run(
+        &argv(&[
+            "--eq",
+            "Enabled",
+            "--playback-volume",
+            "40",
+            "--mixer-recording-line-in-mute",
+            "Enabled",
+            "--recording-mic-monitoring-volume",
+            "100",
+        ]),
+        &mut env,
+    );
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert!(!rec.log.borrow().hid.is_empty());
+    let writes = OS_WRITES.with(|w| w.take());
+    assert_eq!(
+        writes,
+        [
+            OsVolume::EndpointVolume {
+                flow: Flow::Playback,
+                endpoint: None,
+                channel: None,
+                percent: 40,
+            },
+            OsVolume::EndpointMute {
+                flow: Flow::Recording,
+                endpoint: Some("Line In"),
+                muted: true,
+            },
+            OsVolume::MonitoringLevel {
+                strip: "External Mic",
+                channel: None,
+                db: 9.0,
+            },
+        ]
+    );
+    assert!(
+        o.out
+            .contains("Windows: set the Windows volume of the G6 playback endpoint to 40%"),
+        "{}",
+        o.out
+    );
+}
+
+#[test]
+fn a_bad_volume_stops_the_run_before_any_write() {
+    let tmp = TempDir::new("os-volume-bad");
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: None,
+        toggle: tmp.0.join("toggle"),
+    };
+    // the monitoring curve has steps of 10, so 35 is refused as the command line is read, before any write
+    let (_, err, code) = shown(run(
+        &argv(&[
+            "--eq",
+            "Enabled",
+            "--playback-volume",
+            "40",
+            "--mixer-monitoring-line-in-volume",
+            "35",
+        ]),
+        &mut env,
+    ));
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("'35'"), "{err}");
+    assert!(rec.log.borrow().hid.is_empty());
+    assert!(OS_WRITES.with(|w| w.borrow().is_empty()));
+    // a Windows write that fails ends the run with exit code 1 and stops the writes after it
+    OS_FAIL.with(|f| f.set(true));
+    let (_, err, code) = shown(run(
+        &argv(&["--playback-mute", "Enabled", "--eq", "Enabled"]),
+        &mut env,
+    ));
+    OS_FAIL.with(|f| f.set(false));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("Windows said no"), "{err}");
+    assert!(rec.log.borrow().hid.is_empty());
+    // a dry run makes no Windows write either
+    let o = run(&dry(&argv(&["--playback-volume", "40"])), &mut env);
+    assert!(o.result.is_ok());
+    assert!(OS_WRITES.with(|w| w.borrow().is_empty()));
 }
 
 #[test]

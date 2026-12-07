@@ -165,17 +165,6 @@ pub struct Cli {
           help = "Print the version and exit.")]
     pub version: Option<bool>,
     #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
-          help = "Take the G6's USB audio control interface away from the kernel driver while the command runs and \
-                  hand it back afterwards. Linux only. Until it is handed back the G6 has no audio output; \
-                  --reload-audio-services restores it.")]
-    pub claim_and_release: bool,
-    #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
-          help = "Re-initialise the ALSA driver and restart this user's PipeWire audio services.")]
-    pub reload_audio_services: bool,
-    #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
-          help = "Like --reload-audio-services, but reload ALSA without sudo.")]
-    pub reload_audio_services_no_sudo: bool,
-    #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
           help = "Read the G6's state (read-only) and print it. This happens before any change given in the same \
                   command.")]
     pub status: bool,
@@ -185,7 +174,7 @@ pub struct Cli {
 
     // Playback device settings
     #[arg(long, help_heading = PLAYBACK_HID, action = ArgAction::SetTrue,
-          help = "Flip between Speakers and Headphones, based on the state remembered from the previous --toggle-output (not on what the G6 is set to now). Like --set-output, it writes back the SBX switches and EQ kept for that output.")]
+          help = "Flip between Speakers and Headphones, away from the output the G6 reports now (when the G6 can't be read, away from the one the previous --toggle-output chose). Like --set-output, it writes back the SBX switches and EQ kept for that output.")]
     pub toggle_output: bool,
     #[arg(long, help_heading = PLAYBACK_HID, value_name = "{Speakers|Headphones}",
           value_parser = ["Speakers", "Headphones"], hide_possible_values = true,
@@ -583,11 +572,10 @@ pub fn render_help() -> String {
 }
 
 /// Settings that only change how an action runs; not an action on their own.
-const NON_ACTION: [&str; 9] = [
+const NON_ACTION: [&str; 8] = [
     "dry_run",
     "debug",
     "json",
-    "reload_audio_services_no_sudo",
     "lighting_effect_period",
     "lighting_effect_duration",
     "eq_preset_output",
@@ -629,12 +617,6 @@ impl Cli {
         vec![
             ("dry_run", b(self.dry_run)),
             ("debug", b(self.debug)),
-            ("claim_and_release", b(self.claim_and_release)),
-            ("reload_audio_services", b(self.reload_audio_services)),
-            (
-                "reload_audio_services_no_sudo",
-                b(self.reload_audio_services_no_sudo),
-            ),
             ("status", b(self.status)),
             ("json", b(self.json)),
             ("toggle_output", b(self.toggle_output)),

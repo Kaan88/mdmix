@@ -24,6 +24,10 @@ pub const Q_MIC_BOOST: &[u8] = &[LEAD, 0x3c, 0x02, 0x01];
 /// The answer that carries the two flag bytes. `5a 39 09 02 ..` (the answer to `5a 39 01 02`) has another layout
 /// and is not one.
 const A_FLAGS: [u8; 4] = [LEAD, 0x39, 0x05, 0x01];
+/// `5a 07 <length> <ASCII>` (doc/protocol.md, tests/vectors/status_live.json).
+const A_FIRMWARE: [u8; 2] = [LEAD, 0x07];
+/// `5a 2c 05 01 <code>` (doc/protocol.md); `5a 2c 05 00 ..` is the switch itself.
+const A_OUTPUT: [u8; 4] = [LEAD, 0x2c, 0x05, 0x01];
 const A_DAC_FILTER: [u8; 4] = [LEAD, 0x6c, 0x03, 0x01];
 const A_LIGHT: [u8; 4] = [LEAD, 0x3a, 0x02, 0x07];
 const A_RING: [u8; 4] = [LEAD, 0x3a, 0x02, 0x10];
@@ -88,8 +92,11 @@ impl DeviceStatus {
     }
 }
 
-/// The firmware answer: a length at byte 2, then that many ASCII characters.
+/// The firmware answer: `5a 07`, a length at byte 2, then that many ASCII characters.
 pub fn parse_firmware(r: &HidReport) -> Option<String> {
+    if r[..2] != A_FIRMWARE {
+        return None;
+    }
     let n = usize::from(r[2]);
     let text = r.get(3..3 + n).unwrap_or(&r[3..]);
     if n == 0 || !text.is_ascii() {
@@ -99,9 +106,28 @@ pub fn parse_firmware(r: &HidReport) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
-/// The output code is byte 4 of the answer.
-pub fn parse_output(r: &HidReport) -> String {
-    Output::from_code(r[4]).map_or_else(|| format!("0x{:02x}", r[4]), |o| o.name().to_string())
+/// The output code is byte 4 of the answer `5a 2c 05 01 <code>`; any other report is no output answer.
+pub fn parse_output(r: &HidReport) -> Option<String> {
+    (r[..4] == A_OUTPUT).then(|| {
+        Output::from_code(r[4]).map_or_else(|| format!("0x{:02x}", r[4]), |o| o.name().to_string())
+    })
+}
+
+/// Whether `r` can be the answer to the query `q` (the bytes sent, without padding): the same lead and command
+/// byte, and where the G6 answers several things under one command, the same subject. A report that arrives
+/// unasked (the G6 tells about knob turns and earlier writes on its own) or answers another query is not one.
+pub fn answers(q: &[u8], r: &HidReport) -> bool {
+    if q.len() < 2 || r[..2] != q[..2] {
+        return false;
+    }
+    match q[1] {
+        // a parameter: 5a 11 03 01 <bank> <id> -> 5a 11 08 01 00 <bank> <id> ..
+        0x11 => q.len() >= 6 && r[2..5] == [0x08, 0x01, 0x00] && r[5..7] == q[4..6],
+        0x07 => true,
+        0x2c => r[..4] == A_OUTPUT,
+        // the rest answer with their own length at byte 2 and the query's subject at byte 3
+        _ => q.len() < 4 || r[3] == q[3],
+    }
 }
 
 /// The two flag bytes and the switches known in them. Bit 0x40 of the second byte is set while the ring is dark.
@@ -251,10 +277,18 @@ fn smart_volume_mode_text(v: f64) -> String {
 /// Asks the G6 for everything in [`DeviceStatus`]. `query` gets the bytes to send (no report id, no padding) and
 /// returns the answer, or `None` when there is none. The queries go out in a fixed order, which the transcript in
 /// `tests/vectors/status_live.json` holds.
+///
+/// When neither of the first two queries (firmware, output) gets any answer, the G6 is taken to be silent and the
+/// empty status is returned at once, rather than waiting out every remaining query.
 pub fn collect_status(mut query: impl FnMut(&[u8]) -> Option<HidReport>) -> DeviceStatus {
+    let firmware = query(Q_FIRMWARE);
+    let output = query(Q_OUTPUT);
+    if firmware.is_none() && output.is_none() {
+        return DeviceStatus::default();
+    }
     let mut s = DeviceStatus {
-        firmware: query(Q_FIRMWARE).as_ref().and_then(parse_firmware),
-        output: query(Q_OUTPUT).as_ref().map(parse_output),
+        firmware: firmware.as_ref().and_then(parse_firmware),
+        output: output.as_ref().and_then(parse_output),
         ..DeviceStatus::default()
     };
     if let Some(f) = query(Q_FLAGS).as_ref().and_then(parse_mode_flags) {
@@ -428,11 +462,81 @@ mod tests {
     }
 
     #[test]
+    fn firmware_and_output_need_their_own_prefix() {
+        // tests/vectors/status_live.json: 5a 07 10 "2.1.250903.1324", 5a 2c 05 01 02
+        let fw = crate::wire::unhex("5a0710322e312e3235303930332e31333234").unwrap();
+        assert_eq!(
+            parse_firmware(&hid(&fw)).as_deref(),
+            Some("2.1.250903.1324")
+        );
+        assert_eq!(
+            parse_output(&hid(&[0x5a, 0x2c, 0x05, 0x01, 0x02])).as_deref(),
+            Some("Speakers")
+        );
+        // foreign and unsolicited reports: a DAC filter answer, a knob report, a parameter answer
+        for foreign in [
+            &[0x5a, 0x6c, 0x03, 0x01, 0x02][..],
+            &[0x5a, 0x6e, 0x02, 0x01],
+            &[0x5a, 0x11, 0x32, 0x01, 0x00, 0x96, 0x01],
+            &[0x5a, 0x2c, 0x05, 0x00, 0x04],
+        ] {
+            assert_eq!(parse_output(&hid(foreign)), None, "{foreign:x?}");
+            assert_eq!(parse_firmware(&hid(foreign)), None, "{foreign:x?}");
+        }
+    }
+
+    #[test]
+    fn an_answer_must_match_its_query() {
+        let r = |b: &[u8]| hid(b);
+        assert!(answers(
+            Q_FIRMWARE,
+            &r(&[0x5a, 0x07, 0x03, b'1', b'.', b'0'])
+        ));
+        assert!(answers(Q_OUTPUT, &r(&[0x5a, 0x2c, 0x05, 0x01, 0x04])));
+        assert!(!answers(Q_OUTPUT, &r(&[0x5a, 0x2c, 0x05, 0x00, 0x04])));
+        assert!(answers(Q_FLAGS, &r(&[0x5a, 0x39, 0x05, 0x01, 0x20])));
+        assert!(answers(Q_LIGHT, &r(&[0x5a, 0x3a, 0x02, 0x07])));
+        assert!(!answers(Q_LIGHT, &r(&[0x5a, 0x3a, 0x02, 0x10])));
+        let eq = params::query(params::EQ);
+        let mut a = vec![0x5a, 0x11, 0x08, 0x01, 0x00, eq[4], eq[5]];
+        assert!(answers(&eq, &r(&a)));
+        a[6] ^= 1;
+        assert!(!answers(&eq, &r(&a)));
+        for unsolicited in [
+            &[0x5a, 0x6c, 0x03, 0x01, 0x02][..],
+            &[0x5a, 0x6e, 0x02, 0x01],
+            &[0x5a, 0x11, 0x32, 0x01, 0x00, 0x96, 0x01],
+        ] {
+            for q in [Q_FIRMWARE, Q_OUTPUT, Q_FLAGS, &eq[..]] {
+                assert!(!answers(q, &r(unsolicited)), "{q:x?} {unsolicited:x?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_silent_g6_is_given_up_on_after_two_queries() {
+        let mut asked = 0;
+        let s = collect_status(|_| {
+            asked += 1;
+            None
+        });
+        assert_eq!(asked, 2);
+        assert_eq!(s, DeviceStatus::default());
+        // one answer is enough to keep asking
+        let mut asked = 0;
+        collect_status(|q| {
+            asked += 1;
+            (q == Q_OUTPUT).then(|| hid(&[0x5a, 0x2c, 0x05, 0x01, 0x02]))
+        });
+        assert!(asked > 2);
+    }
+
+    #[test]
     fn only_queries_sbc_sends() {
         let mut asked = Vec::new();
         collect_status(|q| {
             asked.push(q.to_vec());
-            None
+            (q == Q_FIRMWARE).then(|| hid(&[0x5a, 0x07, 0x01, b'1']))
         });
         // the old mode-flag and light queries were never answered and cost 500 ms each
         assert!(asked.iter().all(|q| q[1] != 0x02), "{asked:x?}");

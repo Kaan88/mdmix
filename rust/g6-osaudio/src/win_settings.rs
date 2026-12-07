@@ -15,7 +15,7 @@ use windows::core::{GUID, HSTRING, PCWSTR};
 use crate::Flow;
 use crate::settings::{
     DefaultRole, EndpointDefaults, OsSettings, SpeakerEndpoint, SpeakerSetup, apply_speaker_setup,
-    balance_levels, balance_of,
+    balance_of, balance_write,
 };
 use crate::win::{ComGuard, core_error, device_id, endpoint_of, enumerator, flow_of, g6_devices};
 use std::ffi::c_void;
@@ -27,6 +27,7 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Variant::VT_UI4;
 use windows::core::BOOL;
 
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
@@ -120,8 +121,8 @@ pub(crate) fn endpoint_named(short: &str) -> std::result::Result<(Flow, IMMDevic
 
 pub fn set_default_endpoint(short: &str, role: DefaultRole) -> std::result::Result<(), String> {
     let _com = ComGuard::new();
-    let (_, dev) = endpoint_named(short)?;
-    make_default(&dev, short, role)
+    let (flow, dev) = endpoint_named(short)?;
+    make_default(&dev, flow_of(flow), short, role)
 }
 
 pub fn set_default_endpoint_of(
@@ -131,15 +132,23 @@ pub fn set_default_endpoint_of(
 ) -> std::result::Result<(), String> {
     let _com = ComGuard::new();
     let dev = endpoint_of(flow_of(flow), short)?;
-    make_default(&dev, short.unwrap_or("the G6 playback endpoint"), role)
+    let name = short.unwrap_or(match flow {
+        Flow::Playback => "the G6 playback endpoint",
+        Flow::Recording => "the G6 recording endpoint",
+    });
+    make_default(&dev, flow_of(flow), name, role)
 }
 
+/// Sets each role, then reads every one back with `GetDefaultAudioEndpoint`: the call's success alone doesn't say
+/// Windows made the switch.
 fn make_default(
     dev: &IMMDevice,
+    flow: EDataFlow,
     short: &str,
     role: DefaultRole,
 ) -> std::result::Result<(), String> {
-    let id = HSTRING::from(device_id(dev).map_err(core_error)?);
+    let own = device_id(dev).map_err(core_error)?;
+    let id = HSTRING::from(own.as_str());
     let policy = policy_config()?;
     let mut roles = Vec::new();
     if role.device() {
@@ -148,13 +157,25 @@ fn make_default(
     if role.communication() {
         roles.push(eCommunications);
     }
-    for r in roles {
+    for r in &roles {
         // SAFETY: `id` is a NUL-terminated wide string that outlives the call; the role is a plain enum.
-        unsafe { policy.SetDefaultEndpoint(PCWSTR(id.as_ptr()), r) }
+        unsafe { policy.SetDefaultEndpoint(PCWSTR(id.as_ptr()), *r) }
             .ok()
             .map_err(|e| format!("Windows did not make {short} a default device: {e}"))?;
     }
-    Ok(())
+    let en = enumerator().map_err(core_error)?;
+    let got: Vec<(&str, Option<String>)> = roles
+        .iter()
+        .map(|r| {
+            let name = match *r {
+                x if x == eConsole => "console",
+                x if x == eMultimedia => "multimedia",
+                _ => "communications",
+            };
+            (name, default_of(&en, flow, *r))
+        })
+        .collect();
+    crate::settings::check_defaults(short, &own, &got)
 }
 
 fn default_of(
@@ -218,11 +239,7 @@ pub fn set_balance(
     let _com = ComGuard::new();
     let dev = endpoint_of(flow_of(flow), short)?;
     let (vol, levels) = channel_volumes(&dev).map_err(core_error)?;
-    if levels.len() < 2 {
-        return Err("This G6 endpoint has one channel, so it has no balance.".into());
-    }
-    let loud = levels[0].max(levels[1]);
-    for (ch, level) in balance_levels(loud, balance).into_iter().enumerate() {
+    for (ch, level) in balance_write(&levels, balance)?.into_iter().enumerate() {
         // SAFETY: an owned interface pointer used on this thread only; channel 0 and 1 exist (checked above);
         // the level is 0..1; null event context, as for the other writes.
         unsafe { vol.SetChannelVolumeLevelScalar(ch as u32, level, std::ptr::null()) }
@@ -342,7 +359,17 @@ impl SpeakerEndpoint for PolicyEndpoint {
         }
         .ok()
         .ok()?;
-        u32::try_from(&value).ok()
+        ui4(&value)
+    }
+}
+
+/// The value of a VT_UI4 variant; anything else (VT_EMPTY for a missing key among them) is `None`, as in
+/// `win.rs`'s `property`. `u32::try_from` would read VT_EMPTY as 0.
+fn ui4(value: &PROPVARIANT) -> Option<u32> {
+    // SAFETY: the tag is read first, and the u32 member only when the tag says it holds one.
+    unsafe {
+        let inner = &value.Anonymous.Anonymous;
+        (inner.vt == VT_UI4).then(|| inner.Anonymous.ulVal)
     }
 }
 
@@ -362,5 +389,19 @@ pub fn read_settings() -> OsSettings {
     OsSettings {
         defaults: read_defaults().ok(),
         balance: read_balance().ok(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_ui4_variant_is_a_mask() {
+        assert_eq!(ui4(&PROPVARIANT::default()), None);
+        assert_eq!(ui4(&PROPVARIANT::from(0x60Fu32)), Some(0x60F));
+        assert_eq!(ui4(&PROPVARIANT::from(0u32)), Some(0));
+        assert_eq!(ui4(&PROPVARIANT::from(3i32)), None);
+        assert_eq!(ui4(&PROPVARIANT::from("3")), None);
     }
 }

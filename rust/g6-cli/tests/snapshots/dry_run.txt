@@ -31,14 +31,13 @@ dry run: would send 2 HID reports
 $ g6 --dry-run --playback-volume 40 --playback-volume-channels Left
 dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
 dry run: skipping the HID availability check
-dry run: would send 1 USB control request
+dry run: would set the Windows volume of the G6 playback endpoint (left channel) to 40%
 [exit 0]
 
 $ g6 --dry-run --playback-volume 40 --playback-volume-channels Left --debug
 dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
 dry run: skipping the HID availability check
-dry run: would send 1 USB control request
-  usb 1: type 21, request 01, value 0102, index 0001, length 0200, data 68f2
+dry run: would set the Windows volume of the G6 playback endpoint (left channel) to 40%
 [exit 0]
 
 $ g6 --dry-run --lighting-rgb 10 20 30
@@ -79,7 +78,7 @@ dry run: would send 2 HID reports
 $ g6 --dry-run --toggle-output
 dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
 dry run: skipping the HID availability check
-toggling the output: Speakers -> Headphones
+toggling the output: Speakers -> Headphones (the G6's output could not be read; going by the last toggle)
 dry run: the G6 is not read, so the output's SBX switches and EQ are not put back after the switch
 dry run: would send 2 HID reports
 [exit 0]
@@ -87,7 +86,7 @@ dry run: would send 2 HID reports
 $ g6 --dry-run --toggle-output --debug
 dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
 dry run: skipping the HID availability check
-toggling the output: Speakers -> Headphones
+toggling the output: Speakers -> Headphones (the G6's output could not be read; going by the last toggle)
 dry run: the G6 is not read, so the output's SBX switches and EQ are not put back after the switch
 dry run: would send 2 HID reports
   hid 1: 005a2c0500040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
@@ -112,20 +111,15 @@ dry run: would send 2 HID reports
   hid 2: 005a110301961900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 [exit 0]
 
-$ g6 --dry-run --claim-and-release --playback-mute Enabled
+$ g6 --dry-run --playback-mute Enabled
 dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
 dry run: skipping the HID availability check
-dry run: not claiming the USB audio interface from the kernel driver
-dry run: would send 1 USB control request
-dry run: not releasing the USB audio interface (nothing was claimed)
+dry run: would set the Windows mute of the G6 playback endpoint on
 [exit 0]
 
-$ g6 --dry-run --claim-and-release --playback-mute Enabled --debug
+$ g6 --dry-run --playback-mute Enabled --debug
 dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
 dry run: skipping the HID availability check
-dry run: not claiming the USB audio interface from the kernel driver
-dry run: would send 1 USB control request
-  usb 1: type 21, request 01, value 0001, index 0001, length 0100, data 01
-dry run: not releasing the USB audio interface (nothing was claimed)
+dry run: would set the Windows mute of the G6 playback endpoint on
 [exit 0]
 

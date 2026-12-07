@@ -1,7 +1,7 @@
 //! The real G6 over HID (`g6-device`), reporting each step on the way.
 //!
-//! USB Audio Control isn't built yet (phase 4 of `doc/rust-port.md`), so USB writes and the claim fail with
-//! [`USB_NOT_BUILT`]. Nothing here builds command bytes: it sends the reports `g6-proto` built.
+//! USB Audio Control isn't built (phase 4 of `doc/rust-port.md`): the volume and mute options go through Windows
+//! instead (`crate::os_volume`). [`USB_NOT_BUILT`] is what the test UI says for a USB write. Nothing here builds command bytes: it sends the reports `g6-proto` built.
 
 use std::ffi::CString;
 use std::io::Write;
@@ -11,10 +11,10 @@ use crate::CliError;
 use crate::transport::{AVAILABILITY_CHECK_INTERVAL, Transport, plural};
 use g6_device::{DeviceError, Handle, Hid, Lookup, detect_error};
 use g6_proto::status::DeviceStatus;
-use g6_proto::wire::{HidReport, UsbRequest, hex};
+use g6_proto::wire::{HidReport, hex};
 
 /// What a USB Audio Control write says until phase 4.
-pub const USB_NOT_BUILT: &str = "USB Audio Control (volumes, mutes, speaker layout) isn't built yet in the Rust \
+pub const USB_NOT_BUILT: &str = "USB Audio Control (volumes, mutes) isn't built yet in the Rust \
                                  port; only HID settings can be written";
 
 /// The udev rule that lets a normal user open the G6.
@@ -100,8 +100,8 @@ impl HidTransport {
         Ok(())
     }
 
-    fn print_open_failure(p: &str, e: &CliError, out: &mut dyn Write) -> Result<(), CliError> {
-        writeln!(out, "could not open the G6 at {p}: {e}")?;
+    /// The udev hint after a failed open on Linux (the error itself ends the run).
+    fn print_open_failure(out: &mut dyn Write) -> Result<(), CliError> {
         writeln!(
             out,
             "On Linux this usually means the current user may not access the device. A file in /etc/udev/rules.d/ \
@@ -157,48 +157,32 @@ impl Transport for HidTransport {
         self.check_hid_available(out, err)
     }
 
-    fn is_audio_available(&mut self) -> bool {
-        false
-    }
-
-    fn claim_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
-        Err(CliError::msg(USB_NOT_BUILT))
-    }
-
-    fn release_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
-        Ok(())
-    }
-
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError> {
+        // the held handle (a lighting effect) and a fresh one fail alike: the error ends the run with exit code 1
         if let Some(h) = &self.held {
             return Self::write_reports(h, reports, self.debug, out);
         }
-        let p = self.path_repr();
-        let debug = self.debug;
-        let sent = (|| -> Result<(), CliError> {
-            let h = self.hid.open(&self.path).map_err(device_error)?;
-            let [manufacturer, product, serial] =
-                h.strings().map(|s| s.unwrap_or_else(|| "unknown".into()));
-            writeln!(
-                out,
-                "opened the G6: manufacturer {manufacturer}, product {product}, serial {serial}"
-            )?;
-            let written = h
-                .set_nonblocking()
-                .map_err(device_error)
-                .and_then(|()| Self::write_reports(&h, reports, debug, out));
-            drop(h);
-            written
-        })();
-        match sent {
-            Ok(()) => Ok(()),
-            // reported and then carried on with, so the exit code stays 0
-            Err(e) => Self::print_open_failure(&p, &e, out),
-        }
-    }
-
-    fn send_usb(&mut self, _requests: &[UsbRequest], _out: &mut dyn Write) -> Result<(), CliError> {
-        Err(CliError::msg(USB_NOT_BUILT))
+        let h = match self.hid.open(&self.path) {
+            Ok(h) => h,
+            Err(e) => {
+                let e = device_error(e);
+                if cfg!(target_os = "linux") {
+                    Self::print_open_failure(out)?;
+                }
+                return Err(CliError::Msg(format!(
+                    "could not open the G6 at {}: {e}",
+                    self.path_repr()
+                )));
+            }
+        };
+        let [manufacturer, product, serial] =
+            h.strings().map(|s| s.unwrap_or_else(|| "unknown".into()));
+        writeln!(
+            out,
+            "opened the G6: manufacturer {manufacturer}, product {product}, serial {serial}"
+        )?;
+        h.set_nonblocking().map_err(device_error)?;
+        Self::write_reports(&h, reports, self.debug, out)
     }
 
     fn hold_hid_open(&mut self) -> Result<(), CliError> {
@@ -215,7 +199,7 @@ impl Transport for HidTransport {
     }
 
     fn query(&mut self, payload: &[u8]) -> Option<HidReport> {
-        self.hid.query(&self.path, payload).ok().flatten()
+        self.hid.ask(&self.path, payload)
     }
 }
 

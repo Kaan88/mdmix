@@ -287,7 +287,7 @@ fn poll(rx: Receiver<Cmd>, proxy: EventLoopProxy<UserEvent>, peak: &Peak) {
             Ok(Cmd::Start) => {}
             Err(RecvTimeoutError::Timeout) => {
                 let Some(m) = &meter else { continue };
-                let [left, right] = m.peaks();
+                let [left, right] = m.peaks().unwrap_or([0.0, 0.0]);
                 // Music plays the louder of the two: a peak either channel reaches is what is heard.
                 peak.set(left.max(right) as f32);
                 let event = MeterEvent::Peaks {

@@ -378,6 +378,25 @@ pub fn set_endpoint_volume(flow: Flow, endpoint: Option<&str>, percent: i64) -> 
     }
 }
 
+/// Sets one channel's Windows volume of a G6 endpoint (`IAudioEndpointVolume::SetChannelVolumeLevelScalar`):
+/// `channel` 0 is left, 1 right; 0..100 %, clamped. `endpoint` as for [`set_endpoint_volume`].
+pub fn set_endpoint_channel_volume(
+    flow: Flow,
+    endpoint: Option<&str>,
+    channel: u32,
+    percent: i64,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::set_endpoint_channel_volume(flow, endpoint, channel, percent)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (flow, endpoint, channel, percent);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
 /// Sets the Windows mute of a G6 endpoint; `endpoint` as for [`set_endpoint_volume`].
 pub fn set_endpoint_mute(flow: Flow, endpoint: Option<&str>, muted: bool) -> Result<(), String> {
     #[cfg(windows)]
@@ -401,6 +420,19 @@ pub fn set_monitoring_mute(strip: &str, muted: bool) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = (strip, muted);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
+/// As [`set_monitoring_level`], for one channel (`IAudioVolumeLevel::SetLevel`): 0 is left, 1 right.
+pub fn set_monitoring_channel_level(strip: &str, channel: u32, db: f64) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::set_monitoring_channel_level(strip, channel, db)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (strip, channel, db);
         Err(NOT_AVAILABLE.into())
     }
 }
@@ -755,6 +787,19 @@ pub fn probe_answer(hr: i32) -> Result<bool, ProbeError> {
     }
 }
 
+/// Whether an `IsFormatSupported` answer is one of the expected ones (taken, not taken, can't be asked). A probe
+/// that met any other HRESULT (the device going away mid-probe, say) is not cached, so the next read asks again.
+pub fn probe_answer_expected(hr: i32) -> bool {
+    const S_FALSE: i32 = 1;
+    matches!(
+        hr,
+        0 | S_FALSE
+            | AUDCLNT_E_UNSUPPORTED_FORMAT
+            | AUDCLNT_E_DEVICE_IN_USE
+            | AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED
+    )
+}
+
 /// The default format of a G6 endpoint and the formats it takes; `endpoint` as for [`set_endpoint_volume`].
 /// A list `cache` holds for the endpoint is used as it is, so a read costs one property read; otherwise it is
 /// probed when `probe` is true, and with `probe` false only the current format is listed ([`Probe::NotYet`]).
@@ -776,9 +821,45 @@ pub fn read_formats(
     }
 }
 
+/// The two calls a format change makes on one endpoint: `IPolicyConfig::SetDeviceFormat` and a read of the device
+/// format back from the property store; fakes in the tests.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) trait FormatEndpoint {
+    fn set_format(&mut self, f: &DeviceFormat) -> Result<(), String>;
+    /// The device format Windows holds now, and when it is no PCM choice its description.
+    fn current(&mut self) -> (Option<DeviceFormat>, Option<String>);
+}
+
+/// The format write, judged by what Windows holds afterwards rather than by the call's HRESULT (which can be an
+/// error with the format stored, or success with it left alone): `Ok` when the device format read back is the
+/// requested choice, otherwise an error that names what Windows actually uses.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn apply_device_format<E: FormatEndpoint>(
+    ep: &mut E,
+    want: DeviceFormat,
+) -> Result<(), String> {
+    let wrote = ep.set_format(&want);
+    let (now, text) = ep.current();
+    if now.is_some_and(|n| n.same_choice(&want)) {
+        return Ok(());
+    }
+    let why = wrote
+        .err()
+        .unwrap_or_else(|| "the format did not change".into());
+    let have = now
+        .map(|n| n.label_with_channels())
+        .or(text)
+        .unwrap_or_else(|| "a format that could not be read".into());
+    Err(format!(
+        "Windows did not take {} ({why}); it uses {have}.",
+        want.label_with_channels()
+    ))
+}
+
 /// Sets the default (shared mode) format of a G6 endpoint, as Windows' "Default Format" box and SBC's "Audio
 /// Quality" do: the undocumented `IPolicyConfig::SetDeviceFormat`, with the 32-bit float mix format of the same
-/// rate and channels. `endpoint` as for [`set_endpoint_volume`].
+/// rate and channels. `endpoint` as for [`set_endpoint_volume`]. Success is judged by reading the device format
+/// back (see [`apply_device_format`]); an error names the format Windows uses.
 pub fn set_device_format(
     flow: Flow,
     endpoint: Option<&str>,
@@ -823,8 +904,9 @@ impl OutputMeter {
     }
 
     /// The peak of each metering channel, 0.0..=1.0, left first: the endpoint's first two channels, or its one mono
-    /// reading for both. A failed read (device gone) gives `[0.0, 0.0]`.
-    pub fn peaks(&self) -> [f64; 2] {
+    /// reading for both. A failed read (the device went away, say) is an error, so the caller can tell it from
+    /// silence and open the meter again.
+    pub fn peaks(&self) -> Result<[f64; 2], String> {
         #[cfg(windows)]
         {
             self.0.peaks()
@@ -833,6 +915,16 @@ impl OutputMeter {
         {
             match self.0 {}
         }
+    }
+}
+
+/// The left and right peaks from an endpoint's per-channel readings: a mono endpoint's one reading for both,
+/// `None` without any channel.
+pub fn two_channel_peaks(values: &[f32]) -> Option<[f64; 2]> {
+    match values {
+        [] => None,
+        [mono] => Some([f64::from(*mono); 2]),
+        [l, r, ..] => Some([f64::from(*l), f64::from(*r)]),
     }
 }
 
@@ -1224,6 +1316,81 @@ mod tests {
             probe_answer(AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED),
             Err(ProbeError::ExclusiveNotAllowed)
         );
+        for hr in [
+            0,
+            1,
+            AUDCLNT_E_UNSUPPORTED_FORMAT,
+            AUDCLNT_E_DEVICE_IN_USE,
+            AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED,
+        ] {
+            assert!(probe_answer_expected(hr), "{hr:x}");
+        }
+        // AUDCLNT_E_DEVICE_INVALIDATED, E_FAIL: not cached
+        assert!(!probe_answer_expected(0x8889_0004_u32 as i32));
+        assert!(!probe_answer_expected(0x8000_4005_u32 as i32));
+    }
+
+    /// A fake endpoint: `stores` says whether SetDeviceFormat keeps the format, `fails` whether it says so.
+    struct FakeFormat {
+        now: Option<DeviceFormat>,
+        stores: bool,
+        fails: bool,
+    }
+
+    impl FormatEndpoint for FakeFormat {
+        fn set_format(&mut self, f: &DeviceFormat) -> Result<(), String> {
+            if self.stores {
+                self.now = Some(*f);
+            }
+            if self.fails {
+                Err("Element not found. (0x80070490)".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn current(&mut self) -> (Option<DeviceFormat>, Option<String>) {
+            (self.now, None)
+        }
+    }
+
+    #[test]
+    fn a_format_write_is_judged_by_its_read_back() {
+        let old = DeviceFormat::pcm(2, 16, 16, 48_000);
+        let want = DeviceFormat::pcm(2, 24, 24, 96_000);
+        let fake = |stores, fails| FakeFormat {
+            now: Some(old),
+            stores,
+            fails,
+        };
+        assert_eq!(apply_device_format(&mut fake(true, false), want), Ok(()));
+        // an error HRESULT with the format stored is success
+        assert_eq!(apply_device_format(&mut fake(true, true), want), Ok(()));
+        // S_OK with nothing stored is not
+        let e = apply_device_format(&mut fake(false, false), want).unwrap_err();
+        assert!(
+            e.contains("did not change") && e.contains("16 bit, 48 kHz"),
+            "{e}"
+        );
+        let e = apply_device_format(&mut fake(false, true), want).unwrap_err();
+        assert!(
+            e.contains("0x80070490") && e.contains("16 bit, 48 kHz"),
+            "{e}"
+        );
+        // nothing readable
+        let mut gone = FakeFormat {
+            now: None,
+            stores: false,
+            fails: false,
+        };
+        let e = apply_device_format(&mut gone, want).unwrap_err();
+        assert!(e.contains("could not be read"), "{e}");
+    }
+
+    #[test]
+    fn peaks_take_the_first_two_channels() {
+        assert_eq!(two_channel_peaks(&[]), None);
+        assert_eq!(two_channel_peaks(&[0.5]), Some([0.5, 0.5]));
+        assert_eq!(two_channel_peaks(&[0.25, 0.5, 1.0]), Some([0.25, 0.5]));
     }
 
     #[cfg(not(windows))]

@@ -19,7 +19,7 @@ use g6_proto::eq_presets::find_eq_preset;
 use g6_proto::memory::OutputSettings;
 use g6_proto::model::Output;
 use g6_proto::numtext::float_text;
-use g6_proto::plan::Host;
+use g6_proto::plan::{Action, Host};
 use g6_proto::sbx_profiles::find_sbx_profile;
 use g6_proto::wire::{Batch, ProtoError};
 
@@ -39,9 +39,6 @@ pub fn parse_cli_args(argv: &[String], io: &mut Io) -> Result<Cli, CliError> {
             return Err(CliError::Exit(e.exit_code()));
         }
     };
-    if cli.reload_audio_services_no_sudo {
-        cli.reload_audio_services = true;
-    }
     let refuse = |message: &str, io: &mut Io| -> Result<Cli, CliError> {
         writeln!(io.out, "{message}")?;
         write!(io.out, "{}", args::render_help())?;
@@ -104,12 +101,19 @@ impl Cli {
         !c.has_action()
     }
 
-    /// Whether anything is left for the G6 once the status, a profile save and the Windows settings are taken out.
+    /// Whether anything is left for the G6 once the status, a profile save and the Windows settings (the speaker
+    /// layouts among them: they send the G6 nothing) are taken out.
     pub fn needs_device(&self) -> bool {
         let mut c = self.clone();
         c.status = false;
         c.profile_save = None;
         c.clear_os_settings();
+        c.playback_speakers_to_stereo = false;
+        c.playback_speakers_to_5_1 = false;
+        c.playback_speakers_to_7_1 = false;
+        c.playback_headphones_to_stereo = false;
+        c.playback_headphones_to_5_1 = false;
+        c.playback_headphones_to_7_1 = false;
         c.has_action()
     }
 
@@ -181,8 +185,11 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
         }
     }
 
-    // the Windows settings need no G6 over HID: a command line with nothing else opens no device
+    // the Windows settings and speaker layouts need no G6 over HID: a command line with nothing else opens no device
     if !cli.needs_device() {
+        for action in cli.to_request().actions() {
+            crate::os_settings::apply_speaker_layout(&action, cli.dry_run, env, io)?;
+        }
         return crate::os_settings::apply_os_settings(&cli, env, io);
     }
     let mut device = env.open_device(cli.dry_run, cli.debug, io.out)?;
@@ -216,80 +223,110 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
     Ok(())
 }
 
-/// What applying needs from outside the request: the toggle state file and the current output.
+/// What applying needs from outside the request: the output in use, the toggle state file and the output memory.
 struct CliHost<'a> {
     out: &'a mut dyn Write,
     env: &'a mut dyn Env,
     dry_run: bool,
     /// The output memory to write once the switch it was made for is sent.
     pending: Option<PendingMemory>,
+    /// The output a toggle switches to, recorded in the state file once the switch is sent.
+    toggled: Option<Output>,
 }
 
 impl CliHost<'_> {
+    fn say(&mut self, line: &str) -> Result<(), String> {
+        writeln!(self.out, "{line}").map_err(|e| e.to_string())
+    }
+
+    /// The output to toggle to: away from the one the G6 says it uses. The state file is only a fallback for a G6
+    /// that can't be read (a dry run without one, say); without either the toggle goes to Speakers.
     fn toggle(&mut self) -> Result<Output, String> {
-        let path: PathBuf = self.env.toggle_state_path();
-        let shown = path.to_string_lossy().into_owned();
-        let io_err = |e: io::Error| os_error_text(&e, &shown);
-        let next = if path.exists() {
-            let current = decode_text_file(&std::fs::read(&path).map_err(io_err)?)?;
-            let next = if current == "Headphones" {
+        let other = |o: Output| {
+            if o == Output::Headphones {
                 Output::Speakers
             } else {
                 Output::Headphones
-            };
-            writeln!(
-                self.out,
-                "toggling the output: {current} -> {}",
-                next.name()
-            )
-            .map_err(|e| e.to_string())?;
-            next
-        } else {
-            writeln!(
-                self.out,
-                "toggling the output: no earlier state, using Speakers"
-            )
-            .map_err(|e| e.to_string())?;
-            Output::Speakers
+            }
         };
-        // recorded even in a dry run
-        std::fs::write(&path, next.name()).map_err(io_err)?;
+        let next = match self.env.read_output() {
+            Ok(Some(current)) => {
+                let next = other(current);
+                self.say(&format!(
+                    "toggling the output: {} -> {}",
+                    current.name(),
+                    next.name()
+                ))?;
+                next
+            }
+            _ => match self.last_toggled()? {
+                Some(current) => {
+                    let next = if current == "Headphones" {
+                        Output::Speakers
+                    } else {
+                        Output::Headphones
+                    };
+                    self.say(&format!(
+                        "toggling the output: {current} -> {} (the G6's output could not be read; going by the last toggle)",
+                        next.name()
+                    ))?;
+                    next
+                }
+                None => {
+                    self.say("toggling the output: no earlier state, using Speakers")?;
+                    Output::Speakers
+                }
+            },
+        };
+        self.toggled = Some(next);
         Ok(next)
     }
+
+    /// What the state file says the last toggle chose, `None` without a file.
+    fn last_toggled(&mut self) -> Result<Option<String>, String> {
+        let path: PathBuf = self.env.toggle_state_path();
+        if !path.exists() {
+            return Ok(None);
+        }
+        let shown = path.to_string_lossy().into_owned();
+        let bytes = std::fs::read(&path).map_err(|e| os_error_text(&e, &shown))?;
+        Ok(Some(decode_text_file(&bytes)?))
+    }
+}
+
+/// Records a sent toggle in the state file; never in a dry run.
+fn record_toggle(env: &mut dyn Env, next: Output) -> Result<(), CliError> {
+    let path = env.toggle_state_path();
+    std::fs::write(&path, next.name())
+        .map_err(|e| CliError::Msg(os_error_text(&e, &path.to_string_lossy())))
 }
 
 impl CliHost<'_> {
     /// Reads the G6, keeps the settings of the output in use, and gives what was kept for `target`. A dry run reads
     /// nothing and puts nothing back.
     fn output_memory(&mut self, target: Output) -> Result<Option<OutputSettings>, String> {
-        let say =
-            |out: &mut dyn Write, line: &str| writeln!(out, "{line}").map_err(|e| e.to_string());
         if self.dry_run {
-            say(
-                self.out,
+            self.say(
                 "dry run: the G6 is not read, so the output's SBX switches and EQ are not put back after the switch",
             )?;
             return Ok(None);
         }
         let Some(path) = self.env.output_memory_path() else {
-            say(
-                self.out,
+            self.say(
                 "warning: no per-user data folder is known, so no output settings are kept or put back; switching anyway",
             )?;
             return Ok(None);
         };
+        // the memory keeps every setting of the output being left, so this one needs the whole status
         let status = self.env.read_status().map_err(|e| e.to_string())?;
         let (restore, pending) = g6_device::switch_output_memory(&path, &status, target);
         // written only once the switch has gone out
         self.pending = Some(pending);
         if restore.is_none() && status.output.as_deref() != Some(target.name()) {
-            say(
-                self.out,
-                &format!(
-                    "no SBX and EQ settings kept for {} yet; they are kept from the next switch away from it",
-                    target.name()
-                ),
-            )?;
+            self.say(&format!(
+                "no SBX and EQ settings kept for {} yet; they are kept from the next switch away from it",
+                target.name()
+            ))?;
         }
         Ok(restore)
     }
@@ -306,37 +343,48 @@ impl Host for CliHost<'_> {
 
     fn direct_mode_on(&mut self) -> Result<Option<bool>, ProtoError> {
         if self.dry_run {
-            writeln!(
-                self.out,
-                "dry run: the G6 is not read; a real run checks whether Direct mode is on and switches it off as well"
+            self.say(
+                "dry run: the G6 is not read; a real run checks whether Direct mode is on and switches it off as well",
             )
-            .map_err(|e| ProtoError(e.to_string()))?;
+            .map_err(ProtoError)?;
             return Ok(None);
         }
         // a read that fails says nothing about Direct mode: S/PDIF Direct goes alone, as in the window
-        Ok(self.env.read_status().ok().and_then(|s| s.direct_mode))
+        Ok(self.env.read_direct_mode().ok().flatten())
     }
 
     fn current_output(&mut self) -> Output {
-        if !self.dry_run
-            && let Ok(status) = self.env.read_status()
-            && let Some(output) = status.output.as_deref().and_then(Output::from_name)
-        {
-            return output;
+        self.known_output().unwrap_or(Output::Headphones)
+    }
+
+    /// A dry run shows the Headphones settings (and says so); a real run that can't read the output refuses.
+    fn known_output(&mut self) -> Result<Output, ProtoError> {
+        if self.dry_run {
+            return Ok(Output::Headphones);
         }
-        Output::Headphones
+        match self.env.read_output() {
+            Ok(Some(o)) => Ok(o),
+            Ok(None) => Err(ProtoError(
+                "the G6 did not say which output it uses; give the output with --eq-preset-output or --sbx-profile-output".into(),
+            )),
+            Err(e) => Err(ProtoError(format!(
+                "the G6's output could not be read ({e}); give the output with --eq-preset-output or --sbx-profile-output"
+            ))),
+        }
     }
 }
 
 fn send(device: &mut dyn Transport, batch: &Batch, out: &mut dyn Write) -> Result<(), CliError> {
     match batch {
         Batch::Hid(reports) => device.send_hid(reports, out),
-        Batch::Usb(requests) => device.send_usb(requests, out),
+        // volumes and mutes go through Windows (`os_volume`) and never get here
+        Batch::Usb(_) => Err(CliError::msg(
+            "USB Audio Control requests are not sent by the Rust port",
+        )),
     }
 }
 
-/// Every requested change in order, then release and reload as asked, even after an error. An error while releasing
-/// or reloading wins over an earlier one.
+/// Every requested change in order.
 pub fn apply_requested_changes(
     device: &mut dyn Transport,
     cli: &Cli,
@@ -346,58 +394,64 @@ pub fn apply_requested_changes(
     if !device.is_hid_available_to(io.out, io.err)? {
         return Err(CliError::msg("the G6's HID interface is not available"));
     }
-    // claim_and_release cuts system audio on Linux, so it is never run unattended (see CLAUDE.md)
-    if cli.claim_and_release {
-        device.claim_audio(io.out)?;
-        if !device.is_audio_available() {
-            return Err(CliError::msg(
-                "claiming the G6's USB audio interface failed",
-            ));
-        }
+    // every volume and mute is mapped to its Windows write first, so a bad value stops the run before any write
+    let actions = cli.to_request().actions();
+    for action in &actions {
+        crate::os_volume::os_volume_of(action).map_err(CliError::Msg)?;
     }
 
-    let applied = (|| -> Result<(), CliError> {
-        for action in cli.to_request().actions() {
-            if cli.dry_run && matches!(action, g6_proto::plan::Action::SbxProfile(_, None)) {
-                writeln!(
-                    io.out,
-                    "dry run: the G6 is not read, so the profile's Headphones settings are shown (--sbx-profile-output picks)"
-                )?;
+    for action in actions {
+        if let Some(write) = crate::os_volume::os_volume_of(&action).map_err(CliError::Msg)? {
+            if cli.dry_run {
+                writeln!(io.out, "dry run: would set {}", write.describe())?;
+            } else {
+                env.os_volume(&write).map_err(CliError::Msg)?;
+                writeln!(io.out, "Windows: set {}", write.describe())?;
             }
-            let (batches, pending) = {
-                let mut host = CliHost {
-                    out: &mut *io.out,
-                    env: &mut *env,
-                    dry_run: cli.dry_run,
-                    pending: None,
-                };
-                let batches = action.batches(&mut host)?;
-                (batches, host.pending.take())
+            continue;
+        }
+        if cli.dry_run && matches!(action, Action::SbxProfile(_, None)) {
+            writeln!(
+                io.out,
+                "dry run: the G6 is not read, so the profile's Headphones settings are shown (--sbx-profile-output picks)"
+            )?;
+        }
+        let (batches, pending, toggled) = {
+            let mut host = CliHost {
+                out: &mut *io.out,
+                env: &mut *env,
+                dry_run: cli.dry_run,
+                pending: None,
+                toggled: None,
             };
-            if batches.is_empty() && action.is_speaker_layout() {
-                crate::os_settings::apply_speaker_layout(&action, cli.dry_run, env, io)?;
-            }
-            for batch in &batches {
-                send(device, batch, io.out)?;
-            }
-            if let Some(Err(e)) = pending.map(PendingMemory::commit) {
-                // the switch went; only the memory for next time is lost
-                writeln!(
-                    io.out,
-                    "warning: the output settings could not be saved ({e}); the switch was sent"
-                )?;
-            }
+            let batches = action.batches(&mut host)?;
+            (batches, host.pending.take(), host.toggled.take())
+        };
+        if batches.is_empty() && action.is_speaker_layout() {
+            crate::os_settings::apply_speaker_layout(&action, cli.dry_run, env, io)?;
         }
-        Ok(())
-    })();
-
-    if cli.claim_and_release && device.is_audio_available() {
-        device.release_audio(io.out)?;
+        for batch in &batches {
+            send(device, batch, io.out)?;
+        }
+        // the switch went out: only now is it recorded
+        if let Some(Err(e)) = toggled
+            .filter(|_| !cli.dry_run)
+            .map(|next| record_toggle(env, next))
+        {
+            writeln!(
+                io.out,
+                "warning: the toggle state could not be saved ({e}); the switch was sent"
+            )?;
+        }
+        if let Some(Err(e)) = pending.map(PendingMemory::commit) {
+            // the switch went; only the memory for next time is lost
+            writeln!(
+                io.out,
+                "warning: the output settings could not be saved ({e}); the switch was sent"
+            )?;
+        }
     }
-    if cli.reload_audio_services {
-        env.reload_audio_services(!cli.reload_audio_services_no_sudo, cli.dry_run, io.out)?;
-    }
-    applied
+    Ok(())
 }
 
 /// Streams frames until the duration runs out or Ctrl+C, then sets the static colour (red without one). A dry run
