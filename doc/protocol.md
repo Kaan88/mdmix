@@ -218,7 +218,7 @@ All use a SET_CUR (`bRequest 0x01`) with `bmRequestType 0x21` (host to device, c
 `80 bb 00 00`) and the clock selector (unit `11`, value `01`). The audio-class volume and mute requests above are in `g6-sbc-mit-a`, `-b` and `-c`.
 
 The Rust port does not send these requests itself: the HID transport and the worker refuse them
-(`HidTransport::send_usb`, `worker.rs:185`). The builders only feed dry-run output and tests. On Windows the GUI reads and
+(`HidTransport::send_usb` in `g6-cli`, `reports_with` in `g6-gui/src/worker.rs`). The builders only feed dry-run output and tests. On Windows the GUI reads and
 sets volumes through Core Audio (`g6-osaudio`).
 
 ## Readback
@@ -252,6 +252,8 @@ audio-class units and the speaker layout). Still open:
 4. The re-send after Direct mode goes off (`96 09`, `95 00`, `95 04`, `95 2c`, `95 13`, then `95 0a` = 0.0): where
    SBC's values come from, whether a readback taken while Direct mode is on is meaningful, and what `95 0a` is. mdmix
    sends none of it until this is known.
+5. Whether switching "Apply headphone virtualisation to Line Out" (`5a 39 03 00 0a <on>`) makes SBC re-send the
+   SBX switches and the EQ, as the output switch does. mdmix sends the switch alone.
 
 ## Open code questions
 
