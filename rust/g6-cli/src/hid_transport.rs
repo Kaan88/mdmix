@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crate::CliError;
 use crate::transport::{AVAILABILITY_CHECK_INTERVAL, Transport, plural};
-use g6_device::{DeviceError, Handle, Hid, Lookup, detect_error, py_bytes_repr};
+use g6_device::{DeviceError, Handle, Hid, Lookup, detect_error};
 use g6_proto::packet::{HidReport, UsbRequest, hex};
 use g6_proto::status::DeviceStatus;
 
@@ -34,13 +34,10 @@ fn device_error(e: DeviceError) -> CliError {
     CliError::Msg(e.0)
 }
 
-/// Finds the HID interface (number 4) of the G6 and reports its path.
-fn detect_hid(hid: &mut Hid, out: &mut dyn Write) -> Result<CString, CliError> {
+/// Finds the HID interface (number 4) of the G6.
+fn detect_hid(hid: &mut Hid) -> Result<CString, CliError> {
     match hid.lookup().map_err(device_error)? {
-        Lookup::Found(path) => {
-            writeln!(out, "G6 found, HID path {}", py_bytes_repr(path.as_bytes()))?;
-            Ok(path)
-        }
+        Lookup::Found(path) => Ok(path),
         Lookup::NoInterface => Err(CliError::msg(detect_error(true))),
         Lookup::NoDevice => Err(CliError::msg(detect_error(false))),
     }
@@ -50,7 +47,8 @@ impl HidTransport {
     /// Finds the G6.
     pub fn detect(debug: bool, out: &mut dyn Write) -> Result<Self, CliError> {
         let mut hid = Hid::new().map_err(device_error)?;
-        let path = detect_hid(&mut hid, out)?;
+        let path = detect_hid(&mut hid)?;
+        writeln!(out, "G6 found, HID path {}", path.to_string_lossy())?;
         Ok(HidTransport {
             hid,
             path,
@@ -63,7 +61,7 @@ impl HidTransport {
 
     /// The device path as shown to the user.
     pub fn path_repr(&self) -> String {
-        py_bytes_repr(self.path.as_bytes())
+        self.path.to_string_lossy().into_owned()
     }
 
     /// Every status query, as `g6 --status` asks them.
@@ -130,8 +128,7 @@ impl HidTransport {
             .is_none_or(|t| t.elapsed() > AVAILABILITY_CHECK_INTERVAL);
         if due {
             self.hid_checked_at = Some(Instant::now());
-            let p = self.path_repr();
-            match detect_hid(&mut self.hid, out) {
+            match detect_hid(&mut self.hid) {
                 Ok(found) => {
                     self.hid_available = found == self.path;
                     let state = if self.hid_available {
@@ -139,10 +136,10 @@ impl HidTransport {
                     } else {
                         "unavailable"
                     };
-                    writeln!(out, "HID interface {p} is {state}")?;
+                    writeln!(out, "HID interface is {state}")?;
                 }
                 Err(_) => {
-                    writeln!(err, "could not check the HID interface {p}")?;
+                    writeln!(err, "could not check the HID interface")?;
                     self.hid_available = false;
                 }
             }
@@ -184,7 +181,7 @@ impl Transport for HidTransport {
                 h.strings().map(|s| s.unwrap_or_else(|| "unknown".into()));
             writeln!(
                 out,
-                "opened {p}: manufacturer {manufacturer}, product {product}, serial {serial}"
+                "opened the G6: manufacturer {manufacturer}, product {product}, serial {serial}"
             )?;
             let written = h
                 .set_nonblocking()

@@ -30,9 +30,9 @@ Recording
   mic smart volume        off
   mic equalizer           off, preset PRESET_1
 Mixer
-  Playback vol            Speakers: 50% -10.0 dB
-  Recording               Microphone: 30% -20.5 dB (muted)
-  Monitoring              Line-in: -6.0 dB
+  playback volume         Speakers: 50% -10.0 dB
+  recording               Microphone: 30% -20.5 dB (muted)
+  monitoring              Line-in: -6.0 dB
 {
   "firmware": "2.1.250903.1324",
   "output": "Speakers",

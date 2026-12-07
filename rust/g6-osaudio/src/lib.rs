@@ -292,7 +292,7 @@ fn monitoring_text(e: &MonitoringEntry) -> String {
 pub fn format_mixer_rows(mixer: &Mixer) -> Vec<(String, String)> {
     let sections: [(&str, Vec<(&str, String)>); 3] = [
         (
-            "Playback vol",
+            "playback volume",
             mixer
                 .playback
                 .iter()
@@ -300,7 +300,7 @@ pub fn format_mixer_rows(mixer: &Mixer) -> Vec<(String, String)> {
                 .collect(),
         ),
         (
-            "Recording",
+            "recording",
             mixer
                 .recording
                 .iter()
@@ -308,7 +308,7 @@ pub fn format_mixer_rows(mixer: &Mixer) -> Vec<(String, String)> {
                 .collect(),
         ),
         (
-            "Monitoring",
+            "monitoring",
             mixer
                 .monitoring
                 .iter()
@@ -324,7 +324,7 @@ pub fn format_mixer_rows(mixer: &Mixer) -> Vec<(String, String)> {
         }
     }
     if let Some(layout) = mixer.speaker_layout.as_deref().filter(|l| !l.is_empty()) {
-        rows.push(("Speaker setup".into(), format!("{layout} (Windows)")));
+        rows.push(("speaker layout".into(), format!("{layout} (Windows)")));
     }
     rows
 }
@@ -652,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_match_python_format() {
+    fn rows_have_the_documented_layout() {
         let rows: Vec<_> = format_mixer_rows(&sample())
             .iter()
             .map(|(a, b)| format!("{a}|{b}"))
@@ -660,13 +660,13 @@ mod tests {
         assert_eq!(
             rows,
             [
-                "Playback vol|Speakers: 37% -26.5 dB",
-                "Recording|External Mic: 100% +0.0 dB (muted)",
+                "playback volume|Speakers: 37% -26.5 dB",
+                "recording|External Mic: 100% +0.0 dB (muted)",
                 "|Line In: 50% -0.0 dB",
-                "Monitoring|Line In: -9.0 dB (muted)",
+                "monitoring|Line In: -9.0 dB (muted)",
                 "|SPDIF In: not muted",
                 "|Odd: ?",
-                "Speaker setup|Stereo (Windows)",
+                "speaker layout|Stereo (Windows)",
             ]
         );
     }

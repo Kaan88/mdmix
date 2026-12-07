@@ -47,16 +47,16 @@ Run 'g6 --help' to list the options.
 [exit 2]
 
 $ g6 --dry-run --lighting-effect pulsate --lighting-effect-period -1
-dry run: no G6 found, carrying on without a device. Reason: no USB device 041e:3256 found; is the G6 plugged in, and may this user access it? (Linux needs a udev rule)
-dry run: skipping the HID availability check (device none)
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
 [stderr]
 error: --lighting-effect-period must be greater than 0 (got -1.0)
 [exit 1]
 
 $ g6 --dry-run --lighting-effect music
-dry run: no G6 found, carrying on without a device. Reason: no USB device 041e:3256 found; is the G6 plugged in, and may this user access it? (Linux needs a udev rule)
-dry run: skipping the HID availability check (device none)
-dry run: would send 9 HID reports to device none
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would send 9 HID reports
 [stderr]
 [exit 0]
 

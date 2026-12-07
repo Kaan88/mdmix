@@ -917,3 +917,155 @@ fn channel_options() {
     }
     snapshot("channels", &text);
 }
+
+fn data(name: &str) -> Vec<Value> {
+    read_json(manifest().join("tests/data").join(name))
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The lighting effects in a dry run: one period's worth of frames and then the static colour, as exact bytes.
+#[test]
+fn lighting_effect_writes() {
+    let cases = data("effect_writes.json");
+    assert_eq!(cases.len(), 6);
+    let tmp = TempDir::new("effects");
+    let failures: Vec<String> = cases.iter().filter_map(|c| replay(c, &tmp)).collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A period of 0 means the effect's own default, so it sends what no period at all sends.
+#[test]
+fn period_zero_means_the_default_period() {
+    let tmp = TempDir::new("period");
+    let sent = |extra: &[&str]| {
+        let rec = RecordingTransport::default();
+        let mut env = TestEnv {
+            device: Device::Recording(rec.clone()),
+            status: None,
+            toggle: tmp.0.join("toggle"),
+        };
+        let mut args = argv(&["--lighting-effect", "cycle"]);
+        args.extend(argv(extra));
+        let o = run(&dry(&args), &mut env);
+        assert!(o.result.is_ok(), "{:?}", o.result);
+        std::mem::take(&mut rec.log.borrow_mut().hid)
+    };
+    let default = sent(&[]);
+    assert!(!default.is_empty());
+    assert_eq!(sent(&["--lighting-effect-period", "0"]), default);
+    assert_ne!(sent(&["--lighting-effect-period", "1.5"]), default);
+}
+
+/// Awkward but valid command lines (values that start with "-", abbreviations, "=") are read as recorded: the
+/// listed options get the listed values, every other option keeps its default.
+#[test]
+fn awkward_command_lines_are_read_as_recorded() {
+    let cases = data("argv_read.json");
+    assert_eq!(cases.len(), 38);
+    let defaults = args::parse(&[]).unwrap().py_values();
+    for case in cases {
+        let args = strings(&case["argv"]);
+        let changed = case["changed"].as_object().unwrap();
+        let cli = args::parse(&args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        let got = cli.py_values();
+        assert_eq!(got.len(), defaults.len());
+        for ((dest, value), (_, default)) in got.iter().zip(&defaults) {
+            let want = changed
+                .get(*dest)
+                .map_or(default.as_str(), |v| v.as_str().unwrap());
+            assert_eq!(value, want, "{args:?} {dest}");
+        }
+        for dest in changed.keys() {
+            assert!(
+                got.iter().any(|(d, _)| d == dest),
+                "{args:?}: unknown {dest}"
+            );
+        }
+    }
+}
+
+/// Awkward command lines that are refused (or ask for help) end with the recorded exit code.
+#[test]
+fn awkward_command_lines_are_refused_as_recorded() {
+    let cases = data("argv_refused.json");
+    assert_eq!(cases.len(), 55);
+    for case in cases {
+        let args = strings(&case["argv"]);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let result = parse_cli_args(
+            &args,
+            &mut Io {
+                out: &mut out,
+                err: &mut err,
+            },
+        );
+        let code = case["exit"].as_i64().unwrap() as i32;
+        match result {
+            Err(CliError::Exit(c)) => assert_eq!(c, code, "{args:?}"),
+            r => panic!("{args:?}: {r:?}"),
+        }
+        if case["help"].as_bool().unwrap() {
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                args::render_help(),
+                "{args:?}"
+            );
+        } else if code == 0 {
+            let version = format!(
+                "g6 {}
+",
+                g6_cli::VERSION
+            );
+            assert_eq!(String::from_utf8(out).unwrap(), version, "{args:?}");
+        } else {
+            assert!(out.is_empty() && !err.is_empty(), "{args:?}");
+        }
+    }
+}
+
+/// Number formatting that `--json` output and the text status depend on, over a sweep of values: shortest repr,
+/// `%g`, rounding to 4 and 2 places, and to a whole number.
+#[test]
+fn float_formatting_sweep() {
+    use g6_proto::pyfmt::{py_g, py_repr, py_round, py_round_int};
+    let entries = data("float_formatting.json");
+    assert!(entries.len() > 700);
+    let float = |s: &Value| {
+        let b = unhex(s.as_str().unwrap()).unwrap();
+        f64::from_le_bytes(b.try_into().unwrap())
+    };
+    for e in entries {
+        let x = float(&e["bits"]);
+        assert_eq!(py_repr(x), e["repr"].as_str().unwrap(), "repr {x:e}");
+        assert_eq!(py_g(x), e["g"].as_str().unwrap(), "g {x:e}");
+        for (n, key) in [(4, "round4"), (2, "round2")] {
+            let (got, want) = (py_round(x, n), float(&e[key]));
+            assert!(
+                got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
+                "{key} {x:e}"
+            );
+        }
+        match (py_round_int(x), e["round"].as_str()) {
+            (Some(got), Some(want)) => assert_eq!(got.to_string(), want, "round {x:e}"),
+            // past i64 there is no value; only NaN, infinities and huge numbers get there
+            (None, Some(want)) => assert!(want.len() > 18, "round {x:e}: {want}"),
+            (None, None) => {}
+            (Some(got), None) => panic!("round {x:e}: expected no value, got {got}"),
+        }
+    }
+}
+
+/// The mixer's percentages and decibel values round as recorded.
+#[test]
+fn mixer_rounding() {
+    use g6_osaudio::{round_percent, round2};
+    let cases = data("rounding.json");
+    assert_eq!(cases.len(), 19);
+    for r in cases {
+        let x = r["value"].as_f64().unwrap();
+        assert_eq!(round_percent(x), r["percent"].as_i64(), "percent of {x}");
+        assert_eq!(round2(x), r["db"].as_f64().unwrap(), "db of {x}");
+    }
+}

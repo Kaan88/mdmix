@@ -127,7 +127,7 @@ pub struct Cli {
 
     // General
     #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
-          help = "Print what would be sent instead of talking to the G6.")]
+          help = "Show what would be sent instead of sending it. --status and --profile-save still read from the G6.")]
     pub dry_run: bool,
     #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
           help = "Also print the raw bytes that are sent (and any replies).")]
@@ -141,7 +141,7 @@ pub struct Cli {
                   --reload-audio-services restores it.")]
     pub claim_and_release: bool,
     #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
-          help = "Reload ALSA and restart the user's PipeWire services.")]
+          help = "Re-initialise the ALSA driver and restart this user's PipeWire audio services.")]
     pub reload_audio_services: bool,
     #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
           help = "Like --reload-audio-services, but reload ALSA without sudo.")]
@@ -156,7 +156,7 @@ pub struct Cli {
 
     // Playback device settings
     #[arg(long, help_heading = PLAYBACK_HID, action = ArgAction::SetTrue,
-          help = "Switch the sound output to the one that is not in use.")]
+          help = "Flip between Speakers and Headphones, based on the state remembered from the previous --toggle-output (not on what the G6 is set to now).")]
     pub toggle_output: bool,
     #[arg(long, help_heading = PLAYBACK_HID, value_name = "{Speakers|Headphones}",
           value_parser = ["Speakers", "Headphones"], hide_possible_values = true,

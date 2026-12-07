@@ -37,27 +37,17 @@ pub trait Transport {
     }
 }
 
-/// The device path shown for a dry run without a G6.
-pub const DRY_RUN_DEVICE_PATH: &str = "none";
-
 /// Sends nothing and says what it would have sent. Every line starts with `dry run:` (or is indented under one).
 pub struct DryRunTransport {
     debug: bool,
-    path: String,
     hid_checked_at: Option<Instant>,
     audio_claimed: bool,
 }
 
 impl DryRunTransport {
     pub fn new(debug: bool) -> Self {
-        Self::with_path(DRY_RUN_DEVICE_PATH, debug)
-    }
-
-    /// A dry run on the G6 that was found, at `path` (as shown to the user).
-    pub fn with_path(path: &str, debug: bool) -> Self {
         DryRunTransport {
             debug,
-            path: path.into(),
             hid_checked_at: None,
             audio_claimed: false,
         }
@@ -78,11 +68,7 @@ impl Transport for DryRunTransport {
             .is_none_or(|t| t.elapsed() > AVAILABILITY_CHECK_INTERVAL);
         if due {
             self.hid_checked_at = Some(Instant::now());
-            writeln!(
-                out,
-                "dry run: skipping the HID availability check (device {})",
-                self.path
-            )?;
+            writeln!(out, "dry run: skipping the HID availability check")?;
         }
         Ok(true)
     }
@@ -113,10 +99,9 @@ impl Transport for DryRunTransport {
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError> {
         writeln!(
             out,
-            "dry run: would send {} HID {} to device {}",
+            "dry run: would send {} HID {}",
             reports.len(),
-            plural(reports.len(), "report", "reports"),
-            self.path
+            plural(reports.len(), "report", "reports")
         )?;
         if self.debug {
             for (i, r) in reports.iter().enumerate() {

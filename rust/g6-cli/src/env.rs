@@ -10,9 +10,7 @@ use std::time::{Duration, Instant};
 use crate::CliError;
 use crate::hid_transport::HidTransport;
 use crate::transport::{DryRunTransport, Transport};
-use g6_device::{
-    Hid, Lookup, PRODUCT_ID, STATUS_NOT_FOUND, VENDOR_ID, detect_error, py_bytes_repr,
-};
+use g6_device::{Hid, Lookup, STATUS_NOT_FOUND, detect_error};
 use g6_osaudio::Mixer;
 use g6_proto::status::DeviceStatus;
 
@@ -58,14 +56,6 @@ pub trait Env {
     }
 }
 
-/// Why no G6 was found at all.
-pub fn usb_not_found_text() -> String {
-    format!(
-        "no USB device {VENDOR_ID:04x}:{PRODUCT_ID:04x} found; is the G6 plugged in, and may this user access it? \
-         (Linux needs a udev rule)"
-    )
-}
-
 /// The device lookup of a dry run, from what the HID enumeration found: the G6's interface 4 (then the dry run
 /// goes by its real path), or the placeholder device with the reason. There is no USB lookup yet, so a G6 that
 /// HID finds counts as found, and one that HID doesn't find is reported as not found at all.
@@ -76,17 +66,17 @@ pub fn open_dry_run_device(
 ) -> Result<Box<dyn Transport>, CliError> {
     let reason = match lookup {
         Ok(Lookup::Found(path)) => {
-            let shown = py_bytes_repr(path.as_bytes());
+            let shown = path.to_string_lossy();
             writeln!(out, "G6 found, HID path {shown}")?;
-            return Ok(Box::new(DryRunTransport::with_path(&shown, debug)));
+            return Ok(Box::new(DryRunTransport::new(debug)));
         }
         Ok(Lookup::NoInterface) => detect_error(true),
-        Ok(Lookup::NoDevice) => usb_not_found_text(),
+        Ok(Lookup::NoDevice) => detect_error(false),
         Err(e) => e.to_string(),
     };
     writeln!(
         out,
-        "dry run: no G6 found, carrying on without a device. Reason: {reason}"
+        "dry run: no usable G6, carrying on without a device ({reason})"
     )?;
     Ok(Box::new(DryRunTransport::new(debug)))
 }

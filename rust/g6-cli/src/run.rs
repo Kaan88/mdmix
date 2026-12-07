@@ -140,7 +140,7 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
     }
 
     let mut device = env.open_device(cli.dry_run, cli.debug, io.out)?;
-    device_set_audio_effects(device.as_mut(), &cli, env, io)?;
+    apply_requested_changes(device.as_mut(), &cli, env, io)?;
 
     if let Some(name) = &cli.lighting_effect {
         let effect = Effect::from_name(name)?;
@@ -234,7 +234,7 @@ fn send(device: &mut dyn Transport, batch: &Batch, out: &mut dyn Write) -> Resul
 
 /// Every requested change in order, then release and reload as asked, even after an error. An error while releasing
 /// or reloading wins over an earlier one.
-pub fn device_set_audio_effects(
+pub fn apply_requested_changes(
     device: &mut dyn Transport,
     cli: &Cli,
     env: &mut dyn Env,
@@ -333,7 +333,7 @@ pub fn run_lighting_effect(
         env.watch_interrupt()?;
         duration
     };
-    // the colour has been sent already by device_set_audio_effects, so it is in range here
+    // the colour has been sent already by apply_requested_changes, so it is in range here
     let frame_rgb = match rgb {
         Some([r, g, b]) => Some((byte(r)?, byte(g)?, byte(b)?)),
         None => None,

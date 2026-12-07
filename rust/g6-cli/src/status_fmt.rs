@@ -313,10 +313,7 @@ pub fn format_status_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>, as_jso
                 .map(|(label, text)| format!("  {label:<24}{text}")),
         );
     }
-    lines.join(
-        "
-",
-    )
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -328,6 +325,6 @@ mod mixer_tests {
     fn no_mixer_means_null_and_no_rows() {
         let st = DeviceStatus::default();
         assert!(format_status(&st, true).contains("\"mixer\": null"));
-        assert!(!format_status(&st, false).contains("Playback vol"));
+        assert!(!format_status(&st, false).contains("playback volume"));
     }
 }

@@ -22,21 +22,18 @@ pub const HID_INTERFACE: i32 = 4;
 /// Python's `HID_READ_TIMEOUT_MS`: how long a status query waits for its answer.
 pub const HID_READ_TIMEOUT_MS: i32 = 500;
 
-/// Python's `read_status` / `hid_query` error when interface 4 isn't there.
-pub const STATUS_NOT_FOUND: &str = "SoundBlaster X G6 HID interface not found. Is the device connected (and udev rule set on Linux)?";
+/// What a status read says when the G6's HID interface cannot be found.
+pub const STATUS_NOT_FOUND: &str = "no G6 HID interface found; check that the G6 is plugged in (on Linux, that a udev rule lets this user open it)";
 
-/// Python's `_detect_device_hid` errors.
+/// Why the G6 could not be used over HID: `g6_seen` is whether its USB ids were listed at all.
 pub fn detect_error(g6_seen: bool) -> String {
-    let ids = format!("vendor_id='{VENDOR_ID:#x}' and product_id='{PRODUCT_ID:#x}'");
+    let ids = format!("{VENDOR_ID:04x}:{PRODUCT_ID:04x}");
     if g6_seen {
-        format!(
-            "The SoundBlaster X G6 device could be found having {ids}. But the required HID interface does not seem \
-             to be available. Something is wrong here, and thus, the program execution is terminated!"
-        )
+        format!("a G6 ({ids}) is listed, but it has no HID interface number {HID_INTERFACE}")
     } else {
         format!(
-            "No SoundBlaster X G6 device could be found by hidapi library having {ids}. Is the device connected to \
-             your system? Are you allowed to access the device (missing udev-rules in linux)?"
+            "no G6 ({ids}) is listed; check that it is plugged in. On Linux a udev rule that lets this user open \
+             the device is needed as well"
         )
     }
 }
@@ -240,14 +237,11 @@ mod tests {
     }
 
     #[test]
-    fn detect_errors_match_python() {
-        assert!(detect_error(false).starts_with(
-            "No SoundBlaster X G6 device could be found by hidapi library having vendor_id='0x41e' and \
-             product_id='0x3256'."
-        ));
-        assert!(
-            detect_error(true)
-                .contains("But the required HID interface does not seem to be available.")
-        );
+    fn detect_errors_tell_the_two_cases_apart() {
+        let missing = detect_error(false);
+        assert!(missing.contains("041e:3256") && missing.contains("udev"));
+        let no_interface = detect_error(true);
+        assert!(no_interface.contains("041e:3256") && no_interface.contains("interface number 4"));
+        assert_ne!(missing, no_interface);
     }
 }

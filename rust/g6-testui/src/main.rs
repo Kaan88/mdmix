@@ -60,7 +60,7 @@ impl Host for UiHost {
     }
 }
 
-/// Sends one request the way `g6_cli::run::device_set_audio_effects` does (HID only), printing into `out`.
+/// Sends one request the way `g6_cli::run::apply_requested_changes` does (HID only), printing into `out`.
 fn apply(
     t: &mut HidTransport,
     req: &Request,
