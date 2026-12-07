@@ -48,6 +48,8 @@ struct Done {
 /// The output the EQ preset curve is for, and the output reported by the G6 for anything else.
 struct UiHost {
     output: Output,
+    /// Direct mode as a fresh read gave it, for S/PDIF-out Direct going on.
+    direct_on: Option<bool>,
 }
 
 impl Host for UiHost {
@@ -57,6 +59,10 @@ impl Host for UiHost {
 
     fn current_output(&mut self) -> Output {
         self.output
+    }
+
+    fn direct_mode_on(&mut self) -> Result<Option<bool>, ProtoError> {
+        Ok(self.direct_on)
     }
 }
 
@@ -74,7 +80,11 @@ fn apply(
     if !available {
         return Err("The G6 HID interface should be available at this point!".into());
     }
-    let mut host = UiHost { output };
+    // S/PDIF-out Direct on also turns Direct mode off when the G6 has it on: ask it now, not the last shown read
+    let direct_on = (req.spdif_out_direct_mode == Some(true))
+        .then(|| t.read_status().direct_mode)
+        .flatten();
+    let mut host = UiHost { output, direct_on };
     for action in req.actions() {
         for batch in action.batches(&mut host).map_err(|e| e.0)? {
             match batch {
