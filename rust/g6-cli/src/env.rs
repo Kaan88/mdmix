@@ -73,6 +73,10 @@ pub trait Env {
         let _ = (seconds, report);
         Err(OS_NOT_AVAILABLE.into())
     }
+    /// Where the saved lighting profiles and swatches are kept.
+    fn lighting_store_path(&self) -> Option<PathBuf> {
+        g6_device::lighting_store::lighting_store_path()
+    }
     /// Where `--toggle-output` remembers the last state.
     fn toggle_state_path(&self) -> PathBuf;
     /// Where the output switch keeps each output's SBX switches and EQ (shared with the window).

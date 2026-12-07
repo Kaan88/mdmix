@@ -59,6 +59,14 @@ Lighting:
           Length of one round of the effect, in seconds. Defaults: pulsate 2, cycle 6, music colour change 12.
       --lighting-effect-duration <SECONDS>
           Stop the effect after this many seconds (default: keep going until Ctrl+C).
+      --lighting-profile <NAME>
+          Apply a lighting profile saved with --lighting-profile-save; lighting options given on the command line are applied after it.
+      --lighting-profile-save <NAME>
+          Save the lighting options of this command (--lighting-rgb or --lighting-disable, --lighting-effect, --lighting-effect-period, --lighting-volume-ring) as a named profile in the per-user data folder (shared with g6-gui), replacing one of the same name; they are applied as well. A dry run saves nothing.
+      --lighting-profile-delete <NAME>
+          Delete a saved lighting profile.
+      --lighting-profile-list
+          List the saved lighting profiles and colour swatches.
 
 Mixer:
       --mixer-playback-mute <{Enabled|Disabled}>

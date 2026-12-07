@@ -15,6 +15,7 @@ fn done(r: Result<(), String>) -> Result<(), CliError> {
 
 /// Applies every Windows setting given on the command line, in help order.
 pub fn apply_os_settings(cli: &Cli, env: &mut dyn Env, io: &mut Io) -> Result<(), CliError> {
+    crate::lighting_profiles::apply_store_changes(cli, env, io)?;
     if let Some(endpoint) = &cli.set_default_endpoint {
         let role = DefaultRole::from_name(&cli.set_default_endpoint_role)
             .expect("the parser only lets known roles through");
@@ -156,6 +157,9 @@ impl Cli {
     /// Drops every Windows setting (for [`Cli::needs_device`]).
     pub fn clear_os_settings(&mut self) {
         self.set_default_endpoint = None;
+        self.lighting_profile_save = None;
+        self.lighting_profile_delete = None;
+        self.lighting_profile_list = false;
         self.playback_speaker_test = None;
         self.recording_voice_morph_test = false;
         self.playback_balance = None;

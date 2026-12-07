@@ -29,6 +29,10 @@
 --lighting-effect | values 1 | names {pulsate,cycle,music} | default - | choices pulsate,cycle,music
 --lighting-effect-period | values 1 | names SECONDS | default -
 --lighting-effect-duration | values 1 | names SECONDS | default -
+--lighting-profile | values 1 | names NAME | default -
+--lighting-profile-save | values 1 | names NAME | default -
+--lighting-profile-delete | values 1 | names NAME | default -
+--lighting-profile-list | values - | names - | default -
 --mixer-playback-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
 --mixer-monitoring-line-in-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
 --mixer-monitoring-line-in-volume | values 1 | names {0|10|20|..|100} | default - | accepts 0,10,20,30,40,50,60,70,80,90,100

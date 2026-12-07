@@ -255,6 +255,17 @@ pub struct Cli {
     #[arg(long, help_heading = LIGHTING, value_name = "SECONDS", value_parser = seconds,
           help = "Stop the effect after this many seconds (default: keep going until Ctrl+C).")]
     pub lighting_effect_duration: Option<f64>,
+    #[arg(long, help_heading = LIGHTING, value_name = "NAME",
+          help = "Apply a lighting profile saved with --lighting-profile-save; lighting options given on the command line are applied after it.")]
+    pub lighting_profile: Option<String>,
+    #[arg(long, help_heading = LIGHTING, value_name = "NAME",
+          help = "Save the lighting options of this command (--lighting-rgb or --lighting-disable, --lighting-effect, --lighting-effect-period, --lighting-volume-ring) as a named profile in the per-user data folder (shared with g6-gui), replacing one of the same name; they are applied as well. A dry run saves nothing.")]
+    pub lighting_profile_save: Option<String>,
+    #[arg(long, help_heading = LIGHTING, value_name = "NAME", help = "Delete a saved lighting profile.")]
+    pub lighting_profile_delete: Option<String>,
+    #[arg(long, help_heading = LIGHTING, action = ArgAction::SetTrue,
+          help = "List the saved lighting profiles and colour swatches.")]
+    pub lighting_profile_list: bool,
 
     // Mixer
     #[arg(long, help_heading = MIXER, value_name = "{Enabled|Disabled}", value_parser = ED,
@@ -652,6 +663,10 @@ impl Cli {
                 "lighting_effect_duration",
                 f(&self.lighting_effect_duration),
             ),
+            ("lighting_profile", s(&self.lighting_profile)),
+            ("lighting_profile_save", s(&self.lighting_profile_save)),
+            ("lighting_profile_delete", s(&self.lighting_profile_delete)),
+            ("lighting_profile_list", b(self.lighting_profile_list)),
             ("mixer_playback_mute", s(&self.mixer_playback_mute)),
             (
                 "mixer_monitoring_line_in_mute",

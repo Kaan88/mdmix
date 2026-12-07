@@ -19,6 +19,8 @@ struct FakeOs {
     fail: bool,
     /// The G6 for the command lines that also write to it.
     device: Option<RecordingTransport>,
+    /// The lighting store file.
+    lighting: Option<PathBuf>,
 }
 
 impl FakeOs {
@@ -89,6 +91,9 @@ impl Env for FakeOs {
         self.calls.push(format!("voice test {seconds}"));
         report("recording 3 s from External Mic");
         self.result()
+    }
+    fn lighting_store_path(&self) -> Option<PathBuf> {
+        self.lighting.clone()
     }
     fn toggle_state_path(&self) -> PathBuf {
         unreachable!()
@@ -291,4 +296,73 @@ fn voice_morph_test_records_then_plays() {
 "
     );
     assert_eq!(env.calls.len(), 1);
+}
+
+#[test]
+fn lighting_profiles_save_apply_list_delete() {
+    let dir = std::env::temp_dir().join(format!("g6-cli-lighting-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let rec = RecordingTransport::default();
+    let mut env = FakeOs {
+        device: Some(rec.clone()),
+        lighting: Some(dir.join("lighting.txt")),
+        ..FakeOs::default()
+    };
+    // a dry run saves nothing
+    let (r, out) = run(
+        &[
+            "--dry-run",
+            "--lighting-profile-save",
+            "Blue",
+            "--lighting-rgb",
+            "0",
+            "0",
+            "255",
+        ],
+        &mut env,
+    );
+    assert!(r.is_ok(), "{out}");
+    assert!(out.contains("dry run: would save lighting profile Blue: --lighting-rgb 0 0 255"));
+    assert!(!dir.join("lighting.txt").exists());
+    let before = rec.log.borrow().hid.len();
+    let (r, out) = run(
+        &[
+            "--lighting-profile-save",
+            "Blue",
+            "--lighting-rgb",
+            "0",
+            "0",
+            "255",
+            "--lighting-volume-ring",
+            "Disabled",
+        ],
+        &mut env,
+    );
+    assert!(r.is_ok(), "{out}");
+    let sent = rec.log.borrow().hid.len();
+    assert!(sent > before, "the options are applied too");
+    let (_, out) = run(&["--lighting-profile-list"], &mut env);
+    assert_eq!(
+        out,
+        "lighting profile Blue: --lighting-rgb 0 0 255 --lighting-volume-ring Disabled
+"
+    );
+    // applying sends the same as the options themselves
+    let (r, out) = run(&["--lighting-profile", "blue"], &mut env);
+    assert!(r.is_ok(), "{out}");
+    let log = rec.log.borrow().hid.clone();
+    assert_eq!(log[sent..], log[before..sent]);
+    let (r, _) = run(&["--lighting-profile", "Red"], &mut env);
+    assert!(matches!(r, Err(CliError::Msg(m)) if m.contains("expected one of Blue")));
+    let (r, _) = run(&["--lighting-profile-save", "Empty"], &mut env);
+    assert!(r.is_err());
+    let (r, _) = run(&["--lighting-profile-delete", "Blue"], &mut env);
+    assert!(r.is_ok());
+    let (_, out) = run(&["--lighting-profile-list"], &mut env);
+    assert_eq!(
+        out,
+        "no lighting profiles saved
+"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

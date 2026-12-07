@@ -7,6 +7,7 @@ pub mod argparse;
 pub mod args;
 pub mod env;
 pub mod hid_transport;
+pub mod lighting_profiles;
 pub mod os_settings;
 pub mod profile;
 pub mod pyval;

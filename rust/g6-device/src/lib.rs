@@ -8,6 +8,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod lighting_store;
+
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::path::{Path, PathBuf};

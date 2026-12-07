@@ -389,7 +389,7 @@ fn every_write_vector() {
 
 /// Options that no case of writes.json uses, because they send nothing by themselves or change how a run behaves.
 /// (`--help` and `--version` are covered by their own tests; the `-channels` options by `channel_options`.)
-const NOT_IN_VECTORS: [&str; 14] = [
+const NOT_IN_VECTORS: [&str; 18] = [
     "--help",
     "--version",
     "--dry-run",
@@ -404,6 +404,11 @@ const NOT_IN_VECTORS: [&str; 14] = [
     "--lighting-effect-duration",
     "--profile-save",
     "--profile-load",
+    // they read or write the per-user lighting store (tests/os_settings.rs, with a store of its own)
+    "--lighting-profile",
+    "--lighting-profile-save",
+    "--lighting-profile-delete",
+    "--lighting-profile-list",
 ];
 
 /// Every flag of the command line is either exercised by a write vector or listed above (and then not in the
