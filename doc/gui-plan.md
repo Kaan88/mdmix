@@ -678,7 +678,13 @@ gating (away, reading, no status). No new write, command bytes or throttle. The 
 whole curve, so its slider (the "Pre" column) stays its control. New tests: handle height to dB (with preamp offsets),
 clamping and half-dB rounding, a handle drag coalescing writes through the desk and the fake device, ten handles drawn.
 
-**Not verified:** nothing was dragged in a real window, and nothing was written to the G6; the handle's held look, the
-cursor over a handle (no resize cursor yet) and the feel of the 14 px reach are unchecked. With a preamp that pushes a
-band past the plot's ends the handle is drawn clamped but the slider thinks it is further out, so a press on it may jump
-the band by the clamped amount.
+**Review fixes:** a handle is taken where the toolkit's thumb stands (`slider.press` at `thumb_center`), never jumped:
+the press keeps the band wherever on the handle it lands (up to 14 px), and also when the preamp has pushed the handle
+past the plot's end (drawn clamped); `Capture::dy` makes the drag move the band by the pointer's travel. The handle's
+arithmetic reads the plot as drawn (`Hits::add_whole`/`whole_of`), not the region the scrolled view cut. Gated or unread
+bands put `Hit::Inert` over their column, as the band sliders do.
+
+**Not verified / known:** nothing was dragged in a real window, and nothing was written to the G6; the held-handle look,
+the cursor over a handle and the feel of the 14 px reach are unchecked. The track is fixed at the press, so a preamp
+read-back that changes mid-drag shifts the mapping only at the next press. The same scroll problem exists, from before
+G5, for `Hit::Slide` and `travel_rect` (they take the cut region as the slider's track); not fixed here.

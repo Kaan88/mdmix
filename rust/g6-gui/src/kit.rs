@@ -111,7 +111,7 @@ pub enum Bind {
 
 /// The regions the last frame drew, in drawing order; the one drawn last is on top.
 #[derive(Clone, Debug, Default)]
-pub struct Hits(Vec<(Hit, Rect)>);
+pub struct Hits(Vec<(Hit, Rect)>, Vec<(Hit, Rect)>);
 
 impl Hit {
     /// Whether a click on the region does anything: the title row drags the window, a read-only control is inert,
@@ -162,6 +162,21 @@ impl Hits {
     #[cfg(test)]
     pub fn iter(&self) -> impl Iterator<Item = (Hit, Rect)> + '_ {
         self.0.iter().copied()
+    }
+
+    /// Records a region's whole rectangle, apart from the regions: [`Hits::clip_from`] cuts those to the scrolled view,
+    /// and a control whose arithmetic needs the geometry it was drawn with (the EQ handles') reads it back here.
+    pub fn add_whole(&mut self, hit: Hit, r: Rect) {
+        self.1.push((hit, r));
+    }
+
+    /// The rectangle [`Hits::add_whole`] recorded for `hit`.
+    pub fn whole_of(&self, hit: Hit) -> Option<Rect> {
+        self.1
+            .iter()
+            .rev()
+            .find(|(h, _)| *h == hit)
+            .map(|(_, r)| *r)
     }
 
     pub fn rect_of(&self, hit: Hit) -> Option<Rect> {

@@ -319,14 +319,19 @@ fn eq_curve(
     }
     p.restore(old);
     // Each band's handle can be dragged up and down: its column is the region, and the press takes it only near
-    // the handle (see `App::grab_handle`).
+    // the handle (see `App::grab_handle`). A band that can't be changed says why over its column, as its slider does.
     for (i, b) in bands.iter().enumerate() {
-        if b.is_none() {
-            continue;
+        let col = handle_column(area, i);
+        let hit = match (env.gate(live(Setting::EqBand(i as u8))), b) {
+            (Ok(s), Some(_)) => Hit::Handle(s),
+            (Ok(_), None) => Hit::Inert(Why::NotRead),
+            (Err(why), _) => Hit::Inert(why),
+        };
+        if let Hit::Handle(_) = hit {
+            // The scrolled view cuts the region; the press needs the plot as drawn.
+            env.hits.add_whole(hit, col);
         }
-        if let Ok(s) = env.gate(live(Setting::EqBand(i as u8))) {
-            env.hits.add(Hit::Handle(s), handle_column(area, i));
-        }
+        env.hits.add(hit, col);
     }
 }
 

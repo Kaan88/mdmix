@@ -56,6 +56,9 @@ struct Capture {
     setting: Setting,
     track: Rect,
     slider: Slider,
+    /// How far below the thumb's centre the press was: the pointer drags the thumb by this much less. Zero for a
+    /// slider; an EQ handle is taken where it stands, never jumped (see `App::grab_handle`).
+    dy: f32,
 }
 
 /// How far from an EQ handle's centre a press still takes it.
@@ -438,12 +441,18 @@ impl App {
             return;
         };
         let track = travel_rect(vertical, r);
-        self.take(s, track, slider, x, y);
+        self.take(s, track, slider, x, y, 0.0);
     }
 
     /// Takes hold of a band's handle on the EQ curve, when the press is within reach of it: the same capture, drag
-    /// throttle and Undo as the band's slider, with the pointer's height mapped through the preamp's offset.
-    fn grab_handle(&mut self, s: Setting, column: Rect, x: f32, y: f32) {
+    /// throttle and Undo as the band's slider, with the pointer's height mapped through the preamp's offset. The
+    /// handle is taken where the toolkit's thumb stands, so a press never moves the band, wherever on the handle it
+    /// lands and even when the preamp has pushed the handle past the plot's end (drawn clamped there); the drag then
+    /// moves the band by what the pointer moved. `column` is the plot as drawn, not as the scrolled view cut it.
+    fn grab_handle(&mut self, s: Setting, y: f32) {
+        let Some(column) = self.hits.whole_of(Hit::Handle(s)) else {
+            return;
+        };
         let shown = self.desk.shown(&self.model);
         let pre = shown.status.eq_preamp_db.unwrap_or(0.0);
         let Some(v) = s.current(&shown) else { return };
@@ -454,11 +463,13 @@ impl App {
         if (y - at).abs() > HANDLE_REACH {
             return;
         }
-        self.take(s, crate::pages::handle_track(column, pre), slider, x, y);
+        let track = crate::pages::handle_track(column, pre);
+        let (cx, cy) = slider.thumb_center(track);
+        self.take(s, track, slider, cx, cy, y - cy);
     }
 
     /// The press of a slider in `track`: it takes the pointer, and the value it lands on is sent.
-    fn take(&mut self, s: Setting, track: Rect, mut slider: Slider, x: f32, y: f32) {
+    fn take(&mut self, s: Setting, track: Rect, mut slider: Slider, x: f32, y: f32, dy: f32) {
         if !slider.press(track, x, y) {
             return;
         }
@@ -467,6 +478,7 @@ impl App {
             setting: s,
             track,
             slider,
+            dy,
         });
         self.intent(s, v, Phase::Drag);
     }
@@ -808,7 +820,7 @@ impl App {
         self.pointer = Some((x, y));
         let mut changed = false;
         if let Some(c) = &mut self.capture {
-            if c.slider.drag(c.track, x, y) {
+            if c.slider.drag(c.track, x, y - c.dy) {
                 let (s, v) = (c.setting, c.setting.val_of(c.slider.value()));
                 self.intent(s, v, Phase::Drag);
             }
@@ -945,8 +957,8 @@ impl App {
             self.grab(s, r, x, y);
             return;
         }
-        if let Some((Hit::Handle(s), r)) = self.hits.at_rect(x, y) {
-            self.grab_handle(s, r, x, y);
+        if let Some(Hit::Handle(s)) = self.hits.at(x, y) {
+            self.grab_handle(s, y);
             return;
         }
         match self.hits.at(x, y) {
@@ -1543,6 +1555,10 @@ mod tests {
 
     /// One frame at 1100 x 720, so the hits (and the dialog's layout) are there to press.
     fn draw_now(app: &mut App) {
+        draw_scrolled(app, 0.0);
+    }
+
+    fn draw_scrolled(app: &mut App, scroll: f32) {
         let shown = app.desk.shown(&app.model);
         let pal = app.pal();
         let mut bmp = Bitmap::new(1100, 720);
@@ -1554,7 +1570,7 @@ mod tests {
             pal,
             page: app.page,
             size: (1100.0, 720.0),
-            scroll: 0.0,
+            scroll,
             maximized: false,
             hover: None,
             pointer: None,
@@ -1565,6 +1581,68 @@ mod tests {
             meters: &app.meters,
         };
         app.hits = draw_frame(&mut p, &input, app.dialog.as_mut(), &mut app.fx).hits;
+    }
+
+    /// A press on an EQ handle never moves the band: not on the handle, not 13 px off it, and not when the preamp has
+    /// pushed the handle past the plot's end (the drawn handle is clamped there). Dragging then moves the band by the
+    /// pointer's travel.
+    #[test]
+    fn a_press_on_a_handle_keeps_the_band_where_it_was() {
+        for pre in [0.0, 4.5, -4.5, 12.0, -12.0] {
+            for band in [-12.0, -3.5, 0.0, 12.0] {
+                for off in [0.0, 13.0, -13.0] {
+                    let (mut app, _rx) = test_app();
+                    app.page = Page::Equalizer;
+                    app.model.status.eq_preamp_db = Some(pre);
+                    app.model.status.eq_bands_db = Some([Some(band); 10]);
+                    draw_now(&mut app);
+                    let s = Setting::EqBand(4);
+                    let col = app.hits.whole_of(Hit::Handle(s)).expect("a handle");
+                    let at = crate::pages::handle_y(col, band + pre);
+                    app.grab_handle(s, at + off);
+                    let c = app.capture.as_ref().expect("taken");
+                    assert_eq!(
+                        s.val_of(c.slider.value()),
+                        Val::Int((band * 10.0) as i64),
+                        "pre {pre} band {band} off {off}"
+                    );
+                    // A move of the pointer by a few dB's worth of pixels moves the band by them.
+                    let per_db = (col.h - 8.0) / 24.0;
+                    let Some(c) = &mut app.capture else { panic!() };
+                    let before = c.slider.value();
+                    if band < 12.0 {
+                        c.slider
+                            .drag(c.track, col.cx(), at + off - 2.0 * per_db - c.dy);
+                        assert!(c.slider.value() >= before);
+                    }
+                }
+            }
+        }
+    }
+
+    /// With the page scrolled so the curve is cut by the view, the region is cut but the handle's arithmetic still
+    /// uses the plot as drawn.
+    #[test]
+    fn a_handle_of_a_scrolled_curve_is_taken_by_the_plot_as_drawn() {
+        let (mut app, _rx) = test_app();
+        app.page = Page::Equalizer;
+        draw_scrolled(&mut app, 0.0);
+        let s = Setting::EqBand(4);
+        let whole0 = app.hits.whole_of(Hit::Handle(s)).expect("a handle");
+        let scroll = whole0.y + 40.0 - 60.0;
+        draw_scrolled(&mut app, scroll);
+        let whole = app.hits.whole_of(Hit::Handle(s)).expect("still a handle");
+        let cut = app.hits.rect_of(Hit::Handle(s)).expect("a region");
+        assert!((whole.y - (whole0.y - scroll)).abs() < 0.01 && whole.h == whole0.h);
+        assert!(cut.y > whole.y, "the region is cut by the view");
+        // Pressed on the drawn handle, the band stays.
+        let v = s.current(&app.desk.shown(&app.model)).expect("read");
+        let pre = app.model.status.eq_preamp_db.unwrap_or(0.0);
+        let at = crate::pages::handle_y(whole, f64::from(s.unit_of(v)) + pre);
+        assert!(at > cut.y && at < cut.bottom(), "{at} {cut:?}");
+        app.grab_handle(s, at);
+        let c = app.capture.as_ref().expect("taken");
+        assert_eq!(s.val_of(c.slider.value()), v);
     }
 
     /// A point of the drawn page that is a control which writes something other than what is set.
