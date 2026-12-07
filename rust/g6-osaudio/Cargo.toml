@@ -1,7 +1,7 @@
 [package]
 name = "g6-osaudio"
 version.workspace = true
-description = "Read-only view of the G6's volumes, mutes, speaker setup and output peak level from the OS audio stack (Windows Core Audio)."
+description = "The G6's volumes, mutes, formats and default devices in the computer's own sound settings: Windows Core Audio and macOS Core Audio."
 edition.workspace = true
 license = "MIT"
 publish = false

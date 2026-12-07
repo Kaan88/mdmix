@@ -6,8 +6,9 @@ phases 1 and 2 (the protocol and the command line) and the HID half of phase 3 (
 - `g6-proto`: packet builders, value ranges, EQ presets, lighting effects, status parsers. No I/O.
 - `g6-device`: the G6 over HID through `hidapi`. It finds interface 4 the way Python does, sends `00` + 64-byte
   reports, and runs the status queries (500 ms read timeout, as in Python). USB Audio Control isn't in it yet.
-- `g6-osaudio`: read-only volumes, mutes, speaker setup and output peak meter from Windows Core Audio (`None` on
-  other platforms). The only crate with `unsafe`.
+- `g6-osaudio`: the computer's own sound settings of the G6: volumes, mutes, formats, balance and default devices
+  through Windows Core Audio (plus the speaker setup and the output peak meter) and macOS Core Audio (`mac.rs`, with
+  the logic in `mac_logic.rs` tested on a fake). Linux has none yet. The only crate with `unsafe`.
 - `g6-cli`: the `g6` binary. Same flags as the Python CLI. Without `--dry-run` it uses the G6 over HID; settings
   that went over USB Audio Control are written through Windows instead: the volume and mute options set the G6
   endpoints' Windows volumes and the monitoring parts' levels (as the window does), the speaker layout options the

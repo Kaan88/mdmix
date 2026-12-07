@@ -1,103 +1,120 @@
-# mdmix
+# mdmix: Sound BlasterX G6 control for Windows, macOS and Linux
 
-**An open-source control panel for the Creative Sound BlasterX G6 USB DAC and headphone amp, for Windows and
-Linux.** It's an alternative to Sound Blaster Command: one small native app, no account, no background
-services, no telemetry.
+**mdmix is a free, open-source control panel for the Creative Sound BlasterX G6 USB DAC and headphone amp.** It
+runs on Windows, macOS and Linux and replaces Sound Blaster Command. Use it to set SBX, the equalizer and its presets,
+Direct mode, the DAC filter, the mixer, the microphone and the lighting from one small native app. It needs no
+account, runs no background service and sends no telemetry. It comes with a `g6` command line tool for scripts.
 
-> **Status: in development.** The Rust app (`g6.exe` command line and `g6-gui.exe` control panel) builds for Windows
-> but has no published release yet, and the GUI has not been tried against a real G6 in a release build. mdmix is
-> unofficial and not affiliated with, endorsed by or supported by Creative Technology Ltd.
-
-## Use it today
-
-**Windows (first):** needs the Rust toolchain (1.99+, target `x86_64-pc-windows-msvc`) and Visual Studio Build Tools
-(Desktop development with C++). From the repository root:
-
-```powershell
-powershell -File tools/release.ps1     # builds, then writes dist/mdmix-<version>-windows-x64.zip
-```
-
-The zip holds `g6.exe` (command line, `g6 --help`, `g6 --status`; `--dry-run` shows the bytes without sending them) and
-`g6-gui.exe` (the control panel, no console window). Nothing is installed. Linux and macOS builds come later; for Linux, see [doc/linux.md](doc/linux.md).
-Build notes and what is checked are in [rust/README.md](rust/README.md) and [doc/gui-plan.md](doc/gui-plan.md).
-
-The earlier Python version (CLI and GUI) was removed from the tree; it stays in the git history, before the commit
-that removed it.
-
-## Install
-
-**Windows:** `powershell -File tools/release.ps1` also writes `dist/mdmix-<version>-windows-x64-setup.exe` (Inno Setup 6
-must be installed; `tools/setup.ps1` builds only the installer). It installs for the current user by default into
-`%LOCALAPPDATA%\Programs\mdmix` (no admin rights; an administrator can choose all users instead), adds a Start menu
-entry, and offers a desktop shortcut, "Start mdmix with Windows (in the tray)" and adding `g6` to PATH, all off by
-default. Uninstalling removes all of that and asks before deleting your settings in `%LOCALAPPDATA%\g6-gui` (kept by
-default). In all-users mode the start-with-Windows entry and the settings deletion apply to the profile of the
-administrator whose account Setup elevated to, not to other users. The installer is not signed yet, so SmartScreen may
-warn.
-
-**Linux and macOS:** an AppImage and a DMG are planned, later.
+> **Status: in development, no release yet.** Windows is the main target and builds today. The macOS port builds from
+> source: the `g6` command line reads and sets the G6 and the Mac's sound settings, and the window runs. The
+> menu-bar icon, start at login and a DMG are still to do. On Linux the `g6` command line sets the G6's own settings; the window and the system mixer come later.
+> mdmix is unofficial and is not affiliated with, endorsed by or supported by Creative Technology Ltd.
 
 ## What it does
 
-mdmix talks to the G6 over USB directly, the way Sound Blaster Command does. Every click takes effect at once.
-Then mdmix reads the setting back from the device, so what you see is what the G6 is really doing. If the G6
-refuses a change, the control springs back and tells you why.
+mdmix talks to the G6 over USB directly, the way Sound Blaster Command does. A change takes effect as soon as you
+click. mdmix then reads the setting back from the G6, so what you see is what the device is really doing. If the G6
+refuses a change, the control springs back and says why.
 
 | Page | Controls |
 |---|---|
 | **SBX Acoustic Engine** | SBX on/off, Surround, Crystalizer, Bass, Smart Volume, Dialog+, each with its level; Scout Mode |
 | **Equalizer** | EQ on/off, preamp, 10 bands (31 Hz to 16 kHz), the 43 Sound Blaster Command presets with their speaker and headphone curves |
-| **Playback and decoder** | Output (speakers / headphones), Direct mode, SPDIF-out direct mode, DAC filter, decoder mode, headphone virtualization to Line Out, speaker setup (Stereo, 5.1, 7.1) |
-| **Mixer** | Live meters and faders for playback, monitoring and recording: Line In, External Mic, SPDIF In, What U Hear; mutes, mic boost |
-| **Microphone** | Voice Clarity, noise reduction, echo cancellation, mic Smart Volume, mic EQ and its presets |
-| **Lighting** | Logo light on/off and colour, volume-ring light, pulsate / colour cycle / music-reactive effects |
-| **Signal chain** | The whole audio path on one page, from PC audio through decoder, SBX, EQ and DAC to the output, plus the mic path. Each stage switches on or off and opens its own page |
-| **Settings** | Profiles (save and load all sound settings), firmware version, appearance (light / dark theme, Mica or Acrylic window backdrop, window corners) |
+| **Playback** | Output (speakers or headphones), Direct mode, SPDIF-out direct mode, DAC filter, decoder mode, headphone virtualization to Line Out, Audio Quality (sample rate and bit depth) |
+| **Mixer** | Faders and mutes for playback and recording (Line In, External Mic, SPDIF In, What U Hear), mic boost |
+| **Microphone** | Voice Clarity, noise reduction, echo cancellation, mic Smart Volume, mic EQ and its presets, Voice Morph |
+| **Lighting** | Logo light on/off and colour, volume-ring light, pulsate and colour cycle effects, saved colours and lighting profiles |
+| **Signal chain** | The whole audio path on one page, from the computer through the decoder, SBX, EQ and DAC to the output, plus the mic path. Each stage switches on or off and opens its own page |
+| **Settings** | Profiles (save and load every sound setting), firmware version, light or dark theme |
 
-Ctrl+Z undoes the last change. Unplug the G6 and mdmix says so; plug it back in and it reads the device again.
+Ctrl+Z (⌘Z on a Mac) undoes the last change. Unplug the G6 and mdmix says so; plug it back in and mdmix reads it
+again.
 
-## Platforms
+### What each system gets
 
-- **Windows 10 and 11.** The main target. Volumes, mutes, meters and the speaker setup go through Windows Core
-  Audio; everything else goes over HID to the device.
-- **Linux.** Planned. HID settings will work without root, using a udev rule. Mixer volumes go through USB Audio
-  Control, which means briefly detaching the kernel sound driver and cutting audio. mdmix will never do that
-  without asking.
+The G6's own settings (everything sent to the device over USB) work the same everywhere. The parts that belong to the
+computer's sound settings depend on the system:
 
-Tested on G6 firmware **2.1.250903.1324**. Firmware updates are out of scope: use Sound Blaster Command for those.
+| | Windows 10 and 11 | macOS 13 and later | Linux |
+|---|---|---|---|
+| G6 settings (SBX, EQ, Direct mode, DAC filter, mic, lighting, profiles) | yes | yes | `g6` command line; the window comes later |
+| Volumes and mutes | every endpoint and input | playback, and the selected input | later |
+| Monitoring levels (Line In, mic, SPDIF In to the output) | yes | no (macOS doesn't show them) | later |
+| Audio Quality, balance, default device | yes | yes | later |
+| Default communication device | yes | no (macOS has none) | later |
+| Speaker setup (stereo, 5.1, 7.1) and speaker test | yes | no (the G6 is a stereo device on macOS) | later |
+| Live level meter and the music-reactive light | yes | no | later |
+| Tray or menu-bar icon, start at sign-in | yes | to do | to do |
 
-## Plan
+The window shows only the controls that work on the system it runs on, so nothing in it is greyed out because of the
+system.
 
-| Step | Work |
-|---|---|
-| 1 | Protocol library (`g6-proto`), checked byte for byte against test vectors recorded from the original Python version |
-| 2 | `g6` command-line tool with the same flags and profile format as the original Python CLI |
-| 3 | Device and Windows audio access, read-only first |
-| 4 | The window: every page shows the device's real state |
-| 5 | Writing: immediate apply, read-back, undo, disconnect handling |
-| 6 | Pages one by one: SBX, playback, microphone, EQ, mixer, lighting, signal chain |
-| 7 | Speaker setup writing on Windows, then Linux, then release builds |
+Tested on G6 firmware **2.1.250903.1324**. Firmware updates are out of scope; use Sound Blaster Command for those.
 
-The interface is drawn with [mdshared-ui](https://github.com/Kaan88/markdown-shared-rs), the toolkit behind
-[mdview](https://github.com/Kaan88/markdown-viewer-rs) and [mdedit](https://github.com/Kaan88/markdown-editor-rs).
-It gives one small executable with no bundled runtime.
+## Get it
+
+There is no published release yet. Build it from source with Rust 1.99 or later (`rustup` from
+[rustup.rs](https://rustup.rs)); the Rust code is in [`rust/`](rust/) on the `f/g0-proto` branch.
+
+**Windows** also needs Visual Studio Build Tools (Desktop development with C++). From the repository root:
+
+```powershell
+powershell -File tools/release.ps1   # builds, then writes dist/mdmix-<version>-windows-x64.zip
+```
+
+The zip holds `g6.exe` (the command line) and `g6-gui.exe` (the window). Nothing is installed. If Inno Setup 6 is
+installed, the script also writes `dist/mdmix-<version>-windows-x64-setup.exe`. That installer installs for the current
+user, without admin rights, into `%LOCALAPPDATA%\Programs\mdmix`. It adds a Start menu entry. A desktop shortcut,
+"Start mdmix with Windows (in the tray)" and `g6` on PATH are offered, all off by default. The installer isn't signed
+yet, so SmartScreen may warn.
+
+**macOS** (Apple Silicon or Intel, macOS 13 or later), from `rust/`:
+
+```sh
+cargo run --release -p g6-gui        # the window
+cargo run --release -p g6-cli -- --status
+```
+
+A signed DMG isn't available yet.
+
+**Linux**: give your user access to the G6 with a udev rule and build the command line. See
+[doc/linux.md](doc/linux.md).
+
+## The `g6` command line
+
+```sh
+g6 --status                            # everything the G6 reports, read only
+g6 --status --json                     # the same, for scripts
+g6 --set-output Headphones --dry-run   # show the bytes a change would send, without sending them
+g6 --help                              # every setting
+```
+
+The same flags work on every system. A setting a system doesn't have is refused with a message that says so.
 
 ## Safety
 
 Sending bad data to a USB device can, in theory, break it. mdmix only sends commands that were captured from
-Sound Blaster Command and understood. It never sends guessed bytes, and it never touches firmware. Use it at your own
-risk.
+Sound Blaster Command and understood. It never sends guessed bytes, and it never touches the firmware. Use it at your
+own risk.
+
+## How it's built
+
+mdmix is written in Rust: one small executable with no bundled runtime and no web view. Its interface is drawn with
+[mdshared-ui](https://github.com/Kaan88/markdown-shared-rs), the toolkit behind
+[mdview](https://github.com/Kaan88/markdown-viewer-rs) and [mdedit](https://github.com/Kaan88/markdown-editor-rs). The
+crates and how to build and test them are described in [rust/README.md](rust/README.md). Plans:
+[doc/gui-plan.md](doc/gui-plan.md), [doc/rust-port.md](doc/rust-port.md), and what is left in
+[doc/parity.md](doc/parity.md).
 
 ## Where it comes from
 
-- The USB protocol was reverse-engineered by Nils Skowasch in
-  [soundblaster-x-g6-cli](https://github.com/nils-skowasch/soundblaster-x-g6-cli). It was worked out from
-  Wireshark / USBPcap captures.
+- Nils Skowasch reverse-engineered the USB protocol from Wireshark / USBPcap captures, in
+  [soundblaster-x-g6-cli](https://github.com/nils-skowasch/soundblaster-x-g6-cli).
 - This repository continues that project, with its full history. It adds the GUI, status read-back, EQ presets,
-  lighting effects, profiles and a hardware-free test suite. The current code was rewritten from the owner's own
-  USB captures of Sound Blaster Command (`payloads/raw/g6-sbc-mit-*`); no code from the original project remains.
-- Design and plans: the [GUI mockup](doc/mockups/01-sbc-sidebar.html), the [GUI plan](doc/gui-plan.md), the
-  [Rust port plan](doc/rust-port.md) and the [USB protocol notes](doc/protocol.md).
+  lighting effects, profiles and a test suite that needs no hardware. The current code was rewritten from the owner's
+  own USB captures of Sound Blaster Command (`payloads/raw/g6-sbc-mit-*`), and no code from the original project
+  remains. The earlier Python version stays in the git history.
+- [USB protocol notes](doc/protocol.md) and the [GUI mockup](doc/mockups/01-sbc-sidebar.html).
 
 ## Licence
 
