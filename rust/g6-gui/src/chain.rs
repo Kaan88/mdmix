@@ -180,6 +180,26 @@ fn strip_sub(st: Option<Strip>, db: bool) -> String {
     }
 }
 
+/// What Voice Clarity is doing: the noise reduction level when its switch is on, otherwise the effects that are on.
+fn vc_summary(nr: Option<bool>, level: Option<i64>, others: &[&str]) -> String {
+    if nr == Some(true) {
+        let more = if others.is_empty() {
+            String::new()
+        } else {
+            format!(", {} more", others.len())
+        };
+        return format!(
+            "Noise reduction {}{more}",
+            level.map_or(DASH.into(), |v| v.to_string())
+        );
+    }
+    match others {
+        [] => "On".into(),
+        [one] => (*one).into(),
+        many => format!("{} effects", many.len()),
+    }
+}
+
 pub fn mic_nodes(m: &Model) -> Vec<Node> {
     let s = &m.status;
     // Recording and monitoring of the External Mic, the microphone input of the chain.
@@ -187,21 +207,17 @@ pub fn mic_nodes(m: &Model) -> Vec<Node> {
     let mon_mic = m.mixer.as_ref().map(|v| v.monitoring[1]);
     let rec = s.recording.unwrap_or_default();
     let vc = s.voice_clarity == Some(true);
-    let more = [rec.acoustic_echo_cancellation, rec.smart_volume, rec.mic_eq]
-        .iter()
-        .filter(|v| **v == Some(true))
-        .count();
+    let others: Vec<&str> = [
+        (rec.acoustic_echo_cancellation, "Echo cancellation"),
+        (rec.smart_volume, "Smart Volume"),
+        (rec.mic_eq, "Mic EQ"),
+    ]
+    .iter()
+    .filter(|(v, _)| *v == Some(true))
+    .map(|(_, n)| *n)
+    .collect();
     let vc_sub = if vc {
-        format!(
-            "Noise reduction {}{}",
-            rec.noise_reduction_level
-                .map_or(DASH.into(), |v| v.to_string()),
-            if more > 0 {
-                format!(", {more} more")
-            } else {
-                String::new()
-            }
-        )
+        vc_summary(rec.noise_reduction, rec.noise_reduction_level, &others)
     } else if s.voice_clarity.is_none() {
         DASH.into()
     } else {
@@ -760,6 +776,29 @@ mod tests {
         assert_ne!(by(&n, "SBX").sub, "Bypassed");
         assert_eq!(by(&n, "SBX").light, Light::Live);
         assert_eq!(by(&n, "Headphones").page, Some(Page::Playback));
+    }
+
+    #[test]
+    fn voice_clarity_names_noise_reduction_only_when_its_switch_is_on() {
+        let mut m = Sample::Live.model();
+        m.status.voice_clarity = Some(true);
+        let mut r = m.status.recording.unwrap_or_default();
+        r.noise_reduction = Some(false);
+        r.noise_reduction_level = Some(40);
+        r.acoustic_echo_cancellation = Some(true);
+        r.smart_volume = Some(false);
+        r.mic_eq = Some(false);
+        m.status.recording = Some(r);
+        assert_eq!(by(&mic_nodes(&m), "Voice Clarity").sub, "Echo cancellation");
+        r.mic_eq = Some(true);
+        m.status.recording = Some(r);
+        assert_eq!(by(&mic_nodes(&m), "Voice Clarity").sub, "2 effects");
+        r.noise_reduction = Some(true);
+        m.status.recording = Some(r);
+        assert_eq!(
+            by(&mic_nodes(&m), "Voice Clarity").sub,
+            "Noise reduction 40, 2 more"
+        );
     }
 
     #[test]
