@@ -10,6 +10,7 @@ use crate::pyval::decode_text_file;
 use crate::status_fmt::format_status_with_mixer;
 use crate::transport::Transport;
 use crate::{CliError, Io, os_error_text};
+use g6_device::PendingMemory;
 use g6_proto::commands::{colour_frame, static_colour};
 use g6_proto::effects::{
     Effect, FRAME_INTERVAL_S, LevelFollower, MUSIC_FLOOR_DB, effect_frame, level_to_brightness,
@@ -192,6 +193,8 @@ struct CliHost<'a> {
     out: &'a mut dyn Write,
     env: &'a mut dyn Env,
     dry_run: bool,
+    /// The output memory to write once the switch it was made for is sent.
+    pending: Option<PendingMemory>,
 }
 
 impl CliHost<'_> {
@@ -248,14 +251,9 @@ impl CliHost<'_> {
             return Ok(None);
         };
         let status = self.env.read_status().map_err(|e| e.to_string())?;
-        let (restore, saved) = g6_device::switch_output_memory(&path, &status, target);
-        if let Err(e) = saved {
-            // the switch still goes, with what was kept before
-            say(
-                self.out,
-                &format!("warning: the output settings could not be saved ({e}); switching anyway"),
-            )?;
-        }
+        let (restore, pending) = g6_device::switch_output_memory(&path, &status, target);
+        // written only once the switch has gone out
+        self.pending = Some(pending);
         if restore.is_none() && status.output.as_deref() != Some(target.name()) {
             say(
                 self.out,
@@ -335,13 +333,15 @@ pub fn apply_requested_changes(
 
     let applied = (|| -> Result<(), CliError> {
         for action in cli.to_request().actions() {
-            let batches = {
+            let (batches, pending) = {
                 let mut host = CliHost {
                     out: &mut *io.out,
                     env: &mut *env,
                     dry_run: cli.dry_run,
+                    pending: None,
                 };
-                action.batches(&mut host)?
+                let batches = action.batches(&mut host)?;
+                (batches, host.pending.take())
             };
             if batches.is_empty() && action.is_speaker_layout() {
                 writeln!(
@@ -351,6 +351,13 @@ pub fn apply_requested_changes(
             }
             for batch in &batches {
                 send(device, batch, io.out)?;
+            }
+            if let Some(Err(e)) = pending.map(PendingMemory::commit) {
+                // the switch went; only the memory for next time is lost
+                writeln!(
+                    io.out,
+                    "warning: the output settings could not be saved ({e}); the switch was sent"
+                )?;
             }
         }
         Ok(())

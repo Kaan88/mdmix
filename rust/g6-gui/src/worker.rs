@@ -170,6 +170,11 @@ pub trait Device {
         let _ = (before, target);
         None
     }
+    /// After an output switch: whether it went out, so the memory from [`Device::output_memory`] is written (or
+    /// dropped).
+    fn switch_sent(&mut self, sent: bool) {
+        let _ = sent;
+    }
 }
 
 /// The window has no toggle and names the output of every preset, so neither question is asked; an output switch
@@ -250,7 +255,11 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
             result: match &w.target {
                 Target::Hid(action) => {
                     let before = read_before(dev, action);
-                    reports_with(action, before).and_then(|r| dev.send(w, &r))
+                    let result = reports_with(action, before).and_then(|r| dev.send(w, &r));
+                    if matches!(action, Action::SetOutput(_)) {
+                        dev.switch_sent(result.is_ok());
+                    }
+                    result
                 }
                 Target::Os(os) => dev.os_write(w, os),
             },
@@ -522,6 +531,7 @@ impl Worker {
                     hid: None,
                     held: None,
                     leaving: flag,
+                    pending: None,
                 };
                 run(&mut dev, &rx, &peak, &mut deliver);
                 let _ = done_tx.send(());
@@ -573,6 +583,8 @@ struct RealDevice {
     held: Option<Handle>,
     /// `Worker::stop` was called: the window is closing.
     leaving: Arc<AtomicBool>,
+    /// The output memory of the switch being sent, written once it went out.
+    pending: Option<g6_device::PendingMemory>,
 }
 
 impl RealDevice {
@@ -623,11 +635,18 @@ impl Device for RealDevice {
 
     fn output_memory(&mut self, before: &DeviceStatus, target: Output) -> Option<OutputSettings> {
         let path = g6_device::output_memory_path()?;
-        let (restore, saved) = g6_device::switch_output_memory(&path, before, target);
-        if let Err(e) = saved {
+        let (restore, pending) = g6_device::switch_output_memory(&path, before, target);
+        self.pending = Some(pending);
+        restore
+    }
+
+    fn switch_sent(&mut self, sent: bool) {
+        let pending = self.pending.take();
+        if let (true, Some(p)) = (sent, pending)
+            && let Err(e) = p.commit()
+        {
             eprintln!("g6-gui: output settings not saved: {e}");
         }
-        restore
     }
 
     fn read(&mut self) -> Result<DeviceStatus, String> {

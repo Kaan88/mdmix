@@ -55,19 +55,37 @@ pub fn output_memory_path() -> Option<PathBuf> {
     data_dir().map(|d| d.join(OUTPUT_MEMORY_FILE))
 }
 
+/// The memory as it is after a switch, not yet on disk: [`PendingMemory::commit`] writes it once the switch has been
+/// sent, so a switch that failed leaves the file (and its last target) as it was.
+#[derive(Debug)]
+pub struct PendingMemory {
+    path: PathBuf,
+    text: String,
+}
+
+impl PendingMemory {
+    pub fn commit(self) -> Result<(), String> {
+        write_atomic(&self.path, &self.text)
+    }
+}
+
 /// Before a switch to `target`: reads the memory at `path`, keeps the settings `before` shows for the output in
-/// use, writes the memory back and returns what is kept for `target`. A file that can't be read is an empty memory;
-/// one that can't be written comes back as the error next to the result, which still stands.
+/// use, and returns what is kept for `target` with the memory to write once the switch went out. A file that can't
+/// be read is an empty memory.
 pub fn switch_output_memory(
     path: &Path,
     before: &DeviceStatus,
     target: Output,
-) -> (Option<OutputSettings>, Result<(), String>) {
+) -> (Option<OutputSettings>, PendingMemory) {
     let mut memory = std::fs::read_to_string(path)
         .map(|t| Memory::from_text(&t))
         .unwrap_or_default();
     let restore = memory.switching(before, target);
-    (restore, write_atomic(path, &memory.to_text()))
+    let pending = PendingMemory {
+        path: path.to_path_buf(),
+        text: memory.to_text(),
+    };
+    (restore, pending)
 }
 
 /// Writes `text` to a file next to `path` and renames it over `path`, creating the folder.
@@ -250,6 +268,30 @@ mod tests {
         assert_eq!(unless(&|| false, ask), Some(1));
         assert_eq!(unless(&|| true, ask), None);
         assert_eq!(asked.get(), 1);
+    }
+
+    #[test]
+    fn the_memory_is_written_only_when_committed() {
+        let dir = std::env::temp_dir().join(format!("g6-device-memory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(OUTPUT_MEMORY_FILE);
+        let before = DeviceStatus {
+            output: Some("Speakers".into()),
+            eq_enabled: Some(true),
+            ..DeviceStatus::default()
+        };
+        let (_, pending) = switch_output_memory(&path, &before, Output::Headphones);
+        // the switch failed: nothing is written
+        drop(pending);
+        assert!(!path.exists());
+        let (_, pending) = switch_output_memory(&path, &before, Output::Headphones);
+        pending.commit().unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .starts_with("last Headphones")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

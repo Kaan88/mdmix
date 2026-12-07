@@ -131,7 +131,11 @@ impl Memory {
     /// When the G6 is not on the output the last switch went to, something else (SBC, the knob) switched it, and the
     /// output that was left then was never read: what is kept for it is stale and is dropped.
     pub fn switching(&mut self, before: &DeviceStatus, target: Output) -> Option<OutputSettings> {
-        let current = before.output.as_deref().and_then(Output::from_name)?;
+        let Some(current) = before.output.as_deref().and_then(Output::from_name) else {
+            // nothing can be kept, but the switch still goes: the next one must know where it went
+            self.last_target = Some(target);
+            return None;
+        };
         if let Some(last) = self.last_target.filter(|l| *l != current) {
             self.clear(last);
         }
@@ -358,6 +362,16 @@ mod tests {
         assert_eq!(m.headphones.unwrap().eq, Some(false));
         // to the output in use: nothing to put back
         assert_eq!(m.switching(&before, Output::Headphones), None);
+    }
+
+    #[test]
+    fn a_read_without_the_output_still_records_the_target() {
+        let mut m = Memory::default();
+        assert_eq!(
+            m.switching(&DeviceStatus::default(), Output::Headphones),
+            None
+        );
+        assert_eq!(m.last_target, Some(Output::Headphones));
     }
 
     #[test]
