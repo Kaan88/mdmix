@@ -69,7 +69,7 @@ fn in_range(db: f64) -> bool {
 /// The gains go through the EQ writes' range check, so a value out of range is refused, never sent.
 pub fn restore(s: &OutputSettings) -> Result<Vec<HidReport>, ProtoError> {
     let mut out = Vec::new();
-    for f in SbxFeature::RESEND_ORDER {
+    for f in SbxFeature::ALL {
         if let Some(on) = s.sbx[f.index()] {
             out.extend(commands::sbx_switch(f, on));
         }

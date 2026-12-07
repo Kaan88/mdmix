@@ -181,17 +181,9 @@ pub enum SbxFeature {
 }
 
 impl SbxFeature {
-    /// The order the status lists them in (and the JSON keeps).
+    /// The order the status lists them in (and the JSON keeps), which is also the order SBC re-sends their switches
+    /// in after an output change.
     pub const ALL: [SbxFeature; 5] = [
-        SbxFeature::Surround,
-        SbxFeature::Crystalizer,
-        SbxFeature::Bass,
-        SbxFeature::SmartVolume,
-        SbxFeature::DialogPlus,
-    ];
-
-    /// The order SBC re-sends the switches in after an output change.
-    pub const RESEND_ORDER: [SbxFeature; 5] = [
         SbxFeature::Surround,
         SbxFeature::Crystalizer,
         SbxFeature::Bass,
