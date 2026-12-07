@@ -620,3 +620,37 @@ fn toasts_expire_and_the_window_sleeps_when_nothing_moves() {
     assert!(rig.fx.toasts.is_empty());
     assert!(rig.frame(Page::Sbx, 16, None).0.is_none());
 }
+
+/// Every tip of the frame: the text over the middle of each region that has one.
+fn tips(out: &FrameOut) -> Vec<String> {
+    out.hits
+        .iter()
+        .filter_map(|(_, r)| out.hits.tip_at(r.cx(), r.cy()).map(|(_, t)| t.to_string()))
+        .collect()
+}
+
+/// What Direct Mode, SPDIF-Out Direct Mode and the speaker setup are is said by a tip over the label (and over the
+/// switch), not by a paragraph printed under the rows.
+#[test]
+fn the_signal_path_and_the_speaker_setup_explain_themselves_in_tips() {
+    let (_, out) = render_at(Page::Playback, Sample::Busy, DARK, (1180.0, 1400.0), 0.0);
+    let tips = tips(&out);
+    let count = |start: &str| tips.iter().filter(|t| t.starts_with(start)).count();
+    // The label and the switch of each.
+    assert_eq!(count(pages::DIRECT_HELP), 2, "{tips:?}");
+    assert_eq!(count("Passes the stream to the optical output"), 2);
+    // The heading and both rows of the speaker setup.
+    assert_eq!(count("Windows' speaker setup of the G6"), 3);
+    // The switch still writes: the tip rides on its region, it does not replace it.
+    let direct = out
+        .hits
+        .iter()
+        .find(|(h, _)| matches!(h, Hit::Set(Setting::DirectMode, _)))
+        .expect("the Direct Mode switch");
+    assert_eq!(
+        out.hits
+            .tip_at(direct.1.cx(), direct.1.cy())
+            .map(|(_, t)| t),
+        Some(pages::DIRECT_HELP)
+    );
+}

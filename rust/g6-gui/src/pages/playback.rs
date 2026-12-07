@@ -17,7 +17,7 @@ fn layout_note(m: &Model) -> Option<String> {
         Some(l) if m.mixer.as_ref().and_then(MixerView::layout_index).is_none() => Some(format!(
             "Windows has the output set to {l}, which is none of these."
         )),
-        Some(_) => Some(LAYOUT_HELP.into()),
+        Some(_) => None,
         None => Some("Windows' speaker setup isn't known here, so none is chosen.".into()),
     }
 }
@@ -128,9 +128,6 @@ pub(crate) fn playback(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
                     )
                     .help(SPDIF_DIRECT_HELP),
                 ]),
-                Item::Note(format!(
-                    "Direct Mode: {DIRECT_HELP} SPDIF-Out Direct Mode passes the stream to the optical output untouched and turns off Direct Mode."
-                )),
                 row(
                     "Filters",
                     dd(filter, &facts::filter_labels(), live(Setting::DacFilter)),
