@@ -15,7 +15,10 @@ impl App {
                 return;
             };
             let mut knob = crate::dial::knob_for(slider);
-            if knob.press(r, x, y) {
+            // The dial's region is its square; the knob takes a press inside its circle. The circle round the
+            // square (its half-diagonal as radius) makes the corners take hold too, as the region promises.
+            let grow = r.w.max(r.h) * (std::f32::consts::SQRT_2 - 1.0) / 2.0;
+            if knob.press(r.inset(-grow), x, y) {
                 let v = s.val_of(knob.value());
                 self.capture = Some(Capture {
                     setting: s,

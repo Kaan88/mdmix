@@ -337,6 +337,14 @@ fn an_sbx_dial_is_taken_where_it_stands_and_dragged_up_and_down() {
     let Some(Val::Int(was)) = s.current(&app.desk.shown(&app.model)) else {
         panic!("a read value");
     };
+    // The whole square is the dial's region: a press in its corner takes hold too.
+    app.grab(s, r, r.x + 1.0, r.y + 1.0);
+    assert!(
+        app.capture.is_some(),
+        "a corner of the square takes the dial"
+    );
+    app.let_go();
+    while rx.try_recv().is_ok() {}
     let (x, y) = (r.cx(), r.cy());
     app.grab(s, r, x, y);
     let c = app.capture.as_ref().expect("taken");
