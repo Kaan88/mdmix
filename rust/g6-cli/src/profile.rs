@@ -6,14 +6,14 @@ use std::path::Path;
 
 use crate::pyval::{LoadError, PyVal, decode_text_file, dumps_indent2, loads};
 use crate::{CliError, os_error};
-use g6_proto::model::{DacFilter, MicEqPreset, SbxControl};
+use g6_proto::model::{DacFilter, MicEqPreset, SbxControl, VoiceMorphVoice};
 use g6_proto::params::EQ_BAND_LABELS;
 use g6_proto::status::DeviceStatus;
 
 pub const PROFILE_VERSION: i64 = 1;
 
 /// Every setting a profile may hold, in the order it is applied.
-pub const PROFILE_FLAGS: [&str; 30] = [
+pub const PROFILE_FLAGS: [&str; 32] = [
     "playback-direct-mode",
     "playback-spdif-out-direct-mode",
     "playback-filter",
@@ -42,6 +42,8 @@ pub const PROFILE_FLAGS: [&str; 30] = [
     "recording-voice-clarity-smart-volume",
     "recording-voice-clarity-mic-eq",
     "recording-voice-clarity-mic-eq-preset",
+    "recording-voice-morph",
+    "recording-voice-morph-voice",
     "lighting-disable",
     "lighting-volume-ring",
 ];
@@ -148,6 +150,14 @@ pub fn profile_from_status(st: &DeviceStatus) -> PyVal {
         .filter(|p| MicEqPreset::from_name(p).is_some())
     {
         put("recording-voice-clarity-mic-eq-preset", PyVal::str(p));
+    }
+    put_bool(&mut put, "recording-voice-morph", rec.voice_morph);
+    if let Some(v) = st
+        .voice_morph_voice
+        .as_deref()
+        .filter(|v| VoiceMorphVoice::from_name(v).is_some())
+    {
+        put("recording-voice-morph-voice", PyVal::str(v));
     }
     if st.rgb_enabled == Some(false) {
         put("lighting-disable", PyVal::Bool(true));

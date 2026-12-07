@@ -9,7 +9,7 @@ use crate::eq_presets;
 use crate::memory::{self, OutputSettings};
 use crate::model::{
     AudioUnit, Channels, DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxControl,
-    SmartVolumeMode,
+    SmartVolumeMode, VoiceMorphVoice,
 };
 use crate::numtext::{parse_float, quoted};
 use crate::wire::{Batch, HidReport, ProtoError, UsbRequest, refuse};
@@ -71,6 +71,8 @@ pub struct Request {
     pub mic_smart_volume: Option<bool>,
     pub mic_eq: Option<bool>,
     pub mic_eq_preset: Option<MicEqPreset>,
+    pub voice_morph: Option<bool>,
+    pub voice_morph_voice: Option<VoiceMorphVoice>,
     /// In [`SbxControl::ALL`] order.
     pub sbx_effects: [SbxSetting; 5],
     pub smart_volume_mode: Option<SmartVolumeMode>,
@@ -120,6 +122,8 @@ pub enum Action {
     MicSmartVolume(bool),
     MicEq(bool),
     MicEqPreset(MicEqPreset),
+    VoiceMorph(bool),
+    VoiceMorphVoice(VoiceMorphVoice),
     SbxSwitch(SbxControl, bool),
     SbxLevel(SbxControl, i64),
     SmartVolumeMode(SmartVolumeMode),
@@ -210,6 +214,8 @@ impl Request {
         v.extend(self.mic_smart_volume.map(A::MicSmartVolume));
         v.extend(self.mic_eq.map(A::MicEq));
         v.extend(self.mic_eq_preset.map(A::MicEqPreset));
+        v.extend(self.voice_morph.map(A::VoiceMorph));
+        v.extend(self.voice_morph_voice.map(A::VoiceMorphVoice));
 
         // SBX features, switch before level; Smart Volume's mode follows its level
         for (f, s) in SbxControl::ALL.into_iter().zip(self.sbx_effects) {
@@ -336,6 +342,8 @@ impl Action {
             A::MicSmartVolume(on) => hid(cmd::mic_smart_volume(*on)),
             A::MicEq(on) => hid(cmd::mic_eq(*on)),
             A::MicEqPreset(p) => hid(cmd::mic_eq_preset(*p)),
+            A::VoiceMorph(on) => hid(cmd::voice_morph(*on)),
+            A::VoiceMorphVoice(v) => hid(cmd::voice_morph_voice(*v)),
             A::SbxSwitch(f, on) => hid(cmd::sbx_switch(*f, *on)),
             A::SbxLevel(f, p) => hid(cmd::sbx_level(*f, *p)?),
             A::SmartVolumeMode(m) => hid(cmd::smart_volume_mode(*m)),
