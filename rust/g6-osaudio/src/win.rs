@@ -31,8 +31,9 @@ use windows::Win32::System::Variant::{VT_BLOB, VT_LPWSTR, VT_UI4};
 use windows::core::{Interface, PCWSTR, PWSTR, Result};
 
 use crate::{
-    DeviceFormat, EndpointVolume, Flow, FormatCache, FormatChoices, LevelRange, Probe,
-    TopologyControl, build_mixer, is_g6_endpoint, monitoring_label, round_percent, round2,
+    DeviceFormat, EndpointVolume, Flow, FormatCache, FormatChoices, FormatEndpoint, LevelRange,
+    Probe, TopologyControl, apply_device_format, build_mixer, is_g6_endpoint, monitoring_label,
+    round_percent, round2,
 };
 
 /// Joins the calling thread to the MTA and leaves it again on drop (only when this guard joined it). The raw-pointer
@@ -574,7 +575,37 @@ pub fn read_formats(
     Some(shown(crate::choices(current, &supported, state)))
 }
 
-/// `set_device_format`: `IPolicyConfig::SetDeviceFormat` with the PCM format and its float mix format.
+/// One endpoint's format through `IPolicyConfig`, read back from its property store, for [`apply_device_format`].
+struct PolicyFormat {
+    dev: IMMDevice,
+    id: Vec<u16>,
+    policy: crate::win_settings::IPolicyConfig,
+}
+
+impl FormatEndpoint for PolicyFormat {
+    fn set_format(&mut self, format: &DeviceFormat) -> std::result::Result<(), String> {
+        let (mut endpoint, mut mix) = (wave_format(format, false), wave_format(format, true));
+        // SAFETY: the id and both formats outlive the call; the formats are full WAVEFORMATEXTENSIBLE values that the
+        // call only reads.
+        unsafe {
+            self.policy
+                .SetDeviceFormat(
+                    PCWSTR(self.id.as_ptr()),
+                    (&raw mut endpoint).cast::<WAVEFORMATEX>(),
+                    (&raw mut mix).cast::<WAVEFORMATEX>(),
+                )
+                .ok()
+                .map_err(|e| e.to_string())
+        }
+    }
+
+    fn current(&mut self) -> (Option<DeviceFormat>, Option<String>) {
+        current_format(&self.dev)
+    }
+}
+
+/// `set_device_format`: `IPolicyConfig::SetDeviceFormat` with the PCM format and its float mix format, judged by
+/// the device format read back.
 pub fn set_device_format(
     flow: Flow,
     short: Option<&str>,
@@ -587,20 +618,10 @@ pub fn set_device_format(
         .encode_utf16()
         .chain(Some(0))
         .collect();
-    let endpoint = wave_format(&format, false);
-    let mix = wave_format(&format, true);
-    let policy = crate::win_settings::policy_config()?;
-    let (mut endpoint, mut mix) = (endpoint, mix);
-    // SAFETY: the id and both formats outlive the call; the formats are full WAVEFORMATEXTENSIBLE values that the
-    // call only reads.
-    unsafe {
-        policy
-            .SetDeviceFormat(
-                PCWSTR(id.as_ptr()),
-                (&raw mut endpoint).cast::<WAVEFORMATEX>(),
-                (&raw mut mix).cast::<WAVEFORMATEX>(),
-            )
-            .ok()
-            .map_err(|e| format!("Windows did not take the format: {e}"))
-    }
+    let mut ep = PolicyFormat {
+        dev,
+        id,
+        policy: crate::win_settings::policy_config()?,
+    };
+    apply_device_format(&mut ep, format)
 }

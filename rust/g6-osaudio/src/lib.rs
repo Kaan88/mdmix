@@ -776,9 +776,45 @@ pub fn read_formats(
     }
 }
 
+/// The two calls a format change makes on one endpoint: `IPolicyConfig::SetDeviceFormat` and a read of the device
+/// format back from the property store; fakes in the tests.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) trait FormatEndpoint {
+    fn set_format(&mut self, f: &DeviceFormat) -> Result<(), String>;
+    /// The device format Windows holds now, and when it is no PCM choice its description.
+    fn current(&mut self) -> (Option<DeviceFormat>, Option<String>);
+}
+
+/// The format write, judged by what Windows holds afterwards rather than by the call's HRESULT (which can be an
+/// error with the format stored, or success with it left alone): `Ok` when the device format read back is the
+/// requested choice, otherwise an error that names what Windows actually uses.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn apply_device_format<E: FormatEndpoint>(
+    ep: &mut E,
+    want: DeviceFormat,
+) -> Result<(), String> {
+    let wrote = ep.set_format(&want);
+    let (now, text) = ep.current();
+    if now.is_some_and(|n| n.same_choice(&want)) {
+        return Ok(());
+    }
+    let why = wrote
+        .err()
+        .unwrap_or_else(|| "the format did not change".into());
+    let have = now
+        .map(|n| n.label_with_channels())
+        .or(text)
+        .unwrap_or_else(|| "a format that could not be read".into());
+    Err(format!(
+        "Windows did not take {} ({why}); it uses {have}.",
+        want.label_with_channels()
+    ))
+}
+
 /// Sets the default (shared mode) format of a G6 endpoint, as Windows' "Default Format" box and SBC's "Audio
 /// Quality" do: the undocumented `IPolicyConfig::SetDeviceFormat`, with the 32-bit float mix format of the same
-/// rate and channels. `endpoint` as for [`set_endpoint_volume`].
+/// rate and channels. `endpoint` as for [`set_endpoint_volume`]. Success is judged by reading the device format
+/// back (see [`apply_device_format`]); an error names the format Windows uses.
 pub fn set_device_format(
     flow: Flow,
     endpoint: Option<&str>,
@@ -1224,6 +1260,62 @@ mod tests {
             probe_answer(AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED),
             Err(ProbeError::ExclusiveNotAllowed)
         );
+    }
+
+    /// A fake endpoint: `stores` says whether SetDeviceFormat keeps the format, `fails` whether it says so.
+    struct FakeFormat {
+        now: Option<DeviceFormat>,
+        stores: bool,
+        fails: bool,
+    }
+
+    impl FormatEndpoint for FakeFormat {
+        fn set_format(&mut self, f: &DeviceFormat) -> Result<(), String> {
+            if self.stores {
+                self.now = Some(*f);
+            }
+            if self.fails {
+                Err("Element not found. (0x80070490)".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn current(&mut self) -> (Option<DeviceFormat>, Option<String>) {
+            (self.now, None)
+        }
+    }
+
+    #[test]
+    fn a_format_write_is_judged_by_its_read_back() {
+        let old = DeviceFormat::pcm(2, 16, 16, 48_000);
+        let want = DeviceFormat::pcm(2, 24, 24, 96_000);
+        let fake = |stores, fails| FakeFormat {
+            now: Some(old),
+            stores,
+            fails,
+        };
+        assert_eq!(apply_device_format(&mut fake(true, false), want), Ok(()));
+        // an error HRESULT with the format stored is success
+        assert_eq!(apply_device_format(&mut fake(true, true), want), Ok(()));
+        // S_OK with nothing stored is not
+        let e = apply_device_format(&mut fake(false, false), want).unwrap_err();
+        assert!(
+            e.contains("did not change") && e.contains("16 bit, 48 kHz"),
+            "{e}"
+        );
+        let e = apply_device_format(&mut fake(false, true), want).unwrap_err();
+        assert!(
+            e.contains("0x80070490") && e.contains("16 bit, 48 kHz"),
+            "{e}"
+        );
+        // nothing readable
+        let mut gone = FakeFormat {
+            now: None,
+            stores: false,
+            fails: false,
+        };
+        let e = apply_device_format(&mut gone, want).unwrap_err();
+        assert!(e.contains("could not be read"), "{e}");
     }
 
     #[cfg(not(windows))]
