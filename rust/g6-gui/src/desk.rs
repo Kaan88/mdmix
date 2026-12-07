@@ -1326,7 +1326,7 @@ mod tests {
         assert_eq!(s.current(&rig.desk.shown(&rig.m)), was);
         let t = rig.toast.clone().unwrap();
         assert!(
-            t.starts_with("Noise reduction was not set to 80 %: the G6 has "),
+            t.starts_with("Noise reduction level was not set to 80 %: the G6 has "),
             "{t}"
         );
     }

@@ -44,7 +44,7 @@ pub enum Setting {
     EqPreamp,
     EqBand(u8),
     MicBoost,
-    VoiceClarity,
+    NoiseReductionSwitch,
     NoiseReduction,
     Aec,
     MicSmartVolume,
@@ -251,7 +251,7 @@ impl Setting {
         v.extend((0..10).map(S::EqBand));
         v.extend([
             S::MicBoost,
-            S::VoiceClarity,
+            S::NoiseReductionSwitch,
             S::NoiseReduction,
             S::Aec,
             S::MicSmartVolume,
@@ -308,8 +308,8 @@ impl Setting {
             S::EqPreamp => "EQ preamp".into(),
             S::EqBand(i) => format!("EQ band {}", facts::band_labels()[usize::from(i).min(9)]),
             S::MicBoost => "Mic boost".into(),
-            S::VoiceClarity => "Voice Clarity".into(),
-            S::NoiseReduction => "Noise reduction".into(),
+            S::NoiseReductionSwitch => "Noise reduction".into(),
+            S::NoiseReduction => "Noise reduction level".into(),
             S::Aec => "Acoustic echo cancellation".into(),
             S::MicSmartVolume => "Mic Smart Volume".into(),
             S::MicEq => "Mic EQ".into(),
@@ -355,7 +355,7 @@ impl Setting {
             S::EqPreamp => "--eq-preamp".into(),
             S::EqBand(i) => format!("--eq-band {}", EQ_BAND_LABELS[usize::from(i).min(9)]),
             S::MicBoost => "--recording-mic-boost-db".into(),
-            S::VoiceClarity => "--recording-voice-clarity".into(),
+            S::NoiseReductionSwitch => "--recording-voice-clarity".into(),
             S::NoiseReduction => "--recording-voice-clarity-noise-reduction".into(),
             S::Aec => "--recording-voice-clarity-aec".into(),
             S::MicSmartVolume => "--recording-voice-clarity-smart-volume".into(),
@@ -599,7 +599,7 @@ impl Setting {
                 .and_then(|b| b[usize::from(i).min(9)])
                 .map(|d| Val::Int(tenths(d))),
             S::MicBoost => s.mic_boost_db.map(|d| Val::Int(i64::from(d))),
-            S::VoiceClarity => on(s.voice_clarity),
+            S::NoiseReductionSwitch => on(rec.noise_reduction),
             S::NoiseReduction => rec.noise_reduction_level.map(Val::Int),
             S::Aec => on(rec.acoustic_echo_cancellation),
             S::MicSmartVolume => on(rec.smart_volume),
@@ -731,10 +731,10 @@ impl Setting {
                 s.eq_bands_db = Some(b);
             }
             S::MicBoost => s.mic_boost_db = u8::try_from(int).ok(),
-            S::VoiceClarity => s.voice_clarity = Some(on),
-            S::NoiseReduction | S::Aec | S::MicSmartVolume | S::MicEq => {
+            S::NoiseReductionSwitch | S::NoiseReduction | S::Aec | S::MicSmartVolume | S::MicEq => {
                 let mut r = s.recording.unwrap_or_default();
                 match self {
+                    S::NoiseReductionSwitch => r.noise_reduction = Some(on),
                     S::NoiseReduction => r.noise_reduction_level = Some(int),
                     S::Aec => r.acoustic_echo_cancellation = Some(on),
                     S::MicSmartVolume => r.smart_volume = Some(on),
@@ -856,7 +856,7 @@ impl Setting {
                 tenths_text(int(v).ok_or_else(bad)?),
             ),
             S::MicBoost => A::MicBoost(int(v).ok_or_else(bad)?),
-            S::VoiceClarity => A::NoiseReduction(on(v).ok_or_else(bad)?),
+            S::NoiseReductionSwitch => A::NoiseReduction(on(v).ok_or_else(bad)?),
             S::NoiseReduction => A::NoiseReductionLevel(int(v).ok_or_else(bad)?),
             S::Aec => A::Aec(on(v).ok_or_else(bad)?),
             S::MicSmartVolume => A::MicSmartVolume(on(v).ok_or_else(bad)?),

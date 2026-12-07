@@ -880,7 +880,6 @@ fn db_slider(st: Option<Strip>, bind: Bind) -> Ctl {
 fn microphone(m: &Model) -> Vec<Card<'static>> {
     let s = &m.status;
     let rec = s.recording.unwrap_or_default();
-    let vc_off = s.voice_clarity == Some(false);
     let mic_eq = rec.mic_eq;
     let rec_mic = m.mixer.as_ref().map(|v| v.recording[1]);
     let mon_mic = m.mixer.as_ref().map(|v| v.monitoring[1]);
@@ -919,8 +918,9 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
         Card::new(
             "Voice Clarity",
             vec![
+                toggle_row("Noise reduction", rec.noise_reduction, live(Setting::NoiseReductionSwitch)).item(),
                 row(
-                    "Noise reduction",
+                    "Noise reduction level",
                     Ctl::Slider {
                         frac: frac(rec.noise_reduction_level, 100.0),
                         reading: facts::percent(rec.noise_reduction_level),
@@ -928,15 +928,22 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
                         bind: live(Setting::NoiseReduction),
                     },
                 )
+                .child()
                 .item(),
                 toggle_row("Acoustic echo cancellation", rec.acoustic_echo_cancellation, live(Setting::Aec)).item(),
                 toggle_row("Smart Volume", rec.smart_volume, live(Setting::MicSmartVolume)).item(),
                 toggle_row("Mic EQ", mic_eq, live(Setting::MicEq)).item(),
                 preset_row.item(),
+                Item::Note(format!(
+                    "Voice Clarity: {}. The G6 turns it on by itself while any of these effects is on.",
+                    match s.voice_clarity {
+                        Some(true) => "on",
+                        Some(false) => "off",
+                        None => DASH,
+                    }
+                )),
             ],
-        )
-        .head(s.voice_clarity, live(Setting::VoiceClarity))
-        .off(vc_off),
+        ),
     ]
 }
 

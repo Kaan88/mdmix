@@ -2,7 +2,7 @@
 //!
 //! Wide, a lane runs left to right and wraps when its stages do not fit; when the page area is narrower than
 //! [`COLUMN_BELOW`] each lane is a column from top to bottom and the Direct mode bypass runs down the right of the SBX
-//! stage. A stage opens its page. The switches on SBX, Equalizer, Voice Clarity and Lighting, and the Direct mode
+//! stage. A stage opens its page. The switches on SBX, Equalizer and Lighting, and the Direct mode
 //! button on the bypass, are the pages' own controls: the same [`Setting`]s through the same gate, so they apply
 //! through the desk (80 ms coalescing, read-back, spring-back, Undo) like the ones on the pages. The chain holds
 //! no setting of its own.
@@ -220,8 +220,7 @@ pub fn mic_nodes(m: &Model) -> Vec<Node> {
             vc_sub,
             if vc { Light::Live } else { Light::Off },
             Some(Page::Microphone),
-        )
-        .sw(s.voice_clarity, Bind::Live(Setting::VoiceClarity)),
+        ),
         node(
             "Recording",
             strip_sub(rec_mic, false),
@@ -780,10 +779,8 @@ mod tests {
         );
         assert_eq!(by(&n, "Mic boost").sub, "+0 dB");
         assert_eq!(by(&n, "Voice Clarity").sub, "Off");
-        assert_eq!(
-            by(&n, "Voice Clarity").switch,
-            Some((Some(false), Bind::Live(Setting::VoiceClarity)))
-        );
+        // The G6 sets Voice Clarity itself; it has no write of its own, so the stage has no switch.
+        assert_eq!(by(&n, "Voice Clarity").switch, None);
         assert_eq!(by(&n, "Recording").page, Some(Page::Mixer));
         let d = device_nodes(&m);
         assert_eq!(titles(&d), ["Lighting", "G6"]);
@@ -917,7 +914,7 @@ mod tests {
                     assert!(r.x >= 0.0 && r.right() <= width, "{width}: {s:?} sideways");
                     seen += 1;
                     match s {
-                        Setting::Sbx | Setting::Eq | Setting::VoiceClarity => {
+                        Setting::Sbx | Setting::Eq => {
                             assert_eq!(v, Val::On(true), "{s:?}")
                         }
                         // Direct mode is on: the button switches it off.
@@ -926,8 +923,8 @@ mod tests {
                     }
                 }
             }
-            // SBX, Equalizer, Voice Clarity and the Direct mode button. Lighting has no colour yet: inert.
-            assert_eq!(seen, 4, "{width}");
+            // SBX, Equalizer and the Direct mode button. Lighting has no colour yet: inert.
+            assert_eq!(seen, 3, "{width}");
         }
     }
 
