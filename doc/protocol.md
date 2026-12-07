@@ -135,6 +135,10 @@ Same parameter scheme, group `01 96`: `09` enable (1.0 / 0.0), `0a` preamp, `0b`
 writes the preamp and all ten bands, and the G6 stores no preset name (`g6-sbc-session-c` shows Rock and Hip Hop as
 eleven writes; startup-b shows SBC re-sending the stored curve). mdmix's presets are in `g6-proto::eq_presets`.
 
+SBC's Bass and Treble sliders are views of two bands, nothing of their own (`g6-sbc-mit-d`): Bass writes only band
+`0c` (62 Hz) and Treble only `13` (8 kHz), -12..+12 dB in 1 dB steps, as the same data / commit pair as a band
+(`5a 12 07 01 96 <band> <f32 LE>`, then `5a 11 03 01 96 <band>`). mdmix's Bass and Treble sliders write those bands.
+
 ### Decoder
 
 Parameter `02` in group `01 97`, F32: 2.0 Normal, 3.0 Night (both seen in `g6-sbc-startup-a` and

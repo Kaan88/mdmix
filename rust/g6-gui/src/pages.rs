@@ -304,13 +304,60 @@ fn equalizer(m: &Model) -> Vec<Card<'static>> {
         h: 210.0,
         f: Box::new(move |p, env, r| eq_bands(p, env, r, pre, bands, off)),
     });
+    let tone_part = Part::Draw(Draw {
+        h: TONE_H,
+        f: Box::new(move |p, env, r| tone_sliders(p, env, r, bands, off)),
+    });
     vec![
         Card::new("Equalizer", vec![preset_row])
             .head(on, live(Setting::Eq))
             .span()
             .then(curve_part)
+            .then(tone_part)
             .then(bands_part),
     ]
+}
+
+/// SBC's Bass and Treble sliders: views of the 62 Hz and 8 kHz bands (`g6-sbc-mit-d`: Bass writes only band 0x0c,
+/// Treble only 0x13), with their own label and −12/12 ends. They are dragged in whole dB (`App::grab`).
+pub const TONE_BANDS: [(&str, u8); 2] = [("Bass", 1), ("Treble", 8)];
+
+/// One tone row's height; the part holds both.
+const TONE_ROW: f32 = 34.0;
+const TONE_H: f32 = TONE_ROW * 2.0 + 8.0;
+
+fn tone_sliders(p: &mut Painter, env: &mut Env, r: Rect, bands: [Option<f64>; 10], off: bool) {
+    let pal = env.pal;
+    let dim = if off { dimmed(&pal, pal.popup) } else { pal };
+    for (k, (name, band)) in TONE_BANDS.iter().enumerate() {
+        let v = bands[usize::from(*band)];
+        let row_r = Rect::new(r.x, r.y + 4.0 + TONE_ROW * k as f32, r.w, TONE_ROW);
+        p.text(Face::Ui, 13.0, row_r.x, row_r.cy(), name, dim.text, 66.0);
+        let lo_x = row_r.x + 70.0;
+        p.text(Face::Ui, 10.5, lo_x, row_r.cy(), "-12", dim.muted, 26.0);
+        let reading_w = 56.0;
+        let hi_r = row_r.right() - reading_w - 6.0;
+        p.text_right(Face::Ui, 10.5, hi_r, row_r.cy(), "12", dim.muted);
+        let track = Rect::new(
+            lo_x + 28.0,
+            row_r.y + 6.0,
+            (hi_r - 20.0 - lo_x - 28.0).max(40.0),
+            TONE_ROW - 12.0,
+        );
+        let bind = live(Setting::EqBand(*band));
+        let held = env.held(bind);
+        let frac = env.glide(v.map(db_frac), held);
+        env.focus_ring(p, bind, track, pal.popup);
+        kit::slider(p, &dim, track, frac, true, pal.popup);
+        let text = v.map_or(DASH.to_string(), facts::db);
+        p.text_right(Face::Ui, 11.0, row_r.right(), row_r.cy(), &text, dim.text);
+        let hit = match (env.gate(bind), frac) {
+            (Ok(s), Some(_)) => Hit::Slide(s),
+            (Ok(_), None) => Hit::Inert(Why::NotRead),
+            (Err(why), _) => Hit::Inert(why),
+        };
+        env.hits.add(hit, track);
+    }
 }
 
 fn db_frac(v: f64) -> f32 {

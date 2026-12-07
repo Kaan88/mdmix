@@ -76,16 +76,24 @@ fn travel_rect(vertical: bool, r: Rect) -> Rect {
 
 /// Whether a slider stands upright: the EQ's preamp and bands always do; any other slider follows the shape of the
 /// region it was hit in (the mixer strips' faders stand, the rows' sliders lie).
+/// A band lying flat is the Equalizer page's Bass or Treble slider (`pages::TONE_BANDS`).
 fn vertical(s: Setting, r: Rect) -> bool {
-    matches!(s, Setting::EqPreamp | Setting::EqBand(_)) || r.h > r.w
+    r.h > r.w || (matches!(s, Setting::EqPreamp | Setting::EqBand(_)) && r.h * 2.0 > r.w)
 }
 
-/// The toolkit's slider for a setting at the value shown.
+/// The toolkit's slider for a setting at the value shown. A band's flat slider (Bass, Treble) moves in whole dB, as
+/// SBC's does; its upright slider and handle in the band's own half dB.
 fn slider_for(s: Setting, shown: Val, m: &crate::model::Model, vertical: bool) -> Option<Slider> {
-    let (lo, hi, step) = s.range_in(m)?;
+    let (lo, hi, mut step) = s.range_in(m)?;
+    if matches!(s, Setting::EqBand(_)) && !vertical {
+        step = TONE_STEP_DB;
+    }
     let sl = Slider::new(lo, hi, s.unit_of(shown)).step(step);
     Some(if vertical { sl.vertical() } else { sl })
 }
+
+/// The Bass and Treble sliders' step in dB (`g6-sbc-mit-d`: SBC's move in whole dB).
+const TONE_STEP_DB: f32 = 1.0;
 
 /// What wakes the loop from another thread (or from the toolkit's watchers).
 pub enum UserEvent {
@@ -1765,6 +1773,19 @@ mod tests {
         assert_eq!(band.val_of(v.value_at(tv, vr.cx(), vr.y)), Val::Int(120));
         let ky = vr.bottom() - 7.0 - (2.5 + 12.0) / 24.0 * (vr.h - 14.0);
         assert_eq!(band.val_of(v.value_at(tv, vr.cx(), ky)), Val::Int(25));
+        // Flat, a band is Bass or Treble: whole dB, -12 at the left, +12 at the right.
+        let tone = Setting::EqBand(1);
+        let hr = Rect::new(100.0, 50.0, 300.0, 22.0);
+        assert!(!vertical(tone, hr));
+        let h = slider_for(tone, Val::Int(25), &m, vertical(tone, hr)).unwrap();
+        let th = travel_rect(false, hr);
+        assert_eq!(tone.val_of(h.value_at(th, hr.x, hr.cy())), Val::Int(-120));
+        assert_eq!(
+            tone.val_of(h.value_at(th, hr.right(), hr.cy())),
+            Val::Int(120)
+        );
+        let near = hr.x + 7.0 + (2.6 + 12.0) / 24.0 * (hr.w - 14.0);
+        assert_eq!(tone.val_of(h.value_at(th, near, hr.cy())), Val::Int(30));
         // Noise reduction moves in steps of 20.
         let nr = slider_for(Setting::NoiseReduction, Val::Int(40), &m, false).unwrap();
         let x = r.x + 7.0 + 0.55 * (r.w - 14.0);
