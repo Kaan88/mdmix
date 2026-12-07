@@ -17,21 +17,22 @@ use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{E_FAIL, PROPERTYKEY};
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
-    DEVICE_STATE_ACTIVE, EDataFlow, IAudioMute, IAudioVolumeLevel, IDeviceTopology, IMMDevice,
-    IMMDeviceEnumerator, IPart, MMDeviceEnumerator, PKEY_AudioEndpoint_PhysicalSpeakers, eCapture,
-    eConsole, eRender,
+    AUDCLNT_SHAREMODE_EXCLUSIVE, DEVICE_STATE_ACTIVE, EDataFlow, IAudioClient, IAudioMute,
+    IAudioVolumeLevel, IDeviceTopology, IMMDevice, IMMDeviceEnumerator, IPart, MMDeviceEnumerator,
+    PKEY_AudioEndpoint_PhysicalSpeakers, PKEY_AudioEngine_DeviceFormat, WAVEFORMATEX,
+    WAVEFORMATEXTENSIBLE, eCapture, eConsole, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize, STGM_READ,
 };
-use windows::Win32::System::Variant::{VT_LPWSTR, VT_UI4};
-use windows::core::{Interface, PWSTR, Result};
+use windows::Win32::System::Variant::{VT_BLOB, VT_LPWSTR, VT_UI4};
+use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Result};
 
 use crate::{
-    EndpointVolume, Flow, LevelRange, TopologyControl, build_mixer, is_g6_endpoint,
-    monitoring_label, round_percent, round2,
+    DeviceFormat, EndpointVolume, Flow, FormatChoices, LevelRange, TopologyControl, build_mixer,
+    is_g6_endpoint, monitoring_label, round_percent, round2,
 };
 
 /// Joins the calling thread to the MTA and leaves it again on drop (only when this guard joined it). The raw-pointer
@@ -75,6 +76,7 @@ fn take_string(p: PWSTR) -> String {
 enum Prop {
     Text(String),
     U32(u32),
+    Blob(Vec<u8>),
     Other,
 }
 
@@ -94,6 +96,16 @@ fn property(dev: &IMMDevice, key: &PROPERTYKEY) -> Result<Prop> {
             }
         } else if inner.vt == VT_UI4 {
             Prop::U32(inner.Anonymous.ulVal)
+        } else if inner.vt == VT_BLOB {
+            let blob = inner.Anonymous.blob;
+            if blob.pBlobData.is_null() {
+                Prop::Blob(Vec::new())
+            } else {
+                // The blob owns `cbSize` bytes at `pBlobData` until PropVariantClear below.
+                Prop::Blob(
+                    std::slice::from_raw_parts(blob.pBlobData, blob.cbSize as usize).to_vec(),
+                )
+            }
         } else {
             Prop::Other
         };
@@ -469,4 +481,121 @@ pub fn open_meter() -> Option<Meter> {
     // SAFETY: Activate gives us our own reference to the meter interface.
     let meter: IAudioMeterInformation = unsafe { dev.Activate(CLSCTX_ALL, None) }.ok()?;
     Some(Meter { meter, _com: com })
+}
+
+// ---- the default device format --------------------------------------------------------------------------------
+
+/// `WAVEFORMATEXTENSIBLE` from the bytes `DeviceFormat::wave_format` builds.
+fn wave_format(f: &DeviceFormat, float: bool) -> WAVEFORMATEXTENSIBLE {
+    const _: () = assert!(std::mem::size_of::<WAVEFORMATEXTENSIBLE>() == crate::WAVE_FORMAT_LEN);
+    let bytes = f.wave_format(float);
+    // SAFETY: `bytes` is exactly the size of the (packed, plain-data) struct, checked above; any bit pattern is a
+    // valid value of it, and the read is unaligned-safe.
+    unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<WAVEFORMATEXTENSIBLE>()) }
+}
+
+/// The format Windows uses now for `dev`, from its property store.
+fn current_format(dev: &IMMDevice) -> Option<DeviceFormat> {
+    match property(dev, &PKEY_AudioEngine_DeviceFormat).ok()? {
+        Prop::Blob(b) => DeviceFormat::parse(&b),
+        _ => None,
+    }
+}
+
+/// `read_formats`: the current format and the PCM formats the endpoint takes in exclusive mode (query only; no stream
+/// is opened).
+pub fn read_formats(
+    flow: Flow,
+    short: Option<&str>,
+    known: Option<&FormatChoices>,
+) -> Option<FormatChoices> {
+    let _com = ComGuard::new();
+    let dev = endpoint_of(flow_of(flow), short).ok()?;
+    let current = current_format(&dev);
+    if let Some(k) = known.filter(|_| !crate::needs_probe(known, current.as_ref())) {
+        return Some(FormatChoices {
+            current,
+            supported: k.supported.clone(),
+        });
+    }
+    // SAFETY: Activate gives this thread its own reference to the endpoint's audio client.
+    let client: IAudioClient = unsafe { dev.Activate(CLSCTX_ALL, None) }.ok()?;
+    let channels = crate::format_channels(flow, current.as_ref());
+    let mask = match flow {
+        Flow::Playback => current.map(|c| c.mask),
+        Flow::Recording => None,
+    };
+    let taken = crate::format_candidates(&channels, mask)
+        .into_iter()
+        .filter(|f| {
+            let wf = wave_format(f, false);
+            // SAFETY: `wf` lives across the call; exclusive mode gives no closest match, so none is asked for.
+            let hr = unsafe {
+                client.IsFormatSupported(
+                    AUDCLNT_SHAREMODE_EXCLUSIVE,
+                    (&raw const wf).cast::<WAVEFORMATEX>(),
+                    None,
+                )
+            };
+            hr == HRESULT(0)
+        });
+    Some(FormatChoices {
+        supported: crate::supported_list(taken.collect::<Vec<_>>()),
+        current,
+    })
+}
+
+/// `CPolicyConfigClient` and the Windows 7+ `IPolicyConfig` (undocumented; the interface Windows' own sound panel
+/// uses). Its methods after IUnknown's three: GetMixFormat, GetDeviceFormat, ResetDeviceFormat, SetDeviceFormat, ...
+const CLSID_POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+const IID_POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+const SET_DEVICE_FORMAT_SLOT: usize = 6;
+
+type SetDeviceFormat = unsafe extern "system" fn(
+    this: *mut c_void,
+    device: PCWSTR,
+    endpoint: *const WAVEFORMATEX,
+    mix: *const WAVEFORMATEX,
+) -> HRESULT;
+
+/// `set_device_format`: `IPolicyConfig::SetDeviceFormat` with the PCM format and its float mix format.
+pub fn set_device_format(
+    flow: Flow,
+    short: Option<&str>,
+    format: DeviceFormat,
+) -> std::result::Result<(), String> {
+    let _com = ComGuard::new();
+    let dev = endpoint_of(flow_of(flow), short)?;
+    let id: Vec<u16> = device_id(&dev)
+        .map_err(core_error)?
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let endpoint = wave_format(&format, false);
+    let mix = wave_format(&format, true);
+    // SAFETY: CoCreateInstance gives an owned IUnknown; `query` writes an owned IPolicyConfig pointer, which `policy`
+    // takes over (released on drop). Slot 6 of its vtable is SetDeviceFormat with the signature above; the id and
+    // both formats outlive the call.
+    unsafe {
+        let unk: IUnknown = CoCreateInstance(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL)
+            .map_err(|e| format!("Windows' policy config is not there: {e}"))?;
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        unk.query(&IID_POLICY_CONFIG, &mut raw)
+            .ok()
+            .map_err(|e| format!("Windows' policy config has no IPolicyConfig: {e}"))?;
+        if raw.is_null() {
+            return Err("Windows' policy config has no IPolicyConfig.".into());
+        }
+        let policy = IUnknown::from_raw(raw);
+        let vtable = *(policy.as_raw() as *const *const usize);
+        let set: SetDeviceFormat = std::mem::transmute(*vtable.add(SET_DEVICE_FORMAT_SLOT));
+        set(
+            policy.as_raw(),
+            PCWSTR(id.as_ptr()),
+            (&raw const endpoint).cast::<WAVEFORMATEX>(),
+            (&raw const mix).cast::<WAVEFORMATEX>(),
+        )
+        .ok()
+        .map_err(|e| format!("Windows did not take the format: {e}"))
+    }
 }

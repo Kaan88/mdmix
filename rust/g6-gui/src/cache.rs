@@ -247,6 +247,7 @@ fn mixer_of(v: &Map<String, Value>) -> MixerView {
             .get("speaker_layout")
             .and_then(Value::as_str)
             .map(str::to_string),
+        ..MixerView::default()
     }
 }
 
@@ -271,7 +272,13 @@ mod tests {
 
     #[test]
     fn a_full_status_round_trips_with_and_without_the_mixer() {
-        for (status, mixer) in [(live_status(), None), (busy_status(), Some(busy_mixer()))] {
+        // The "Audio Quality" formats are read fresh each time, never cached.
+        let uncached = MixerView {
+            playback_format: None,
+            mic_format: None,
+            ..busy_mixer()
+        };
+        for (status, mixer) in [(live_status(), None), (busy_status(), Some(uncached))] {
             let c = Cached { status, mixer };
             let back = from_json(&to_json(&c)).expect("the cache parses");
             assert_eq!(back, c);
@@ -303,7 +310,11 @@ mod tests {
         let path = dir.join(FILE);
         let c = Cached {
             status: busy_status(),
-            mixer: Some(busy_mixer()),
+            mixer: Some(MixerView {
+                playback_format: None,
+                mic_format: None,
+                ..busy_mixer()
+            }),
         };
         save_at(&path, &c);
         assert_eq!(load_at(&path).as_ref(), Some(&c));

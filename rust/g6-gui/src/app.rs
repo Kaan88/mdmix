@@ -533,9 +533,10 @@ impl App {
         let Some(r) = self.hits.rect_of(Hit::Open(s)) else {
             return;
         };
-        let now = s.current(&self.desk.shown(&self.model));
+        let shown = self.desk.shown(&self.model);
+        let now = s.current(&shown);
         let items: Vec<MenuItem<Hit>> = s
-            .options()
+            .options_in(&shown)
             .into_iter()
             .map(|(label, v)| MenuItem::new(Hit::Set(s, v), label).checked(now == Some(v)))
             .collect();

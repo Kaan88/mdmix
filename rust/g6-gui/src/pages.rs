@@ -55,6 +55,27 @@ fn mixer_mute_bind(present: Option<bool>, s: Setting) -> Bind {
 pub(crate) const DIRECT_HELP: &str =
     "The shortest path to the DAC. Turns off SBX, Scout Mode and SPDIF-Out Direct.";
 
+/// SBC's "Audio Quality": Windows' default format of the endpoint, as a dropdown of the formats it takes. Windows
+/// only (`None` elsewhere): it is the endpoint's format, and SBC sends the G6 nothing for it (`g6-sbc-mit-d`).
+fn quality_row(m: &Model, s: Setting) -> Option<Item> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let found = s.formats(m.mixer.as_ref());
+    let text = s.current(m).map_or(DASH.to_string(), |v| s.text(v));
+    let options: Vec<String> = s.options_in(m).into_iter().map(|(l, _)| l).collect();
+    let options: Vec<&str> = options.iter().map(String::as_str).collect();
+    let bind = match found {
+        Some((fc, _)) if !fc.supported.is_empty() => live(s),
+        _ => Bind::Off(Why::NoEndpoint),
+    };
+    Some(
+        row("Audio Quality", dd(text, &options, bind))
+            .help("Windows' default format for this endpoint (shared mode).")
+            .item(),
+    )
+}
+
 fn toggle_row(label: &str, on: Option<bool>, bind: Bind) -> kit::RowSpec {
     row(label, Ctl::Toggle(on, bind))
 }
@@ -670,11 +691,16 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
                 )
                 .item(),
                 row("Mute", Ctl::Toggle(master.and_then(|x| x.muted), mute_bind)).item(),
+            ]
+            .into_iter()
+            .chain(quality_row(m, Setting::PlaybackQuality))
+            .chain([
                 Item::Sub("Speaker setup".into()),
                 layout_row(0),
                 layout_row(1),
                 Item::Note(layout_note(m)),
-            ],
+            ])
+            .collect(),
         ),
         Card::new(
             "Signal path",
@@ -1058,8 +1084,13 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
                 row("Microphone boost (dB)", seg(&facts::MIC_BOOSTS, facts::mic_boost_index(s), live(Setting::MicBoost))).item(),
                 row("Mic monitoring volume", db_slider(mon_mic, mon_level)).item(),
                 toggle_row("Mute monitoring", mon_mic.and_then(|s| s.muted), mon_mute).item(),
+            ]
+            .into_iter()
+            .chain(quality_row(m, Setting::MicQuality))
+            .chain([
                 Item::Note("Monitoring plays the microphone back on the output. Volumes and mutes are Windows' (the External Mic) and are written from here; they show — when Windows gave none, and the monitoring fader appears only where Windows reports the level range.".into()),
-            ],
+            ])
+            .collect(),
         ),
         Card::new(
             "Voice Clarity",

@@ -546,6 +546,7 @@ impl Worker {
                     held: None,
                     leaving: flag,
                     pending: None,
+                    formats: [None, None],
                 };
                 run(&mut dev, &rx, &peak, &mut deliver);
                 let _ = done_tx.send(());
@@ -599,6 +600,8 @@ struct RealDevice {
     leaving: Arc<AtomicBool>,
     /// The output memory of the switch being sent, written once it went out.
     pending: Option<g6_device::PendingMemory>,
+    /// The last "Audio Quality" reads (playback, mic): their lists are kept between polls.
+    formats: [Option<g6_osaudio::FormatChoices>; 2],
 }
 
 impl RealDevice {
@@ -688,11 +691,26 @@ impl Device for RealDevice {
                 g6_osaudio::set_monitoring_mute(strip, *muted)
             }
             OsWrite::MonitoringLevel { strip, db } => g6_osaudio::set_monitoring_level(strip, *db),
+            OsWrite::DeviceFormat {
+                flow,
+                endpoint,
+                format,
+            } => g6_osaudio::set_device_format(*flow, endpoint.as_deref(), *format),
         }
     }
 
     fn mixer(&mut self) -> Option<MixerView> {
-        g6_osaudio::read_mixer().as_ref().map(MixerView::from_os)
+        let mut v = g6_osaudio::read_mixer().as_ref().map(MixerView::from_os)?;
+        let [play, mic] = &mut self.formats;
+        *play = g6_osaudio::read_formats(g6_osaudio::Flow::Playback, None, play.as_ref());
+        *mic = g6_osaudio::read_formats(
+            g6_osaudio::Flow::Recording,
+            Some(crate::model::MIC_ENDPOINT),
+            mic.as_ref(),
+        );
+        v.playback_format = play.clone();
+        v.mic_format = mic.clone();
+        Some(v)
     }
 
     fn frame(&mut self, reports: &[HidReport]) -> Result<(), String> {

@@ -238,6 +238,10 @@ All use a SET_CUR (`bRequest 0x01`) with `bmRequestType 0x21` (host to device, c
 `g6-sbc-startup-b` and `g6-sbc-session-c` do contain UAC2 requests, but only for the sample rate (unit `0f`, 48 kHz as
 `80 bb 00 00`) and the clock selector (unit `11`, value `01`). The audio-class volume and mute requests above are in `g6-sbc-mit-a`, `-b` and `-c`.
 
+SBC's "Audio Quality" (Playback, and Recording > Microphone) sends the G6 nothing but a `5a 3c 02 01` query
+(`g6-sbc-mit-d`): it is the Windows endpoint's default (shared mode) format. mdmix sets it through Windows
+(`g6-osaudio::set_device_format`, `IPolicyConfig::SetDeviceFormat`), not the G6.
+
 The Rust port does not send these requests itself: the HID transport and the worker refuse them
 (`HidTransport::send_usb` in `g6-cli`, `reports_with` in `g6-gui/src/worker.rs`). The builders only feed dry-run output and tests. On Windows the GUI reads and
 sets volumes through Core Audio (`g6-osaudio`).

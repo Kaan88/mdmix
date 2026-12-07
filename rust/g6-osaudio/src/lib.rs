@@ -403,6 +403,238 @@ pub fn set_monitoring_level(strip: &str, db: f64) -> Result<(), String> {
     }
 }
 
+// ---- the default device format ("Audio Quality") ---------------------------------------------------------------
+
+/// A PCM format of an endpoint: what Windows' "Default Format" and SBC's "Audio Quality" list. `bits` is the
+/// valid bits ("24 bit"), `container` the bits each sample takes (24 or 32 for 24-bit audio).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DeviceFormat {
+    pub channels: u16,
+    pub bits: u16,
+    pub container: u16,
+    pub rate: u32,
+    /// The speaker positions (`dwChannelMask`); 0 when the format named none.
+    pub mask: u32,
+}
+
+/// The formats of one G6 endpoint: the one Windows uses now (`PKEY_AudioEngine_DeviceFormat`) and the ones the
+/// endpoint takes (exclusive-mode `IAudioClient::IsFormatSupported`, as Windows' own list is made).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FormatChoices {
+    pub current: Option<DeviceFormat>,
+    pub supported: Vec<DeviceFormat>,
+}
+
+/// The sample rates tried for the list.
+pub const FORMAT_RATES: [u32; 7] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 384_000];
+/// (valid bits, container bits) tried for the list, in order; the first container a depth is taken in is kept.
+pub const FORMAT_DEPTHS: [(u16, u16); 4] = [(16, 16), (24, 24), (24, 32), (32, 32)];
+
+const WAVE_FORMAT_PCM: u16 = 1;
+const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
+const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+/// `KSDATAFORMAT_SUBTYPE_PCM` / `_IEEE_FLOAT` without their first four bytes (the format tag).
+const SUBTYPE_TAIL: [u8; 12] = [
+    0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+];
+/// The size of a `WAVEFORMATEXTENSIBLE`.
+pub const WAVE_FORMAT_LEN: usize = 40;
+
+/// The speaker mask Windows gives a channel count when the format names none.
+pub fn default_mask(channels: u16) -> u32 {
+    match channels {
+        1 => 0x4,
+        2 => 0x3,
+        4 => 0x33,
+        6 => 0x3F,
+        8 => 0x63F,
+        _ => 0,
+    }
+}
+
+/// A rate as SBC shows it: "48 kHz", "44.1 kHz".
+pub fn rate_text(rate: u32) -> String {
+    if rate.is_multiple_of(1000) {
+        format!("{} kHz", rate / 1000)
+    } else {
+        format!("{} kHz", f64::from(rate) / 1000.0)
+    }
+}
+
+impl DeviceFormat {
+    /// A PCM format with the mask Windows gives its channel count.
+    pub fn pcm(channels: u16, bits: u16, container: u16, rate: u32) -> DeviceFormat {
+        DeviceFormat {
+            channels,
+            bits,
+            container,
+            rate,
+            mask: default_mask(channels),
+        }
+    }
+
+    /// SBC's playback label: "24 bit, 48 kHz".
+    pub fn label(&self) -> String {
+        format!("{} bit, {}", self.bits, rate_text(self.rate))
+    }
+
+    /// SBC's recording label: "2 channel, 24 bit, 48 kHz".
+    pub fn label_with_channels(&self) -> String {
+        format!("{} channel, {}", self.channels, self.label())
+    }
+
+    /// Whether two formats are the same choice: channels, depth and rate (the container and mask aside).
+    pub fn same_choice(&self, other: &DeviceFormat) -> bool {
+        (self.channels, self.bits, self.rate) == (other.channels, other.bits, other.rate)
+    }
+
+    /// The `WAVEFORMATEXTENSIBLE` bytes of this format: PCM, or with `float` the 32-bit float mix format of the same
+    /// rate and channels that the audio engine runs in shared mode.
+    pub fn wave_format(&self, float: bool) -> [u8; WAVE_FORMAT_LEN] {
+        let (bits, valid, sub) = if float {
+            (32, 32, WAVE_FORMAT_IEEE_FLOAT)
+        } else {
+            (self.container, self.bits, WAVE_FORMAT_PCM)
+        };
+        let block = self.channels * (bits / 8);
+        let mut b = [0u8; WAVE_FORMAT_LEN];
+        b[0..2].copy_from_slice(&WAVE_FORMAT_EXTENSIBLE.to_le_bytes());
+        b[2..4].copy_from_slice(&self.channels.to_le_bytes());
+        b[4..8].copy_from_slice(&self.rate.to_le_bytes());
+        b[8..12].copy_from_slice(&(self.rate * u32::from(block)).to_le_bytes());
+        b[12..14].copy_from_slice(&block.to_le_bytes());
+        b[14..16].copy_from_slice(&bits.to_le_bytes());
+        b[16..18].copy_from_slice(&22u16.to_le_bytes());
+        b[18..20].copy_from_slice(&valid.to_le_bytes());
+        let mask = if self.mask == 0 {
+            default_mask(self.channels)
+        } else {
+            self.mask
+        };
+        b[20..24].copy_from_slice(&mask.to_le_bytes());
+        b[24..26].copy_from_slice(&sub.to_le_bytes());
+        b[28..40].copy_from_slice(&SUBTYPE_TAIL);
+        b
+    }
+
+    /// A PCM format from `WAVEFORMATEX` / `WAVEFORMATEXTENSIBLE` bytes (the `PKEY_AudioEngine_DeviceFormat` blob).
+    /// `None` for anything else (float, compressed, too short).
+    pub fn parse(b: &[u8]) -> Option<DeviceFormat> {
+        let u16_at = |i: usize| Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?));
+        let u32_at = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
+        let tag = u16_at(0)?;
+        let channels = u16_at(2)?;
+        let rate = u32_at(4)?;
+        let container = u16_at(14)?;
+        let (bits, mask) = match tag {
+            WAVE_FORMAT_PCM => (container, default_mask(channels)),
+            WAVE_FORMAT_EXTENSIBLE => {
+                if u16_at(16)? < 22 || b.get(28..40)? != SUBTYPE_TAIL || u32_at(24)? != 1 {
+                    return None;
+                }
+                let valid = u16_at(18)?;
+                (if valid == 0 { container } else { valid }, u32_at(20)?)
+            }
+            _ => return None,
+        };
+        (channels > 0 && rate > 0 && bits > 0).then_some(DeviceFormat {
+            channels,
+            bits,
+            container,
+            rate,
+            mask,
+        })
+    }
+}
+
+/// The formats tried for the list: every depth at every rate for each channel count. The mask is `mask` where it
+/// is given (the current format's, for a speaker layout), else the channel count's own.
+pub fn format_candidates(channels: &[u16], mask: Option<u32>) -> Vec<DeviceFormat> {
+    let mut out = Vec::new();
+    for &ch in channels {
+        for (bits, container) in FORMAT_DEPTHS {
+            for rate in FORMAT_RATES {
+                let mut f = DeviceFormat::pcm(ch, bits, container, rate);
+                if let Some(m) = mask.filter(|m| *m != 0) {
+                    f.mask = m;
+                }
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
+/// The supported list from the candidates the endpoint took: one entry per choice (the first container that
+/// was taken), ordered by channels, then depth, then rate.
+pub fn supported_list(taken: impl IntoIterator<Item = DeviceFormat>) -> Vec<DeviceFormat> {
+    let mut out: Vec<DeviceFormat> = Vec::new();
+    for f in taken {
+        if !out.iter().any(|o| o.same_choice(&f)) {
+            out.push(f);
+        }
+    }
+    out.sort_by_key(|f| (f.channels, f.bits, f.rate));
+    out
+}
+
+/// The channel counts tried: a playback endpoint keeps the count it has (its speaker setup chooses it), a
+/// recording endpoint is tried in mono and stereo, as SBC lists "1 channel" and "2 channel".
+pub fn format_channels(flow: Flow, current: Option<&DeviceFormat>) -> Vec<u16> {
+    match flow {
+        Flow::Playback => vec![current.map_or(2, |c| c.channels)],
+        Flow::Recording => vec![1, 2],
+    }
+}
+
+/// Whether the list must be probed again for an endpoint now at `now`: there is none yet, or the channels or speaker
+/// mask it was probed for changed (a playback list is made for the speaker setup's channel count).
+pub fn needs_probe(known: Option<&FormatChoices>, now: Option<&DeviceFormat>) -> bool {
+    let Some(k) = known.filter(|k| !k.supported.is_empty()) else {
+        return true;
+    };
+    let shape = |f: Option<&DeviceFormat>| f.map(|f| (f.channels, f.mask));
+    shape(k.current.as_ref()) != shape(now)
+}
+
+/// The default format of a G6 endpoint and the formats it takes; `endpoint` as for [`set_endpoint_volume`].
+/// The list from `known` is kept unless [`needs_probe`] says otherwise, so a poll costs one property read.
+/// `None` off Windows or when Core Audio fails.
+pub fn read_formats(
+    flow: Flow,
+    endpoint: Option<&str>,
+    known: Option<&FormatChoices>,
+) -> Option<FormatChoices> {
+    #[cfg(windows)]
+    {
+        win::read_formats(flow, endpoint, known)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (flow, endpoint, known);
+        None
+    }
+}
+
+/// Sets the default (shared mode) format of a G6 endpoint, as Windows' "Default Format" box and SBC's "Audio
+/// Quality" do: the undocumented `IPolicyConfig::SetDeviceFormat`, with the 32-bit float mix format of the same
+/// rate and channels. `endpoint` as for [`set_endpoint_volume`].
+pub fn set_device_format(
+    flow: Flow,
+    endpoint: Option<&str>,
+    format: DeviceFormat,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::set_device_format(flow, endpoint, format)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (flow, endpoint, format);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
 /// The current peak level (0..1, linear) of what the G6 is playing: Core Audio's `IAudioMeterInformation` on the
 /// G6 playback endpoint. Not `Send`: keep it on the thread that opened it.
 ///
@@ -676,6 +908,96 @@ mod tests {
         assert!(format_mixer_rows(&Mixer::default()).is_empty());
     }
 
+    #[test]
+    fn a_format_round_trips_through_its_bytes() {
+        let f = DeviceFormat::pcm(2, 24, 32, 48_000);
+        let b = f.wave_format(false);
+        assert_eq!(
+            b[..24],
+            [
+                0xfe, 0xff, 2, 0, 0x80, 0xbb, 0, 0, 0x00, 0xdc, 0x05, 0, 8, 0, 32, 0, 22, 0, 24, 0,
+                3, 0, 0, 0
+            ]
+        );
+        assert_eq!(DeviceFormat::parse(&b), Some(f));
+        // The mix format: float, so it is no PCM choice.
+        let mix = f.wave_format(true);
+        assert_eq!(&mix[14..20], &[32, 0, 22, 0, 32, 0]);
+        assert_eq!(mix[24], 3);
+        assert_eq!(DeviceFormat::parse(&mix), None);
+    }
+
+    #[test]
+    fn a_plain_waveformatex_is_read_too() {
+        // WAVE_FORMAT_PCM, 1 channel, 44100 Hz, 16 bit.
+        let b = [
+            1, 0, 1, 0, 0x44, 0xac, 0, 0, 0x88, 0x58, 1, 0, 2, 0, 16, 0, 0, 0,
+        ];
+        let f = DeviceFormat::parse(&b).unwrap();
+        assert_eq!(
+            (f.channels, f.bits, f.container, f.rate, f.mask),
+            (1, 16, 16, 44_100, 4)
+        );
+        assert_eq!(DeviceFormat::parse(&b[..10]), None);
+    }
+
+    #[test]
+    fn formats_have_sbc_s_labels() {
+        let f = DeviceFormat::pcm(2, 24, 32, 48_000);
+        assert_eq!(f.label(), "24 bit, 48 kHz");
+        assert_eq!(f.label_with_channels(), "2 channel, 24 bit, 48 kHz");
+        assert_eq!(
+            DeviceFormat::pcm(2, 16, 16, 44_100).label(),
+            "16 bit, 44.1 kHz"
+        );
+    }
+
+    #[test]
+    fn the_list_keeps_one_container_per_choice() {
+        let got = supported_list([
+            DeviceFormat::pcm(2, 24, 32, 96_000),
+            DeviceFormat::pcm(2, 24, 24, 48_000),
+            DeviceFormat::pcm(2, 24, 32, 48_000),
+            DeviceFormat::pcm(2, 16, 16, 48_000),
+        ]);
+        let labels: Vec<_> = got.iter().map(|f| (f.label(), f.container)).collect();
+        assert_eq!(
+            labels,
+            [
+                ("16 bit, 48 kHz".to_string(), 16),
+                ("24 bit, 48 kHz".to_string(), 24),
+                ("24 bit, 96 kHz".to_string(), 32),
+            ]
+        );
+        assert_eq!(format_channels(Flow::Recording, None), [1, 2]);
+        let six = DeviceFormat::pcm(6, 24, 32, 48_000);
+        assert_eq!(format_channels(Flow::Playback, Some(&six)), [6]);
+        let c = format_candidates(&[6], Some(0x60F));
+        assert_eq!(c.len(), FORMAT_DEPTHS.len() * FORMAT_RATES.len());
+        assert!(c.iter().all(|f| f.mask == 0x60F));
+    }
+
+    #[test]
+    fn the_list_is_probed_again_only_for_a_new_shape() {
+        let st = DeviceFormat::pcm(2, 24, 32, 48_000);
+        let known = FormatChoices {
+            current: Some(st),
+            supported: vec![st],
+        };
+        assert!(needs_probe(None, Some(&st)));
+        assert!(needs_probe(Some(&FormatChoices::default()), Some(&st)));
+        // Another rate or depth: the same list.
+        assert!(!needs_probe(
+            Some(&known),
+            Some(&DeviceFormat::pcm(2, 16, 16, 96_000))
+        ));
+        // 5.1 now: probed again.
+        assert!(needs_probe(
+            Some(&known),
+            Some(&DeviceFormat::pcm(6, 24, 32, 48_000))
+        ));
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn not_available_off_windows() {
@@ -685,5 +1007,9 @@ mod tests {
         assert!(set_endpoint_mute(Flow::Recording, None, true).is_err());
         assert!(set_monitoring_mute("Line In", true).is_err());
         assert!(set_monitoring_level("Line In", -6.0).is_err());
+        assert!(read_formats(Flow::Playback, None, None).is_none());
+        assert!(
+            set_device_format(Flow::Playback, None, DeviceFormat::pcm(2, 16, 16, 48_000)).is_err()
+        );
     }
 }

@@ -143,7 +143,15 @@ pub struct MixerView {
     pub mix_muted: Option<bool>,
     /// Windows' speaker setup of the default output ("Stereo", "5.1", "7.1", or another name or a hex mask).
     pub speaker_layout: Option<String>,
+    /// Windows' default format of the playback master's endpoint and the ones it takes ("Audio Quality"); Windows
+    /// only, read with the mixer and not cached.
+    pub playback_format: Option<g6_osaudio::FormatChoices>,
+    /// The same for the External Mic recording endpoint.
+    pub mic_format: Option<g6_osaudio::FormatChoices>,
 }
+
+/// The recording endpoint SBC's Recording > Microphone "Audio Quality" is (`RECORDING[1]`).
+pub const MIC_ENDPOINT: &str = "External Mic";
 
 pub const MONITORING: [&str; 4] = ["Line In", "External Mic", "SPDIF In", "Mic"];
 pub const RECORDING: [&str; 5] = ["Line In", "External Mic", "SPDIF In", "What U Hear", "Mic"];
