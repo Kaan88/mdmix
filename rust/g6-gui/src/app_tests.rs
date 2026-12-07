@@ -2,17 +2,18 @@
 
 use super::*;
 
-/// The toolkit's slider, given `travel_rect`, puts the value where the kit draws the knob, so a press on the knob
-/// keeps the value and a press elsewhere takes the value under the pointer.
+/// The toolkit's slider, given the rectangle the kit drew it in, puts the value where the thumb is drawn (half a
+/// thumb, 9 px, in from each end), so a press on the thumb keeps the value and a press elsewhere takes the value
+/// under the pointer.
 #[test]
 fn the_slider_arithmetic_matches_the_drawn_knob() {
     let m = crate::sample::Sample::Busy.model();
     let r = Rect::new(100.0, 50.0, 200.0, 28.0);
     let s = Setting::EffectLevel(0);
     let sl = slider_for(s, Val::Int(62), &m, vertical(s, r)).unwrap();
-    let t = travel_rect(vertical(s, r), r);
-    // The kit's knob: 7 px in from each end.
-    let kx = r.x + 7.0 + 0.62 * (r.w - 14.0);
+    let t = r;
+    // The thumb: 9 px in from each end.
+    let kx = r.x + 9.0 + 0.62 * (r.w - 18.0);
     assert_eq!(s.val_of(sl.value_at(t, kx, r.cy())), Val::Int(62));
     assert_eq!(s.val_of(sl.value_at(t, r.x, r.cy())), Val::Int(0));
     assert_eq!(s.val_of(sl.value_at(t, r.right(), r.cy())), Val::Int(100));
@@ -20,25 +21,25 @@ fn the_slider_arithmetic_matches_the_drawn_knob() {
     let band = Setting::EqBand(2);
     let vr = Rect::new(10.0, 10.0, 30.0, 172.0);
     let v = slider_for(band, Val::Int(25), &m, vertical(band, vr)).unwrap();
-    let tv = travel_rect(vertical(band, vr), vr);
+    let tv = vr;
     assert_eq!(band.val_of(v.value_at(tv, vr.cx(), vr.y)), Val::Int(120));
-    let ky = vr.bottom() - 7.0 - (2.5 + 12.0) / 24.0 * (vr.h - 14.0);
+    let ky = vr.bottom() - 9.0 - (2.5 + 12.0) / 24.0 * (vr.h - 18.0);
     assert_eq!(band.val_of(v.value_at(tv, vr.cx(), ky)), Val::Int(25));
     // Flat, a band is Bass or Treble: whole dB, -12 at the left, +12 at the right.
     let tone = Setting::EqBand(1);
     let hr = Rect::new(100.0, 50.0, 300.0, 22.0);
     let h = tone_slider(tone, Val::Int(25), &m).unwrap();
-    let th = travel_rect(false, hr);
+    let th = hr;
     assert_eq!(tone.val_of(h.value_at(th, hr.x, hr.cy())), Val::Int(-120));
     assert_eq!(
         tone.val_of(h.value_at(th, hr.right(), hr.cy())),
         Val::Int(120)
     );
-    let near = hr.x + 7.0 + (2.6 + 12.0) / 24.0 * (hr.w - 14.0);
+    let near = hr.x + 9.0 + (2.6 + 12.0) / 24.0 * (hr.w - 18.0);
     assert_eq!(tone.val_of(h.value_at(th, near, hr.cy())), Val::Int(30));
     // Noise reduction moves in steps of 20.
     let nr = slider_for(Setting::NoiseReduction, Val::Int(40), &m, false).unwrap();
-    let x = r.x + 7.0 + 0.55 * (r.w - 14.0);
+    let x = r.x + 9.0 + 0.55 * (r.w - 18.0);
     assert_eq!(
         Setting::NoiseReduction.val_of(nr.value_at(t, x, r.cy())),
         Val::Int(60)
@@ -51,7 +52,7 @@ fn a_drag_follows_the_pointer_and_ends_on_release() {
     let r = Rect::new(0.0, 0.0, 214.0, 28.0);
     let s = Setting::EffectLevel(3);
     let mut sl = slider_for(s, Val::Int(0), &m, vertical(s, r)).unwrap();
-    let t = travel_rect(vertical(s, r), r);
+    let t = r;
     assert!(sl.press(t, 107.0, 14.0));
     assert_eq!(s.val_of(sl.value()), Val::Int(50));
     assert!(sl.drag(t, 207.0, 14.0));
@@ -185,18 +186,17 @@ fn a_press_on_a_handle_keeps_the_band_where_it_was() {
                 app.grab_handle(s, at + off);
                 let c = app.capture.as_ref().expect("taken");
                 assert_eq!(
-                    s.val_of(c.slider.value()),
+                    c.val(),
                     Val::Int((band * 10.0) as i64),
                     "pre {pre} band {band} off {off}"
                 );
                 // A move of the pointer by a few dB's worth of pixels moves the band by them.
                 let per_db = (col.h - 8.0) / 24.0;
                 let Some(c) = &mut app.capture else { panic!() };
-                let before = c.slider.value();
+                let before = c.value();
                 if band < 12.0 {
-                    c.slider
-                        .drag(c.track, col.cx(), at + off - 2.0 * per_db - c.dy);
-                    assert!(c.slider.value() >= before);
+                    c.drag(col.cx(), at + off - 2.0 * per_db, false);
+                    assert!(c.value() >= before);
                 }
             }
         }
@@ -225,7 +225,7 @@ fn a_handle_of_a_scrolled_curve_is_taken_by_the_plot_as_drawn() {
     assert!(at > cut.y && at < cut.bottom(), "{at} {cut:?}");
     app.grab_handle(s, at);
     let c = app.capture.as_ref().expect("taken");
-    assert_eq!(s.val_of(c.slider.value()), v);
+    assert_eq!(c.val(), v);
 }
 
 /// A point of the drawn page that is a control which writes something other than what is set.
@@ -340,10 +340,10 @@ fn an_sbx_dial_is_taken_where_it_stands_and_dragged_up_and_down() {
     let (x, y) = (r.cx(), r.cy());
     app.grab(s, r, x, y);
     let c = app.capture.as_ref().expect("taken");
-    assert_eq!(s.val_of(c.slider.value()), Val::Int(was), "no jump");
+    assert_eq!(c.val(), Val::Int(was), "no jump");
     assert!(rx.try_recv().is_err(), "the press writes nothing");
     // Up by a tenth of the travel: about ten more.
-    let step = (crate::dial::TRAVEL - 18.0) / 10.0;
+    let step = crate::dial::TRAVEL / 10.0;
     app.pointer_moved(x, y - step);
     let up = (was + 10).min(100);
     assert_eq!(s.current(&app.desk.shown(&app.model)), Some(Val::Int(up)));

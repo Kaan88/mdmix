@@ -75,14 +75,14 @@ pub(crate) fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'stati
         Card::new(
             "",
             vec![
-                Item::Inline(vec![
+                Item::inline(vec![
                     (
                         "Output".into(),
-                        seg_sm(&facts::OUTPUTS, facts::output_index(s), live(Setting::Output)),
+                        seg(&facts::OUTPUTS, facts::output_index(s), live(Setting::Output)),
                     ),
                     (
                         "Speaker setup".into(),
-                        seg_sm(
+                        seg(
                             &facts::LAYOUTS,
                             mx.as_ref().and_then(MixerView::layout_index),
                             Bind::Off(Why::SpeakerSetup),
@@ -90,7 +90,7 @@ pub(crate) fn mixer(m: &Model, meters: &Meters, now: Instant) -> Vec<Card<'stati
                     ),
                     (
                         "Mic boost (dB)".into(),
-                        seg_sm(&facts::MIC_BOOSTS, facts::mic_boost_index(s), live(Setting::MicBoost)),
+                        seg(&facts::MIC_BOOSTS, facts::mic_boost_index(s), live(Setting::MicBoost)),
                     ),
                     (
                         "Direct mode".into(),
@@ -128,8 +128,7 @@ pub(crate) fn strips_rack(
     for (i, (name, st, fader_bind, mute_bind)) in strips.iter().enumerate() {
         let col = Rect::new(r.x + w * i as f32, r.y, w, r.h);
         if i > 0 {
-            let px = p.px().max(1.0);
-            p.fill(Rect::new(col.x, col.y, px, col.h), pal.popup_line);
+            widgets::vline(p, &pal, col.x, col.y, col.h);
         }
         // The name, on one line, in 28 px.
         p.text_center(
@@ -184,30 +183,12 @@ pub(crate) fn strips_rack(
             (None, Some(d), Some(range)) => Some(g6_osaudio::db_fraction(d, range)),
             _ => None,
         };
-        let held = env.held(*fader_bind);
-        let frac = env.glide(frac, held);
-        // The fader stops above the "no meter" line, so no groove runs through the words.
+        // The fader stops above the "no meter" line, so no track runs through the words.
         let fader_h = fd.h - if level.is_none() { NO_METER_H } else { 0.0 };
-        env.focus_ring(
-            p,
-            *fader_bind,
-            Rect::new(x, fd.y, fader_w, fader_h),
-            pal.popup,
-        );
-        vslider(
-            p,
-            &pal,
-            Rect::new(x, fd.y, fader_w, fader_h),
-            frac,
-            false,
-            pal.popup,
-        );
-        let fader_hit = match env.gate(*fader_bind) {
-            Err(why) => Hit::Inert(why),
-            Ok(strip) if frac.is_some() => Hit::Slide(strip),
-            Ok(_) => Hit::Inert(Why::NotRead),
-        };
-        env.hits.add(fader_hit, Rect::new(x, fd.y, fader_w, fd.h));
+        let fader = Rect::new(x, fd.y, fader_w, fader_h);
+        let fader_hit = env.slide_hit(*fader_bind, frac.is_some(), Hit::Slide);
+        widgets::slide(p, env, &pal, fader, frac, SliderKind::UPRIGHT, fader_hit);
+        env.hits.add(fader_hit, fader);
         let reading = match (vol, db) {
             (Some(v), _) => v.to_string(),
             (None, Some(d)) => facts::db_short(d),
@@ -227,18 +208,19 @@ pub(crate) fn strips_rack(
         );
         let muted = st.and_then(|s| s.muted);
         let btn = Rect::new(col.x + (w - 46.0) / 2.0, col.bottom() - btn_h, 46.0, btn_h);
-        let (fill, edge, ink) = if muted == Some(true) {
-            (pal.warn_bg, pal.warn, pal.warn)
-        } else {
-            (mix(pal.popup, pal.text, 0.04), pal.popup_line, pal.muted)
-        };
-        p.frame(btn, 5.0, fill, edge);
-        p.text_center(Face::Semibold, 11.0, btn, "Mute", ink);
         let mute_hit = match (env.gate(*mute_bind), muted) {
             (Err(why), _) => Hit::Inert(why),
             (Ok(_), Some(m)) => Hit::Set(mute_bind_setting(*mute_bind), Val::On(!m)),
             (Ok(_), None) => Hit::Inert(Why::NotRead),
         };
+        // The toolkit has no toggle button: a strip that is muted has the primary (accent) button, one that
+        // sounds the secondary.
+        let kind = if muted == Some(true) {
+            Kind::Primary
+        } else {
+            Kind::Secondary
+        };
+        widgets::button(p, env, &pal, btn, "Mute", kind, mute_hit);
         env.hits.add(mute_hit, btn);
     }
 }

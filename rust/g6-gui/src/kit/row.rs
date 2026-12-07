@@ -1,0 +1,914 @@
+//! The rows of a card: a label, its control, and what goes with them (a badge, a mute, a gear), described as data
+//! ([`RowSpec`], [`Item`]) and laid out with the toolkit's `layout::Flex`.
+//!
+//! The rows of a card are a grid of four columns: the labels, a leading icon (a mute), the controls and a trailing
+//! icon (the gear). The label column is as wide as the longest label of the card and no wider, so every control
+//! starts on one line and sits right after its label; nothing is a fixed number of pixels from the card's edge. The
+//! rows set in under another row (an endpoint's settings behind its gear) are a grid of their own, so opening them
+//! does not move the rows above. A control that does not fit beside the column goes under its label.
+
+use mdshared_ui::controls::button::Kind;
+use mdshared_ui::gfx::{Face, Painter, Rect};
+use mdshared_ui::layout::{Align, Flex, Item as Cell};
+use mdshared_ui::theme::Palette;
+
+use super::env::Env;
+use super::hit::{Bind, Hit, Why};
+use super::metrics::*;
+use super::widgets::{self, SliderKind, Tone};
+
+/// What sits after a row's label.
+#[derive(Clone, Debug)]
+pub enum Ctl {
+    Toggle(Option<bool>, Bind),
+    /// A segmented choice. `live` makes each segment a hit (`Hit` built from its index) for the app's own settings;
+    /// `bind` makes each segment write its value (`Setting::seg_val`).
+    Seg {
+        labels: Vec<String>,
+        sel: Option<usize>,
+        live: Option<fn(usize) -> Hit>,
+        bind: Bind,
+    },
+    /// A slider with its reading. `frac` is 0 to 1, `None` when the value is not known.
+    Slider {
+        frac: Option<f32>,
+        reading: String,
+        from_middle: bool,
+        bind: Bind,
+    },
+    /// A dropdown showing `text`, wide enough for the widest of `options` as well.
+    Dropdown {
+        text: String,
+        options: Vec<String>,
+        bind: Bind,
+    },
+    /// A colour: a swatch of it and its hex (`#1a2b3c`), which a click opens the picker from. `rgb` is `None` when
+    /// nothing has been set from here in this session (the G6 can't be asked which colour it shows).
+    Colour {
+        rgb: Option<[u8; 3]>,
+        hex: String,
+        bind: Bind,
+    },
+    /// A row of swatches: a click writes that colour at once.
+    Swatches {
+        colours: Vec<[u8; 3]>,
+        bind: Bind,
+    },
+    /// Text: a number, a version.
+    Value {
+        text: String,
+        mono: bool,
+    },
+    Button {
+        label: String,
+        hit: Hit,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct RowSpec {
+    pub label: String,
+    /// What the row is for: the tip of its label.
+    pub help: String,
+    pub ctl: Ctl,
+    /// A setting that belongs to the row above (an endpoint's settings): set in, in a grid of its own.
+    pub child: bool,
+    pub badge: Option<(String, Tone)>,
+    /// A mute drawn as a speaker icon right before the control: whether it is muted, and the setting a click writes.
+    pub mute: Option<(Option<bool>, Bind)>,
+    /// A gear after the control that opens the Windows settings of this endpoint (`model::OS_ENDPOINTS`), and
+    /// whether they are open.
+    pub gear: Option<(u8, bool)>,
+}
+
+/// One labelled control of an [`Item::Inline`].
+#[derive(Clone, Debug)]
+pub struct Inline {
+    pub label: String,
+    /// The tip of the label and of the control.
+    pub help: String,
+    pub ctl: Ctl,
+}
+
+impl Inline {
+    pub fn new(label: &str, ctl: Ctl) -> Inline {
+        Inline {
+            label: label.into(),
+            help: String::new(),
+            ctl,
+        }
+    }
+    pub fn help(mut self, h: &str) -> Inline {
+        self.help = h.into();
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Item {
+    Row(RowSpec),
+    /// A small heading inside a card, and what the rows under it are for (its tip; may be empty).
+    Sub(String, String),
+    /// A line of small text.
+    Note(String),
+    /// Labelled controls side by side, wrapping onto more lines when the card is narrow.
+    Inline(Vec<Inline>),
+}
+
+pub fn row(label: &str, ctl: Ctl) -> RowSpec {
+    RowSpec {
+        label: label.into(),
+        help: String::new(),
+        ctl,
+        child: false,
+        badge: None,
+        mute: None,
+        gear: None,
+    }
+}
+
+impl Item {
+    /// Labelled controls side by side, none with a tip of its own.
+    pub fn inline(parts: Vec<(String, Ctl)>) -> Item {
+        Item::Inline(
+            parts
+                .into_iter()
+                .map(|(label, ctl)| Inline {
+                    label,
+                    help: String::new(),
+                    ctl,
+                })
+                .collect(),
+        )
+    }
+}
+
+impl RowSpec {
+    pub fn help(mut self, h: &str) -> RowSpec {
+        self.help = h.into();
+        self
+    }
+    pub fn child(mut self) -> RowSpec {
+        self.child = true;
+        self
+    }
+    /// The row's mute, as a speaker icon before its control.
+    pub fn mute(mut self, muted: Option<bool>, bind: Bind) -> RowSpec {
+        self.mute = Some((muted, bind));
+        self
+    }
+    /// The gear of endpoint `i`, `open` while its settings show under the row.
+    pub fn gear(mut self, i: u8, open: bool) -> RowSpec {
+        self.gear = Some((i, open));
+        self
+    }
+    pub fn badge(mut self, text: &str, tone: Tone) -> RowSpec {
+        self.badge = Some((text.into(), tone));
+        self
+    }
+    pub fn item(self) -> Item {
+        Item::Row(self)
+    }
+}
+
+pub fn seg(labels: &[&str], sel: Option<usize>, bind: Bind) -> Ctl {
+    Ctl::Seg {
+        labels: labels.iter().map(|s| s.to_string()).collect(),
+        sel,
+        live: None,
+        bind,
+    }
+}
+
+/// A segmented choice of the app's own settings: each segment is the hit `hit` makes of its index.
+pub fn live_seg(labels: &[&str], sel: Option<usize>, hit: fn(usize) -> Hit) -> Ctl {
+    Ctl::Seg {
+        labels: labels.iter().map(|s| s.to_string()).collect(),
+        sel,
+        live: Some(hit),
+        bind: Bind::Off(Why::NoWrite),
+    }
+}
+
+/// A dropdown showing `text` that is wide enough for the longest of `options` (and `text`), up to
+/// [`DROPDOWN_MAX_W`]; a longer text is elided.
+pub fn dd(text: impl Into<String>, options: &[&str], bind: Bind) -> Ctl {
+    Ctl::Dropdown {
+        text: text.into(),
+        options: options.iter().map(|s| s.to_string()).collect(),
+        bind,
+    }
+}
+
+pub fn value(text: impl Into<String>) -> Ctl {
+    Ctl::Value {
+        text: text.into(),
+        mono: false,
+    }
+}
+
+/// The region of segment `k` of a bound choice: the value it writes, or why it writes nothing.
+pub fn seg_hit(env: &Env, bind: Bind, k: usize) -> Hit {
+    match env.gate(bind) {
+        Err(why) => Hit::Inert(why),
+        Ok(s) => match s.seg_val(k) {
+            // The chosen one is there already: a click on it asks for what the G6 has, which sends nothing.
+            Some(v) => Hit::Set(s, v),
+            None => Hit::Inert(Why::NoWrite),
+        },
+    }
+}
+
+/// The width of a row of `n` quick-pick swatches.
+pub fn swatches_w(n: usize) -> f32 {
+    n as f32 * PICK + n.saturating_sub(1) as f32 * PICK_GAP
+}
+
+/// The width a dropdown wants: the widest of its shown text and its options, measured.
+fn dropdown_want(p: &mut Painter, text: &str, options: &[String]) -> f32 {
+    options
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(text))
+        .map(|t| widgets::dropdown_w(p, t))
+        .fold(90.0_f32, f32::max)
+        .min(DROPDOWN_MAX_W)
+}
+
+/// What a control wants of a row: its width, and the least it can be squeezed to.
+fn ctl_size(p: &mut Painter, ctl: &Ctl) -> (f32, f32) {
+    match ctl {
+        Ctl::Toggle(..) => (TOGGLE_W, TOGGLE_W),
+        Ctl::Seg { labels, .. } => {
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let w = widgets::segments_w(p, &refs);
+            (w, w)
+        }
+        Ctl::Slider { reading, .. } => {
+            let rw = READING_GAP + widgets::reading_w(p, reading);
+            (SLIDER_MAX_W + rw, SLIDER_MIN_W + rw)
+        }
+        Ctl::Dropdown { text, options, .. } => {
+            let w = dropdown_want(p, text, options);
+            (w, w.min(130.0))
+        }
+        Ctl::Colour { hex, .. } => {
+            let w = SWATCH_W + SWATCH_GAP + p.measure(Face::Mono, SIZE_VALUE, hex).ceil();
+            (w, w)
+        }
+        Ctl::Swatches { colours, .. } => {
+            let w = swatches_w(colours.len());
+            (w, w)
+        }
+        Ctl::Value { text, mono } => {
+            let face = if *mono { Face::Mono } else { Face::Ui };
+            let w = p.measure(face, SIZE_VALUE, text).ceil() + 1.0;
+            (w, w.min(60.0))
+        }
+        Ctl::Button { label, .. } => {
+            let w = widgets::button_w(p, label);
+            (w, w)
+        }
+    }
+}
+
+/// A control's cell in a row: as wide as it wants, squeezed no further than its least.
+fn ctl_cell(p: &mut Painter, ctl: &Ctl) -> Cell {
+    let (want, min) = ctl_size(p, ctl);
+    Cell::fixed(want).min(min).shrink(1.0)
+}
+
+/// The width of a row's label and its badge, on one line.
+fn label_w(p: &mut Painter, r: &RowSpec) -> f32 {
+    let badge = r
+        .badge
+        .as_ref()
+        .map_or(0.0, |(t, _)| widgets::badge_w(p, t) + 8.0);
+    p.measure(Face::Ui, SIZE_LABEL, &r.label).ceil() + badge
+}
+
+/// The columns the rows of one grid share: the labels' width (with the room after it) and whether there is a
+/// leading icon column.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Columns {
+    /// The label column, the room before the controls included. Zero when no row of the grid has a label.
+    label: f32,
+    /// Some row of the grid has a mute: every slider of the grid keeps its room, so they start together.
+    lead: bool,
+}
+
+/// The two grids of a list of items: the rows of the card, and the rows set in under one of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Grids {
+    main: Columns,
+    child: Columns,
+}
+
+impl Grids {
+    /// Measures the labels of `items` for a card `inner_w` wide inside.
+    pub fn of(p: &mut Painter, items: &[Item], inner_w: f32) -> Grids {
+        let mut g = Grids::default();
+        for it in items {
+            let Item::Row(r) = it else { continue };
+            let (cols, indent) = if r.child {
+                (&mut g.child, CHILD_INDENT)
+            } else {
+                (&mut g.main, 0.0)
+            };
+            cols.lead |= r.mute.is_some();
+            if r.label.is_empty() {
+                continue;
+            }
+            // A label too long for its share of the row does not widen the column: its control follows it.
+            let w = label_w(p, r) + LABEL_GAP;
+            if w <= (inner_w - indent) * LABEL_SHARE {
+                cols.label = cols.label.max(w);
+            }
+        }
+        g
+    }
+
+    fn for_row(&self, r: &RowSpec) -> Columns {
+        if r.child { self.child } else { self.main }
+    }
+}
+
+/// Where a row puts its parts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RowLay {
+    h: f32,
+    label: Rect,
+    /// The mute's cell (empty without one).
+    lead: Rect,
+    ctl: Rect,
+    gear: Rect,
+}
+
+/// Lays a row out at `x`, `y` in a card `inner_w` wide inside: one line of the grid, or the control under the label
+/// when it cannot be squeezed in beside the column.
+fn layout_row(p: &mut Painter, r: &RowSpec, cols: Columns, x: f32, y: f32, inner_w: f32) -> RowLay {
+    let indent = if r.child { CHILD_INDENT } else { 0.0 };
+    let (x, w) = (x + indent, (inner_w - indent).max(0.0));
+    let lead_w = if r.mute.is_some() || (cols.lead && matches!(r.ctl, Ctl::Slider { .. })) {
+        LEAD_W
+    } else {
+        0.0
+    };
+    let gear_w = if r.gear.is_some() { GEAR_W } else { 0.0 };
+    let ctl = ctl_cell(p, &r.ctl);
+    let own = if r.label.is_empty() {
+        0.0
+    } else {
+        label_w(p, r) + LABEL_GAP
+    };
+    let label_col = if r.label.is_empty() {
+        0.0
+    } else {
+        cols.label.max(own)
+    };
+    let line = Flex::row().align(Align::Center);
+    let cells = [
+        Cell::fixed(label_col),
+        Cell::fixed(lead_w),
+        ctl,
+        Cell::fixed(gear_w),
+    ];
+    // What the line needs with the control squeezed to its least.
+    let least = label_col + lead_w + ctl_size(p, &r.ctl).1 + gear_w;
+    if least <= w || r.label.is_empty() {
+        let rects = line.layout(Rect::new(x, y, w, ROW_H), &cells);
+        return RowLay {
+            h: ROW_H,
+            label: rects[0],
+            lead: rects[1],
+            ctl: rects[2],
+            gear: rects[3],
+        };
+    }
+    // Too narrow: the label on a line of its own, the control under it.
+    let h = STACK_HEAD + CTL_H + STACK_FOOT;
+    let lines = Flex::column().layout(
+        Rect::new(x, y, w, h),
+        &[Cell::fixed(STACK_HEAD), Cell::fixed(CTL_H)],
+    );
+    let under = line.layout(lines[1], &[Cell::fixed(lead_w), ctl, Cell::fixed(gear_w)]);
+    RowLay {
+        h,
+        label: lines[0],
+        lead: under[0],
+        ctl: under[1],
+        gear: under[2],
+    }
+}
+
+/// The cells of an [`Item::Inline`]: each entry is its label and its control.
+fn inline_cells(p: &mut Painter, parts: &[Inline]) -> Vec<Cell> {
+    parts
+        .iter()
+        .map(|e| {
+            let lw = if e.label.is_empty() {
+                0.0
+            } else {
+                p.measure(Face::Ui, SIZE_LABEL, &e.label).ceil() + INLINE_LABEL_GAP
+            };
+            Cell::fixed(lw + ctl_cell(p, &e.ctl).natural()).cross(CTL_H)
+        })
+        .collect()
+}
+
+fn inline_flex() -> Flex {
+    Flex::row()
+        .wrap(true)
+        .gap(INLINE_GAP)
+        .line_gap(INLINE_LINE_GAP)
+        .padding(mdshared_ui::layout::Insets::xy(0.0, (ROW_H - CTL_H) / 2.0))
+}
+
+/// The height `items` take in a card `inner_w` wide inside.
+pub fn items_height(p: &mut Painter, items: &[Item], inner_w: f32) -> f32 {
+    let grids = Grids::of(p, items, inner_w);
+    items
+        .iter()
+        .map(|it| match it {
+            Item::Row(r) => layout_row(p, r, grids.for_row(r), 0.0, 0.0, inner_w).h,
+            Item::Sub(..) => SUB_H,
+            Item::Note(t) => note_height(p, t, inner_w),
+            Item::Inline(parts) => {
+                let cells = inline_cells(p, parts);
+                inline_flex().cross_extent(inner_w, &cells)
+            }
+        })
+        .sum()
+}
+
+fn note_height(p: &mut Painter, text: &str, w: f32) -> f32 {
+    widgets::note_h(p, text, w) + 10.0
+}
+
+/// Draws a control into `r` (left aligned, centred on its height) and records its region.
+pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rect) {
+    let place = |w: f32, h: f32| Rect::new(r.x, r.cy() - h / 2.0, w.min(r.w), h);
+    match ctl {
+        Ctl::Toggle(on, bind) => {
+            let b = place(TOGGLE_W, TOGGLE_H);
+            let hit = env.toggle_hit(*on, *bind);
+            widgets::switch(p, env, pal, b, *on, hit);
+            env.hits.add(hit, b);
+        }
+        Ctl::Seg {
+            labels,
+            sel,
+            live,
+            bind,
+        } => {
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let seg_r = place(widgets::segments_w(p, &refs), SEG_H);
+            let gate = env.gate(*bind);
+            let hits: Vec<Hit> = match (live, gate) {
+                (Some(mk), _) => (0..labels.len()).map(mk).collect(),
+                (None, Ok(_)) => (0..labels.len()).map(|k| seg_hit(env, *bind, k)).collect(),
+                (None, Err(_)) => Vec::new(),
+            };
+            let rects = widgets::segmented(p, env, pal, seg_r, &refs, *sel, &hits);
+            match gate {
+                Err(why) if live.is_none() => env.hits.add(Hit::Inert(why), seg_r),
+                _ => {
+                    for (h, rc) in hits.into_iter().zip(&rects) {
+                        env.hits.add(h, *rc);
+                    }
+                }
+            }
+        }
+        Ctl::Slider {
+            frac,
+            reading,
+            from_middle,
+            bind,
+        } => {
+            let rw = widgets::reading_w(p, reading);
+            let cells = Flex::row().gap(READING_GAP).layout(
+                Rect::new(r.x, r.cy() - CTL_H / 2.0, r.w, CTL_H),
+                &[Cell::flex(1.0).min(40.0), Cell::fixed(rw)],
+            );
+            let (track, read) = (cells[0], cells[1]);
+            let hit = env.slide_hit(*bind, frac.is_some(), Hit::Slide);
+            let kind = if *from_middle {
+                SliderKind::FLAT.bipolar()
+            } else {
+                SliderKind::FLAT
+            };
+            widgets::slide(p, env, pal, track, *frac, kind, hit);
+            p.text_right(
+                Face::Ui,
+                SIZE_VALUE,
+                read.right(),
+                read.cy(),
+                reading,
+                pal.muted,
+            );
+            // A live slider is taken by its track; a read-only one says why over its reading too.
+            let area = if matches!(hit, Hit::Slide(_)) {
+                track
+            } else {
+                Rect::new(r.x, track.y, r.w, track.h)
+            };
+            env.hits.add(hit, area);
+        }
+        Ctl::Dropdown {
+            text,
+            options,
+            bind,
+        } => {
+            let b = place(dropdown_want(p, text, options), CTL_H);
+            let hit = env.open_hit(*bind);
+            widgets::dropdown(p, env, pal, b, text, hit);
+            env.hits.add(hit, b);
+        }
+        Ctl::Colour { rgb, hex, bind } => {
+            let hex_w = p.measure(Face::Mono, SIZE_VALUE, hex).ceil();
+            let b = place(SWATCH_W + SWATCH_GAP + hex_w, CTL_H);
+            let hit = env.open_hit(*bind);
+            let sw = Rect::new(b.x, b.cy() - SWATCH_H / 2.0, SWATCH_W, SWATCH_H);
+            let edge = if env.over(hit, b) || env.is_pressed(hit) {
+                pal.accent
+            } else {
+                pal.line
+            };
+            p.frame(sw, 5.0, pal.field, edge);
+            if let Some(c) = rgb {
+                p.rbox(sw.inset(1.0), 4.0, *c);
+            }
+            p.text(
+                Face::Mono,
+                SIZE_VALUE,
+                sw.right() + SWATCH_GAP,
+                b.cy(),
+                hex,
+                if rgb.is_some() { pal.text } else { pal.muted },
+                hex_w + 1.0,
+            );
+            env.hits.add(hit, b);
+        }
+        Ctl::Swatches { colours, bind } => {
+            let b = place(swatches_w(colours.len()), CTL_H);
+            let squares = Flex::row()
+                .gap(PICK_GAP)
+                .align(Align::Center)
+                .layout(b, &vec![Cell::fixed(PICK).cross(PICK); colours.len()]);
+            for (c, sq) in colours.iter().zip(squares) {
+                let hit = match env.gate(*bind) {
+                    Ok(s) => Hit::Set(s, crate::intent::rgb_val(*c)),
+                    Err(why) => Hit::Inert(why),
+                };
+                if env.over(hit, sq) {
+                    p.rbox(sq.inset(-2.0), 5.0, pal.accent);
+                }
+                p.rbox(sq, 4.0, *c);
+                env.hits.add(hit, sq);
+            }
+        }
+        Ctl::Value { text, mono } => {
+            let face = if *mono { Face::Mono } else { Face::Ui };
+            p.text(face, SIZE_VALUE, r.x, r.cy(), text, pal.muted, r.w);
+        }
+        Ctl::Button { label, hit } => {
+            let b = place(widgets::button_w(p, label), CTL_H);
+            let live = env.pal;
+            widgets::button(p, env, &live, b, label, Kind::Secondary, *hit);
+            env.hits.add(*hit, b);
+        }
+    }
+}
+
+/// An endpoint's gear: a click shows or hides its Windows settings under the row.
+fn draw_gear(p: &mut Painter, env: &mut Env, cell: Rect, i: u8, open: bool) {
+    let pal = env.pal;
+    let hit = Hit::Gear(i);
+    let r = Rect::new(
+        cell.right() - ICON_BTN,
+        cell.cy() - ICON_BTN / 2.0,
+        ICON_BTN,
+        ICON_BTN,
+    );
+    widgets::icon_button(p, env, &pal, r, crate::icons::GEAR, open, hit);
+    env.hits.add_focusable(hit, r);
+    env.hits.add_tip(
+        r,
+        if open {
+            "Hide this endpoint's Windows settings."
+        } else {
+            "Audio Quality, balance and default device (Windows)."
+        },
+    );
+}
+
+/// A mute as a speaker icon (crossed out while muted); a click asks for the other state.
+fn draw_mute(p: &mut Painter, env: &mut Env, cell: Rect, muted: Option<bool>, bind: Bind) {
+    let pal = env.pal;
+    let hit = env.toggle_hit(muted, bind);
+    let r = Rect::new(cell.x, cell.cy() - ICON_BTN / 2.0, ICON_BTN, ICON_BTN);
+    let icon = if muted == Some(true) {
+        crate::icons::MUTED
+    } else {
+        crate::icons::SPEAKER
+    };
+    widgets::icon_button(p, env, &pal, r, icon, false, hit);
+    env.hits.add(hit, r);
+    env.hits.add_tip(
+        r,
+        if muted == Some(true) {
+            "Muted: click to unmute."
+        } else {
+            "Click to mute."
+        },
+    );
+}
+
+/// A label's region: nothing to click, it only carries the tip.
+fn tip_label(env: &mut Env, r: Rect, help: &str) {
+    if !help.is_empty() {
+        env.hits.add(Hit::Label, r);
+        env.hits.add_tip(r, help);
+    }
+}
+
+/// Draws `items` from `area`'s top (its height is not used) in the palette `pal` (the card's, dimmed when the card
+/// is out of use). Returns the height drawn.
+pub fn draw_items(
+    p: &mut Painter,
+    env: &mut Env,
+    pal: &Palette,
+    items: &[Item],
+    area: Rect,
+) -> f32 {
+    let grids = Grids::of(p, items, area.w);
+    let mut y = area.y;
+    for it in items {
+        match it {
+            Item::Row(r) => {
+                let lay = layout_row(p, r, grids.for_row(r), area.x, y, area.w);
+                if r.child {
+                    widgets::vline(p, pal, area.x + 5.0, y + 4.0, lay.h - 8.0);
+                }
+                if !r.label.is_empty() {
+                    let cy = lay.label.cy();
+                    let room = (lay.label.w - LABEL_GAP).max(0.0);
+                    let used = p.text(
+                        Face::Ui,
+                        SIZE_LABEL,
+                        lay.label.x,
+                        cy,
+                        &r.label,
+                        pal.text,
+                        room,
+                    );
+                    if let Some((t, tone)) = &r.badge {
+                        widgets::badge(p, pal, lay.label.x + used + 8.0, cy, t, *tone);
+                    }
+                    let lr = Rect::new(lay.label.x, cy - 10.0, used.max(1.0), 20.0);
+                    tip_label(env, lr, &r.help);
+                }
+                if let Some((muted, bind)) = r.mute {
+                    draw_mute(p, env, lay.lead, muted, bind);
+                }
+                draw_ctl(p, env, pal, &r.ctl, lay.ctl);
+                if let Some((i, open)) = r.gear {
+                    draw_gear(p, env, lay.gear, i, open);
+                }
+                y += lay.h;
+            }
+            Item::Sub(title, help) => {
+                widgets::hline(p, pal, area.x, y + 10.0, area.w);
+                let used = p.text(
+                    Face::Semibold,
+                    SIZE_CAPTION,
+                    area.x,
+                    y + 25.0,
+                    title,
+                    pal.muted,
+                    area.w,
+                );
+                tip_label(env, Rect::new(area.x, y + 15.0, used.max(1.0), 20.0), help);
+                y += SUB_H;
+            }
+            Item::Inline(parts) => {
+                let cells = inline_cells(p, parts);
+                let flex = inline_flex();
+                let h = flex.cross_extent(area.w, &cells);
+                let rects = flex.layout(Rect::new(area.x, y, area.w, h), &cells);
+                for (e, cell) in parts.iter().zip(rects) {
+                    let mut x = cell.x;
+                    if !e.label.is_empty() {
+                        let lw = p.measure(Face::Ui, SIZE_LABEL, &e.label).ceil();
+                        p.text(
+                            Face::Ui,
+                            SIZE_LABEL,
+                            x,
+                            cell.cy(),
+                            &e.label,
+                            pal.text,
+                            lw + 1.0,
+                        );
+                        tip_label(env, Rect::new(x, cell.cy() - 10.0, lw, 20.0), &e.help);
+                        x += lw + INLINE_LABEL_GAP;
+                    }
+                    let c = Rect::new(x, cell.y, cell.right() - x, cell.h);
+                    let from = env.hits.len();
+                    draw_ctl(p, env, pal, &e.ctl, c);
+                    // The control says the same as its label, where it has nothing of its own to say.
+                    if !e.help.is_empty()
+                        && let Some((hit, cr)) = env.hits.last_from(from)
+                        && hit.acts()
+                    {
+                        env.hits.add_tip(cr, e.help.as_str());
+                    }
+                }
+                y += h;
+            }
+            Item::Note(t) => {
+                widgets::note(p, pal, area.x, y + 2.0, area.w, t);
+                y += note_height(p, t, area.w);
+            }
+        }
+    }
+    y - area.y
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::intent::Setting;
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+
+    fn with_painter<T>(f: impl FnOnce(&mut Painter) -> T) -> T {
+        let (mut bmp, mut gfx) = (Bitmap::new(8, 8), Gfx::new());
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        f(&mut p)
+    }
+
+    fn speakers() -> RowSpec {
+        row(
+            "Speakers",
+            seg(
+                &["Stereo", "5.1", "7.1"],
+                None,
+                Bind::Off(Why::SpeakerSetup),
+            ),
+        )
+    }
+
+    fn lay(p: &mut Painter, items: &[Item], i: usize, w: f32) -> RowLay {
+        let Item::Row(r) = &items[i] else {
+            panic!("a row")
+        };
+        let grids = Grids::of(p, items, w);
+        layout_row(p, r, grids.for_row(r), 0.0, 0.0, w)
+    }
+
+    #[test]
+    fn the_controls_of_a_card_start_on_one_line_right_after_its_longest_label() {
+        with_painter(|p| {
+            let items = vec![
+                row(
+                    "Output",
+                    seg(
+                        &["Speakers", "Headphones"],
+                        Some(0),
+                        Bind::Off(Why::NoWrite),
+                    ),
+                )
+                .item(),
+                speakers().item(),
+                row(
+                    "Headphones",
+                    Ctl::Toggle(Some(true), Bind::Off(Why::NoWrite)),
+                )
+                .item(),
+            ];
+            let rows: Vec<RowLay> = (0..3).map(|i| lay(p, &items, i, 800.0)).collect();
+            assert!(
+                rows.iter()
+                    .all(|r| r.h == ROW_H && r.ctl.x == rows[0].ctl.x)
+            );
+            let longest = p.measure(Face::Ui, SIZE_LABEL, "Headphones").ceil();
+            assert_eq!(
+                rows[0].ctl.x,
+                longest + LABEL_GAP,
+                "the column is the longest label and a gap"
+            );
+        });
+    }
+
+    #[test]
+    fn a_label_too_long_for_its_share_does_not_widen_the_column() {
+        with_painter(|p| {
+            let long = "Headphone virtualization to Line Out";
+            let items = vec![
+                row("Filters", dd("Fast", &[], Bind::Live(Setting::DacFilter))).item(),
+                row(long, Ctl::Toggle(Some(false), Bind::Off(Why::NoWrite))).item(),
+            ];
+            let (short, own) = (lay(p, &items, 0, 600.0), lay(p, &items, 1, 600.0));
+            let filters = p.measure(Face::Ui, SIZE_LABEL, "Filters").ceil();
+            assert_eq!(short.ctl.x, filters + LABEL_GAP);
+            // The long label's switch follows the long label.
+            assert_eq!(
+                own.ctl.x,
+                p.measure(Face::Ui, SIZE_LABEL, long).ceil() + LABEL_GAP
+            );
+        });
+    }
+
+    #[test]
+    fn the_rows_set_in_under_a_row_are_a_grid_of_their_own() {
+        with_painter(|p| {
+            let main = vec![row("Volume", Ctl::Toggle(Some(true), Bind::Off(Why::NoWrite))).item()];
+            let mut open = main.clone();
+            open.push(
+                row(
+                    "Set as Default Device",
+                    Ctl::Toggle(Some(true), Bind::Off(Why::NoWrite)),
+                )
+                .child()
+                .item(),
+            );
+            // Opening the settings under the row does not move the row's control.
+            assert_eq!(lay(p, &main, 0, 800.0), lay(p, &open, 0, 800.0));
+            assert!(lay(p, &open, 1, 800.0).label.x == CHILD_INDENT);
+        });
+    }
+
+    #[test]
+    fn every_slider_of_a_grid_keeps_the_mutes_room_when_one_row_has_a_mute() {
+        with_painter(|p| {
+            let slider = |label: &str| {
+                row(
+                    label,
+                    Ctl::Slider {
+                        frac: Some(0.5),
+                        reading: "50".into(),
+                        from_middle: false,
+                        bind: Bind::Off(Why::NoWrite),
+                    },
+                )
+            };
+            let items = vec![
+                slider("Line In")
+                    .mute(Some(false), Bind::Off(Why::NoWrite))
+                    .item(),
+                slider("Mic").item(),
+            ];
+            let (a, b) = (lay(p, &items, 0, 800.0), lay(p, &items, 1, 800.0));
+            assert_eq!(a.lead.w, LEAD_W);
+            assert_eq!(a.ctl.x, b.ctl.x, "the sliders start together");
+        });
+    }
+
+    #[test]
+    fn a_control_that_does_not_fit_beside_its_label_goes_under_it() {
+        with_painter(|p| {
+            let items = vec![speakers().item()];
+            let wide = lay(p, &items, 0, 400.0);
+            assert_eq!(wide.h, ROW_H);
+            let narrow = lay(p, &items, 0, 180.0);
+            assert!(narrow.h > ROW_H && narrow.ctl.y > narrow.label.y);
+            assert_eq!(items_height(p, &items, 180.0), narrow.h);
+            // A dropdown shrinks first, and only then stacks.
+            let d = vec![
+                row(
+                    "DAC filter",
+                    dd(
+                        "Slow Roll-off / Minimum Phase",
+                        &[],
+                        Bind::Live(Setting::DacFilter),
+                    ),
+                )
+                .item(),
+            ];
+            let beside = lay(p, &d, 0, 250.0);
+            assert_eq!(beside.h, ROW_H);
+            assert!(beside.ctl.w >= 130.0 && beside.ctl.right() <= 250.0);
+            assert!(lay(p, &d, 0, 170.0).h > ROW_H);
+        });
+    }
+
+    #[test]
+    fn inline_controls_wrap_onto_more_lines_when_the_card_is_narrow() {
+        with_painter(|p| {
+            let items = vec![Item::Inline(vec![
+                Inline::new(
+                    "Direct Mode",
+                    Ctl::Toggle(Some(false), Bind::Off(Why::NoWrite)),
+                ),
+                Inline::new(
+                    "SPDIF-Out Direct Mode",
+                    Ctl::Toggle(Some(false), Bind::Off(Why::NoWrite)),
+                ),
+            ])];
+            let one = items_height(p, &items, 600.0);
+            let two = items_height(p, &items, 200.0);
+            assert_eq!(one, ROW_H);
+            assert_eq!(two, ROW_H + INLINE_LINE_GAP + CTL_H);
+        });
+    }
+}

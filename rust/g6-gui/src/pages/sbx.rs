@@ -70,7 +70,7 @@ pub(crate) fn sbx(m: &Model) -> Vec<Card<'static>> {
                 profile_row(m),
                 row(
                     "Smart Volume mode",
-                    seg_sm(&facts::SMART_MODES, sel, live(Setting::SmartMode)),
+                    seg(&facts::SMART_MODES, sel, live(Setting::SmartMode)),
                 )
                 .help("The command line writes Loud and Night; Normal is read only.")
                 .item(),
@@ -135,8 +135,8 @@ pub(crate) fn sbx_dials(
             kit::TOGGLE_W,
             kit::TOGGLE_H,
         );
-        env.toggle(p, &pal, sw, *on);
         let hit = env.toggle_hit(*on, live(Setting::EffectOn(*i)));
+        widgets::switch(p, env, &pal, sw, *on, hit);
         env.hits.add(hit, sw);
         // What the effect does is the tip of its name and its switch, not a paragraph under the dials.
         let (_, full, help) = EFFECTS[usize::from(*i)];

@@ -2,7 +2,7 @@
 //! CLI can write is bound to its setting; the rest are inert with the reason (`kit::Why`).
 //!
 //! A value the G6 did not give shows as "—", a choice with no answer has nothing chosen, and a slider with no
-//! value has its groove alone.
+//! value has its track alone.
 //!
 //! One file per page, in the sidebar's order: [`playback`] (with [`speakers`], its speaker test), [`sbx`],
 //! [`equalizer`], [`recording`], [`mixer`], [`lighting`] and [`settings`]; [`endpoint`] is the gear panel that
@@ -33,12 +33,12 @@ mod prelude {
     pub(crate) use g6_proto::params::{EQ_BAND_LABELS, EQ_GAIN_MAX_DB, EQ_GAIN_MIN_DB};
     pub(crate) use g6_proto::status::DeviceStatus;
     pub(crate) use mdshared_app::backdrop::Backdrop;
+    pub(crate) use mdshared_ui::controls::button::Kind;
     pub(crate) use mdshared_ui::corners::Corners;
     pub(crate) use mdshared_ui::gfx::{Face, Painter, Rect, Rgb, mix};
     pub(crate) use mdshared_ui::meter::{LevelMeter, draw_meter};
 
     pub(crate) use super::endpoint::*;
-    pub(crate) use super::equalizer::vslider;
     pub(crate) use super::mixer::{db_slider, strip_slider};
     pub(crate) use super::speakers::speakers_card;
     pub(crate) use super::{
@@ -47,9 +47,10 @@ mod prelude {
     pub(crate) use crate::dial;
     pub(crate) use crate::facts::{self, DASH};
     pub(crate) use crate::intent::{self, SWATCHES, Setting, Val};
+    pub(crate) use crate::kit::widgets;
     pub(crate) use crate::kit::{
-        self, Bind, Card, Ctl, Draw, Env, Hit, Item, Job, Part, Tone, Why, dd, dimmed, live_seg,
-        row, seg, seg_sm, value,
+        self, Bind, Card, Ctl, Draw, Env, Hit, Inline, Item, Job, Part, SliderKind, Tone, Why, dd,
+        dimmed, live_seg, row, seg, value,
     };
     pub(crate) use crate::levels::{Meters, NO_METER};
     pub(crate) use crate::model::{Conn, MONITORING, MixerView, Model, Page, RECORDING, Strip};

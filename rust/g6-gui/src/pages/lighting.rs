@@ -69,7 +69,7 @@ pub(crate) fn lighting(m: &Model) -> Vec<Card<'static>> {
                 .help("Your own swatches, kept on this computer.")
                 .item()
             }))
-            .chain([Item::Inline(vec![
+            .chain([Item::inline(vec![
                 (
                     String::new(),
                     Ctl::Button {
@@ -145,7 +145,7 @@ pub(crate) fn lighting_profiles(m: &Model) -> Card<'static> {
             if let Some(r) = p.ring {
                 what.push(format!("ring {}", if r { "on" } else { "off" }));
             }
-            Item::Inline(vec![
+            Item::inline(vec![
                 (
                     format!("{} ({})", p.name, what.join(", ")),
                     Ctl::Button {
@@ -166,7 +166,7 @@ pub(crate) fn lighting_profiles(m: &Model) -> Card<'static> {
     if items.is_empty() {
         items.push(Item::Note("No lighting profile saved yet.".into()));
     }
-    items.push(Item::Inline(vec![(
+    items.push(Item::inline(vec![(
         String::new(),
         Ctl::Button {
             label: "Save current lighting".into(),
@@ -217,9 +217,15 @@ pub(crate) fn light_ring(
         (Some(false), _) => "Off.",
         (None, _) => "State not read.",
     };
-    let lines = kit::wrap(p, Face::Ui, 12.0, text, r.w - 120.0);
-    for (i, line) in lines.iter().enumerate() {
-        let y = c.1 - 8.0 * (lines.len() as f32 - 1.0) + 16.0 * i as f32;
-        p.text(Face::Ui, 12.0, r.x + 120.0, y, line, dim.muted, r.w - 120.0);
-    }
+    let w = r.w - 120.0;
+    let h = p.paragraph_height(Face::Ui, kit::SIZE_SMALL, w, text);
+    p.paragraph(
+        Face::Ui,
+        kit::SIZE_SMALL,
+        r.x + 120.0,
+        c.1 - h / 2.0,
+        w,
+        text,
+        dim.muted,
+    );
 }

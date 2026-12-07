@@ -20,6 +20,7 @@ use mdshared_ui::colour_picker;
 use mdshared_ui::frost::{self, Frost};
 use mdshared_ui::gfx::{Gfx, Painter, Rect};
 use mdshared_ui::keys::{self, Mods};
+use mdshared_ui::knob::Knob;
 use mdshared_ui::menu::{Item as MenuItem, Menu};
 use mdshared_ui::platform;
 use mdshared_ui::scroll::SmoothScroll;
@@ -51,28 +52,63 @@ use crate::pick::{self, ColourPick, Press};
 use crate::prefs::{self, Prefs, Theme};
 use crate::worker::{Cmd, Peak, ReadResult, Worker};
 
-/// The slider in hand: its setting, the rectangle its thumb travels in, and the toolkit's slider doing the arithmetic.
+/// What the pointer holds a setting by.
+enum Grip {
+    /// A slider's thumb: the rectangle it travels in and the toolkit's slider doing the arithmetic. `dy` is how far
+    /// below the thumb's centre the press was: the pointer drags the thumb by this much less. Zero for a slider; an
+    /// EQ handle is taken where it stands, never jumped (see `App::grab_handle`).
+    Slider {
+        track: Rect,
+        slider: Slider,
+        dy: f32,
+    },
+    /// A dial: the toolkit's knob, turned by dragging up and down from where it stands.
+    Knob(Knob),
+}
+
+/// The slider or dial in hand.
 struct Capture {
     setting: Setting,
-    track: Rect,
-    slider: Slider,
-    /// How far below the thumb's centre the press was: the pointer drags the thumb by this much less. Zero for a
-    /// slider; an EQ handle is taken where it stands, never jumped (see `App::grab_handle`).
-    dy: f32,
+    grip: Grip,
+}
+
+impl Capture {
+    /// The pointer moved to (`x`, `y`); `fine` is Shift, which a knob turns ten times finer by. Whether the value
+    /// changed.
+    fn drag(&mut self, x: f32, y: f32, fine: bool) -> bool {
+        match &mut self.grip {
+            Grip::Slider { track, slider, dy } => slider.drag(*track, x, y - *dy),
+            Grip::Knob(k) => k.drag(x, y, fine),
+        }
+    }
+
+    fn release(&mut self) {
+        match &mut self.grip {
+            Grip::Slider { slider, .. } => {
+                slider.release();
+            }
+            Grip::Knob(k) => {
+                k.release();
+            }
+        }
+    }
+
+    /// The value in hand, in the slider's own unit.
+    fn value(&self) -> f32 {
+        match &self.grip {
+            Grip::Slider { slider, .. } => slider.value(),
+            Grip::Knob(k) => k.value(),
+        }
+    }
+
+    /// The value in hand, as the setting's.
+    fn val(&self) -> Val {
+        self.setting.val_of(self.value())
+    }
 }
 
 /// How far from an EQ handle's centre a press still takes it.
 const HANDLE_REACH: f32 = 14.0;
-
-/// The rectangle the toolkit's slider is given for a slider the kit drew in `r`: the kit's knob travels 7 px in from
-/// the ends, the toolkit's half its 18 px thumb, so the toolkit's rectangle is 2 px longer at each end.
-fn travel_rect(vertical: bool, r: Rect) -> Rect {
-    if vertical {
-        Rect::new(r.x, r.y - 2.0, r.w, r.h + 4.0)
-    } else {
-        Rect::new(r.x - 2.0, r.y, r.w + 4.0, r.h)
-    }
-}
 
 /// Whether a slider stands upright: the EQ's preamp and bands always do; any other slider follows the shape of the
 /// region it was hit in (the mixer strips' faders stand, the rows' sliders lie).
@@ -759,13 +795,19 @@ impl App {
         if self.hits.is_dial(s) {
             let Some(slider) = s
                 .current(&shown)
-                .and_then(|v| slider_for(s, v, &shown, true))
+                .and_then(|v| slider_for(s, v, &shown, false))
             else {
                 return;
             };
-            let track = crate::dial::track(&slider, r, y);
-            let (cx, cy) = slider.thumb_center(track);
-            self.take(s, track, slider, cx, cy, 0.0);
+            let mut knob = crate::dial::knob_for(slider);
+            if knob.press(r, x, y) {
+                let v = s.val_of(knob.value());
+                self.capture = Some(Capture {
+                    setting: s,
+                    grip: Grip::Knob(knob),
+                });
+                self.intent(s, v, Phase::Drag);
+            }
             return;
         }
         let vertical = vertical(s, r);
@@ -775,8 +817,8 @@ impl App {
         else {
             return;
         };
-        let track = travel_rect(vertical, r);
-        self.take(s, track, slider, x, y, 0.0);
+        // The kit drew the toolkit's slider in `r`, so `r` is the rectangle its thumb travels in.
+        self.take(s, r, slider, x, y, 0.0);
     }
 
     /// The press of a Bass or Treble slider: flat, in whole dB (`pages::TONE_BANDS`).
@@ -785,7 +827,7 @@ impl App {
         let Some(slider) = s.current(&shown).and_then(|v| tone_slider(s, v, &shown)) else {
             return;
         };
-        self.take(s, travel_rect(false, r), slider, x, y, 0.0);
+        self.take(s, r, slider, x, y, 0.0);
     }
 
     /// Takes hold of a band's handle on the EQ curve, when the press is within reach of it: the same capture, drag
@@ -820,9 +862,7 @@ impl App {
         let v = s.val_of(slider.value());
         self.capture = Some(Capture {
             setting: s,
-            track,
-            slider,
-            dy,
+            grip: Grip::Slider { track, slider, dy },
         });
         self.intent(s, v, Phase::Drag);
     }
@@ -830,9 +870,8 @@ impl App {
     /// Lets go of the slider in hand: its last value is sent.
     fn let_go(&mut self) {
         if let Some(mut c) = self.capture.take() {
-            c.slider.release();
-            let v = c.setting.val_of(c.slider.value());
-            self.intent(c.setting, v, Phase::Release);
+            c.release();
+            self.intent(c.setting, c.val(), Phase::Release);
         }
     }
 
@@ -1183,9 +1222,10 @@ impl App {
         let before = self.pointer.and_then(|(x, y)| self.hits.at_rect(x, y));
         self.pointer = Some((x, y));
         let mut changed = false;
+        let fine = self.mods.shift;
         if let Some(c) = &mut self.capture {
-            if c.slider.drag(c.track, x, y - c.dy) {
-                let (s, v) = (c.setting, c.setting.val_of(c.slider.value()));
+            if c.drag(x, y, fine) {
+                let (s, v) = (c.setting, c.val());
                 self.intent(s, v, Phase::Drag);
             }
             return;

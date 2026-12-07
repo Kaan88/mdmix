@@ -7,11 +7,14 @@
 //! What moves is asked of the animator in [`Fx`] while it is drawn (see `doc/gui-plan.md`, "Motion"). A frame drawn
 //! with [`Fx::still`] has nothing in flight and is the picture at rest.
 
-use mdshared_ui::anim::{Id, fluent, pop};
+use mdshared_ui::anim::{fluent, pop};
 use mdshared_ui::chrome::{self, TITLE_H, WinButton};
+use mdshared_ui::controls::button::Kind;
 use mdshared_ui::frost;
 use mdshared_ui::gfx::{Face, Painter, Rect, mix};
 use mdshared_ui::glyph;
+use mdshared_ui::infobar::{self, InfoBar, Severity};
+use mdshared_ui::layout::{Align, Flex, Item as Cell};
 use mdshared_ui::overlay::{Bubble, TOAST_H};
 use mdshared_ui::scroll;
 use mdshared_ui::settings::pages::Form;
@@ -21,8 +24,9 @@ use std::time::Instant;
 use crate::facts::{self, DASH};
 use crate::fx::Fx;
 use crate::icons;
-use crate::intent::{Setting, Val};
-use crate::kit::{self, Bind, Env, Focus, Hit, Hits, Tone, Why, chrome_pal};
+use crate::intent::Setting;
+use crate::kit::widgets;
+use crate::kit::{self, Bind, Env, Focus, Hit, Hits, SliderKind, Tone, Why, chrome_pal};
 use crate::levels::Meters;
 use crate::model::{Conn, Model, Page};
 use crate::pages;
@@ -276,7 +280,7 @@ fn draw_title(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
     }
     if matches!(input.model.conn, Conn::Away(_)) {
         x += 10.0;
-        kit::badge(p, &pal, x, r.cy(), "Not connected", Tone::Warn);
+        widgets::badge(p, &pal, x, r.cy(), "Not connected", Tone::Warn);
     }
 
     // Caption buttons from the right: close, maximise, minimise.
@@ -291,12 +295,7 @@ fn draw_title(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
     }
     // The settings button, left of them.
     let b = Rect::new(r.right() - 3.0 * chrome::WIN_BTN_W - 38.0, 5.0, 32.0, 30.0);
-    let hot = env.fade(("hover", Hit::Settings), env.is_hover(Hit::Settings));
-    let pressed = env.is_pressed(Hit::Settings) && env.is_hover(Hit::Settings);
-    if let Some(fill) = chrome::button_fill(&pal, true, pressed, false, false) {
-        fill_fade(p, b, 6.0, fill, hot);
-    }
-    p.icon(icons::SLIDERS, 15.0, b.cx(), b.cy(), pal.text);
+    widgets::icon_button(p, env, &pal, b, glyph::SLIDERS, false, Hit::Settings);
     env.hits.add(Hit::Settings, b);
 }
 
@@ -369,7 +368,7 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         Conn::Cached => (pal.accent, "Reading the G6…", pal.muted),
         Conn::Away(_) => (pal.warn, "Not connected", pal.warn),
     };
-    kit::led(p, x + 4.0, y + 18.0, dot);
+    widgets::led(p, x + 4.0, y + 18.0, dot);
     p.text(
         Face::Semibold,
         14.0,
@@ -390,82 +389,88 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
     );
     y += 36.0 + 10.0;
 
-    // Output: two equal halves, the one in use in the accent. A click on the other switches (--set-output).
+    // Output: the toolkit's selector, the one in use in the accent. A click on the other switches (--set-output).
     let out_r = Rect::new(x, y, inner, kit::SEG_H);
     let bind = Bind::Live(Setting::Output);
     let out_hits: Vec<Hit> = (0..facts::OUTPUTS.len())
         .map(|k| kit::seg_hit(env, bind, k))
         .collect();
-    let hovered = env.seg_hover(&out_hits, out_r);
-    let rects = kit::draw_seg_with(
+    let rects = widgets::segmented(
         p,
+        env,
         &live,
-        Some((&mut *env.anim, Id::new("side-output"))),
         out_r,
         &facts::OUTPUTS,
         facts::output_index(&m.status),
-        hovered,
-        kit::SegKind {
-            small: false,
-            fill: true,
-        },
+        &out_hits,
     );
     for (hit, rc) in out_hits.into_iter().zip(rects) {
         env.hits.add(hit, rc);
     }
     y += kit::SEG_H + 10.0;
 
-    // Master volume: it is Core Audio's, so it is a dash until Windows gives it.
+    // Master volume: the mute as an icon button, the slider, the reading. It is Core Audio's, so it is a dash
+    // until Windows gives it.
     let master = m.mixer.as_ref().map(|v| v.master);
-    let muted = master.and_then(|s| s.muted) == Some(true);
-    p.icon(
-        if muted { icons::MUTED } else { icons::SPEAKER },
-        15.0,
-        x + 14.0,
-        y + 14.0,
-        pal.text,
+    let muted = master.and_then(|s| s.muted);
+    let vol = master.and_then(|s| s.volume);
+    let reading = vol.map_or(DASH.to_string(), |v| v.to_string());
+    let cells = Flex::row().align(Align::Center).layout(
+        Rect::new(x, y, inner, kit::CTL_H),
+        &[
+            Cell::fixed(kit::LEAD_W).cross(kit::ICON_BTN),
+            Cell::flex(1.0),
+            Cell::fixed(widgets::reading_w(p, &reading) + 4.0),
+        ],
     );
-    // The icon is the mute: a click asks for the other state, as the mockup's speaker button does.
-    let mute_bind = match master.and_then(|s| s.muted) {
+    let mute_bind = match muted {
         Some(_) => Bind::Live(Setting::MasterMute),
         None => Bind::Off(Why::NoEndpoint),
     };
-    let mute_hit = match (env.gate(mute_bind), master.and_then(|s| s.muted)) {
-        (Err(why), _) => Hit::Inert(why),
-        (Ok(_), Some(m)) => Hit::Set(Setting::MasterMute, Val::On(!m)),
-        (Ok(_), None) => Hit::Inert(Why::NotRead),
-    };
-    env.hits.add(mute_hit, Rect::new(x + 2.0, y, 26.0, 28.0));
-    let vol = master.and_then(|s| s.volume);
-    let reading = vol.map_or(DASH.to_string(), |v| v.to_string());
-    let val_w = 40.0;
-    let track = Rect::new(x + 30.0, y, inner - 30.0 - val_w, 28.0);
-    let frac = vol.map(|v| {
-        env.anim
-            .value("side-volume", f32::from(v) / 100.0, fluent::MOVE)
-    });
+    let mute_hit = env.toggle_hit(muted, mute_bind);
+    let mute_r = Rect::new(cells[0].x, cells[0].y, kit::ICON_BTN, kit::ICON_BTN);
+    widgets::icon_button(
+        p,
+        env,
+        &pal,
+        mute_r,
+        if muted == Some(true) {
+            icons::MUTED
+        } else {
+            icons::SPEAKER
+        },
+        false,
+        mute_hit,
+    );
+    env.hits.add(mute_hit, mute_r);
     let bind = if vol.is_some() {
         Bind::Live(Setting::MasterVolume)
     } else {
         Bind::Off(Why::NoEndpoint)
     };
-    env.focus_ring(p, bind, track, live.pane);
-    kit::slider(p, &live, track, frac, false, live.pane);
-    let hit = match (env.gate(bind), frac) {
-        (Ok(s), Some(_)) => Hit::Slide(s),
-        (Ok(_), None) => Hit::Inert(Why::NotRead),
-        (Err(why), _) => Hit::Inert(why),
-    };
-    env.hits.add(hit, Rect::new(x, y, inner, 28.0));
+    let hit = env.slide_hit(bind, vol.is_some(), Hit::Slide);
+    // The sidebar's widgets are named apart from the page's, so a page switch never moves this thumb.
+    env.begin_scope("sidebar");
+    widgets::slide(
+        p,
+        env,
+        &live,
+        cells[1],
+        vol.map(|v| f32::from(v) / 100.0),
+        SliderKind::FLAT,
+        hit,
+    );
+    // The region is the track the slider was drawn in: the thumb is taken where the pointer is.
+    env.hits.add(hit, cells[1]);
     p.text_right(
         Face::Ui,
         kit::SIZE_VALUE,
-        x + inner,
-        y + 14.0,
+        cells[2].right(),
+        cells[2].cy(),
         &reading,
         pal.muted,
     );
-    y += 28.0 + 10.0;
+    y += kit::CTL_H + 10.0;
 
     // The pages: 34 high, 2 apart, the current one on the `on` fill with the accent mark. The mark and its fill slide
     // from the page that was current to the one that is (167 ms), kept relative to the list so a sidebar that
@@ -529,6 +534,31 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
 
 // ---- the page ----------------------------------------------------------------------------------
 
+/// A banner across the top of the page area: the toolkit's InfoBar. Its one action, if any, is `action`. Returns
+/// where the page starts under it.
+fn banner(
+    p: &mut Painter,
+    env: &mut Env,
+    bar: &InfoBar,
+    main: Rect,
+    top: f32,
+    action: Option<Hit>,
+) -> f32 {
+    let pal = env.pal;
+    let w = main.w - 2.0 * PAD;
+    let r = Rect::new(main.x + PAD, top + 12.0, w, bar.height(p, w));
+    let button = bar.parts(p, r).actions.first().map(|(_, b)| *b);
+    let over = action
+        .zip(button)
+        .filter(|(hit, b)| env.over(*hit, *b))
+        .map(|_| infobar::Hit::Action(0));
+    infobar::draw_infobar(p, &pal, r, bar, over);
+    if let Some((hit, b)) = action.zip(button) {
+        env.hits.add(hit, b);
+    }
+    r.bottom() + 4.0
+}
+
 /// Draws the connection banner and the page. Returns the viewport and how far the page can scroll.
 fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Rect, f32) {
     let pal = env.pal;
@@ -540,45 +570,19 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
         // there is no banner to dismiss.
         Conn::Cached => {}
         Conn::Reading => {
-            let r = Rect::new(main.x + PAD, top + 12.0, main.w - 2.0 * PAD, 36.0);
-            p.rbox(r, 6.0, mix(pal.popup, pal.text, 0.05));
-            p.icon(glyph::INFO, 15.0, r.x + 20.0, r.cy(), pal.accent);
-            p.text(
-                Face::Ui,
-                12.5,
-                r.x + 40.0,
-                r.cy(),
-                "Reading the G6…",
-                pal.text,
-                r.w - 56.0,
-            );
-            top = r.bottom() + 4.0;
+            let bar = InfoBar::new(Severity::Info, "", "Reading the G6…").closable(false);
+            top = banner(p, env, &bar, main, top, None);
         }
         Conn::Away(why) => {
-            let r = Rect::new(main.x + PAD, top + 12.0, main.w - 2.0 * PAD, 36.0);
-            p.shadow(r, 6.0, pal.dark);
-            p.rbox(r, 6.0, pal.warn_bg);
-            p.icon(glyph::WARN, 15.0, r.x + 20.0, r.cy(), pal.warn);
-            let bw = kit::button_w(p, "Retry");
-            let b = Rect::new(r.right() - bw - 8.0, r.cy() - 12.0, bw, 24.0);
-            let text = format!("G6 not connected. {why} These are the last settings read from it.");
-            let shown = if input.model.have_status {
-                text
+            let text = if input.model.have_status {
+                format!("{why} These are the last settings read from it.")
             } else {
-                format!("G6 not connected. {why}")
+                why.to_string()
             };
-            p.text(
-                Face::Ui,
-                12.5,
-                r.x + 40.0,
-                r.cy(),
-                &shown,
-                pal.warn,
-                b.x - r.x - 52.0,
-            );
-            env.button(p, &pal, b, "Retry", Hit::Retry);
-            env.hits.add(Hit::Retry, b);
-            top = r.bottom() + 4.0;
+            let bar = InfoBar::new(Severity::Warning, "G6 not connected", text)
+                .action(0, "Retry")
+                .closable(false);
+            top = banner(p, env, &bar, main, top, Some(Hit::Retry));
         }
     }
     let view = Rect::new(main.x, top, main.w, (main.bottom() - top).max(0.0));
@@ -596,8 +600,8 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
     let back_w = if input.back {
         let bw = (p.measure(Face::Ui, 12.5, BACK_LABEL) + 12.0 + 16.0 + 10.0).ceil();
         let b = Rect::new(x, cy - 13.0, bw, 26.0);
-        env.button_ring(p, Hit::Back, b, 5.0, pal.page);
-        env.button(p, &pal, b, "", Hit::Back);
+        // The toolkit's button has no icon beside its label: the secondary button, with both drawn over it.
+        widgets::button(p, env, &pal, b, "", Kind::Secondary, Hit::Back);
         p.icon(glyph::BACK, 14.0, b.x + 15.0, b.cy(), pal.text);
         p.text(
             Face::Ui,
@@ -627,12 +631,12 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
     let tags = pages::tags(page, input.model);
     let tags_w: f32 = tags
         .iter()
-        .map(|(t, _)| kit::badge_w(p, t) + 6.0)
+        .map(|(t, _)| widgets::badge_w(p, t) + 6.0)
         .sum::<f32>()
         - 6.0;
     let mut tag_x = x + w - tags_w;
     for (text, tone) in &tags {
-        tag_x += kit::badge(p, &pal, tag_x, cy, text, *tone) + 6.0;
+        tag_x += widgets::badge(p, &pal, tag_x, cy, text, *tone) + 6.0;
     }
     let about = page.about();
     let aw = p.measure(Face::Ui, kit::SIZE_SMALL, about);
@@ -650,32 +654,20 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
         y += 2.0 + 23.0 + 12.0;
     } else {
         // Too long for the line: it goes under the title, wrapped.
-        let lines = kit::wrap(p, Face::Ui, kit::SIZE_SMALL, about, w);
-        for (i, l) in lines.iter().enumerate() {
-            p.text(
-                Face::Ui,
-                kit::SIZE_SMALL,
-                x,
-                y + 2.0 + 23.0 + 6.0 + 15.0 * i as f32,
-                l,
-                pal.muted,
-                w,
-            );
-        }
-        y += 2.0 + 23.0 + 6.0 + 15.0 * lines.len() as f32 + 10.0;
+        let h = widgets::note(p, &pal, x, y + 2.0 + 23.0, w, about);
+        y += 2.0 + 23.0 + h + 10.0;
     }
 
     for n in pages::notices(page, input.model) {
-        let r = Rect::new(x, y, w, 36.0);
-        let (fill, ink, g) = if n.warn {
-            (pal.warn_bg, pal.warn, glyph::WARN)
+        let severity = if n.warn {
+            Severity::Warning
         } else {
-            (mix(pal.popup, pal.text, 0.05), pal.text, glyph::INFO)
+            Severity::Info
         };
-        p.rbox(r, 6.0, fill);
-        p.icon(g, 15.0, r.x + 20.0, r.cy(), ink);
-        p.text(Face::Ui, 12.5, r.x + 40.0, r.cy(), &n.text, ink, r.w - 56.0);
-        y += 48.0;
+        let bar = InfoBar::new(severity, "", n.text).closable(false);
+        let h = bar.height(p, w);
+        infobar::draw_infobar(p, &pal, Rect::new(x, y, w, h), &bar, None);
+        y += h + 12.0;
     }
 
     let start = y;

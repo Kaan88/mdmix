@@ -36,7 +36,7 @@ pub(crate) fn speakers_card(m: &Model) -> Card<'static> {
     };
     let mut items = vec![Item::Note(note.into())];
     if can {
-        items.push(Item::Inline(vec![(
+        items.push(Item::inline(vec![(
             String::new(),
             Ctl::Button {
                 label: "Test all speakers".into(),
@@ -107,8 +107,9 @@ pub(crate) fn speaker_diagram(
         let (x, y) = (c.0 + d * 1.8 * t.sin(), c.1 - d * t.cos());
         let b = Rect::new(x - 22.0, y - 13.0, 44.0, 26.0);
         if can {
-            env.button(p, &pal, b, short, Hit::Run(Job::SpeakerTest(*k)));
-            env.hits.add(Hit::Run(Job::SpeakerTest(*k)), b);
+            let hit = Hit::Run(Job::SpeakerTest(*k));
+            widgets::button(p, env, &pal, b, short, Kind::Secondary, hit);
+            env.hits.add(hit, b);
             env.hits.add_tip(b, *long);
         } else {
             p.rbox(b, 6.0, mix(pal.text, pal.popup, 0.85));

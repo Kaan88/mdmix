@@ -130,7 +130,7 @@ pub(crate) fn voice_morph(m: &Model) -> Card<'static> {
         "Voice Morph",
         vec![
             voice.item(),
-            Item::Inline(vec![(
+            Item::inline(vec![(
                 String::new(),
                 Ctl::Button {
                     label: "Test".into(),

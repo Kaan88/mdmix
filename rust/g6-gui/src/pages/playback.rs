@@ -2,15 +2,23 @@
 
 use super::prelude::*;
 
-/// What the speaker setup rows say about where their selection comes from.
-pub(crate) fn layout_note(m: &Model) -> String {
+/// What Windows' speaker setup is, for the tip of its heading and of its two rows.
+const LAYOUT_HELP: &str = "Windows' speaker setup of the G6, set and read for the output in use. Nothing is sent to the G6, as with SoundBlaster Command; the other output's setup isn't read.";
+
+/// What SPDIF-Out Direct Mode does, for its tip.
+const SPDIF_DIRECT_HELP: &str =
+    "Passes the stream to the optical output untouched. Turns off Direct Mode.";
+
+/// A line under the speaker setup rows when Windows' setup is none of the three or isn't known: a state worth
+/// seeing without hovering. The explanation of the rows themselves is their tip ([`LAYOUT_HELP`]).
+fn layout_note(m: &Model) -> Option<String> {
     let layout = m.mixer.as_ref().and_then(|v| v.speaker_layout.as_deref());
     match layout {
-        Some(l) if m.mixer.as_ref().and_then(MixerView::layout_index).is_none() => {
-            format!("Windows has the output set to {l}, which is none of these.")
-        }
-        Some(_) => "Windows' speaker setup of the G6, set and read for the output in use (nothing is sent to the G6, as with SBC); the other output's isn't read.".into(),
-        None => "The speaker setup is read from Windows; it isn't known here, so none is chosen.".into(),
+        Some(l) if m.mixer.as_ref().and_then(MixerView::layout_index).is_none() => Some(format!(
+            "Windows has the output set to {l}, which is none of these."
+        )),
+        Some(_) => Some(LAYOUT_HELP.into()),
+        None => Some("Windows' speaker setup isn't known here, so none is chosen.".into()),
     }
 }
 
@@ -33,6 +41,7 @@ pub(crate) fn playback(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
                 },
             ),
         );
+        let r = r.help(LAYOUT_HELP);
         if out_idx == Some(i) {
             r.badge("In use", Tone::Quiet)
         } else {
@@ -97,33 +106,37 @@ pub(crate) fn playback(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
                 gear,
             ))
             .chain([
-                Item::Sub("Speaker setup".into()),
+                Item::Sub("Speaker setup".into(), LAYOUT_HELP.into()),
                 layout_row(0),
                 layout_row(1),
-                Item::Note(layout_note(m)),
             ])
+            .chain(layout_note(m).map(Item::Note))
             .collect(),
         ),
         Card::new(
             "Signal path",
             vec![
                 Item::Inline(vec![
-                    (
-                        "Direct Mode".into(),
+                    Inline::new(
+                        "Direct Mode",
                         Ctl::Toggle(s.direct_mode, live(Setting::DirectMode)),
-                    ),
-                    (
-                        "SPDIF-Out Direct Mode".into(),
+                    )
+                    .help(DIRECT_HELP),
+                    Inline::new(
+                        "SPDIF-Out Direct Mode",
                         Ctl::Toggle(s.spdif_direct, live(Setting::SpdifDirect)),
-                    ),
+                    )
+                    .help(SPDIF_DIRECT_HELP),
                 ]),
                 Item::Note(format!(
                     "Direct Mode: {DIRECT_HELP} SPDIF-Out Direct Mode passes the stream to the optical output untouched and turns off Direct Mode."
                 )),
-                Item::Inline(vec![(
-                    "Filters".into(),
+                row(
+                    "Filters",
                     dd(filter, &facts::filter_labels(), live(Setting::DacFilter)),
-                )]),
+                )
+                .help("The DAC's reconstruction filter.")
+                .item(),
                 toggle_row(
                     "Headphone virtualization to Line Out",
                     s.line_out_headphone_virtualization,

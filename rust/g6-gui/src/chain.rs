@@ -580,7 +580,6 @@ fn draw_lane(
         }
         let hit = env.toggle_hit(direct_state, Bind::Live(Setting::DirectMode));
         let hot = env.is_hover(hit) && hit.acts();
-        env.button_ring(p, hit, pill, 12.0, pal.page);
         p.frame(
             pill,
             12.0,
@@ -602,7 +601,7 @@ fn draw_lane(
             TOGGLE_SMALL.0,
             TOGGLE_SMALL.1,
         );
-        env.toggle(p, &pal, sw, direct_state);
+        kit::widgets::switch(p, env, &pal, sw, direct_state, hit);
         env.hits.add_focusable(hit, pill);
         env.hits.add_tip(pill, pages::DIRECT_HELP);
     }
@@ -622,8 +621,10 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: 
     } else {
         fill
     };
-    if let Some(pg) = n.page {
-        env.button_ring(p, Hit::Stage(pg, id), r, 8.0, pal.page);
+    if let Some(pg) = n.page
+        && env.focused(Hit::Stage(pg, id))
+    {
+        mdshared_ui::focus::draw_ring(p, &pal, r, 8.0);
     }
     p.frame(r, 8.0, fill, edge);
     let faint = n.light != Light::Live;
@@ -647,12 +648,11 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: 
     p.text(Face::Semibold, 13.0, x, title_y, &n.title, ink, room);
     match flow {
         Flow::Wide => {
-            // At most two lines; the second is cut with an ellipsis if it still does not fit.
-            let lines = kit::wrap(p, Face::Ui, 11.5, &n.sub, r.w - 24.0);
-            for (i, l) in lines.iter().take(2).enumerate() {
-                let y = r.y + 39.0 + 14.0 * i as f32;
-                p.text(Face::Ui, 11.5, r.x + 12.0, y, l, pal.muted, r.w - 24.0);
-            }
+            // At most two lines: the painter's paragraph, cut to the room for two.
+            let two = Rect::new(r.x + 12.0, r.y + 30.0, r.w - 24.0, 2.0 * kit::NOTE_LINE);
+            let old = p.clip(two);
+            p.paragraph(Face::Ui, 11.5, two.x, two.y, two.w, &n.sub, pal.muted);
+            p.restore(old);
         }
         Flow::Column => {
             p.text(
@@ -678,7 +678,7 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: 
         } else {
             r.bottom() - 20.0
         };
-        kit::led(p, r.right() - 14.0, ly, led_c);
+        kit::widgets::led(p, r.right() - 14.0, ly, led_c);
     }
     // The stage opens its page; its switch is drawn over that region and added after it, so the switch wins.
     if let Some(pg) = n.page {
@@ -698,8 +698,7 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: 
         );
         // At least 24 high to hit.
         let hit = env.toggle_hit(on, bind);
-        env.button_ring(p, hit, b, b.h / 2.0, fill);
-        env.toggle(p, &pal, b, on);
+        kit::widgets::switch(p, env, &pal, b, on, hit);
         env.hits
             .add_focusable(hit, Rect::new(b.x - 3.0, b.y - 3.0, b.w + 6.0, b.h + 6.0));
     }

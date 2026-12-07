@@ -79,18 +79,18 @@ pub(crate) fn tone_sliders(
             (hi_r - 20.0 - lo_x - 28.0).max(40.0),
             TONE_ROW - 12.0,
         );
-        let bind = live(Setting::EqBand(*band));
-        let held = env.held(bind);
-        let frac = env.glide(v.map(db_frac), held);
-        env.tone_ring(p, bind, track, pal.popup);
-        kit::slider(p, &dim, track, frac, true, pal.popup);
+        let hit = env.slide_hit(live(Setting::EqBand(*band)), v.is_some(), Hit::Tone);
+        widgets::slide(
+            p,
+            env,
+            &dim,
+            track,
+            v.map(db_frac),
+            SliderKind::FLAT.bipolar(),
+            hit,
+        );
         let text = v.map_or(DASH.to_string(), facts::db);
         p.text_right(Face::Ui, 11.0, row_r.right(), row_r.cy(), &text, dim.text);
-        let hit = match (env.gate(bind), frac) {
-            (Ok(s), Some(_)) => Hit::Tone(s),
-            (Ok(_), None) => Hit::Inert(Why::NotRead),
-            (Err(why), _) => Hit::Inert(why),
-        };
         env.hits.add(hit, track);
     }
 }
@@ -157,7 +157,7 @@ pub(crate) fn eq_curve(
     }
     for (i, pt) in pts.iter().enumerate() {
         let Some(pt) = pt else { continue };
-        let held = env.held(live(Setting::EqBand(i as u8)));
+        let held = env.held(Hit::Handle(Setting::EqBand(i as u8)));
         let (ring, dot) = if held { (7.0, 5.5) } else { (5.5, 4.0) };
         p.rbox(
             Rect::new(pt.0 - ring, pt.1 - ring, ring * 2.0, ring * 2.0),
@@ -292,32 +292,6 @@ pub(crate) fn segment(p: &mut Painter, a: (f32, f32), b: (f32, f32), half: f32, 
     );
 }
 
-pub fn vslider(
-    p: &mut Painter,
-    pal: &mdshared_ui::theme::Palette,
-    r: Rect,
-    frac: Option<f32>,
-    from_middle: bool,
-    ground: Rgb,
-) {
-    let (y0, y1) = (r.y + 7.0, r.bottom() - 7.0);
-    let groove = Rect::new(r.cx() - 2.0, y0, 4.0, (y1 - y0).max(0.0));
-    p.frame(groove, 2.0, pal.field, mix(pal.muted, ground, 0.55));
-    let Some(f) = frac else { return };
-    let ky = y1 - f.clamp(0.0, 1.0) * (y1 - y0);
-    let from = if from_middle { (y0 + y1) / 2.0 } else { y1 };
-    let (a, b) = if ky <= from { (ky, from) } else { (from, ky) };
-    if b - a > 0.5 {
-        p.rbox(Rect::new(groove.x, a, groove.w, b - a), 2.0, pal.accent);
-    }
-    p.rbox(Rect::new(r.cx() - 9.0, ky - 9.0, 18.0, 18.0), 9.0, ground);
-    p.rbox(
-        Rect::new(r.cx() - 7.0, ky - 7.0, 14.0, 14.0),
-        7.0,
-        pal.accent,
-    );
-}
-
 pub(crate) fn eq_bands(
     p: &mut Painter,
     env: &mut Env,
@@ -351,17 +325,17 @@ pub(crate) fn eq_bands(
         } else {
             Setting::EqBand((i - 1) as u8)
         };
-        let bind = live(setting);
-        let held = env.held(bind);
-        let frac = env.glide(v.map(db_frac), held);
         let track = Rect::new(col.x, col.y + 18.0, col.w, col.h - 18.0 - 20.0);
-        env.focus_ring(p, bind, track, pal.popup);
-        vslider(p, &dim, track, frac, true, pal.popup);
-        let hit = match (env.gate(bind), frac) {
-            (Ok(s), Some(_)) => Hit::Slide(s),
-            (Ok(_), None) => Hit::Inert(Why::NotRead),
-            (Err(why), _) => Hit::Inert(why),
-        };
+        let hit = env.slide_hit(live(setting), v.is_some(), Hit::Slide);
+        widgets::slide(
+            p,
+            env,
+            &dim,
+            track,
+            v.map(db_frac),
+            SliderKind::UPRIGHT.bipolar(),
+            hit,
+        );
         env.hits.add(hit, track);
         let text = v.map_or(DASH.to_string(), facts::db_short);
         p.text_center(
@@ -372,11 +346,7 @@ pub(crate) fn eq_bands(
             dim.text,
         );
         if i == 0 {
-            let px = p.px().max(1.0);
-            p.fill(
-                Rect::new(col.right() - px, col.y + 22.0, px, col.h - 28.0),
-                pal.popup_line,
-            );
+            widgets::vline(p, &pal, col.right(), col.y + 22.0, col.h - 28.0);
         }
     }
     debug_assert_eq!(EQ_BAND_LABELS.len(), 10);
