@@ -1321,3 +1321,31 @@ fn both_direct_modes_on_are_refused_before_anything_is_sent() {
     assert!(e.contains("exclude each other"), "{e}");
     assert!(rec.log.borrow().hid.is_empty());
 }
+
+/// `--recording-voice-clarity` sets the noise reduction switch, so a saved profile takes it from that switch, not
+/// from the Voice Clarity mode bit the G6 sets by itself.
+#[test]
+fn profile_save_takes_voice_clarity_from_the_noise_reduction_switch() {
+    use g6_proto::status::RecordingStatus;
+    let argv_of = |nr: bool, bit: bool| {
+        let st = DeviceStatus {
+            voice_clarity: Some(bit),
+            recording: Some(RecordingStatus {
+                noise_reduction: Some(nr),
+                ..RecordingStatus::default()
+            }),
+            ..DeviceStatus::default()
+        };
+        profile_to_argv(&profile_from_status(&st)).unwrap()
+    };
+    let flag_value = |a: &[String]| {
+        let i = a
+            .iter()
+            .position(|x| x == "--recording-voice-clarity")
+            .unwrap();
+        a[i + 1].clone()
+    };
+    // the bit on (say, echo cancellation is on) but noise reduction off: saved Disabled
+    assert_eq!(flag_value(&argv_of(false, true)), "Disabled");
+    assert_eq!(flag_value(&argv_of(true, true)), "Enabled");
+}
