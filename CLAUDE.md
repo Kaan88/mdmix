@@ -15,7 +15,6 @@ original Python version was removed on 2026-12-07 and lives in the git history).
 
 - Reading is always fine: `g6 --status`.
 - Anything that writes to the device needs `--dry-run` unless the user asked for that exact change.
-- Never run `--claim-and-release` or `--reload-audio-services` unattended: on Linux they cut system audio.
 - Tests never open a device (recording and transcript transports only). Keep it that way.
 
 ## Conventions
