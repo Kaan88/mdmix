@@ -280,9 +280,15 @@ fn monitoring(en: &IMMDeviceEnumerator) -> Result<Vec<TopologyControl>> {
     Ok(controls.into_iter().map(|(_, c)| c).collect())
 }
 
-/// `speaker_mask`: PKEY_AudioEndpoint_PhysicalSpeakers of the first G6 playback endpoint that has one.
+/// `speaker_mask`: the speaker setup of the first G6 playback endpoint that names one: the channel mask of the
+/// device format Windows uses (what the Configure speakers dialog shows), else PKEY_AudioEndpoint_PhysicalSpeakers.
 fn speaker_mask(en: &IMMDeviceEnumerator) -> Result<Option<u32>> {
     for (_name, dev) in g6_devices(en, eRender)? {
+        if let (Some(f), _) = current_format(&dev)
+            && f.mask != 0
+        {
+            return Ok(Some(f.mask));
+        }
         if let Prop::U32(mask) = property(&dev, &PKEY_AudioEndpoint_PhysicalSpeakers)? {
             return Ok(Some(mask));
         }

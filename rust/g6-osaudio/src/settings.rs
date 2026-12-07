@@ -154,6 +154,87 @@ impl SpeakerSetup {
     }
 }
 
+/// The reads and writes a speaker setup change makes on one playback endpoint; Windows' `IPolicyConfig` in
+/// `win_settings.rs`, fakes in the tests. `Format` is the endpoint's device and mix format pair.
+pub(crate) trait SpeakerEndpoint {
+    type Format: Copy;
+    /// The device and mix formats now, `Err` when they can't be read or can't carry a channel mask.
+    fn formats(&mut self) -> Result<Self::Format, String>;
+    /// `f` with the setup's channel count and mask.
+    fn with_setup(&self, f: &Self::Format, setup: SpeakerSetup) -> Self::Format;
+    fn set_formats(&mut self, f: &Self::Format) -> Result<(), String>;
+    /// The channel mask of the device format Windows holds now (read back), `None` when unreadable.
+    fn format_mask(&mut self) -> Option<u32>;
+    fn set_physical_speakers(&mut self, mask: u32) -> Result<(), String>;
+    /// `PKEY_AudioEndpoint_PhysicalSpeakers` now, `None` when the key is missing.
+    fn physical_speakers(&mut self) -> Option<u32>;
+}
+
+/// What a speaker setup mask reads as, for messages.
+fn layout_name(mask: Option<u32>) -> String {
+    crate::speaker_layout(mask).unwrap_or_else(|| "an unreadable setup".into())
+}
+
+/// The speaker setup write, judged by what Windows holds afterwards rather than by the calls' return codes:
+/// `IPolicyConfig::SetDeviceFormat` can store the device format and still fail (0x80070490, Element not found, on
+/// an endpoint without an FX property store for the mix format), so every outcome is read back. The format first,
+/// then `PhysicalSpeakers`; a refused mask that isn't already in place puts the old format back. `Ok` means the
+/// device format now carries the setup's mask; every `Err` says what Windows has now.
+pub(crate) fn apply_speaker_setup<E: SpeakerEndpoint>(
+    ep: &mut E,
+    setup: SpeakerSetup,
+) -> Result<(), String> {
+    let old = ep
+        .formats()
+        .map_err(|e| format!("{e}; the speaker setup was left alone."))?;
+    let old_mask = ep.format_mask();
+    let want = setup.mask();
+    let wrote = ep.set_formats(&ep.with_setup(&old, setup));
+    let now = ep.format_mask();
+    if now != Some(want) {
+        let why = wrote
+            .err()
+            .unwrap_or_else(|| "the format did not change".into());
+        return Err(if now == old_mask {
+            format!(
+                "Windows did not take a {}-channel device format ({why}); the speaker setup is still {}.",
+                setup.channels(),
+                layout_name(now)
+            )
+        } else {
+            format!(
+                "Windows did not take a {}-channel device format ({why}); the speaker setup is now {}.",
+                setup.channels(),
+                layout_name(now)
+            )
+        });
+    }
+    // The format is in place, whatever SetDeviceFormat returned. The mask key is optional: a refused write is
+    // fine when the key already holds the setup or the endpoint has no such key at all.
+    let Err(e) = ep.set_physical_speakers(want) else {
+        return Ok(());
+    };
+    match ep.physical_speakers() {
+        Some(m) if m == want => return Ok(()),
+        None => return Ok(()),
+        Some(_) => {}
+    }
+    let back = ep.set_formats(&old);
+    let after = ep.format_mask();
+    Err(if after == old_mask {
+        format!(
+            "Windows did not take the speaker setup ({e}); the old format was put back, so it is still {}.",
+            layout_name(after)
+        )
+    } else {
+        let why = back.err().map(|b| format!(" ({b})")).unwrap_or_default();
+        format!(
+            "Windows did not take the speaker setup ({e}) and the old format could not be put back{why}; the speaker setup is now {}.",
+            layout_name(after)
+        )
+    })
+}
+
 #[cfg(not(windows))]
 const NOT_AVAILABLE: &str = "Windows' sound settings can't be changed on this platform.";
 
@@ -189,7 +270,8 @@ pub fn set_balance(flow: Flow, endpoint: Option<&str>, balance: i64) -> Result<(
 /// Sets the speaker setup of the G6 playback endpoint, as Windows' "Configure speakers" dialog does: the
 /// endpoint's `PKEY_AudioEndpoint_PhysicalSpeakers` mask and its shared-mode device format (channel count and mask),
 /// both through `IPolicyConfig`: the format first (`SetDeviceFormat`), the mask only once that is taken (and the
-/// old format put back if the mask is refused); nothing is written when the format is not an extensible one.
+/// old format put back if the mask is refused and not already in place); nothing is written when the format is not
+/// an extensible one. Success and failure are judged by reading the endpoint back (see [`apply_speaker_setup`]).
 /// `--status` reads it back as the mixer's
 /// speaker layout.
 pub fn set_speaker_setup(setup: SpeakerSetup) -> Result<(), String> {
@@ -342,5 +424,134 @@ mod tests {
         for b in [-100, -37, 0, 12, 100] {
             assert_eq!(balance_of(&balance_levels(0.6, b)), Some(b));
         }
+    }
+
+    /// A fake endpoint: formats are just masks; `fail_format` errors SetDeviceFormat after (`stores`) or without
+    /// storing it, `phys` is the PhysicalSpeakers key (`None`: missing).
+    struct Fake {
+        format: u32,
+        phys: Option<u32>,
+        fail_format: Option<bool>,
+        fail_restore: bool,
+        fail_phys: bool,
+        writes: u32,
+    }
+
+    fn fake(format: u32, phys: Option<u32>) -> Fake {
+        Fake {
+            format,
+            phys,
+            fail_format: None,
+            fail_restore: false,
+            fail_phys: false,
+            writes: 0,
+        }
+    }
+
+    impl SpeakerEndpoint for Fake {
+        type Format = u32;
+        fn formats(&mut self) -> Result<u32, String> {
+            Ok(self.format)
+        }
+        fn with_setup(&self, _: &u32, s: SpeakerSetup) -> u32 {
+            s.mask()
+        }
+        fn set_formats(&mut self, f: &u32) -> Result<(), String> {
+            self.writes += 1;
+            if self.writes > 1 && self.fail_restore {
+                return Err("restore refused".into());
+            }
+            match self.fail_format.filter(|_| self.writes == 1) {
+                Some(stores) => {
+                    if stores {
+                        self.format = *f;
+                    }
+                    Err("Element not found. (0x80070490)".into())
+                }
+                None => {
+                    self.format = *f;
+                    Ok(())
+                }
+            }
+        }
+        fn format_mask(&mut self) -> Option<u32> {
+            Some(self.format)
+        }
+        fn set_physical_speakers(&mut self, m: u32) -> Result<(), String> {
+            if self.fail_phys {
+                return Err("Element not found. (0x80070490)".into());
+            }
+            self.phys = Some(m);
+            Ok(())
+        }
+        fn physical_speakers(&mut self) -> Option<u32> {
+            self.phys
+        }
+    }
+
+    #[test]
+    fn speaker_setup_writes_both() {
+        let mut f = fake(0x3, Some(0x3));
+        assert_eq!(
+            apply_speaker_setup(&mut f, SpeakerSetup::FivePointOne),
+            Ok(())
+        );
+        assert_eq!((f.format, f.phys), (0x60F, Some(0x60F)));
+    }
+
+    #[test]
+    fn a_format_error_that_stored_the_format_is_success() {
+        // The owner's G6: SetDeviceFormat said 0x80070490 but Windows took 5.1.
+        let mut f = fake(0x3, Some(0x3));
+        f.fail_format = Some(true);
+        assert_eq!(
+            apply_speaker_setup(&mut f, SpeakerSetup::FivePointOne),
+            Ok(())
+        );
+        assert_eq!((f.format, f.phys), (0x60F, Some(0x60F)));
+    }
+
+    #[test]
+    fn a_format_error_that_stored_nothing_says_what_is_there() {
+        let mut f = fake(0x3, Some(0x3));
+        f.fail_format = Some(false);
+        let e = apply_speaker_setup(&mut f, SpeakerSetup::SevenPointOne).unwrap_err();
+        assert!(
+            e.contains("still Stereo") && e.contains("0x80070490"),
+            "{e}"
+        );
+        assert_eq!((f.format, f.phys), (0x3, Some(0x3)));
+    }
+
+    #[test]
+    fn a_missing_physical_speakers_key_is_not_fatal() {
+        let mut f = fake(0x3, None);
+        f.fail_phys = true;
+        assert_eq!(
+            apply_speaker_setup(&mut f, SpeakerSetup::FivePointOne),
+            Ok(())
+        );
+        assert_eq!(f.format, 0x60F);
+    }
+
+    #[test]
+    fn a_refused_mask_puts_the_format_back() {
+        let mut f = fake(0x3, Some(0x3));
+        f.fail_phys = true;
+        let e = apply_speaker_setup(&mut f, SpeakerSetup::FivePointOne).unwrap_err();
+        assert!(e.contains("put back") && e.contains("still Stereo"), "{e}");
+        assert_eq!(f.format, 0x3);
+    }
+
+    #[test]
+    fn a_failed_restore_says_what_windows_has() {
+        let mut f = fake(0x3, Some(0x3));
+        f.fail_phys = true;
+        f.fail_restore = true;
+        let e = apply_speaker_setup(&mut f, SpeakerSetup::FivePointOne).unwrap_err();
+        assert!(
+            e.contains("now 5.1") && e.contains("restore refused"),
+            "{e}"
+        );
     }
 }
