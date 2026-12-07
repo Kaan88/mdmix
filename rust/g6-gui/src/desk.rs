@@ -1915,6 +1915,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_noise_reduction_switch_follows_95_04_not_the_voice_clarity_bit() {
+        let mut rig = Rig::new();
+        let mut st = rig.dev.status.clone();
+        st.voice_clarity = Some(true);
+        let mut r = st.recording.unwrap_or_default();
+        r.noise_reduction = Some(false);
+        r.acoustic_echo_cancellation = Some(true);
+        st.recording = Some(r);
+        rig.dev.status = st.clone();
+        rig.m.status = st;
+        let s = Setting::NoiseReductionSwitch;
+        // The bit is on, but the switch shows the noise reduction switch: off, and a click asks for on.
+        assert_eq!(s.current(&rig.m), Some(Val::On(false)));
+        let out = frame_of(&rig.m, Page::Microphone);
+        assert!(out.hits.rect_of(Hit::Set(s, Val::On(true))).is_some());
+        rig.click(s, Val::On(true));
+        assert_eq!(
+            rig.dev.sent.iter().map(hex).collect::<Vec<_>>(),
+            ["5a12070195040000803f", "5a1103019504"]
+        );
+        // Read back on: no spring-back, no toast, the switch now asks for off.
+        assert!(rig.desk.pending.is_empty());
+        assert_eq!(
+            rig.toast.as_deref(),
+            Some("Noise reduction turned on. Ctrl+Z undoes it.")
+        );
+        assert_eq!(s.current(&rig.desk.shown(&rig.m)), Some(Val::On(true)));
+        let out = frame_of(&rig.m, Page::Microphone);
+        assert!(out.hits.rect_of(Hit::Set(s, Val::On(false))).is_some());
+    }
+
     // ---- the colour picker: the toolkit's picker over the Lighting page, its colours through the desk ----
 
     /// The picker open over the Lighting page, driven as `app::App` drives it: the toolkit's press, drag, release
