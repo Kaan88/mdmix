@@ -84,7 +84,8 @@ A page of the same app, in the sidebar above Settings. It draws where the sound 
   Lighting open their own pages; Mic boost and Voice Clarity open Microphone; Recording, Monitoring and Mixer open
   Mixer; G6 opens Settings. A page opened this way shows a "Signal chain" button in its header to go back; opening a
   page from the sidebar does not.
-- Stages that have one switch carry it (SBX, Equalizer, Voice Clarity, Lighting). They and the Direct mode button
+- Stages that have one switch carry it (SBX, Equalizer, Lighting; Voice Clarity has no write of its own, so its
+  stage has none, and the noise reduction switch is on the Microphone page). They and the Direct mode button
   apply at once, like every other control. The chain holds no settings of its own.
 - Wide, a lane runs from left to right and its stages share the width. When the page area is narrower than 730 px,
   each lane is a column from top to bottom and the bypass runs down the right of the SBX stage. Nothing scrolls sideways.

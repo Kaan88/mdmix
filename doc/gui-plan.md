@@ -256,7 +256,7 @@ G6:** no write in this step went to a device; everything below was checked again
   virtualization to Line Out (`--playback-line-out-headphone-virtualization`), the decoder's dynamic range
   (`--decoder-mode`), the DAC filter (`--playback-filter`); EQ on/off (`--eq`), the preset for the output in use
   (`--eq-preset ID --eq-preset-output OUT`), the preamp (`--eq-preamp`) and the ten bands (`--eq-band FREQ DB`), in
-  half-dB steps; mic boost (`--recording-mic-boost-db`; Microphone, Mixer), Voice Clarity, noise reduction (steps of
+  half-dB steps; mic boost (`--recording-mic-boost-db`; Microphone, Mixer), the noise reduction switch, its level (steps of
   20), echo cancellation, Smart Volume, Mic EQ and its preset (`--recording-voice-clarity*`); lighting off
   (`--lighting-disable`), a static colour from eight (`--lighting-rgb R G B`, which also turns the light on; the
   switch turns it on again in the colour set last), the volume ring (`--lighting-volume-ring`).
@@ -298,7 +298,7 @@ G6:** no write in this step went to a device; everything below was checked again
 **Built:** `rust/g6-gui/src/chain.rs` (the chain moved out of `pages.rs`, which only keeps `lighting_bind` shared with the
 Lighting page). Under 730 px of page width (`chain::COLUMN_BELOW`, page area with its padding) each lane is a column and
 the Direct mode rail runs down the right of the SBX stage; wider, a lane runs left to right with the stages sharing the
-width (each as wide as its title needs, 88 to 170 px, the state text wrapping to two lines; a lane that cannot hold one row wraps and the Direct mode button then sits at the right of the lane's title). The SBX, Equalizer, Voice Clarity and Lighting switches and the
+width (each as wide as its title needs, 88 to 170 px, the state text wrapping to two lines; a lane that cannot hold one row wraps and the Direct mode button then sits at the right of the lane's title). The SBX, Equalizer and Lighting switches and the
 Direct mode button on the rail (a pill with its own small switch, the same size in every state, with the Playback page's help as its tooltip) are live: the same `Setting`s and `Bind`s as their pages (`Hit::Set` through `toggle_hit`),
 so they use the desk (80 ms coalescing, read-back, spring-back, toast, Undo) and are inert, with the reason, while the G6
 is away or not read; Lighting stays inert until a colour is known, as on its page. A switch's region is added after its
