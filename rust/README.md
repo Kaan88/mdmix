@@ -1,6 +1,6 @@
 # Rust port
 
-A port of the Python `soundblaster-x-g6-cli` (`src/g6_cli/`), following `doc/rust-port.md`. So far it covers
+The Rust implementation, a port of the original Python `soundblaster-x-g6-cli` (removed from the tree; see git history), following `doc/rust-port.md`. So far it covers
 phases 1 and 2 (the protocol and the command line) and the HID half of phase 3 (device access on Windows).
 
 - `g6-proto`: packet builders, value ranges, EQ presets, lighting effects, status parsers. No I/O.
@@ -31,22 +31,15 @@ cargo clippy --release --workspace --all-targets -- -D warnings
 ```
 
 The tests need no hardware and never open a device: they run on recording and transcript transports, never
-`SystemEnv` or `HidTransport`. They compare the port with the Python code through two sets of files:
+`SystemEnv` or `HidTransport`. They compare the port with what the Python version did, through two sets of **frozen
+data files** (the Python code and the scripts that generated them are gone from the tree; they are in the git history,
+`tools/export_vectors.py` and `tools/rust_fixtures.py`):
 
-- `../tests/vectors/*.json`: the bytes every command sends, lighting effect frames, EQ presets, a status
-  transcript. They're shared with the Python test suite. After an intended change to what the Python code sends,
-  regenerate them from the repository root with `python tools/export_vectors.py` (not `--live`, which reads a real
-  G6) and commit the JSON.
-- `g6-cli/tests/fixtures/python_output.json`: what the Python CLI prints (`--status` text and JSON, dry runs with stdout, stderr and exit code,
-  profiles, option definitions, float formatting, how argparse reads awkward command lines). Regenerate it from
-  the repository root with:
-
-  ```sh
-  python tools/rust_fixtures.py
-  ```
-
-  It runs the Python code with stub HID/USB libraries and transcript answers, so it never touches a device.
-  Re-run it after changing the Python CLI's output or options, then run the Rust tests.
+- `../tests/vectors/*.json`: the bytes every command sends, lighting effect frames, EQ presets, a status transcript.
+  An intended change to what a command sends now means editing these by hand, together with the Rust change.
+- `g6-cli/tests/fixtures/python_output.json`: what the Python CLI printed (`--status` text and JSON, dry runs with
+  stdout, stderr and exit code, profiles, option definitions, float formatting, how argparse reads awkward command
+  lines).
 
 ## Try it
 

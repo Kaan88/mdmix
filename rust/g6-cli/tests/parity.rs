@@ -1,6 +1,6 @@
 //! The CLI against what the Python CLI does: the write vectors (`tests/vectors/writes.json`) replayed through clap
 //! and a recording transport, and the outputs in `tests/fixtures/python_output.json`, which
-//! `tools/rust_fixtures.py` captures from the Python code (see rust/README.md to regenerate it).
+//! once captured from the Python CLI (now removed from the repository; the file is frozen data, see rust/README.md).
 //! Nothing here touches a device.
 
 use std::io::Write;
@@ -946,16 +946,6 @@ fn usage_errors() {
         Err(CliError::Msg(m)) => assert_eq!(m, "--lighting-effect-period must be > 0, got -1.0"),
         r => panic!("{r:?}"),
     }
-}
-
-#[test]
-fn version_matches_python() {
-    let init = std::fs::read_to_string(manifest().join("../../src/g6_cli/__init__.py")).unwrap();
-    let line = init
-        .lines()
-        .find(|l| l.starts_with("VERSION"))
-        .expect("VERSION in g6_cli/__init__.py");
-    assert!(line.contains(&format!("'{}'", g6_cli::VERSION)), "{line}");
 }
 
 /// Python's float formatting and rounding over a sweep of values (repr, "g", round to 4 and 2 places, to int).

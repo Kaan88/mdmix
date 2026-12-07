@@ -1,5 +1,9 @@
 # Rust port plan
 
+> **2026-12-07: the Python code (`src/g6_cli`, its tests, `tools/export_vectors.py`, `tools/rust_fixtures.py`) was removed
+> from the tree.** It is in the git history. `tests/vectors/` and `g6-cli/tests/fixtures/python_output.json` are kept as
+> frozen data. The rest of this page is the plan and record as written, so Python names in it refer to that history.
+
 This is the plan for rewriting `g6_cli` in Rust. The Python code stays the reference until the Rust binary passes
 every vector in `tests/vectors/` and has been checked on a real G6 on Windows and Linux.
 
@@ -114,9 +118,8 @@ uses the same transport as `g6`.
 
 ## Test vectors (`tests/vectors/`)
 
-They are generated from the Python code by `tools/export_vectors.py`, and `tests/g6_cli/vectors_test.py` fails when
-they no longer match it. After an intended change to a packet builder, regenerate them with
-`python tools/export_vectors.py`, and commit the JSON alongside the change.
+They were generated from the Python code by `tools/export_vectors.py` (now in the git history only). They are frozen
+data: after an intended change to a packet builder, edit the JSON by hand alongside the Rust change.
 
 | File | What it holds | How the Rust tests use it |
 |---|---|---|

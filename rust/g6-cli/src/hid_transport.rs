@@ -241,14 +241,3 @@ impl Transport for HidTransport {
         self.hid.query(&self.path, payload).ok().flatten()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::UDEV_RULE;
-
-    #[test]
-    fn udev_rule_matches_python() {
-        let py = include_str!("../../../src/g6_cli/g6_core.py");
-        assert!(py.contains(&format!("UDEV_RULE = r'{UDEV_RULE}'")));
-    }
-}

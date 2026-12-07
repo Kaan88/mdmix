@@ -21,17 +21,8 @@ The zip holds `g6.exe` (command line, `g6 --help`, `g6 --status`; `--dry-run` sh
 `g6-gui.exe` (the control panel, no console window). Nothing is installed. Linux and macOS builds come later.
 Build notes and what is checked are in [rust/README.md](rust/README.md) and [doc/gui-plan.md](doc/gui-plan.md).
 
-### Legacy: the Python version
-
-The Python CLI and a simple GUI are still here, on Windows and Linux (Python 3.12+):
-
-```shell
-pip install -e ".[gui]"     # in a venv
-g6 --status
-soundblaster-x-g6-gui
-```
-
-Linux needs a udev rule first. Every flag is in [doc/python.md](doc/python.md).
+The earlier Python version (CLI and GUI) was removed from the tree; it stays in the git history, before the commit
+that removed it.
 
 ## What it does
 
@@ -66,8 +57,8 @@ Tested on G6 firmware **2.1.250903.1324**. Firmware updates are out of scope: us
 
 | Step | Work |
 |---|---|
-| 1 | Protocol library (`g6-proto`), checked byte for byte against test vectors exported from the working Python version |
-| 2 | `g6` command-line tool with the same flags and profile format as the Python CLI |
+| 1 | Protocol library (`g6-proto`), checked byte for byte against test vectors recorded from the original Python version |
+| 2 | `g6` command-line tool with the same flags and profile format as the original Python CLI |
 | 3 | Device and Windows audio access, read-only first |
 | 4 | The window: every page shows the device's real state |
 | 5 | Writing: immediate apply, read-back, undo, disconnect handling |
@@ -90,8 +81,9 @@ risk.
   [soundblaster-x-g6-cli](https://github.com/nils-skowasch/soundblaster-x-g6-cli). It was worked out from
   Wireshark / USBPcap captures.
 - This repository continues that project, with its full history. It adds the GUI, status read-back, EQ presets,
-  lighting effects, profiles and a hardware-free test suite. That Python code (`src/g6_cli`) is the reference the
-  Rust version is tested against: `tests/vectors/` records exactly what it sends.
+  lighting effects, profiles and a hardware-free test suite. That Python code, now removed from the tree (it is in the
+  git history), was the reference the Rust version was tested against: `tests/vectors/` records exactly what it sent,
+  and is kept as frozen data.
 - Design and plans: the [GUI mockup](doc/mockups/01-sbc-sidebar.html), the [GUI plan](doc/gui-plan.md), the
   [Rust port plan](doc/rust-port.md) and the [USB protocol notes](doc/usb-spec.md).
 

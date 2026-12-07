@@ -1,38 +1,37 @@
 # Working on this repo
 
-Controls a Creative SoundBlaster X G6 over USB (HID + USB Audio Control). Layout and feature flow: see doc/python.md
-"Development".
+Controls a Creative SoundBlaster X G6 over USB (HID + USB Audio Control). It is a Rust workspace in `rust/` (the
+original Python version was removed on 2026-12-07 and lives in the git history). Layout: `rust/README.md`; plans:
+`doc/rust-port.md`, `doc/gui-plan.md`.
 
-## Commands
+## Commands (run in `rust/`)
 
-- Tests (no hardware, what CI runs): `python -m pytest`
-- Read-only hardware check (G6 connected): `python -m pytest -m hardware tests/hardware_test.py`
-- CLI without installing: `PYTHONPATH=src python -m g6_cli --help`
-- Dev install: `pip install -e ".[gui,test]"`
+- Checks, no hardware, what CI runs: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace`
+- CLI: `cargo run -p g6-cli -- --help`; GUI: `cargo run --release -p g6-gui`
+- Windows release zip (from the repo root): `powershell -File tools/release.ps1`
 
 ## Hardware safety (a real G6 may be plugged into this machine)
 
-- Reading is always fine: `--status`, `g6_status.read_status()`, `tests/hardware_test.py`.
+- Reading is always fine: `g6 --status`.
 - Anything that writes to the device needs `--dry-run` unless the user asked for that exact change.
-- Never run `--claim-and-release`, `--reload-audio-services`, `modprobe`, or `tests/g6_cli/g6_api/api_real_test.py`
-  unattended: on Linux they cut system audio.
-- `tests/conftest.py` hides real USB/HID devices from every test not marked `@pytest.mark.hardware`. Keep it that way.
+- Never run `--claim-and-release` or `--reload-audio-services` unattended: on Linux they cut system audio.
+- Tests never open a device (recording and transcript transports only). Keep it that way.
 
 ## Conventions
 
-- Packet builders in `g6_spec/` stay pure (bytes in, bytes out) and get unit tests.
-- `tests/vectors/` (for the Rust port, `doc/rust-port.md`) must match the Python code: after an intended change to
-  what a command sends, run `python tools/export_vectors.py` and commit the JSON.  `--live` only reads status.
-- New readback: add the query and parser in `g6_status.py`, plus a test using the captured response bytes.
-- Every GUI control is a row in `gui/controls.py`; `tests/g6_cli/gui/controls_test.py` runs every flag through the
-  real CLI parser.
-- Version lives only in `g6_cli.VERSION`.
+- Packet builders in `g6-proto` stay pure (bytes in, bytes out) and get unit tests.
+- `tests/vectors/*.json` and `rust/g6-cli/tests/fixtures/python_output.json` are frozen data from the removed Python
+  version (their generators are in the git history only). After an intended change to what a command sends, edit the
+  JSON by hand together with the Rust change.
+- New readback: add the query and parser in `g6-proto::status`, plus a test using the captured response bytes.
+- Every GUI control maps to one CLI flag (`g6-gui/src/intent.rs`); tests check each flag appears once.
+- Version lives only in `[package] version` of the crates' `Cargo.toml` (`g6 --version` is `g6-cli`'s).
 
 ## Open items
 
-Full feature checklist: doc/parity.md. Reverse-engineering helper: `python -m g6_cli.g6_probe` (snapshot only
-replays reviewed read queries; never add guessed command bytes).
-
+Full feature checklist: doc/parity.md. There is no capture reader any more (the Python `g6-probe` is in the history);
+never add guessed command bytes.
 
 - Speaker layout (stereo/5.1/7.1): no readback known.
 - Decoder mode and DAC filter read back as 0 while Direct mode is on. Unconfirmed whether that means "not

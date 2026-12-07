@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Finds the USBPcap root hub the G6 is on, records only the G6's own USB address on that hub (never other devices, e.g. keyboards) to -Out (libpcap format, readable by
-  g6-probe and Wireshark), and stops when the file named by -StopFile appears, or after -MaxSeconds.
+  Wireshark), and stops when the file named by -StopFile appears, or after -MaxSeconds.
   Writes "<Out>.started" once recording runs, so a non-admin caller can wait for it.
 
 .EXAMPLE

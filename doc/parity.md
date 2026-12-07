@@ -47,43 +47,17 @@ AudioControl interface (needs the kernel driver detached on Linux).
 | Firmware version | – | ✅ | HID | |
 | Firmware update | ✗ | – | – | **out of scope**: this is the one place you can brick the card |
 
-## Tools
+## Tools and procedures
 
-`g6-probe` (or `python -m g6_cli.g6_probe` with `src` on `PYTHONPATH`) works on Wireshark/USBPcap `.pcapng` files
-directly. tshark is not needed.
+The Python `g6-probe` (pcap reader, read-only query snapshot and diff), `g6_status.py` and `g6_spec/` were removed from
+the tree on 2026-12-07; they are in the git history, with the step-by-step procedures this section used to hold. A Rust
+replacement for reading captures is not written (open it as a task when the next readback or command is needed).
 
-```shell
-g6-probe events  capture.pcapng [--hid-only]     # timeline: HID ->/<-, UAC SET_CUR/GET_CUR, writes flagged
-g6-probe queries capture.pcapng -o queries.txt   # distinct host->device HID payloads, writes commented out
-g6-probe snapshot -q queries.txt -o a.json -l "surround 40"   # replay reads on the G6, save responses
-g6-probe diff a.json b.json                      # changed bytes + float32 guesses
-```
-
-**Safety:** `snapshot` only sends lines from your query file (default: the known status queries), and refuses
-anything matching a known write prefix (`g6_capture.KNOWN_WRITE_PREFIXES`). Never add guessed command bytes to a
-query file. Only use payloads SBC itself sent.
-
-## Procedure for new readback
-
-1. **Capture SBC starting up.** Close SBC, start a USBPcap capture on the G6's root hub, start SBC, wait until the
-   UI is populated, then stop the capture. While starting, SBC reads (almost) the whole device state.
-2. `g6-probe queries startup.pcapng -o doc/queries-startup.txt`, then **review the file**: keep the `5a XX 01 01 …`
-   style lines (the read/commit form) and delete anything unclear.
-3. With SBC closed, `g6-probe snapshot -q doc/queries-startup.txt -o s0.json -l baseline`.
-4. Change **one** setting (with SBC or `g6`), close SBC again, snapshot `s1.json`, then `g6-probe diff s0.json s1.json`.
-   The changed offset is where that setting lives. Repeat with 2–3 values to confirm the encoding (most values are
-   little-endian float32 0..1, or small codes).
-5. Add the query and parser to `g6_status.py`, with the captured response bytes as a test in
-   `tests/g6_cli/status_test.py`.
-
-## Procedure for a new command
-
-1. Capture SBC while changing **one** control slowly through a few values (one capture per control, named like the
-   existing `payloads/raw/` files).
-2. `g6-probe events capture.pcapng`: the `[WRITE]`-flagged or new `HID ->` lines and `UAC SET_CUR` lines are the
-   command. The device's `5a020a…` reply is an ACK.
-3. Add a builder in `g6_spec/`, then an `G6Api` method, a CLI flag, a row in `gui/controls.py`, and tests. If the new
-   command has a data prefix, add it to `KNOWN_WRITE_PREFIXES`.
+The method, briefly: capture Sound Blaster Command with USBPcap (`tools/capture_g6.ps1`, markers with
+`tools/mark.ps1`), change **one** control at a time, and find the bytes that change (little-endian float32 0..1 or small
+codes). For readback the query and parser go in `g6-proto::status` with the captured response bytes as a test; for a
+command, a builder in `g6-proto`, a flag in `g6-cli`, a control in `g6-gui` and a case in `tests/vectors/writes.json`.
+Only send payloads Sound Blaster Command itself sent; never guessed bytes.
 
 ## When to disassemble instead
 

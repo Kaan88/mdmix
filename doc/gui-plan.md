@@ -725,6 +725,15 @@ still written). Sizes: g6.exe 1.41 MB, g6-gui.exe 4.51 MB.
 and `src/g6_cli/gui/` is not retired**. Not verified: the GUI exe
 launched (not started, to stay away from the device).
 
+**G11 follow-up (2026-12-07): Python removed.** `src/g6_cli` (CLI and GUI), the Python tests, `pyproject.toml`,
+`requirements.txt`, `g6_gui.pyw`, `legacy/`, `tools/export_vectors.py`, `tools/rust_fixtures.py`,
+`tools/split_by_markers.py` and `doc/python.md` are gone (git history keeps them). Kept as frozen data: `tests/vectors/`,
+`rust/g6-cli/tests/fixtures/python_output.json`, `payloads/`. Two Rust tests that read Python source were dropped
+(`udev_rule_matches_python`, `version_matches_python`). CI is now `.github/workflows/rust.yml` (Windows: fmt, clippy,
+test). Release review fixes: the script needs a clean tree and records the commit, writes THIRD-PARTY-LICENSES.txt, the
+C runtime is linked statically (`rust/.cargo/config.toml`), and the GUI appends panics and startup errors to
+`%LOCALAPPDATA%\g6-gui\g6-gui.log`. Open: the licence of winit (Apache-2.0) against GPL-2.0-only is the user's call.
+
 ## Tests
 
 - **Protocol:** the vectors, as in `rust-port.md`.
