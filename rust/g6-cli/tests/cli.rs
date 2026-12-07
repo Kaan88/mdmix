@@ -1349,3 +1349,43 @@ fn profile_save_takes_voice_clarity_from_the_noise_reduction_switch() {
     assert_eq!(flag_value(&argv_of(false, true)), "Disabled");
     assert_eq!(flag_value(&argv_of(true, true)), "Enabled");
 }
+
+/// A profile holds both Direct switches; one typed with --profile-load wins and the other from the profile is dropped.
+#[test]
+fn a_typed_direct_switch_wins_over_the_profile_s_other_one() {
+    let tmp = TempDir::new("profile-direct");
+    let path = tmp.0.join("p.json");
+    let st = DeviceStatus {
+        direct_mode: Some(true),
+        spdif_direct: Some(true),
+        ..DeviceStatus::default()
+    };
+    std::fs::write(&path, profile_file_text(&profile_from_status(&st))).unwrap();
+    let path_s = path.to_string_lossy().into_owned();
+    let sent = |typed: &[&str]| {
+        let rec = RecordingTransport::default();
+        let mut env = TestEnv {
+            device: Device::Recording(rec.clone()),
+            status: None,
+            toggle: tmp.0.join("toggle"),
+        };
+        let mut a = vec!["--dry-run", "--profile-load", path_s.as_str()];
+        a.extend_from_slice(typed);
+        let o = run(&argv(&a), &mut env);
+        assert!(o.result.is_ok(), "{typed:?}: {:?}", o.result);
+        let hid: Vec<String> = rec.log.borrow().hid.iter().map(stripped_hex).collect();
+        hid
+    };
+    let direct = sent(&["--playback-direct-mode", "Enabled"]);
+    assert!(direct.contains(&"5a3903000501".to_string()), "{direct:?}");
+    assert!(
+        !direct.iter().any(|h| h.starts_with("5a3903000d")),
+        "{direct:?}"
+    );
+    let spdif = sent(&["--playback-spdif-out-direct-mode", "Enabled"]);
+    assert!(spdif.contains(&"5a3903000d01".to_string()), "{spdif:?}");
+    assert!(
+        !spdif.iter().any(|h| h.starts_with("5a39030005")),
+        "{spdif:?}"
+    );
+}

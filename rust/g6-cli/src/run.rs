@@ -107,6 +107,14 @@ impl Cli {
 /// Runs the command line `argv` (without the program name).
 pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), CliError> {
     let mut cli = parse_cli_args(argv, io)?;
+    // the clash between the two Direct modes is judged on what the user typed: a profile saves both switches
+    if let Some(why) = cli.to_request().conflict() {
+        return Err(CliError::msg(why));
+    }
+    let typed = (
+        cli.playback_direct_mode.clone(),
+        cli.playback_spdif_out_direct_mode.clone(),
+    );
 
     // save first, so "--profile-save old.json --profile-load new.json" keeps a backup; a loaded profile becomes
     // ordinary arguments ahead of the ones given on the command line
@@ -123,6 +131,15 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
         let mut full = load_profile_argv(path)?;
         full.extend(rest);
         cli = parse_cli_args(&full, io)?;
+        // a Direct switch typed on the command line wins over the other one from the profile, which is left alone
+        if cli.to_request().conflict().is_some() {
+            match typed {
+                (Some(_), _) => cli.playback_spdif_out_direct_mode = None,
+                (_, Some(_)) => cli.playback_direct_mode = None,
+                // both from the profile: the G6 can't have had both on; keep the S/PDIF one, which turns Direct off
+                _ => cli.playback_direct_mode = None,
+            }
+        }
     } else if cli.profile_save.is_some() && cli.only_profile_save() {
         return Ok(());
     }
@@ -303,9 +320,6 @@ pub fn apply_requested_changes(
     env: &mut dyn Env,
     io: &mut Io,
 ) -> Result<(), CliError> {
-    if let Some(why) = cli.to_request().conflict() {
-        return Err(CliError::msg(why));
-    }
     if !device.is_hid_available_to(io.out, io.err)? {
         return Err(CliError::msg("the G6's HID interface is not available"));
     }
