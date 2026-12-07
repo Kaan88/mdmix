@@ -427,6 +427,9 @@ pub struct FormatChoices {
     pub supported: Vec<DeviceFormat>,
     /// Whether `supported` is a probe's answer.
     pub probe: Probe,
+    /// The format in use, described, when it is no PCM choice (`current` is then `None`): "2 channel, 32 bit float,
+    /// 48 kHz".
+    pub current_text: Option<String>,
 }
 
 /// Where the list of an endpoint's formats stands.
@@ -700,7 +703,26 @@ pub fn choices(
         current,
         supported: list,
         probe,
+        current_text: None,
     }
+}
+
+/// A format that is no PCM choice, described from its `WAVEFORMATEX` bytes so it can still be shown; `None` when the
+/// bytes are too short to say anything.
+pub fn describe_format(b: &[u8]) -> Option<String> {
+    let u16_at = |i: usize| Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?));
+    let tag = u16_at(0)?;
+    let channels = u16_at(2)?;
+    let rate = u32::from_le_bytes(b.get(4..8)?.try_into().ok()?);
+    let bits = u16_at(14)?;
+    let float = tag == WAVE_FORMAT_IEEE_FLOAT
+        || (tag == WAVE_FORMAT_EXTENSIBLE && b.get(24..26) == Some(&[3, 0][..]));
+    let kind = if float {
+        format!("{bits} bit float")
+    } else {
+        format!("{bits} bit, format 0x{tag:04x}")
+    };
+    Some(format!("{channels} channel, {kind}, {}", rate_text(rate)))
 }
 
 /// `AUDCLNT_E_UNSUPPORTED_FORMAT`, `AUDCLNT_E_DEVICE_IN_USE`, `AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED`.
@@ -1158,6 +1180,21 @@ mod tests {
         // Listed already (in another container): not added twice.
         assert_eq!(choices(Some(cur), &list, Probe::Done).supported, list);
         assert_eq!(choices(None, &[], Probe::Done).supported, []);
+    }
+
+    #[test]
+    fn a_format_that_is_no_choice_is_described() {
+        let f = DeviceFormat::pcm(2, 24, 32, 48_000);
+        assert_eq!(
+            describe_format(&f.wave_format(true)).as_deref(),
+            Some("2 channel, 32 bit float, 48 kHz")
+        );
+        let odd = [0x55, 0, 2, 0, 0x44, 0xac, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(
+            describe_format(&odd).as_deref(),
+            Some("2 channel, 0 bit, format 0x0055, 44.1 kHz")
+        );
+        assert_eq!(describe_format(&odd[..6]), None);
     }
 
     #[test]

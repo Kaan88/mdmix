@@ -494,11 +494,14 @@ fn wave_format(f: &DeviceFormat, float: bool) -> WAVEFORMATEXTENSIBLE {
     unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<WAVEFORMATEXTENSIBLE>()) }
 }
 
-/// The format Windows uses now for `dev`, from its property store.
-fn current_format(dev: &IMMDevice) -> Option<DeviceFormat> {
-    match property(dev, &PKEY_AudioEngine_DeviceFormat).ok()? {
-        Prop::Blob(b) => DeviceFormat::parse(&b),
-        _ => None,
+/// The format Windows uses now for `dev`, and when it is no PCM choice its description.
+fn current_format(dev: &IMMDevice) -> (Option<DeviceFormat>, Option<String>) {
+    match property(dev, &PKEY_AudioEngine_DeviceFormat) {
+        Ok(Prop::Blob(b)) => match DeviceFormat::parse(&b) {
+            Some(f) => (Some(f), None),
+            None => (None, crate::describe_format(&b)),
+        },
+        _ => (None, None),
     }
 }
 
@@ -513,13 +516,17 @@ pub fn read_formats(
     let _com = ComGuard::new();
     let dev = endpoint_of(flow_of(flow), short).ok()?;
     let id = device_id(&dev).ok()?;
-    let current = current_format(&dev);
+    let (current, current_text) = current_format(&dev);
+    let shown = |c: FormatChoices| FormatChoices {
+        current_text: current_text.clone(),
+        ..c
+    };
     let now = std::time::Instant::now();
     if let Some((list, state)) = cache.fresh(&id, flow, current.as_ref(), now) {
-        return Some(crate::choices(current, list, state));
+        return Some(shown(crate::choices(current, list, state)));
     }
     if !probe {
-        return Some(crate::choices(current, &[], Probe::NotYet));
+        return Some(shown(crate::choices(current, &[], Probe::NotYet)));
     }
     // SAFETY: Activate gives this thread its own reference to the endpoint's audio client.
     let client: IAudioClient = unsafe { dev.Activate(CLSCTX_ALL, None) }.ok()?;
@@ -552,7 +559,7 @@ pub fn read_formats(
     }
     let supported = crate::supported_list(taken);
     cache.remember(&id, flow, current.as_ref(), now, supported.clone(), state);
-    Some(crate::choices(current, &supported, state))
+    Some(shown(crate::choices(current, &supported, state)))
 }
 
 /// `CPolicyConfigClient` and the Windows 7+ `IPolicyConfig` (undocumented; the interface Windows' own sound panel

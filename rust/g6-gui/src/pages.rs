@@ -62,7 +62,12 @@ fn quality_row(m: &Model, s: Setting, label: &str) -> Option<Item> {
         return None;
     }
     let found = s.formats(m.mixer.as_ref());
-    let text = s.current(m).map_or(DASH.to_string(), |v| s.text(v));
+    // A format in use that is no PCM choice is described as Windows has it.
+    let text = s
+        .current(m)
+        .map(|v| s.text(v))
+        .or_else(|| found.and_then(|(fc, _)| fc.current_text.clone()))
+        .unwrap_or_else(|| DASH.to_string());
     let options: Vec<String> = s.options_in(m).into_iter().map(|(l, _)| l).collect();
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
     let bind = match quality_bind(found.map(|(fc, _)| fc), s) {
@@ -1571,6 +1576,7 @@ mod tests {
             current: Some(cur),
             supported,
             probe,
+            current_text: None,
         };
         assert_eq!(quality_bind(None, s), Err(Why::NoEndpoint));
         assert_eq!(
