@@ -27,6 +27,7 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Variant::VT_UI4;
 use windows::core::BOOL;
 
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
@@ -342,7 +343,17 @@ impl SpeakerEndpoint for PolicyEndpoint {
         }
         .ok()
         .ok()?;
-        u32::try_from(&value).ok()
+        ui4(&value)
+    }
+}
+
+/// The value of a VT_UI4 variant; anything else (VT_EMPTY for a missing key among them) is `None`, as in
+/// `win.rs`'s `property`. `u32::try_from` would read VT_EMPTY as 0.
+fn ui4(value: &PROPVARIANT) -> Option<u32> {
+    // SAFETY: the tag is read first, and the u32 member only when the tag says it holds one.
+    unsafe {
+        let inner = &value.Anonymous.Anonymous;
+        (inner.vt == VT_UI4).then(|| inner.Anonymous.ulVal)
     }
 }
 
@@ -362,5 +373,19 @@ pub fn read_settings() -> OsSettings {
     OsSettings {
         defaults: read_defaults().ok(),
         balance: read_balance().ok(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_ui4_variant_is_a_mask() {
+        assert_eq!(ui4(&PROPVARIANT::default()), None);
+        assert_eq!(ui4(&PROPVARIANT::from(0x60Fu32)), Some(0x60F));
+        assert_eq!(ui4(&PROPVARIANT::from(0u32)), Some(0));
+        assert_eq!(ui4(&PROPVARIANT::from(3i32)), None);
+        assert_eq!(ui4(&PROPVARIANT::from("3")), None);
     }
 }
