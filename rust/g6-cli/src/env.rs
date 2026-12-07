@@ -13,7 +13,9 @@ use crate::transport::{DryRunTransport, Transport};
 use g6_device::{Hid, Lookup, STATUS_NOT_FOUND, detect_error};
 use g6_osaudio::settings::{DefaultRole, OsSettings, SpeakerSetup};
 use g6_osaudio::{Flow, Mixer};
-use g6_proto::status::DeviceStatus;
+use g6_proto::model::Output;
+use g6_proto::status::{DeviceStatus, Q_FLAGS, Q_OUTPUT, parse_mode_flags, parse_output};
+use g6_proto::wire::HidReport;
 
 /// The file in the temp directory that remembers the last output chosen by `--toggle-output`.
 pub const TOGGLE_STATE_FILE_NAME: &str = "g6-cli-toggle-state";
@@ -31,6 +33,18 @@ pub trait Env {
     ) -> Result<Box<dyn Transport>, CliError>;
     /// Reads the status over HID (reading only, so a dry run does it too).
     fn read_status(&mut self) -> Result<DeviceStatus, CliError>;
+    /// The output in use, from one query (`None`: the G6 gave no answer it could be told from).
+    fn read_output(&mut self) -> Result<Option<Output>, CliError> {
+        Ok(self
+            .read_status()?
+            .output
+            .as_deref()
+            .and_then(Output::from_name))
+    }
+    /// Whether Direct mode is on, from one query (`None`: not told).
+    fn read_direct_mode(&mut self) -> Result<Option<bool>, CliError> {
+        Ok(self.read_status()?.direct_mode)
+    }
     /// Volumes from the OS audio stack, `None` when unavailable. Called for `--status` only.
     fn read_mixer(&mut self) -> Option<Mixer> {
         None
@@ -154,6 +168,15 @@ impl Default for SystemEnv {
     }
 }
 
+/// One status query to the G6 and its answer, if one came.
+fn ask_g6(payload: &[u8]) -> Result<Option<HidReport>, CliError> {
+    let mut hid = Hid::new().map_err(|e| CliError::Msg(e.0))?;
+    match hid.find_path().map_err(|e| CliError::Msg(e.0))? {
+        Some(path) => Ok(hid.ask(&path, payload)),
+        None => Err(CliError::msg(STATUS_NOT_FOUND)),
+    }
+}
+
 /// The Ctrl+C flag. The handler can be installed once per process, so both live here: the first
 /// `watch_interrupt` sets them up.
 static CTRL_C: OnceLock<Result<Arc<AtomicBool>, String>> = OnceLock::new();
@@ -185,6 +208,21 @@ impl Env for SystemEnv {
             Some(path) => Ok(hid.read_status(&path)),
             None => Err(CliError::msg(STATUS_NOT_FOUND)),
         }
+    }
+
+    fn read_output(&mut self) -> Result<Option<Output>, CliError> {
+        Ok(ask_g6(Q_OUTPUT)?
+            .as_ref()
+            .and_then(parse_output)
+            .as_deref()
+            .and_then(Output::from_name))
+    }
+
+    fn read_direct_mode(&mut self) -> Result<Option<bool>, CliError> {
+        Ok(ask_g6(Q_FLAGS)?
+            .as_ref()
+            .and_then(parse_mode_flags)
+            .map(|f| f.direct_mode))
     }
 
     fn read_mixer(&mut self) -> Option<Mixer> {

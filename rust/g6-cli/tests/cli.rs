@@ -158,6 +158,17 @@ impl Env for TestEnv {
         }
     }
 
+    /// No transcript: the G6 can't be read (a dry run without one).
+    fn read_output(&mut self) -> Result<Option<g6_proto::model::Output>, CliError> {
+        match &self.status {
+            Some(ex) => Ok(status_from(ex)
+                .output
+                .as_deref()
+                .and_then(g6_proto::model::Output::from_name)),
+            None => Err(CliError::msg("no G6 in this test")),
+        }
+    }
+
     fn toggle_state_path(&self) -> PathBuf {
         self.toggle.clone()
     }
@@ -720,34 +731,86 @@ fn status_with_a_mixer() {
 }
 
 #[test]
-fn toggle_output_follows_the_state_file() {
+fn toggle_output_goes_by_the_g6_s_output() {
+    use g6_proto::commands::select_output;
+    use g6_proto::model::Output as Out;
     let tmp = TempDir::new("toggle");
     let toggle = tmp.0.join("toggle");
+    let first = |rec: &RecordingTransport| stripped_hex(&rec.log.borrow().hid[0]);
+    let speakers = stripped_hex(&select_output(Out::Speakers)[0]);
+    let headphones = stripped_hex(&select_output(Out::Headphones)[0]);
+
+    // a dry run without a G6 or a state file: Speakers, and nothing is recorded
     let rec = RecordingTransport::default();
     let mut env = TestEnv {
         device: Device::Recording(rec.clone()),
         status: None,
         toggle: toggle.clone(),
     };
-    let args = dry(&argv(&["--toggle-output"]));
-    let speakers =
-        stripped_hex(&g6_proto::commands::select_output(g6_proto::model::Output::Speakers)[0]);
-    let headphones =
-        stripped_hex(&g6_proto::commands::select_output(g6_proto::model::Output::Headphones)[0]);
-
-    // no state file yet: Speakers
-    let o = run(&args, &mut env);
+    let o = run(&dry(&argv(&["--toggle-output"])), &mut env);
     assert!(o.result.is_ok());
     assert!(o.out.contains("Speakers"), "{}", o.out);
-    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Speakers");
-    assert_eq!(stripped_hex(&rec.log.borrow().hid[0]), speakers);
+    assert!(!toggle.exists());
+    assert_eq!(first(&rec), speakers);
 
-    // then the other one
-    rec.log.borrow_mut().hid.clear();
-    let o = run(&args, &mut env);
-    assert!(o.out.contains("Headphones"), "{}", o.out);
+    // a real run: the G6 says Speakers, whatever the file says, so the toggle goes to Headphones and is recorded
+    std::fs::write(&toggle, "Headphones").unwrap();
+    let (sent, out) = real_run(&["--toggle-output"], &tmp, live_on(0x02));
+    assert_eq!(stripped_hex(&sent[0]), headphones);
+    assert!(out.contains("Speakers -> Headphones"), "{out}");
     assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Headphones");
-    assert_eq!(stripped_hex(&rec.log.borrow().hid[0]), headphones);
+
+    // the G6 says Headphones: Speakers
+    let (sent, _) = real_run(&["--toggle-output"], &tmp, live_on(0x04));
+    assert_eq!(stripped_hex(&sent[0]), speakers);
+    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Speakers");
+
+    // a dry run without a G6 goes by the file, and leaves it alone
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: None,
+        toggle: toggle.clone(),
+    };
+    assert!(
+        run(&dry(&argv(&["--toggle-output"])), &mut env)
+            .result
+            .is_ok()
+    );
+    assert_eq!(first(&rec), headphones);
+    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Speakers");
+
+    // a send that fails records nothing
+    let mut env = TestEnv {
+        device: Device::Failing,
+        status: Some(live_on(0x04)),
+        toggle: toggle.clone(),
+    };
+    assert!(run(&argv(&["--toggle-output"]), &mut env).result.is_err());
+    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Speakers");
+}
+
+#[test]
+fn a_preset_without_an_output_is_refused_when_the_output_cannot_be_read() {
+    let tmp = TempDir::new("preset-unread");
+    let rec = RecordingTransport::default();
+    // the G6 answers nothing
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: Some(Vec::new()),
+        toggle: tmp.0.join("toggle"),
+    };
+    let (_, err, code) = shown(run(&argv(&["--eq-preset", "Rock"]), &mut env));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("--eq-preset-output"), "{err}");
+    assert!(rec.log.borrow().hid.is_empty());
+    // with the output given, it goes
+    let (sent, _) = real_run(
+        &["--eq-preset", "Rock", "--eq-preset-output", "Speakers"],
+        &tmp,
+        Vec::new(),
+    );
+    assert!(!sent.is_empty());
 }
 
 /// A clock that moves 1/30 s per sleep and says Ctrl+C was pressed after `interrupt_at` seconds.

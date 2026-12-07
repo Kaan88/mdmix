@@ -185,7 +185,7 @@ pub struct Cli {
 
     // Playback device settings
     #[arg(long, help_heading = PLAYBACK_HID, action = ArgAction::SetTrue,
-          help = "Flip between Speakers and Headphones, based on the state remembered from the previous --toggle-output (not on what the G6 is set to now). Like --set-output, it writes back the SBX switches and EQ kept for that output.")]
+          help = "Flip between Speakers and Headphones, away from the output the G6 reports now (when the G6 can't be read, away from the one the previous --toggle-output chose). Like --set-output, it writes back the SBX switches and EQ kept for that output.")]
     pub toggle_output: bool,
     #[arg(long, help_heading = PLAYBACK_HID, value_name = "{Speakers|Headphones}",
           value_parser = ["Speakers", "Headphones"], hide_possible_values = true,
