@@ -107,8 +107,6 @@ enum Device {
     Recording(RecordingTransport),
     /// A real G6 whose every HID write fails, as an open or write error does.
     Failing,
-    /// A real G6 that records HID writes and, like the HID transport, can't send USB requests.
-    NoUsb(RecordingTransport),
     /// A dry run whose device lookup found this.
     DryRun(Lookup),
 }
@@ -141,12 +139,11 @@ impl Env for TestEnv {
         match &self.device {
             // a real run only ever reaches the recording transport
             Device::DryRun(_) => assert!(dry_run, "only a recording device runs for real"),
-            Device::Recording(_) | Device::Failing | Device::NoUsb(_) => {}
+            Device::Recording(_) | Device::Failing => {}
         }
         match &self.device {
             Device::Recording(r) => Ok(Box::new(r.clone())),
             Device::Failing => Ok(Box::new(Failing)),
-            Device::NoUsb(r) => Ok(Box::new(NoUsb(r.clone()))),
             Device::DryRun(lookup) => open_dry_run_device(Ok(lookup.clone()), debug, out),
         }
     }
@@ -156,6 +153,15 @@ impl Env for TestEnv {
             Some(ex) => Ok(status_from(ex)),
             None => panic!("this run shouldn't read the status"),
         }
+    }
+
+    /// Recorded, never made.
+    fn os_volume(&mut self, write: &g6_cli::os_volume::OsVolume) -> Result<(), String> {
+        if OS_FAIL.with(|f| f.get()) {
+            return Err("Windows said no".into());
+        }
+        OS_WRITES.with(|w| w.borrow_mut().push(write.clone()));
+        Ok(())
     }
 
     /// No transcript: the G6 can't be read (a dry run without one).
@@ -210,38 +216,14 @@ impl Transport for Failing {
             "could not open the G6 at test: access denied",
         ))
     }
-    fn send_usb(
-        &mut self,
-        _r: &[g6_proto::wire::UsbRequest],
-        _out: &mut dyn Write,
-    ) -> Result<(), CliError> {
-        Err(CliError::msg("no"))
-    }
 }
 
-struct NoUsb(RecordingTransport);
-
-impl Transport for NoUsb {
-    fn is_hid_available_to(
-        &mut self,
-        out: &mut dyn Write,
-        err: &mut dyn Write,
-    ) -> Result<bool, CliError> {
-        self.0.is_hid_available_to(out, err)
-    }
-    fn send_hid(&mut self, r: &[HidReport], out: &mut dyn Write) -> Result<(), CliError> {
-        self.0.send_hid(r, out)
-    }
-    fn send_usb(
-        &mut self,
-        _r: &[g6_proto::wire::UsbRequest],
-        _out: &mut dyn Write,
-    ) -> Result<(), CliError> {
-        panic!("a USB request was sent")
-    }
-    fn sends_usb(&self) -> bool {
-        false
-    }
+thread_local! {
+    /// The Windows volume and mute writes a test's runs made (each test runs on its own thread).
+    static OS_WRITES: std::cell::RefCell<Vec<g6_cli::os_volume::OsVolume>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether those writes fail.
+    static OS_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 struct Output {
@@ -280,6 +262,39 @@ fn dry(args: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The USB Audio Control requests g6-proto builds for a command line's volume and mute options.
+fn usb_of(args: &[String]) -> Vec<g6_proto::wire::UsbRequest> {
+    struct NoHost;
+    impl g6_proto::plan::Host for NoHost {
+        fn toggle_target(&mut self) -> Result<g6_proto::model::Output, g6_proto::wire::ProtoError> {
+            Ok(g6_proto::model::Output::Speakers)
+        }
+        fn current_output(&mut self) -> g6_proto::model::Output {
+            g6_proto::model::Output::Headphones
+        }
+    }
+    let Ok(cli) = g6_cli::args::parse(args) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for a in cli.to_request().actions().iter().filter(|a| a.is_usb()) {
+        for b in a.batches(&mut NoHost).unwrap_or_default() {
+            if let g6_proto::wire::Batch::Usb(r) = b {
+                out.extend(r);
+            }
+        }
+    }
+    out
+}
+
+/// The Windows writes a run printed (a dry run's "would set", a real run's "Windows: set").
+fn windows_lines(out: &str) -> Vec<String> {
+    out.lines()
+        .filter(|l| l.starts_with("dry run: would set") || l.starts_with("Windows: set"))
+        .map(str::to_string)
+        .collect()
+}
+
 /// The vectors store a report without its trailing zeros.
 fn stripped_hex(r: &HidReport) -> String {
     let end = r.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
@@ -306,8 +321,9 @@ fn replay(case: &Value, tmp: &TempDir) -> (Option<String>, Option<Value>) {
     let log = rec.log.borrow();
     let hid: Vec<String> = log.hid.iter().map(stripped_hex).collect();
     let want_hid = strings(&case["hid"]);
-    let usb: Vec<Vec<String>> = log
-        .usb
+    // the vectors keep the USB requests the Python tool sent; the CLI now writes these through Windows, so they are
+    // checked against what g6-proto builds for the same command line
+    let usb: Vec<Vec<String>> = usb_of(&args)
         .iter()
         .map(|u| {
             vec![
@@ -925,7 +941,10 @@ fn profile_round_trip() {
     );
     let direct = rec.log.borrow();
     assert_eq!(loaded.hid, direct.hid);
-    assert_eq!(loaded.usb, direct.usb);
+    assert_eq!(
+        windows_lines(&via_profile.out),
+        windows_lines(&direct_run.out)
+    );
 }
 
 #[test]
@@ -1090,17 +1109,7 @@ fn channel_options() {
         assert!(o.result.is_ok(), "{args:?}: {:?}", o.result);
         let log = rec.log.borrow();
         let mut lines: Vec<String> = log.hid.iter().map(stripped_hex).collect();
-        lines.extend(log.usb.iter().map(|u| {
-            format!(
-                "usb {:02x} {:02x} {} {} {} {}",
-                u.bm_request_type,
-                u.b_request,
-                hex(&u.w_value),
-                hex(&u.w_index),
-                hex(&u.w_length),
-                hex(&u.data)
-            )
-        }));
+        lines.extend(windows_lines(&o.out));
         lines.join("\n")
     };
     let mut text = String::new();
@@ -1395,21 +1404,100 @@ fn a_failed_send_exits_1_and_keeps_no_memory() {
 }
 
 #[test]
-fn a_volume_is_refused_before_anything_is_sent() {
-    let tmp = TempDir::new("usb-refused");
+fn volumes_and_mutes_go_through_windows_in_order() {
+    use g6_cli::os_volume::OsVolume;
+    use g6_osaudio::Flow;
+    let tmp = TempDir::new("os-volume");
     let rec = RecordingTransport::default();
     let mut env = TestEnv {
-        device: Device::NoUsb(rec.clone()),
+        device: Device::Recording(rec.clone()),
         status: None,
         toggle: tmp.0.join("toggle"),
     };
+    let o = run(
+        &argv(&[
+            "--eq",
+            "Enabled",
+            "--playback-volume",
+            "40",
+            "--mixer-recording-line-in-mute",
+            "Enabled",
+            "--recording-mic-monitoring-volume",
+            "100",
+        ]),
+        &mut env,
+    );
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert!(!rec.log.borrow().hid.is_empty());
+    let writes = OS_WRITES.with(|w| w.take());
+    assert_eq!(
+        writes,
+        [
+            OsVolume::EndpointVolume {
+                flow: Flow::Playback,
+                endpoint: None,
+                channel: None,
+                percent: 40,
+            },
+            OsVolume::EndpointMute {
+                flow: Flow::Recording,
+                endpoint: Some("Line In"),
+                muted: true,
+            },
+            OsVolume::MonitoringLevel {
+                strip: "External Mic",
+                channel: None,
+                db: 9.0,
+            },
+        ]
+    );
+    assert!(
+        o.out
+            .contains("Windows: set the Windows volume of the G6 playback endpoint to 40%"),
+        "{}",
+        o.out
+    );
+}
+
+#[test]
+fn a_bad_volume_stops_the_run_before_any_write() {
+    let tmp = TempDir::new("os-volume-bad");
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: None,
+        toggle: tmp.0.join("toggle"),
+    };
+    // the monitoring curve has steps of 10, so 35 is refused as the command line is read, before any write
     let (_, err, code) = shown(run(
-        &argv(&["--eq", "Enabled", "--playback-volume", "40"]),
+        &argv(&[
+            "--eq",
+            "Enabled",
+            "--playback-volume",
+            "40",
+            "--mixer-monitoring-line-in-volume",
+            "35",
+        ]),
         &mut env,
     ));
-    assert_eq!(code, 1, "{err}");
-    assert!(err.contains("isn't built"), "{err}");
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("'35'"), "{err}");
     assert!(rec.log.borrow().hid.is_empty());
+    assert!(OS_WRITES.with(|w| w.borrow().is_empty()));
+    // a Windows write that fails ends the run with exit code 1 and stops the writes after it
+    OS_FAIL.with(|f| f.set(true));
+    let (_, err, code) = shown(run(
+        &argv(&["--playback-mute", "Enabled", "--eq", "Enabled"]),
+        &mut env,
+    ));
+    OS_FAIL.with(|f| f.set(false));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("Windows said no"), "{err}");
+    assert!(rec.log.borrow().hid.is_empty());
+    // a dry run makes no Windows write either
+    let o = run(&dry(&argv(&["--playback-volume", "40"])), &mut env);
+    assert!(o.result.is_ok());
+    assert!(OS_WRITES.with(|w| w.borrow().is_empty()));
 }
 
 #[test]

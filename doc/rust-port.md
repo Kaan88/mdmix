@@ -41,8 +41,9 @@ harness. Build, test and fixture commands are in `rust/README.md`.
   opens, sets non-blocking mode, writes each report and reads once (or, with `--debug`, until nothing is left),
   then closes, as `G6Device.HidInterface` does. `g6-cli::hid_transport::HidTransport` puts it behind `Transport`
   and prints Python's non-dry-run messages (a failed availability check goes to stderr, as in Python).
-- **Without `--dry-run`** the binary uses the G6 over HID. USB Audio Control writes (volumes, mutes, speaker
-  layout) are not built; `--claim-and-release` and `--reload-audio-services[-no-sudo]` were removed.
+- **Without `--dry-run`** the binary uses the G6 over HID. USB Audio Control writes are not built: volumes and
+  mutes go through Windows' mixer (`g6-cli::os_volume`, as the window writes them) and the speaker layout through
+  Windows' speaker setup; `--claim-and-release` and `--reload-audio-services[-no-sudo]` were removed.
 - **Dry runs** look for the G6 the way Python's `detect_device` does, reading only (`hidapi` enumeration, nothing
   opened). Found: "Device with HID interface detected at path: ..." and the dry run goes by that path. Not found:
   "This is a dry run. G6 not detected (...); using a placeholder device." with Python's wording. stdout, stderr and

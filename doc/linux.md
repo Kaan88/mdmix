@@ -1,8 +1,8 @@
 # Linux setup
 
 Written back from the removed Python guide (git history, `doc/python.md`) for step G10. The Rust `g6` reads and writes
-the HID settings on Linux; **the USB Audio Control commands (volumes, mutes, speaker layout) are not ported to Rust
-yet**. `--claim-and-release` and `--reload-audio-services[-no-sudo]` were removed from the Rust CLI. Treat the second half as the plan for G10, not as working.
+the HID settings on Linux; **the volume, mute and speaker-layout commands go through Windows in the Rust CLI and are refused on Linux**
+(USB Audio Control is not ported). `--claim-and-release` and `--reload-audio-services[-no-sudo]` were removed from the Rust CLI. Treat the second half as the plan for G10, not as working.
 
 ## USB access for your user
 

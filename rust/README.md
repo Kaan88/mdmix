@@ -9,7 +9,9 @@ phases 1 and 2 (the protocol and the command line) and the HID half of phase 3 (
 - `g6-osaudio`: read-only volumes, mutes, speaker setup and output peak meter from Windows Core Audio (`None` on
   other platforms). The only crate with `unsafe`.
 - `g6-cli`: the `g6` binary. Same flags as the Python CLI. Without `--dry-run` it uses the G6 over HID; settings
-  that go over USB Audio Control (volumes, mutes, speaker layout) stop with an error. `--claim-and-release` and `--reload-audio-services` were removed.
+  that went over USB Audio Control are written through Windows instead: the volume and mute options set the G6
+  endpoints' Windows volumes and the monitoring parts' levels (as the window does), the speaker layout options the
+  Windows speaker setup; other platforms refuse them. `--claim-and-release` and `--reload-audio-services` were removed.
 - `g6-gui`: the real GUI, drawn with the user's `mdshared-ui` toolkit (steps G2 to G4 of `doc/gui-plan.md`). It reads the G6 (HID and the Windows
   mixer) on a worker thread and shows every page. Its device controls write the HID settings the `g6` CLI writes, with the same reports, and
   read them back; Windows' volumes and mutes, the speaker setup and the lighting effects stay read only. Not yet tried on the G6 (see

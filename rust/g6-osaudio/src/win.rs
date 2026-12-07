@@ -366,6 +366,30 @@ pub fn set_endpoint_volume(
     }
 }
 
+/// `set_endpoint_channel_volume`: `IAudioEndpointVolume::SetChannelVolumeLevelScalar` on one channel.
+pub fn set_endpoint_channel_volume(
+    flow: Flow,
+    short: Option<&str>,
+    channel: u32,
+    percent: i64,
+) -> std::result::Result<(), String> {
+    let _com = ComGuard::new();
+    let dev = endpoint_of(flow_of(flow), short)?;
+    // SAFETY: as `set_endpoint_volume`; the channel is checked against the count the endpoint reports.
+    unsafe {
+        let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).map_err(core_error)?;
+        if channel >= vol.GetChannelCount().map_err(core_error)? {
+            return Err(format!("This G6 endpoint has no channel {}.", channel + 1));
+        }
+        vol.SetChannelVolumeLevelScalar(
+            channel,
+            crate::scalar_of_percent(percent),
+            std::ptr::null(),
+        )
+        .map_err(|e| format!("Windows did not take the volume: {e}"))
+    }
+}
+
 /// `set_endpoint_mute`: `IAudioEndpointVolume::SetMute` on the G6 endpoint, null event context.
 pub fn set_endpoint_mute(
     flow: Flow,
@@ -427,6 +451,19 @@ pub fn set_monitoring_mute(strip: &str, muted: bool) -> std::result::Result<(), 
 /// `set_monitoring_level`: `IAudioVolumeLevel::SetLevelUniform` on the part the read groups under `strip`, with the
 /// level clamped to the range the part reports right now.
 pub fn set_monitoring_level(strip: &str, db: f64) -> std::result::Result<(), String> {
+    monitoring_level(strip, None, db)
+}
+
+/// As `set_monitoring_level`, on one channel (`IAudioVolumeLevel::SetLevel`).
+pub fn set_monitoring_channel_level(
+    strip: &str,
+    channel: u32,
+    db: f64,
+) -> std::result::Result<(), String> {
+    monitoring_level(strip, Some(channel), db)
+}
+
+fn monitoring_level(strip: &str, channel: Option<u32>, db: f64) -> std::result::Result<(), String> {
     let _com = ComGuard::new();
     let part = monitoring_part(strip, false)?;
     let level = part_activate::<IAudioVolumeLevel>(&part)
@@ -445,9 +482,20 @@ pub fn set_monitoring_level(strip: &str, db: f64) -> std::result::Result<(), Str
         let range = range
             .checked()
             .ok_or_else(|| format!("Windows reported an unusable {strip} level range."))?;
-        level
-            .SetLevelUniform(crate::clamp_db(db, range) as f32, None)
-            .map_err(|e| format!("Windows did not take the {strip} level: {e}"))
+        let db = crate::clamp_db(db, range) as f32;
+        match channel {
+            None => level.SetLevelUniform(db, None),
+            Some(ch) => {
+                let count = level
+                    .GetChannelCount()
+                    .map_err(|e| format!("Windows did not report the {strip} channels: {e}"))?;
+                if ch >= count {
+                    return Err(format!("Windows' {strip} part has no channel {}.", ch + 1));
+                }
+                level.SetLevel(ch, db, None)
+            }
+        }
+        .map_err(|e| format!("Windows did not take the {strip} level: {e}"))
     }
 }
 

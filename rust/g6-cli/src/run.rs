@@ -377,7 +377,10 @@ impl Host for CliHost<'_> {
 fn send(device: &mut dyn Transport, batch: &Batch, out: &mut dyn Write) -> Result<(), CliError> {
     match batch {
         Batch::Hid(reports) => device.send_hid(reports, out),
-        Batch::Usb(requests) => device.send_usb(requests, out),
+        // volumes and mutes go through Windows (`os_volume`) and never get here
+        Batch::Usb(_) => Err(CliError::msg(
+            "USB Audio Control requests are not sent by the Rust port",
+        )),
     }
 }
 
@@ -391,12 +394,22 @@ pub fn apply_requested_changes(
     if !device.is_hid_available_to(io.out, io.err)? {
         return Err(CliError::msg("the G6's HID interface is not available"));
     }
-    // a volume or mute would fail half way through the command line: refuse it before anything is sent
-    if !device.sends_usb() && cli.to_request().actions().iter().any(Action::is_usb) {
-        return Err(CliError::msg(crate::transport::USB_REFUSED));
+    // every volume and mute is mapped to its Windows write first, so a bad value stops the run before any write
+    let actions = cli.to_request().actions();
+    for action in &actions {
+        crate::os_volume::os_volume_of(action).map_err(CliError::Msg)?;
     }
 
-    for action in cli.to_request().actions() {
+    for action in actions {
+        if let Some(write) = crate::os_volume::os_volume_of(&action).map_err(CliError::Msg)? {
+            if cli.dry_run {
+                writeln!(io.out, "dry run: would set {}", write.describe())?;
+            } else {
+                env.os_volume(&write).map_err(CliError::Msg)?;
+                writeln!(io.out, "Windows: set {}", write.describe())?;
+            }
+            continue;
+        }
         if cli.dry_run && matches!(action, Action::SbxProfile(_, None)) {
             writeln!(
                 io.out,

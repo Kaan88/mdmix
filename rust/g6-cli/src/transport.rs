@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::CliError;
-use g6_proto::wire::{HidReport, UsbRequest, hex};
+use g6_proto::wire::{HidReport, hex};
 
 /// The G6 as the CLI uses it. `out` takes the progress lines; a lighting effect passes a sink for its frames.
 pub trait Transport {
@@ -20,13 +20,6 @@ pub trait Transport {
     ) -> Result<bool, CliError>;
     /// Write the 64-byte reports, in order (the report id 0 goes in front on the wire).
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError>;
-    /// Send the SET_CUR requests, in order.
-    fn send_usb(&mut self, requests: &[UsbRequest], out: &mut dyn Write) -> Result<(), CliError>;
-    /// Whether [`Transport::send_usb`] can work at all. A run whose request needs USB is refused before its first
-    /// write when it can't, so no half of a command line goes out.
-    fn sends_usb(&self) -> bool {
-        true
-    }
     /// Keep the HID handle open across sends (a lighting effect streams 30 frames a second).
     fn hold_hid_open(&mut self) -> Result<(), CliError> {
         Ok(())
@@ -87,36 +80,7 @@ impl Transport for DryRunTransport {
         }
         Ok(())
     }
-
-    fn send_usb(&mut self, requests: &[UsbRequest], out: &mut dyn Write) -> Result<(), CliError> {
-        writeln!(
-            out,
-            "dry run: would send {} USB control {}",
-            requests.len(),
-            plural(requests.len(), "request", "requests")
-        )?;
-        writeln!(out, "dry run: a real run refuses this: {USB_REFUSED}")?;
-        if self.debug {
-            for (i, r) in requests.iter().enumerate() {
-                writeln!(
-                    out,
-                    "  usb {}: type {:02x}, request {:02x}, value {}, index {}, length {}, data {}",
-                    i + 1,
-                    r.bm_request_type,
-                    r.b_request,
-                    hex(&r.w_value),
-                    hex(&r.w_index),
-                    hex(&r.w_length),
-                    hex(&r.data)
-                )?;
-            }
-        }
-        Ok(())
-    }
 }
-
-/// Why a real run refuses a volume or mute option.
-pub const USB_REFUSED: &str = "USB Audio Control (volumes, mutes) isn't built in the Rust port, so nothing would be sent; set volumes and mutes in Windows' mixer or the window";
 
 /// `one` for 1, `many` otherwise.
 pub(crate) fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
@@ -127,7 +91,6 @@ pub(crate) fn plural(n: usize, one: &'static str, many: &'static str) -> &'stati
 #[derive(Default, Debug)]
 pub struct Recorded {
     pub hid: Vec<HidReport>,
-    pub usb: Vec<UsbRequest>,
 }
 
 /// Records every write and prints nothing (the vectors in `tests/vectors/writes.json` are what it is compared with).
@@ -148,11 +111,6 @@ impl Transport for RecordingTransport {
 
     fn send_hid(&mut self, reports: &[HidReport], _out: &mut dyn Write) -> Result<(), CliError> {
         self.log.borrow_mut().hid.extend_from_slice(reports);
-        Ok(())
-    }
-
-    fn send_usb(&mut self, requests: &[UsbRequest], _out: &mut dyn Write) -> Result<(), CliError> {
-        self.log.borrow_mut().usb.extend_from_slice(requests);
         Ok(())
     }
 }
@@ -188,10 +146,6 @@ impl Transport for FakeTransport {
 
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError> {
         self.writes.send_hid(reports, out)
-    }
-
-    fn send_usb(&mut self, requests: &[UsbRequest], out: &mut dyn Write) -> Result<(), CliError> {
-        self.writes.send_usb(requests, out)
     }
 
     fn query(&mut self, payload: &[u8]) -> Option<HidReport> {

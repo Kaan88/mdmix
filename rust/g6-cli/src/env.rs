@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::CliError;
 use crate::hid_transport::HidTransport;
+use crate::os_volume::OsVolume;
 use crate::transport::{DryRunTransport, Transport};
 use g6_device::{Hid, Lookup, STATUS_NOT_FOUND, detect_error};
 use g6_osaudio::settings::{DefaultRole, OsSettings, SpeakerSetup};
@@ -66,6 +67,11 @@ pub trait Env {
         balance: i64,
     ) -> Result<(), String> {
         let _ = (flow, endpoint, balance);
+        Err(OS_NOT_AVAILABLE.into())
+    }
+    /// A volume or mute option, written through Windows (see [`crate::os_volume`]).
+    fn os_volume(&mut self, write: &OsVolume) -> Result<(), String> {
+        let _ = write;
         Err(OS_NOT_AVAILABLE.into())
     }
     /// The speaker layout options: the Windows speaker setup of the G6 playback endpoint.
@@ -241,6 +247,10 @@ impl Env for SystemEnv {
 
     fn set_speaker_setup(&mut self, setup: SpeakerSetup) -> Result<(), String> {
         g6_osaudio::settings::set_speaker_setup(setup)
+    }
+
+    fn os_volume(&mut self, write: &OsVolume) -> Result<(), String> {
+        write.apply()
     }
 
     fn speaker_test(

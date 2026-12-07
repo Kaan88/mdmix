@@ -378,6 +378,25 @@ pub fn set_endpoint_volume(flow: Flow, endpoint: Option<&str>, percent: i64) -> 
     }
 }
 
+/// Sets one channel's Windows volume of a G6 endpoint (`IAudioEndpointVolume::SetChannelVolumeLevelScalar`):
+/// `channel` 0 is left, 1 right; 0..100 %, clamped. `endpoint` as for [`set_endpoint_volume`].
+pub fn set_endpoint_channel_volume(
+    flow: Flow,
+    endpoint: Option<&str>,
+    channel: u32,
+    percent: i64,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::set_endpoint_channel_volume(flow, endpoint, channel, percent)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (flow, endpoint, channel, percent);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
 /// Sets the Windows mute of a G6 endpoint; `endpoint` as for [`set_endpoint_volume`].
 pub fn set_endpoint_mute(flow: Flow, endpoint: Option<&str>, muted: bool) -> Result<(), String> {
     #[cfg(windows)]
@@ -401,6 +420,19 @@ pub fn set_monitoring_mute(strip: &str, muted: bool) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = (strip, muted);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
+/// As [`set_monitoring_level`], for one channel (`IAudioVolumeLevel::SetLevel`): 0 is left, 1 right.
+pub fn set_monitoring_channel_level(strip: &str, channel: u32, db: f64) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::set_monitoring_channel_level(strip, channel, db)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (strip, channel, db);
         Err(NOT_AVAILABLE.into())
     }
 }

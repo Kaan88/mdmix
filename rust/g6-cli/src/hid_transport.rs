@@ -1,7 +1,7 @@
 //! The real G6 over HID (`g6-device`), reporting each step on the way.
 //!
-//! USB Audio Control isn't built yet (phase 4 of `doc/rust-port.md`): a command line with a volume or mute option is
-//! refused before its first write ([`Transport::sends_usb`]), and the claim fails with [`USB_NOT_BUILT`]. Nothing here builds command bytes: it sends the reports `g6-proto` built.
+//! USB Audio Control isn't built (phase 4 of `doc/rust-port.md`): the volume and mute options go through Windows
+//! instead (`crate::os_volume`). [`USB_NOT_BUILT`] is what the test UI says for a USB write. Nothing here builds command bytes: it sends the reports `g6-proto` built.
 
 use std::ffi::CString;
 use std::io::Write;
@@ -11,7 +11,7 @@ use crate::CliError;
 use crate::transport::{AVAILABILITY_CHECK_INTERVAL, Transport, plural};
 use g6_device::{DeviceError, Handle, Hid, Lookup, detect_error};
 use g6_proto::status::DeviceStatus;
-use g6_proto::wire::{HidReport, UsbRequest, hex};
+use g6_proto::wire::{HidReport, hex};
 
 /// What a USB Audio Control write says until phase 4.
 pub const USB_NOT_BUILT: &str = "USB Audio Control (volumes, mutes) isn't built yet in the Rust \
@@ -183,14 +183,6 @@ impl Transport for HidTransport {
         )?;
         h.set_nonblocking().map_err(device_error)?;
         Self::write_reports(&h, reports, self.debug, out)
-    }
-
-    fn send_usb(&mut self, _requests: &[UsbRequest], _out: &mut dyn Write) -> Result<(), CliError> {
-        Err(CliError::msg(USB_NOT_BUILT))
-    }
-
-    fn sends_usb(&self) -> bool {
-        false
     }
 
     fn hold_hid_open(&mut self) -> Result<(), CliError> {
