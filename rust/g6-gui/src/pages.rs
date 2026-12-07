@@ -974,14 +974,24 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
     if mic_eq == Some(false) {
         preset_row = preset_row.help("Needs Mic EQ.");
     }
+    // The other inputs SBC lists under Recording: their Windows recording volumes and mutes (the same controls as
+    // the Mixer's Recording strips).
+    let mut other_input = Vec::new();
+    for i in [2usize, 3, 0] {
+        let st = m.mixer.as_ref().map(|v| v.recording[i]);
+        let vol = mixer_volume_bind(st.and_then(|s| s.volume), Setting::RecordingVolume(i as u8));
+        let mute = mixer_mute_bind(st.and_then(|s| s.muted), Setting::RecordingMute(i as u8));
+        other_input.push(row(&format!("{} volume", RECORDING[i]), strip_slider(st, vol)).item());
+        other_input.push(toggle_row(&format!("Mute {}", RECORDING[i]), st.and_then(|s| s.muted), mute).child().item());
+    }
     vec![
         Card::new(
             "Microphone",
             vec![
-                row("Mic boost (dB)", seg(&facts::MIC_BOOSTS, facts::mic_boost_index(s), live(Setting::MicBoost))).item(),
-                row("Recording volume", strip_slider(rec_mic, rec_vol)).item(),
+                row("Mic recording volume", strip_slider(rec_mic, rec_vol)).item(),
                 toggle_row("Mute recording", rec_mic.and_then(|s| s.muted), rec_mute).item(),
-                row("Monitoring volume", db_slider(mon_mic, mon_level)).item(),
+                row("Microphone boost (dB)", seg(&facts::MIC_BOOSTS, facts::mic_boost_index(s), live(Setting::MicBoost))).item(),
+                row("Mic monitoring volume", db_slider(mon_mic, mon_level)).item(),
                 toggle_row("Mute monitoring", mon_mic.and_then(|s| s.muted), mon_mute).item(),
                 Item::Note("Monitoring plays the microphone back on the output. Volumes and mutes are Windows' (the External Mic) and are written from here; they show — when Windows gave none, and the monitoring fader appears only where Windows reports the level range.".into()),
             ],
@@ -1006,6 +1016,7 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
                 )),
             ],
         ),
+        Card::new("Other Input", other_input).span(),
     ]
 }
 
