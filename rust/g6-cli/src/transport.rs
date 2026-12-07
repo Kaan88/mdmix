@@ -26,6 +26,11 @@ pub trait Transport {
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError>;
     /// Send the SET_CUR requests, in order.
     fn send_usb(&mut self, requests: &[UsbRequest], out: &mut dyn Write) -> Result<(), CliError>;
+    /// Whether [`Transport::send_usb`] can work at all. A run whose request needs USB is refused before its first
+    /// write when it can't, so no half of a command line goes out.
+    fn sends_usb(&self) -> bool {
+        true
+    }
     /// Keep the HID handle open across sends (a lighting effect streams 30 frames a second).
     fn hold_hid_open(&mut self) -> Result<(), CliError> {
         Ok(())
@@ -119,6 +124,7 @@ impl Transport for DryRunTransport {
             requests.len(),
             plural(requests.len(), "request", "requests")
         )?;
+        writeln!(out, "dry run: a real run refuses this: {USB_REFUSED}")?;
         if self.debug {
             for (i, r) in requests.iter().enumerate() {
                 writeln!(
@@ -137,6 +143,9 @@ impl Transport for DryRunTransport {
         Ok(())
     }
 }
+
+/// Why a real run refuses a volume or mute option.
+pub const USB_REFUSED: &str = "USB Audio Control (volumes, mutes) isn't built in the Rust port, so nothing would be sent; set volumes and mutes in Windows' mixer or the window";
 
 /// `one` for 1, `many` otherwise.
 pub(crate) fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {

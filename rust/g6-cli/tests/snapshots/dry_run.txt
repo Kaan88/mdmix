@@ -32,12 +32,14 @@ $ g6 --dry-run --playback-volume 40 --playback-volume-channels Left
 dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
 dry run: skipping the HID availability check
 dry run: would send 1 USB control request
+dry run: a real run refuses this: USB Audio Control (volumes, mutes) isn't built in the Rust port, so nothing would be sent; set volumes and mutes in Windows' mixer or the window
 [exit 0]
 
 $ g6 --dry-run --playback-volume 40 --playback-volume-channels Left --debug
 dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
 dry run: skipping the HID availability check
 dry run: would send 1 USB control request
+dry run: a real run refuses this: USB Audio Control (volumes, mutes) isn't built in the Rust port, so nothing would be sent; set volumes and mutes in Windows' mixer or the window
   usb 1: type 21, request 01, value 0102, index 0001, length 0200, data 68f2
 [exit 0]
 
@@ -117,6 +119,7 @@ dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed
 dry run: skipping the HID availability check
 dry run: not claiming the USB audio interface from the kernel driver
 dry run: would send 1 USB control request
+dry run: a real run refuses this: USB Audio Control (volumes, mutes) isn't built in the Rust port, so nothing would be sent; set volumes and mutes in Windows' mixer or the window
 dry run: not releasing the USB audio interface (nothing was claimed)
 [exit 0]
 
@@ -125,6 +128,7 @@ dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed
 dry run: skipping the HID availability check
 dry run: not claiming the USB audio interface from the kernel driver
 dry run: would send 1 USB control request
+dry run: a real run refuses this: USB Audio Control (volumes, mutes) isn't built in the Rust port, so nothing would be sent; set volumes and mutes in Windows' mixer or the window
   usb 1: type 21, request 01, value 0001, index 0001, length 0100, data 01
 dry run: not releasing the USB audio interface (nothing was claimed)
 [exit 0]

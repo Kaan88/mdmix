@@ -107,6 +107,8 @@ enum Device {
     Recording(RecordingTransport),
     /// A real G6 whose every HID write fails, as an open or write error does.
     Failing,
+    /// A real G6 that records HID writes and, like the HID transport, can't send USB requests.
+    NoUsb(RecordingTransport),
     /// A dry run whose device lookup found this.
     DryRun(Lookup),
 }
@@ -139,11 +141,12 @@ impl Env for TestEnv {
         match &self.device {
             // a real run only ever reaches the recording transport
             Device::DryRun(_) => assert!(dry_run, "only a recording device runs for real"),
-            Device::Recording(_) | Device::Failing => {}
+            Device::Recording(_) | Device::Failing | Device::NoUsb(_) => {}
         }
         match &self.device {
             Device::Recording(r) => Ok(Box::new(r.clone())),
             Device::Failing => Ok(Box::new(Failing)),
+            Device::NoUsb(r) => Ok(Box::new(NoUsb(r.clone()))),
             Device::DryRun(lookup) => open_dry_run_device(Ok(lookup.clone()), debug, out),
         }
     }
@@ -222,6 +225,40 @@ impl Transport for Failing {
         _out: &mut dyn Write,
     ) -> Result<(), CliError> {
         Err(CliError::msg("no"))
+    }
+}
+
+struct NoUsb(RecordingTransport);
+
+impl Transport for NoUsb {
+    fn is_hid_available_to(
+        &mut self,
+        out: &mut dyn Write,
+        err: &mut dyn Write,
+    ) -> Result<bool, CliError> {
+        self.0.is_hid_available_to(out, err)
+    }
+    fn is_audio_available(&mut self) -> bool {
+        false
+    }
+    fn claim_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
+        Err(CliError::msg("no"))
+    }
+    fn release_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
+        Ok(())
+    }
+    fn send_hid(&mut self, r: &[HidReport], out: &mut dyn Write) -> Result<(), CliError> {
+        self.0.send_hid(r, out)
+    }
+    fn send_usb(
+        &mut self,
+        _r: &[g6_proto::wire::UsbRequest],
+        _out: &mut dyn Write,
+    ) -> Result<(), CliError> {
+        panic!("a USB request was sent")
+    }
+    fn sends_usb(&self) -> bool {
+        false
     }
 }
 
@@ -1332,6 +1369,24 @@ fn a_failed_send_exits_1_and_keeps_no_memory() {
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("access denied"), "{err}");
     assert!(!tmp.0.join("output-memory.txt").exists());
+}
+
+#[test]
+fn a_volume_is_refused_before_anything_is_sent() {
+    let tmp = TempDir::new("usb-refused");
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::NoUsb(rec.clone()),
+        status: None,
+        toggle: tmp.0.join("toggle"),
+    };
+    let (_, err, code) = shown(run(
+        &argv(&["--eq", "Enabled", "--playback-volume", "40"]),
+        &mut env,
+    ));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("isn't built"), "{err}");
+    assert!(rec.log.borrow().hid.is_empty());
 }
 
 #[test]

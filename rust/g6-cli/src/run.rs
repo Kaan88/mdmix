@@ -19,7 +19,7 @@ use g6_proto::eq_presets::find_eq_preset;
 use g6_proto::memory::OutputSettings;
 use g6_proto::model::Output;
 use g6_proto::numtext::float_text;
-use g6_proto::plan::Host;
+use g6_proto::plan::{Action, Host};
 use g6_proto::sbx_profiles::find_sbx_profile;
 use g6_proto::wire::{Batch, ProtoError};
 
@@ -346,6 +346,10 @@ pub fn apply_requested_changes(
     if !device.is_hid_available_to(io.out, io.err)? {
         return Err(CliError::msg("the G6's HID interface is not available"));
     }
+    // a volume or mute would fail half way through the command line: refuse it before anything is sent
+    if !device.sends_usb() && cli.to_request().actions().iter().any(Action::is_usb) {
+        return Err(CliError::msg(crate::transport::USB_REFUSED));
+    }
     // claim_and_release cuts system audio on Linux, so it is never run unattended (see CLAUDE.md)
     if cli.claim_and_release {
         device.claim_audio(io.out)?;
@@ -358,7 +362,7 @@ pub fn apply_requested_changes(
 
     let applied = (|| -> Result<(), CliError> {
         for action in cli.to_request().actions() {
-            if cli.dry_run && matches!(action, g6_proto::plan::Action::SbxProfile(_, None)) {
+            if cli.dry_run && matches!(action, Action::SbxProfile(_, None)) {
                 writeln!(
                     io.out,
                     "dry run: the G6 is not read, so the profile's Headphones settings are shown (--sbx-profile-output picks)"

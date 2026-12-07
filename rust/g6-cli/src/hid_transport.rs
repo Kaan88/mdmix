@@ -201,6 +201,10 @@ impl Transport for HidTransport {
         Err(CliError::msg(USB_NOT_BUILT))
     }
 
+    fn sends_usb(&self) -> bool {
+        false
+    }
+
     fn hold_hid_open(&mut self) -> Result<(), CliError> {
         if self.held.is_none() {
             let h = self.hid.open(&self.path).map_err(device_error)?;
