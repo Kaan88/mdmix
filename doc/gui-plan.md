@@ -290,7 +290,7 @@ G6:** no write in this step went to a device; everything below was checked again
   turns slower than 80 ms, which the merging absorbs), the 80 ms figure, what Direct mode off restores, an output
   switch's own EQ rewrite (the CLI's `--set-output` sends 28 to 30 reports). Nothing was clicked in a window: the
   pointer capture, the dropdown lists (the toolkit's `menu`, Esc, arrows, Enter, the wheel), Ctrl+Z and the timer that
-  sends a waiting drag value were only exercised through their parts in tests. No keyboard nudge for sliders. The
+  sends a waiting drag value were only exercised through their parts in tests. The
   EQ curve's handles aren't draggable (G5 changes that, below); the band sliders under it are.
 
 ### G8: signal chain columns (2026-12-07, Windows, cargo 1.99.1)
@@ -314,6 +314,31 @@ opened from a stage and the keyboard focus hand-over both ways, since the app ha
 pointer only. The Recording and Monitoring stages are two stacked stages, not the mockup's split box; the cold wire
 before the Mixer is not drawn. The 730 px rule uses the page area, as the mockup's container query does; checked in unit
 tests and shots, not by resizing the live window.
+
+- **Keyboard nudge (branch `f/slider-keys`):** a slider has the keyboard after a press on it, or Tab / Shift+Tab (next
+  or previous slider of the page in drawing order, scrolled into view); Escape, a press elsewhere or a page switch
+  lets it go. Left/Down are one step down, Right/Up one up (the slider's own step: 1 for percents, 0.5 dB for the EQ,
+  20 for noise reduction), PageDown/PageUp a tenth of the travel (at least a step), Home/End the ends; clamped, and
+  nothing is written where nothing moves (`Setting::nudged`, tested). Each key is `Phase::Drag` through
+  `App::intent`, so it is the drag's write path: first value at once, the rest coalesced to one per 80 ms with the
+  newest last, read back, spring back on refusal, Undo. A key adds to the value shown (pending included), so a held
+  key accumulates before the G6 answers. The focused slider is ringed in the accent (`Env::focus_ring`, drawn behind
+  the slider; the generic row slider, the EQ bands and preamp, and the mixer faders all use it). With the colour
+  picker open its keys were already the toolkit's (arrows move the marker, Shift for more, Tab between parts); they
+  now go as `Phase::Drag` instead of `Click`, so a held arrow is coalesced, and accept or close sends what waited.
+  The keys' gesture ends with a `Phase::Release` of the value shown on key-up, and also when focus moves (press, Tab,
+  Escape, page switch, window focus lost), so the write is read back, settled (toast, spring back) and undoable; the
+  desk sends a coalesced value that was waiting when another control takes over (`Desk::flush`). Accepting the picker
+  after keys sends the colour as the release. Tab order and scrolling use the sliders' unclipped rects
+  (`Hits::slides`), so a slider scrolled out of view is reached and scrolled to. Arrows don't scroll the page while
+  the pointer holds a slider; focus leaves a slider when the G6 isn't connected. Fine dB steps (under 0.1) move by a
+  tenth. There is no idle timeout for a key gesture: a missed key-up (not through a focus loss) leaves it open until
+  the next focus change.
+  **Unverified:** nothing was run in a window or against a G6. Whether 80 ms feels right for key repeat, the ring's
+  look in light and dark and under Mica/Acrylic, Tab reaching a slider that is scrolled out of view (the scroll
+  amount, and that key-up events arrive for every nudge key on every platform), the picker's step sizes (they are the toolkit's, not read here), and that the final write after the last
+  key reads back on the real device. Home/End on the Mixer faders and monitoring levels use the range Windows
+  reported. Shift does not change a slider's step.
 
 ## Motion (step G3, written 2026-11-24)
 

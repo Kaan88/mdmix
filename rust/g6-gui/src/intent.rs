@@ -419,6 +419,36 @@ impl Setting {
         self.range()
     }
 
+    /// The value a key moves a slider to from `cur`, or `None` when the slider can't move that way (no range, or already
+    /// at the end). A step is the slider's own step, a page about a tenth of its travel (at least a step), Home and
+    /// End its ends. The result is clamped to the range and made a `Val` as a dragged value is.
+    pub fn nudged(self, m: &Model, cur: Val, by: Nudge) -> Option<Val> {
+        let (lo, hi, step) = self.range_in(m)?;
+        // A step is never less than what a value can say: a tenth of a dB, one percent.
+        let unit = if matches!(
+            self,
+            Setting::EqPreamp | Setting::EqBand(_) | Setting::MonitoringLevel(_)
+        ) {
+            0.1
+        } else {
+            1.0
+        };
+        let step = step.max(unit);
+        let now = self.unit_of(cur).clamp(lo, hi);
+        let page = (((hi - lo) / 10.0 / step).round() * step).max(step);
+        let to = match by {
+            Nudge::Down => now - step,
+            Nudge::Up => now + step,
+            Nudge::PageDown => now - page,
+            Nudge::PageUp => now + page,
+            Nudge::Min => lo,
+            Nudge::Max => hi,
+        }
+        .clamp(lo, hi);
+        let v = self.val_of(to);
+        (v != self.val_of(now)).then_some(v)
+    }
+
     /// A slider's value in its unit as a `Val`.
     pub fn val_of(self, v: f32) -> Val {
         match self {
@@ -1209,6 +1239,17 @@ pub(crate) mod test_device {
     }
 }
 
+/// A key's move of a focused slider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nudge {
+    Down,
+    Up,
+    PageDown,
+    PageUp,
+    Min,
+    Max,
+}
+
 #[cfg(test)]
 mod tests {
     use super::test_device::hex_reports;
@@ -1747,5 +1788,55 @@ mod tests {
             assert!(resume_cmds(&mut m, s).is_empty(), "{bad}");
             assert_eq!(m.effect, None);
         }
+    }
+
+    /// A key's move: one step, a page of a tenth of the travel, the ends; clamped, and nothing at an end.
+    #[test]
+    fn keys_nudge_a_slider_by_steps_pages_and_ends() {
+        use Nudge as N;
+        let m = Sample::Busy.model();
+        let lvl = Setting::EffectLevel(0);
+        let at = |s: Setting, n: i64, by| s.nudged(&m, Val::Int(n), by);
+        assert_eq!(at(lvl, 50, N::Up), Some(Val::Int(51)));
+        assert_eq!(at(lvl, 50, N::Down), Some(Val::Int(49)));
+        assert_eq!(at(lvl, 50, N::PageUp), Some(Val::Int(60)));
+        assert_eq!(at(lvl, 50, N::PageDown), Some(Val::Int(40)));
+        assert_eq!(at(lvl, 50, N::Min), Some(Val::Int(0)));
+        assert_eq!(at(lvl, 50, N::Max), Some(Val::Int(100)));
+        // Clamped to the range, and no write where nothing moves.
+        assert_eq!(at(lvl, 95, N::PageUp), Some(Val::Int(100)));
+        assert_eq!(at(lvl, 4, N::PageDown), Some(Val::Int(0)));
+        assert_eq!(at(lvl, 100, N::Up), None);
+        assert_eq!(at(lvl, 100, N::Max), None);
+        assert_eq!(at(lvl, 0, N::Down), None);
+        assert_eq!(at(lvl, 0, N::Min), None);
+        // A coarse slider keeps its own step (noise reduction moves by 20), and a page is never less than a step.
+        let nr = Setting::NoiseReduction;
+        assert_eq!(at(nr, 40, N::Up), Some(Val::Int(60)));
+        assert_eq!(at(nr, 40, N::PageDown), Some(Val::Int(20)));
+        // The EQ is in tenths of a dB: half a dB a step, the ends are the EQ's.
+        let band = Setting::EqBand(3);
+        assert_eq!(at(band, 0, N::Up), Some(Val::Int(5)));
+        assert_eq!(at(band, 0, N::Down), Some(Val::Int(-5)));
+        let (lo, hi, _) = band.range().unwrap();
+        assert_eq!(at(band, 0, N::Max), Some(band.val_of(hi)));
+        assert_eq!(at(band, 0, N::Min), Some(band.val_of(lo)));
+        assert_eq!(band.nudged(&m, band.val_of(hi), N::Up), None);
+        // A monitoring level with a step finer than a tenth still moves by a tenth.
+        let mut fine = Sample::Busy.model();
+        if let Some(r) = fine
+            .mixer
+            .as_mut()
+            .and_then(|x| x.monitoring.get_mut(0))
+            .and_then(|x| x.db_range.as_mut())
+        {
+            r.step_db = 0.01;
+            assert_eq!(
+                Setting::MonitoringLevel(0).nudged(&fine, Val::Int(-100), N::Up),
+                Some(Val::Int(-99))
+            );
+        }
+        // A setting with no slider has no nudge.
+        assert_eq!(Setting::Colour.nudged(&m, Val::Int(0), N::Up), None);
     }
 }

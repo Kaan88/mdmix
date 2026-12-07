@@ -85,6 +85,9 @@ const SETTLE_GIVE_UP: Duration = Duration::from_secs(8);
 pub struct Desk {
     pub pending: BTreeMap<Setting, Pending>,
     held: Option<Held>,
+    /// A drag's waiting value whose slider was left for another control before its time came: sent by the next
+    /// `tick`, so the newest value of a slider is never lost.
+    flush: Option<(Setting, Val)>,
     pub undo: Option<Undo>,
     /// The pending values a read left unanswered, with their follow-up schedule.
     settling: BTreeMap<Setting, Settle>,
@@ -160,6 +163,9 @@ impl Desk {
         if self.held.is_some_and(|h| h.setting == s) {
             self.held = None;
         }
+        if self.flush.is_some_and(|(fs, _)| fs == s) {
+            self.flush = None;
+        }
     }
 
     /// A user action. Returns the command for the worker, if one is to go now, or the reason nothing can be sent.
@@ -210,6 +216,16 @@ impl Desk {
         );
         // A new value replaces whatever the last one was waiting for.
         self.settling.remove(&s);
+        if self.flush.is_some_and(|(fs, _)| fs == s) {
+            self.flush = None;
+        }
+        // A drag of another setting is left behind (or a click ends it): what it still had waiting goes first.
+        if let Some(h) = self.held
+            && h.setting != s
+            && let Some(w) = h.waiting
+        {
+            self.flush = Some((h.setting, w));
+        }
         match phase {
             Phase::Click => {
                 self.held = None;
@@ -266,6 +282,9 @@ impl Desk {
 
     /// When the waiting value of a drag is due, for the window's timer.
     pub fn due(&self) -> Option<Instant> {
+        if self.flush.is_some() {
+            return Some(Instant::now());
+        }
         let h = self.held?;
         h.waiting?;
         Some(h.sent.map_or_else(Instant::now, |(at, _)| at + THROTTLE))
@@ -273,6 +292,9 @@ impl Desk {
 
     /// The waiting value of a drag, once its time has come.
     pub fn tick(&mut self, m: &Model, now: Instant) -> Option<Cmd> {
+        if let Some((s, v)) = self.flush.take() {
+            return self.send(m, s, v).ok();
+        }
         let h = self.held?;
         let v = h.waiting?;
         if h.sent.is_some_and(|(at, _)| now < at + THROTTLE) {
@@ -1020,6 +1042,59 @@ mod tests {
         assert_eq!(n, 10);
     }
 
+    /// Keys end their gesture with a release of the value shown: the pending value is then read back, cleared, and
+    /// Undo has the value from before.
+    #[test]
+    fn a_key_gesture_ended_by_a_release_settles_and_can_be_undone() {
+        let mut rig = Rig::new();
+        let s = Setting::EffectLevel(1);
+        let was = s.current(&rig.m);
+        let c = rig.act(s, Val::Int(10), Phase::Drag);
+        rig.run(c.into_iter().collect());
+        // Held: the read-back doesn't settle it, as for a drag in progress.
+        assert!(rig.desk.pending.contains_key(&s));
+        let c = rig.act(s, Val::Int(10), Phase::Release);
+        rig.run(c.into_iter().collect());
+        assert!(rig.desk.dragging().is_none());
+        assert!(rig.desk.pending.is_empty());
+        assert_eq!(s.current(&rig.m), Some(Val::Int(10)));
+        assert_eq!(
+            rig.desk.undo.map(|u| (u.setting, Some(u.before))),
+            Some((s, was))
+        );
+    }
+
+    /// Two quick keys on one slider, then a key on the next: the first slider's newest value still goes, and settles.
+    #[test]
+    fn a_waiting_value_survives_the_focus_moving_to_another_slider() {
+        let mut rig = Rig::new();
+        let a = Setting::EffectLevel(1);
+        let b = Setting::EffectLevel(2);
+        let mut cmds = Vec::new();
+        cmds.extend(rig.act(a, Val::Int(10), Phase::Drag));
+        cmds.extend(rig.act(a, Val::Int(11), Phase::Drag));
+        rig.later(20);
+        cmds.extend(rig.act(b, Val::Int(10), Phase::Drag));
+        assert!(rig.desk.due().is_some());
+        cmds.extend(rig.desk.tick(&rig.m, rig.t));
+        rig.run(cmds);
+        assert!(
+            rig.dev.writes.contains(&(a, Val::Int(11))),
+            "{:?}",
+            rig.dev.writes
+        );
+        assert_eq!(a.current(&rig.m), Some(Val::Int(11)));
+        assert!(!rig.desk.pending.contains_key(&a));
+        // A click on another control does the same.
+        let c = rig.act(a, Val::Int(20), Phase::Drag);
+        rig.run(c.into_iter().collect());
+        let _ = rig.act(a, Val::Int(21), Phase::Drag);
+        rig.click(Setting::Sbx, Val::On(false));
+        let c = rig.desk.tick(&rig.m, rig.t);
+        rig.run(c.into_iter().collect());
+        assert_eq!(a.current(&rig.m), Some(Val::Int(21)));
+    }
+
     #[test]
     fn a_waiting_drag_value_is_sent_when_its_time_comes() {
         let mut rig = Rig::new();
@@ -1353,6 +1428,7 @@ mod tests {
             now: std::time::Instant::now(),
             pressed: None,
             dragging: None,
+            focus: None,
             frosted: false,
             meters: &meters,
         };
@@ -1739,7 +1815,7 @@ mod tests {
         fn key(&mut self, key: KeyName) {
             let (outcome, colour) = self.pick.key(&key, Mods::default(), None);
             if let Some(v) = colour {
-                self.write(v, Phase::Click);
+                self.write(v, Phase::Drag);
             }
             match outcome {
                 ColourOutcome::Accept => self.close(true),
@@ -1750,17 +1826,43 @@ mod tests {
 
         /// The window's close: what `pick::on_close` says goes, then a write-back on a cancel.
         fn close(&mut self, accept: bool) {
+            let in_hand = self.rig.desk.dragging() == Some(Setting::Colour);
             let write = pick::on_close(
                 self.pick.sent,
                 self.pick.colour(),
                 self.pick.original,
                 accept,
+                in_hand,
             );
             self.rig.desk.abandon(Setting::Colour);
             if let Some(v) = write {
                 self.write(v, if accept { Phase::Release } else { Phase::Click });
             }
         }
+    }
+
+    /// Arrow keys in the picker send as a drag; Enter then writes the colour as the release, so it is read back and
+    /// can be undone, even when the last key's value had gone already.
+    #[test]
+    fn keys_then_accept_in_the_picker_settle_the_colour() {
+        let mut o = Open::new();
+        for k in [KeyName::Tab, KeyName::Right, KeyName::Right] {
+            o.key(k);
+            o.rig.later(200);
+            o.tick();
+        }
+        assert_eq!(o.rig.desk.dragging(), Some(Setting::Colour));
+        let before = o.rig.dev.writes.len();
+        let colour = o.pick.colour();
+        o.key(KeyName::Enter);
+        assert!(
+            o.rig.dev.writes.len() > before,
+            "the accept writes the release"
+        );
+        assert!(o.rig.desk.dragging().is_none());
+        assert!(!o.rig.desk.pending.contains_key(&Setting::Colour));
+        assert_eq!(Setting::Colour.current(&o.rig.m), Some(colour));
+        assert!(o.rig.desk.undo.is_some());
     }
 
     #[test]

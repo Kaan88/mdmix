@@ -129,6 +129,11 @@ impl Hit {
 
 impl Hits {
     pub fn add(&mut self, hit: Hit, r: Rect) {
+        // A slider keeps where it was drawn, whole: `clip_from` cuts the regions to the view, and the keyboard
+        // reaches a slider scrolled out of sight.
+        if matches!(hit, Hit::Slide(_)) {
+            self.1.push((hit, r));
+        }
         self.0.push((hit, r));
     }
 
@@ -200,6 +205,16 @@ impl Hits {
             .map(|(_, r)| *r)
     }
 
+    /// The page's live sliders and where they were drawn, in drawing order, whether or not they are in view (the
+    /// regions in `self.0` are cut to the view, and a slider scrolled out of it is not there to be hit). The
+    /// sidebar's comes last.
+    pub fn slides(&self) -> impl Iterator<Item = (Setting, Rect)> + '_ {
+        self.1.iter().filter_map(|(h, r)| match h {
+            Hit::Slide(s) => Some((*s, *r)),
+            _ => None,
+        })
+    }
+
     pub fn rect_of(&self, hit: Hit) -> Option<Rect> {
         self.0
             .iter()
@@ -224,6 +239,8 @@ pub struct Env<'a> {
     pub anim: &'a mut Animator,
     /// The slider in hand: it follows the pointer without gliding.
     pub dragging: Option<Setting>,
+    /// The slider the keyboard has: ringed, and what the arrow keys move.
+    pub focus: Option<Setting>,
     /// What the page's widgets are named under, so a switch of page never moves one page's knob into the next's.
     scope: Id,
     /// How many widgets of the page asked for a name so far this frame: the order they are drawn in is their name.
@@ -247,6 +264,7 @@ impl<'a> Env<'a> {
             pressed,
             anim,
             dragging: None,
+            focus: None,
             scope: Id::new("env"),
             seq: 0,
         }
@@ -344,6 +362,13 @@ impl<'a> Env<'a> {
     /// Whether this bound slider is the one in hand.
     pub fn held(&self, bind: Bind) -> bool {
         matches!(bind, Bind::Live(s) if self.dragging == Some(s))
+    }
+
+    /// Rings a bound slider's `r` when the keyboard has it. Drawn before the slider, which sits on `ground`.
+    pub fn focus_ring(&self, p: &mut Painter, bind: Bind, r: Rect, ground: Rgb) {
+        if matches!(bind, Bind::Live(s) if self.focus == Some(s)) && self.gate(bind).is_ok() {
+            p.frame(r.inset(-2.0), 7.0, ground, self.pal.accent);
+        }
     }
 
     /// A segmented choice with motion: the chosen fill slides, the hover fades.
@@ -1344,6 +1369,7 @@ fn draw_ctl(
             let track = Rect::new(r.x, r.y, (r.w - rw - 10.0).max(40.0), r.h);
             let held = env.held(*bind);
             let frac = env.glide(*frac, held);
+            env.focus_ring(p, *bind, track, ground);
             slider(p, pal, track, frac, *from_middle, ground);
             p.text_right(Face::Ui, SIZE_VALUE, r.right(), r.cy(), reading, pal.muted);
             let hit = match (env.gate(*bind), frac) {

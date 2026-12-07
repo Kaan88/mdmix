@@ -77,6 +77,8 @@ pub struct FrameIn<'a> {
     pub pressed: Option<Hit>,
     /// The slider in hand.
     pub dragging: Option<Setting>,
+    /// The slider the keyboard has.
+    pub focus: Option<Setting>,
     /// Draw the window's own caption buttons (not in `--shot` of a bare page? always true today).
     pub frosted: bool,
     /// The live playback meter's channels, or no source at all: the Mixer's strips draw a level, or [`levels::NO_METER`].
@@ -115,6 +117,7 @@ pub fn draw_frame(
     } = fx;
     let mut env = Env::new(pal, input.model, input.hover, input.pressed, anim);
     env.dragging = input.dragging;
+    env.focus = input.focus;
     env.pointer = input.pointer;
     p.fill(Rect::new(0.0, 0.0, w, h), pal.page);
 
@@ -776,6 +779,7 @@ mod tests {
             now,
             pressed: None,
             dragging: None,
+            focus: None,
             frosted: false,
             meters,
         };
@@ -941,6 +945,7 @@ mod tests {
             now: Instant::now(),
             pressed: None,
             dragging: None,
+            focus: None,
             frosted: false,
             meters: &meters,
         };
@@ -1045,6 +1050,7 @@ mod tests {
                 now,
                 pressed: None,
                 dragging: None,
+                focus: None,
                 frosted: false,
                 meters: &meters,
             };

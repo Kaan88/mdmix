@@ -43,7 +43,7 @@ use crate::desk::{Desk, Phase, Toast};
 use crate::dialog;
 use crate::frame::{FrameIn, FrameOut, draw_frame, popup_area};
 use crate::fx::{Fx, TOAST_FOR};
-use crate::intent::{self, Setting, Val};
+use crate::intent::{self, Nudge, Setting, Val};
 use crate::kit::{Hit, Hits};
 use crate::levels::{self, LevelsHandle, MeterEvent, Meters};
 use crate::model::{Conn, Model, Page};
@@ -170,6 +170,8 @@ struct App {
     desk: Desk,
     /// The slider in hand, which has the pointer until it is let go.
     capture: Option<Capture>,
+    /// The slider the keyboard has: a press on a slider or Tab gives it, and the arrow keys then move it.
+    slider_focus: Option<Setting>,
     /// The live playback meter's thread, and the ballistics of the two channels it feeds.
     levels: LevelsHandle,
     meters: Meters,
@@ -224,6 +226,7 @@ impl App {
             dialog: None,
             desk: Desk::default(),
             capture: None,
+            slider_focus: None,
             levels,
             meters: Meters::none(),
             minimized: false,
@@ -547,7 +550,8 @@ impl App {
         let Some(pk) = self.fx.pick.take() else {
             return;
         };
-        let write = pick::on_close(pk.sent, pk.colour(), pk.original, accept);
+        let in_hand = self.desk.dragging() == Some(Setting::Colour);
+        let write = pick::on_close(pk.sent, pk.colour(), pk.original, accept, in_hand);
         // A drag left in hand must not send its waiting value after the fact: it would overwrite what goes now.
         self.desk.abandon(Setting::Colour);
         if let Some(v) = write {
@@ -612,7 +616,9 @@ impl App {
         };
         let (outcome, colour) = pk.key(name, self.mods, typed);
         if let Some(v) = colour {
-            self.write_colour(v, Phase::Click);
+            // Held keys send like a drag: at most one write per interval, the newest value last (`close_picker` and
+            // the picker's accept send what was left waiting).
+            self.write_colour(v, Phase::Drag);
         }
         match outcome {
             colour_picker::Outcome::Accept => self.close_picker(true),
@@ -690,6 +696,7 @@ impl App {
             // draws the new one. A switch begun while one runs starts from what is on screen.
             let p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
             self.fx.begin_page(&p, self.view);
+            self.drop_focus();
             self.page = page;
             let (content, view) = (self.max_scroll + self.view.h, self.view.h);
             self.scroll.jump_to(0.0, content, view);
@@ -743,6 +750,7 @@ impl App {
             now,
             pressed: self.pressed,
             dragging: self.capture.as_ref().map(|c| c.setting),
+            focus: self.slider_focus,
             frosted: self.frost.key().is_some(),
             meters: &self.meters,
         };
@@ -900,6 +908,7 @@ impl App {
     /// count starts again, so click, Alt-Tab, back, click is not a double click.
     fn focus_lost(&mut self) {
         self.let_go();
+        self.drop_focus();
         self.picker_release();
         self.pressed = None;
         self.menu_down = false;
@@ -954,9 +963,13 @@ impl App {
             return;
         }
         if let Some((Hit::Slide(s), r)) = self.hits.at_rect(x, y) {
+            self.release_keys();
+            self.slider_focus = Some(s);
             self.grab(s, r, x, y);
             return;
         }
+        // A press anywhere else takes the keyboard off the slider (a handle on the EQ curve is a pointer-only control).
+        self.drop_focus();
         if let Some(Hit::Handle(s)) = self.hits.at(x, y) {
             self.grab_handle(s, y);
             return;
@@ -1138,8 +1151,119 @@ impl App {
         }
     }
 
+    /// A key for the slider that has the keyboard: Left/Down and Right/Up a step, PageDown/PageUp a page, Home and End
+    /// the ends. Each goes through the same write path as a dragged slider (`Phase::Drag`: throttled, the newest
+    /// value last, read back, undone in one step). Tab and Shift+Tab move the focus to the next slider on the page and
+    /// Escape lets it go. True when the key was used. Nothing is used with Ctrl or Alt held, or while a slider is
+    /// held by the pointer.
+    fn slider_key(&mut self, name: Option<&keys::KeyName>) -> bool {
+        use keys::KeyName as K;
+        let Some(name) = name else { return false };
+        // A slider held by the pointer keeps the page still, as the wheel does.
+        if self.capture.is_some() {
+            return matches!(
+                name,
+                K::Left | K::Right | K::Up | K::Down | K::PageUp | K::PageDown | K::Home | K::End
+            );
+        }
+        if self.mods.ctrl || self.mods.alt {
+            return false;
+        }
+        if *name == K::Escape && self.slider_focus.is_some() {
+            self.drop_focus();
+            self.redraw();
+            return true;
+        }
+        if *name == K::Tab {
+            return self.focus_next(self.mods.shift);
+        }
+        // A G6 that is away or being read has no slider to move: the keyboard leaves the slider.
+        if self.model.conn != Conn::Connected {
+            self.slider_focus = None;
+        }
+        let focus = self
+            .slider_focus
+            .filter(|s| self.hits.slides().any(|(h, _)| h == *s));
+        let Some(s) = focus else { return false };
+        let by = match name {
+            K::Left | K::Down => Nudge::Down,
+            K::Right | K::Up => Nudge::Up,
+            K::PageDown => Nudge::PageDown,
+            K::PageUp => Nudge::PageUp,
+            K::Home => Nudge::Min,
+            K::End => Nudge::Max,
+            _ => return false,
+        };
+        // From the value shown (a pending one included), so keys held down add up before the G6 answers.
+        let shown = self.desk.shown(&self.model);
+        if let Some(v) = s.current(&shown).and_then(|c| s.nudged(&shown, c, by)) {
+            self.intent(s, v, Phase::Drag);
+        }
+        true
+    }
+
+    /// The keys' gesture ends: a slider the keys moved is sent as a release (its last value), so it is read back,
+    /// settled and undoable like a drag that was let go. Nothing while the pointer holds a slider.
+    fn release_keys(&mut self) {
+        if self.capture.is_some() {
+            return;
+        }
+        let Some(s) = self.slider_focus else { return };
+        if self.desk.dragging() != Some(s) {
+            return;
+        }
+        let shown = self.desk.shown(&self.model);
+        if let Some(v) = s.current(&shown) {
+            self.intent(s, v, Phase::Release);
+        }
+    }
+
+    /// The keyboard leaves its slider, after the keys' gesture is ended.
+    fn drop_focus(&mut self) {
+        self.release_keys();
+        self.slider_focus = None;
+    }
+
+    /// Tab: the keyboard goes to the next (Shift: previous) slider of the page in drawing order, scrolling it into
+    /// view. False when the page has none, so Tab does nothing else.
+    fn focus_next(&mut self, back: bool) -> bool {
+        let mut order: Vec<(Setting, Rect)> = Vec::new();
+        for (hit, r) in self.hits.slides() {
+            if !order.iter().any(|(s, _)| *s == hit) {
+                order.push((hit, r));
+            }
+        }
+        if order.is_empty() {
+            return false;
+        }
+        let at = self
+            .slider_focus
+            .and_then(|f| order.iter().position(|(s, _)| *s == f));
+        let n = order.len();
+        let to = match (at, back) {
+            (None, false) => 0,
+            (None, true) => n - 1,
+            (Some(i), false) => (i + 1) % n,
+            (Some(i), true) => (i + n - 1) % n,
+        };
+        let (s, r) = order[to];
+        self.release_keys();
+        self.slider_focus = Some(s);
+        if r.y < self.view.y {
+            self.scroll_by(self.view.y - r.y + 12.0);
+        } else if r.bottom() > self.view.bottom() {
+            self.scroll_by(self.view.bottom() - r.bottom() - 12.0);
+        }
+        self.redraw();
+        true
+    }
+
     fn key(&mut self, event_loop: &ActiveEventLoop, event: &winit::event::KeyEvent) {
         if event.state != ElementState::Pressed {
+            // A nudge key coming up ends the keys' gesture: the last value is sent as the release and read back.
+            if self.dialog.is_none() && self.fx.pick.is_none() && self.fx.menu.is_none() {
+                self.release_keys();
+            }
             return;
         }
         let name = keys::key_name(&event.logical_key);
@@ -1172,6 +1296,9 @@ impl App {
                 _ => {}
             }
             self.redraw();
+            return;
+        }
+        if self.slider_key(name.as_ref()) {
             return;
         }
         match (name, self.mods.ctrl) {
@@ -1577,6 +1704,7 @@ mod tests {
             now: Instant::now(),
             pressed: None,
             dragging: None,
+            focus: app.slider_focus,
             frosted: false,
             meters: &app.meters,
         };
@@ -1655,6 +1783,47 @@ mod tests {
                 matches!(app.hits.at(x, y), Some(Hit::Set(s, v)) if s.current(&shown) != Some(v))
             })
             .expect("a control that writes")
+    }
+
+    /// A focused slider takes the arrow keys through the desk: the first write goes at once, the keys right after it
+    /// wait and only the newest goes when the throttle allows; keys with no focus, or with Ctrl, are not the slider's.
+    #[test]
+    fn arrow_keys_nudge_the_focused_slider_through_the_throttle() {
+        use keys::KeyName as K;
+        let (mut app, rx) = test_app();
+        app.page = Page::Sbx;
+        draw_now(&mut app);
+        let (s, _) = app.hits.slides().next().expect("a live slider on SBX");
+        let shown = app.desk.shown(&app.model);
+        let Some(Val::Int(was)) = s.current(&shown) else {
+            panic!("a read value");
+        };
+        assert!(!app.slider_key(Some(&K::Right)), "no focus: not ours");
+        app.slider_focus = Some(s);
+        app.mods.ctrl = true;
+        assert!(!app.slider_key(Some(&K::Right)), "Ctrl is not ours");
+        app.mods.ctrl = false;
+        assert!(app.slider_key(Some(&K::Left)));
+        let Ok(Cmd::Write(w)) = rx.try_recv() else {
+            panic!("the first key writes");
+        };
+        assert_eq!((w.setting, w.val), (s, Val::Int(was - 1)));
+        // Two more at once: they build on the value shown and wait for their time.
+        assert!(app.slider_key(Some(&K::Left)));
+        assert!(app.slider_key(Some(&K::Left)));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(
+            s.current(&app.desk.shown(&app.model)),
+            Some(Val::Int(was - 3))
+        );
+        let later = Instant::now() + crate::desk::THROTTLE * 2;
+        let Some(Cmd::Write(w)) = app.desk.tick(&app.model, later) else {
+            panic!("the newest value goes");
+        };
+        assert_eq!(w.val, Val::Int(was - 3));
+        // Escape lets the slider go, and the keys are the page's again.
+        assert!(app.slider_key(Some(&K::Escape)));
+        assert!(!app.slider_key(Some(&K::Left)));
     }
 
     /// A first read that finds the G6: what `read_done` gets back from the worker.

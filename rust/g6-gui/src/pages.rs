@@ -454,6 +454,7 @@ fn eq_bands(
         let held = env.held(bind);
         let frac = env.glide(v.map(db_frac), held);
         let track = Rect::new(col.x, col.y + 18.0, col.w, col.h - 18.0 - 20.0);
+        env.focus_ring(p, bind, track, pal.popup);
         vslider(p, &dim, track, frac, true, pal.popup);
         let hit = match (env.gate(bind), frac) {
             (Ok(s), Some(_)) => Hit::Slide(s),
@@ -789,6 +790,12 @@ fn strips_rack(
         let frac = env.glide(frac, held);
         // The fader stops above the "no meter" line, so no groove runs through the words.
         let fader_h = fd.h - if level.is_none() { NO_METER_H } else { 0.0 };
+        env.focus_ring(
+            p,
+            *fader_bind,
+            Rect::new(x, fd.y, fader_w, fader_h),
+            pal.popup,
+        );
         vslider(
             p,
             &pal,

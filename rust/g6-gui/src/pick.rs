@@ -195,10 +195,18 @@ pub fn rgb_or_fallback(v: Option<Val>) -> Rgb {
 
 /// What the window writes when the picker closes, if anything: on an accept the colour now, when the last one did not
 /// go already; on a cancel the colour from before the open, when something was written during this open (the G6
-/// can't be asked, so with nothing known before there is nothing to put back).
-pub fn on_close(sent: Option<Val>, now: Val, original: Option<Val>, accept: bool) -> Option<Val> {
+/// can't be asked, so with nothing known before there is nothing to put back). `in_hand` is the desk still holding the
+/// colour as a drag (keys sent it as one): an accept then writes it again as the release, which ends the drag and
+/// lets its read-back settle.
+pub fn on_close(
+    sent: Option<Val>,
+    now: Val,
+    original: Option<Val>,
+    accept: bool,
+    in_hand: bool,
+) -> Option<Val> {
     if accept {
-        (sent != Some(now)).then_some(now)
+        (in_hand || sent != Some(now)).then_some(now)
     } else if sent.is_some() && sent != original {
         original
     } else {
