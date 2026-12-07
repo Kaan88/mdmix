@@ -31,7 +31,9 @@ must be installed; `tools/setup.ps1` builds only the installer). It installs for
 `%LOCALAPPDATA%\Programs\mdmix` (no admin rights; an administrator can choose all users instead), adds a Start menu
 entry, and offers a desktop shortcut, "Start mdmix with Windows (in the tray)" and adding `g6` to PATH, all off by
 default. Uninstalling removes all of that and asks before deleting your settings in `%LOCALAPPDATA%\g6-gui` (kept by
-default). The installer is not signed yet, so SmartScreen may warn.
+default). In all-users mode the start-with-Windows entry and the settings deletion apply to the profile of the
+administrator whose account Setup elevated to, not to other users. The installer is not signed yet, so SmartScreen may
+warn.
 
 **Linux and macOS:** an AppImage and a DMG are planned, later.
 
