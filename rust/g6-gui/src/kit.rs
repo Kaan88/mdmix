@@ -321,6 +321,16 @@ impl Hits {
         })
     }
 
+    /// The whole rectangle a slider region at the point was drawn in, before the view cut it: what its orientation and
+    /// travel are read from. `cut` when no whole one holds the point.
+    pub fn whole_slider_at(&self, hit: Hit, cut: Rect, x: f32, y: f32) -> Rect {
+        self.1
+            .iter()
+            .rev()
+            .find(|(h, r)| *h == hit && r.contains(x, y))
+            .map_or(cut, |(_, r)| *r)
+    }
+
     /// Whether the slider a focus names was drawn live this frame, in view or not.
     pub fn has_slider(&self, f: Focus) -> bool {
         self.1.iter().any(|(h, _)| Focus::of(*h) == Some(f))
@@ -1859,6 +1869,19 @@ mod tests {
 
     /// A slider keeps where it was drawn: scrolled out of the view, or added after `clip_from` (the sidebar's), it is
     /// still in the list the keyboard walks.
+    #[test]
+    fn a_slider_cut_by_the_view_keeps_its_whole_rectangle() {
+        let mut h = Hits::default();
+        let s = Setting::MasterVolume;
+        let whole = Rect::new(0.0, 90.0, 200.0, 20.0);
+        h.add(Hit::Slide(s), whole);
+        h.clip_from(0, Rect::new(0.0, 100.0, 8.0, 100.0));
+        let (hit, cut) = h.at_rect(4.0, 105.0).expect("the part in view");
+        // Cut, it is taller than wide; whole, it lies flat.
+        assert!(cut.h > cut.w);
+        assert_eq!(h.whole_slider_at(hit, cut, 4.0, 105.0), whole);
+    }
+
     #[test]
     fn sliders_are_listed_whole_whether_or_not_they_are_in_view() {
         let mut h = Hits::default();

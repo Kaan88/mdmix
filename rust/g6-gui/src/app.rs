@@ -1011,13 +1011,16 @@ impl App {
             let _ = w.drag_resize_window(dir);
             return;
         }
-        if let Some((Hit::Slide(s), r)) = self.hits.at_rect(x, y) {
+        // Orientation and travel come from the whole slider, not the part of it the view left in sight.
+        if let Some((Hit::Slide(s), cut)) = self.hits.at_rect(x, y) {
+            let r = self.hits.whole_slider_at(Hit::Slide(s), cut, x, y);
             self.release_keys();
             self.focus = Some(Focus::Slide(s));
             self.grab(s, r, x, y);
             return;
         }
-        if let Some((Hit::Tone(s), r)) = self.hits.at_rect(x, y) {
+        if let Some((Hit::Tone(s), cut)) = self.hits.at_rect(x, y) {
+            let r = self.hits.whole_slider_at(Hit::Tone(s), cut, x, y);
             self.release_keys();
             self.focus = Some(Focus::Tone(s));
             self.grab_tone(s, r, x, y);
