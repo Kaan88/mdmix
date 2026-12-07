@@ -224,13 +224,21 @@ impl CliHost<'_> {
             return Ok(None);
         }
         let Some(path) = self.env.output_memory_path() else {
-            return Err(
-                "no per-user data folder is known, so the output's settings can't be kept".into(),
-            );
+            say(
+                self.out,
+                "warning: no per-user data folder is known, so no output settings are kept or put back; switching anyway",
+            )?;
+            return Ok(None);
         };
         let status = self.env.read_status().map_err(|e| e.to_string())?;
         let (restore, saved) = g6_device::switch_output_memory(&path, &status, target);
-        saved?;
+        if let Err(e) = saved {
+            // the switch still goes, with what was kept before
+            say(
+                self.out,
+                &format!("warning: the output settings could not be saved ({e}); switching anyway"),
+            )?;
+        }
         if restore.is_none() && status.output.as_deref() != Some(target.name()) {
             say(
                 self.out,
