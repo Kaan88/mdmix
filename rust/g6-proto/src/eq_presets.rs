@@ -13,7 +13,7 @@ pub fn preset_ids() -> impl Iterator<Item = &'static str> {
 }
 
 /// Letters and digits only, lower case: "hip hop", "Hip-Hop" and "HIPHOP" all name the same preset.
-fn fold(name: &str) -> String {
+pub(crate) fn fold(name: &str) -> String {
     name.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)

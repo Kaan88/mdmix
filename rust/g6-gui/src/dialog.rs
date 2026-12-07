@@ -1,4 +1,5 @@
-//! The Settings dialog: the toolkit's paged form with Appearance and Device.
+//! The Settings dialog: the toolkit's paged form with Appearance, Device and Windows (Start with Windows, the
+//! notification-area icon).
 
 use mdshared_app::backdrop::Backdrop;
 use mdshared_ui::corners::{self, Corners};
@@ -16,6 +17,10 @@ pub const FIRMWARE: u32 = 10;
 pub const CONNECTION: u32 = 11;
 pub const TRANSPORT: u32 = 12;
 pub const READ: u32 = 13;
+pub const AUTOSTART: u32 = 20;
+pub const TRAY: u32 = 21;
+
+const OFF_ON: [&str; 2] = ["Off", "On"];
 
 pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
     let appearance = Page::new(
@@ -70,7 +75,33 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
             Item::new(Row::action(READ, "Status", "Read again")),
         ],
     );
-    vec![appearance, device]
+    use g6_osaudio::desktop::Autostart;
+    let autostart = std::env::current_exe()
+        .map(|exe| g6_osaudio::desktop::autostart_state(&exe))
+        .unwrap_or(Autostart::Off);
+    let autostart_help = match &autostart {
+        Autostart::Stale(cmd) => format!(
+            "Windows starts another copy when you sign in ({cmd}). Turn this on to start this one instead."
+        ),
+        _ => {
+            "Starts the app in the notification area when you sign in (it turns the icon there on)."
+                .to_string()
+        }
+    };
+    let windows = Page::new(
+        "Windows",
+        vec![
+            Item::new(
+                Row::choice(AUTOSTART, "Start with Windows", &OFF_ON, usize::from(autostart == Autostart::Ours))
+                    .help(&autostart_help),
+            ),
+            Item::new(
+                Row::choice(TRAY, "Icon in the notification area", &OFF_ON, usize::from(prefs.tray))
+                    .help("Closing the window hides it there; the app and a running lighting effect keep going until Quit."),
+            ),
+        ],
+    );
+    vec![appearance, device, windows]
 }
 
 pub fn form(prefs: &Prefs, model: &Model) -> Form {
@@ -111,8 +142,10 @@ mod tests {
     #[test]
     fn a_choice_comes_back_with_its_id() {
         let f = form(&Prefs::default(), &Sample::Live.model());
-        assert_eq!(f.page_names(), ["Appearance", "Device"]);
+        assert_eq!(f.page_names(), ["Appearance", "Device", "Windows"]);
         assert_eq!(f.page_of(READ), Some(1));
+        assert_eq!(f.page_of(AUTOSTART), Some(2));
+        assert_eq!(f.page_of(TRAY), Some(2));
         assert_eq!(f.page_of(THEME), Some(0));
     }
 

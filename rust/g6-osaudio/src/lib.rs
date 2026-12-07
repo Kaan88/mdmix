@@ -8,8 +8,8 @@
 //! person moved it. Every other platform gets `None` / an error ("not available"); the Linux `amixer` reader is a
 //! later step.
 //!
-//! The mapping and formatting code is pure and tested; only `win.rs` talks to COM, and it is the only place in the
-//! workspace with `unsafe`. Each public read initialises COM (MTA) on the calling thread and uses its interface
+//! The mapping and formatting code is pure and tested; only the `win*.rs` modules talk to COM, and they are the only
+//! places in the workspace with `unsafe`. Each public read initialises COM (MTA) on the calling thread and uses its interface
 //! pointers on that thread only. [`OutputMeter`] holds COM pointers, so it is neither `Send` nor `Sync`: open it on
 //! the thread that polls it.
 
@@ -20,6 +20,20 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod win_desktop;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod win_settings;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod win_stream;
+
+pub mod desktop;
+
+pub mod settings;
+pub mod signal;
 
 /// Substrings of the endpoint names Windows gives the G6.
 pub const G6_NAME_MARKERS: [&str; 2] = ["BlasterX G6", "Blaster X G6"];

@@ -1840,6 +1840,10 @@ mod tests {
         let busy = Sample::Busy.model();
         let mut pulsing = Sample::Busy.model();
         pulsing.effect = Some(g6_proto::effects::Effect::Pulsate);
+        // An endpoint that is already the default has nothing to write (Why::AlreadyDefault).
+        if let Some(mx) = pulsing.mixer.as_mut() {
+            mx.defaults = [Some((false, false)); crate::model::OS_ENDPOINTS];
+        }
         let mut live = std::collections::HashSet::new();
         let mut why = std::collections::HashSet::new();
         for m in [&busy, &pulsing] {
@@ -1856,8 +1860,56 @@ mod tests {
             assert!(live.contains(&s), "{s:?} has no control");
         }
         // Windows' volumes and mutes and the speaker setup stay read only.
-        for w in [Why::Windows, Why::SpeakerSetup] {
+        for w in [Why::Windows, Why::SpeakerSetup, Why::AlreadyDefault] {
             assert!(why.contains(&w), "{w:?}");
+        }
+    }
+
+    /// The speaker test has a button per speaker of Windows' setup (5.1 in the busy sample) and one for all; the
+    /// Recording page has Voice Morph's Test; the Lighting page saves swatches and profiles and applies saved ones.
+    #[test]
+    fn the_test_sounds_and_saved_lighting_have_their_buttons() {
+        use crate::kit::{ALL_SPEAKERS, Job};
+        let runs = |m: &Model, page: Page| -> Vec<Job> {
+            frame_of(m, page)
+                .hits
+                .iter()
+                .filter_map(|(h, _)| match h {
+                    Hit::Run(j) => Some(j),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut m = Sample::Busy.model();
+        let play = runs(&m, Page::Playback);
+        let speakers: Vec<&str> = play
+            .iter()
+            .filter_map(|j| match j {
+                Job::SpeakerTest(k) if *k != ALL_SPEAKERS => {
+                    Some(g6_osaudio::signal::SPEAKER_BITS[usize::from(*k)].1)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(speakers, ["FL", "FR", "C", "LFE", "SL", "SR"]);
+        assert!(play.contains(&Job::SpeakerTest(ALL_SPEAKERS)));
+        assert!(runs(&m, Page::Microphone).contains(&Job::VoiceTest));
+        m.saved
+            .save_profile(g6_device::lighting_store::LightingProfile {
+                name: "A".into(),
+                rgb: Some([1, 2, 3]),
+                ..Default::default()
+            })
+            .unwrap();
+        let light = runs(&m, Page::Lighting);
+        for j in [
+            Job::SaveSwatch,
+            Job::RemoveSwatch,
+            Job::SaveLighting,
+            Job::ApplyLighting(0),
+            Job::DeleteLighting(0),
+        ] {
+            assert!(light.contains(&j), "{j:?}");
         }
     }
 
@@ -1880,6 +1932,18 @@ mod tests {
         want.extend((0..5).map(Setting::RecordingMute));
         want.extend((0..4).map(Setting::MonitoringMute));
         want.extend((0..4).map(Setting::MonitoringLevel));
+        // Balance and "Set Default" of every endpoint, but the roles it already has.
+        let defaults = m.mixer.as_ref().unwrap().defaults;
+        for i in 0..crate::model::OS_ENDPOINTS as u8 {
+            want.insert(Setting::Balance(i));
+            let (dev, com) = defaults[usize::from(i)].unwrap();
+            if !dev {
+                want.insert(Setting::DefaultDevice(i));
+            }
+            if !com {
+                want.insert(Setting::DefaultComm(i));
+            }
+        }
         assert_eq!(written, want);
         // "Mute mix" is the one strip-like control that stays Windows' own.
         assert!(out.hits.iter().any(|(h, _)| h == Hit::Inert(Why::Windows)));

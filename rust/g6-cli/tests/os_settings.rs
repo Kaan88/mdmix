@@ -1,0 +1,382 @@
+//! The Windows sound settings flags against a fake OS: what is called, what a dry run says, and that no G6 is opened
+//! for them. Nothing here touches the real Windows settings.
+
+use std::io::Write;
+use std::path::PathBuf;
+
+use g6_cli::env::Env;
+use g6_cli::run::main_with;
+use g6_cli::transport::{RecordingTransport, Transport};
+use g6_cli::{CliError, Io};
+use g6_osaudio::Flow;
+use g6_osaudio::settings::{DefaultRole, EndpointDefaults, OsSettings, SpeakerSetup};
+use g6_proto::status::DeviceStatus;
+
+/// Records every OS call; any G6 access fails the test.
+#[derive(Default)]
+struct FakeOs {
+    calls: Vec<String>,
+    fail: bool,
+    /// The G6 for the command lines that also write to it.
+    device: Option<RecordingTransport>,
+    /// The lighting store file.
+    lighting: Option<PathBuf>,
+}
+
+impl FakeOs {
+    fn result(&self) -> Result<(), String> {
+        if self.fail {
+            Err("Windows said no".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Env for FakeOs {
+    fn open_device(
+        &mut self,
+        _dry_run: bool,
+        _debug: bool,
+        _out: &mut dyn Write,
+    ) -> Result<Box<dyn Transport>, CliError> {
+        match &self.device {
+            Some(d) => Ok(Box::new(d.clone())),
+            None => panic!("a Windows setting opens no G6"),
+        }
+    }
+    fn read_status(&mut self) -> Result<DeviceStatus, CliError> {
+        Ok(DeviceStatus::default())
+    }
+    fn read_os_settings(&mut self) -> Option<OsSettings> {
+        Some(OsSettings {
+            defaults: Some(vec![EndpointDefaults {
+                name: "Speakers".into(),
+                flow: Flow::Playback,
+                default_device: true,
+                default_communication: false,
+            }]),
+            balance: Some(vec![(Flow::Playback, "Speakers".into(), -20)]),
+        })
+    }
+    fn set_default_endpoint(&mut self, endpoint: &str, role: DefaultRole) -> Result<(), String> {
+        self.calls
+            .push(format!("default {endpoint} {}", role.name()));
+        self.result()
+    }
+    fn set_balance(
+        &mut self,
+        flow: Flow,
+        endpoint: Option<&str>,
+        balance: i64,
+    ) -> Result<(), String> {
+        self.calls
+            .push(format!("balance {flow:?} {endpoint:?} {balance}"));
+        self.result()
+    }
+    fn set_speaker_setup(&mut self, setup: SpeakerSetup) -> Result<(), String> {
+        self.calls.push(format!("speakers {}", setup.name()));
+        self.result()
+    }
+    fn speaker_test(
+        &mut self,
+        channel: Option<&str>,
+        report: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        self.calls.push(format!("speaker test {channel:?}"));
+        report("playing noise on front left (FL)");
+        self.result()
+    }
+    fn voice_test(&mut self, seconds: f64, report: &mut dyn FnMut(&str)) -> Result<(), String> {
+        self.calls.push(format!("voice test {seconds}"));
+        report("recording 3 s from External Mic");
+        self.result()
+    }
+    fn lighting_store_path(&self) -> Option<PathBuf> {
+        self.lighting.clone()
+    }
+    fn toggle_state_path(&self) -> PathBuf {
+        unreachable!()
+    }
+    fn reload_audio_services(
+        &mut self,
+        _: bool,
+        _: bool,
+        _: &mut dyn Write,
+    ) -> Result<(), CliError> {
+        unreachable!()
+    }
+    fn monotonic(&mut self) -> f64 {
+        0.0
+    }
+    fn sleep(&mut self, _seconds: f64) {}
+    fn output_meter(&mut self) -> Option<Box<dyn FnMut() -> f64>> {
+        None
+    }
+}
+
+fn run(args: &[&str], env: &mut FakeOs) -> (Result<(), CliError>, String) {
+    let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let r = main_with(
+        &argv,
+        env,
+        &mut Io {
+            out: &mut out,
+            err: &mut err,
+        },
+    );
+    (r, String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn set_default_endpoint_calls_windows() {
+    let mut env = FakeOs::default();
+    let (r, out) = run(&["--set-default-endpoint", "External Mic"], &mut env);
+    assert!(r.is_ok());
+    assert_eq!(env.calls, ["default External Mic Both"]);
+    assert!(
+        out.contains("External Mic is now the default device and default communication device")
+    );
+    let (r, _) = run(
+        &[
+            "--set-default-endpoint",
+            "Speakers",
+            "--set-default-endpoint-role",
+            "Communication",
+        ],
+        &mut env,
+    );
+    assert!(r.is_ok());
+    assert_eq!(env.calls[1], "default Speakers Communication");
+}
+
+#[test]
+fn a_dry_run_changes_nothing() {
+    let mut env = FakeOs::default();
+    let (r, out) = run(
+        &["--dry-run", "--set-default-endpoint", "Line In"],
+        &mut env,
+    );
+    assert!(r.is_ok());
+    assert!(env.calls.is_empty());
+    assert_eq!(
+        out,
+        "dry run: would make Line In the Windows default device and default communication device\n"
+    );
+}
+
+#[test]
+fn a_refusal_is_an_error() {
+    let mut env = FakeOs {
+        fail: true,
+        ..FakeOs::default()
+    };
+    let (r, _) = run(&["--set-default-endpoint", "Speakers"], &mut env);
+    assert!(matches!(r, Err(CliError::Msg(m)) if m == "Windows said no"));
+}
+
+#[test]
+fn status_shows_the_defaults() {
+    let mut env = FakeOs::default();
+    let (_, text) = run(&["--status"], &mut env);
+    assert!(
+        text.contains("default device          playback Speakers; recording not a G6 endpoint"),
+        "{text}"
+    );
+    let (_, json) = run(&["--status", "--json"], &mut env);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["windows"]["defaults"]["Speakers"]["default_device"], true);
+    assert_eq!(v["windows"]["defaults"]["Speakers"]["flow"], "playback");
+    assert_eq!(v["windows"]["balance"]["playback"]["Speakers"], -20);
+    assert!(
+        text.contains("balance                 Speakers -20"),
+        "{text}"
+    );
+}
+
+#[test]
+fn balance_flags_set_each_endpoint() {
+    let mut env = FakeOs::default();
+    let (r, out) = run(
+        &[
+            "--playback-balance",
+            "-30",
+            "--mixer-recording-what-u-hear-balance",
+            "100",
+        ],
+        &mut env,
+    );
+    assert!(r.is_ok(), "{out}");
+    assert_eq!(
+        env.calls,
+        [
+            "balance Playback None -30",
+            "balance Recording Some(\"What U Hear\") 100"
+        ]
+    );
+    let (r, _) = run(&["--playback-balance", "101"], &mut env);
+    assert!(r.is_err());
+    let (_, out) = run(
+        &["--dry-run", "--mixer-recording-line-in-balance", "5"],
+        &mut env,
+    );
+    assert_eq!(
+        out,
+        "dry run: would set the Windows balance of Line In to +5
+"
+    );
+}
+
+#[test]
+fn speaker_layout_sets_the_windows_speaker_setup() {
+    // a speaker layout goes through the G6 path, which opens the device (and sends it nothing)
+    let rec = RecordingTransport::default();
+    let mut env = FakeOs {
+        device: Some(rec.clone()),
+        ..FakeOs::default()
+    };
+    let (r, out) = run(&["--dry-run", "--playback-speakers-to-7-1"], &mut env);
+    assert!(r.is_ok());
+    assert!(env.calls.is_empty());
+    assert!(
+        out.contains(
+            "dry run: would set the Windows speaker setup of the G6 playback endpoint to 7.1"
+        ),
+        "{out}"
+    );
+    let (r, out) = run(&["--playback-headphones-to-5-1"], &mut env);
+    assert!(r.is_ok(), "{out}");
+    assert_eq!(env.calls, ["speakers 5.1"]);
+    assert!(out.contains("Windows: speaker setup set to 5.1"));
+    assert!(rec.log.borrow().hid.is_empty());
+    env.fail = true;
+    let (r, _) = run(&["--playback-speakers-to-stereo"], &mut env);
+    assert!(r.is_err());
+}
+
+#[test]
+fn speaker_test_plays_through_windows() {
+    let mut env = FakeOs::default();
+    let (r, out) = run(&["--playback-speaker-test", "all"], &mut env);
+    assert!(r.is_ok());
+    assert_eq!(env.calls, ["speaker test None"]);
+    assert_eq!(
+        out,
+        "speaker test: playing noise on front left (FL)
+"
+    );
+    let (r, _) = run(&["--playback-speaker-test", "SR"], &mut env);
+    assert!(r.is_ok());
+    assert_eq!(env.calls[1], "speaker test Some(\"SR\")");
+    let (_, out) = run(&["--dry-run", "--playback-speaker-test", "C"], &mut env);
+    assert_eq!(
+        out,
+        "dry run: would play the speaker test (C) on the G6
+"
+    );
+    assert_eq!(env.calls.len(), 2);
+}
+
+#[test]
+fn voice_morph_test_records_then_plays() {
+    let mut env = FakeOs::default();
+    let (r, out) = run(&["--recording-voice-morph-test"], &mut env);
+    assert!(r.is_ok());
+    assert_eq!(env.calls, ["voice test 3"]);
+    assert_eq!(
+        out,
+        "voice test: recording 3 s from External Mic
+"
+    );
+    let (_, out) = run(&["--dry-run", "--recording-voice-morph-test"], &mut env);
+    assert_eq!(
+        out,
+        "dry run: would record 3 s from the G6's External Mic and play it back
+"
+    );
+    assert_eq!(env.calls.len(), 1);
+}
+
+#[test]
+fn lighting_profiles_save_apply_list_delete() {
+    let dir = std::env::temp_dir().join(format!("g6-cli-lighting-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let rec = RecordingTransport::default();
+    let mut env = FakeOs {
+        device: Some(rec.clone()),
+        lighting: Some(dir.join("lighting.txt")),
+        ..FakeOs::default()
+    };
+    // a dry run saves nothing
+    let (r, out) = run(
+        &[
+            "--dry-run",
+            "--lighting-profile-save",
+            "Blue",
+            "--lighting-rgb",
+            "0",
+            "0",
+            "255",
+        ],
+        &mut env,
+    );
+    assert!(r.is_ok(), "{out}");
+    assert!(out.contains("dry run: would save lighting profile Blue: --lighting-rgb 0 0 255"));
+    assert!(!dir.join("lighting.txt").exists());
+    let before = rec.log.borrow().hid.len();
+    let (r, out) = run(
+        &[
+            "--lighting-profile-save",
+            "Blue",
+            "--lighting-rgb",
+            "0",
+            "0",
+            "255",
+            "--lighting-volume-ring",
+            "Disabled",
+        ],
+        &mut env,
+    );
+    assert!(r.is_ok(), "{out}");
+    let sent = rec.log.borrow().hid.len();
+    assert!(sent > before, "the options are applied too");
+    let (_, out) = run(&["--lighting-profile-list"], &mut env);
+    assert_eq!(
+        out,
+        "lighting profile Blue: --lighting-rgb 0 0 255 --lighting-volume-ring Disabled
+"
+    );
+    // applying sends the same as the options themselves
+    let (r, out) = run(&["--lighting-profile", "blue"], &mut env);
+    assert!(r.is_ok(), "{out}");
+    let log = rec.log.borrow().hid.clone();
+    assert_eq!(log[sent..], log[before..sent]);
+    // the command line's --lighting-disable wins over the profile's colour
+    let before_off = rec.log.borrow().hid.len();
+    let (r, out) = run(
+        &["--lighting-profile", "Blue", "--lighting-disable"],
+        &mut env,
+    );
+    assert!(r.is_ok(), "{out}");
+    let off: Vec<_> = rec.log.borrow().hid[before_off..].to_vec();
+    let (_, _) = run(
+        &["--lighting-disable", "--lighting-volume-ring", "Disabled"],
+        &mut env,
+    );
+    let alone: Vec<_> = rec.log.borrow().hid[before_off + off.len()..].to_vec();
+    assert_eq!(off, alone);
+    let (r, _) = run(&["--lighting-profile", "Red"], &mut env);
+    assert!(matches!(r, Err(CliError::Msg(m)) if m.contains("expected one of Blue")));
+    let (r, _) = run(&["--lighting-profile-save", "Empty"], &mut env);
+    assert!(r.is_err());
+    let (r, _) = run(&["--lighting-profile-delete", "Blue"], &mut env);
+    assert!(r.is_ok());
+    let (_, out) = run(&["--lighting-profile-list"], &mut env);
+    assert_eq!(
+        out,
+        "no lighting profiles saved
+"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

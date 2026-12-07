@@ -1,6 +1,6 @@
 [package]
 name = "g6-testui"
-version = "0.1.0"
+version.workspace = true
 description = "Throwaway egui test harness for trying the Rust port on a real G6. Not the real GUI."
 edition.workspace = true
 license = "MIT"

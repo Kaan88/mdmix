@@ -11,11 +11,15 @@ use crate::CliError;
 use crate::hid_transport::HidTransport;
 use crate::transport::{DryRunTransport, Transport};
 use g6_device::{Hid, Lookup, STATUS_NOT_FOUND, detect_error};
-use g6_osaudio::Mixer;
+use g6_osaudio::settings::{DefaultRole, OsSettings, SpeakerSetup};
+use g6_osaudio::{Flow, Mixer};
 use g6_proto::status::DeviceStatus;
 
 /// The file in the temp directory that remembers the last output chosen by `--toggle-output`.
 pub const TOGGLE_STATE_FILE_NAME: &str = "g6-cli-toggle-state";
+
+/// What an OS setting says where there is none.
+pub const OS_NOT_AVAILABLE: &str = "Windows' sound settings are not available here.";
 
 pub trait Env {
     /// The G6, or in a dry run without one, a placeholder.
@@ -30,6 +34,48 @@ pub trait Env {
     /// Volumes from the OS audio stack, `None` when unavailable. Called for `--status` only.
     fn read_mixer(&mut self) -> Option<Mixer> {
         None
+    }
+    /// Windows sound settings for `--status` (default devices, ...), `None` when unavailable.
+    fn read_os_settings(&mut self) -> Option<OsSettings> {
+        None
+    }
+    /// `--set-default-endpoint`: makes a G6 endpoint a Windows default device.
+    fn set_default_endpoint(&mut self, endpoint: &str, role: DefaultRole) -> Result<(), String> {
+        let _ = (endpoint, role);
+        Err(OS_NOT_AVAILABLE.into())
+    }
+    /// `--playback-balance` and the mixer's `-balance` options; `endpoint` as for `g6_osaudio::set_endpoint_volume`.
+    fn set_balance(
+        &mut self,
+        flow: Flow,
+        endpoint: Option<&str>,
+        balance: i64,
+    ) -> Result<(), String> {
+        let _ = (flow, endpoint, balance);
+        Err(OS_NOT_AVAILABLE.into())
+    }
+    /// The speaker layout options: the Windows speaker setup of the G6 playback endpoint.
+    fn set_speaker_setup(&mut self, setup: SpeakerSetup) -> Result<(), String> {
+        let _ = setup;
+        Err(OS_NOT_AVAILABLE.into())
+    }
+    /// `--playback-speaker-test`: noise on one channel (`None`: each in turn) of the G6 playback endpoint.
+    fn speaker_test(
+        &mut self,
+        channel: Option<&str>,
+        report: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        let _ = (channel, report);
+        Err(OS_NOT_AVAILABLE.into())
+    }
+    /// `--recording-voice-morph-test`: records from the G6's External Mic, then plays it back on the G6.
+    fn voice_test(&mut self, seconds: f64, report: &mut dyn FnMut(&str)) -> Result<(), String> {
+        let _ = (seconds, report);
+        Err(OS_NOT_AVAILABLE.into())
+    }
+    /// Where the saved lighting profiles and swatches are kept.
+    fn lighting_store_path(&self) -> Option<PathBuf> {
+        g6_device::lighting_store::lighting_store_path()
     }
     /// Where `--toggle-output` remembers the last state.
     fn toggle_state_path(&self) -> PathBuf;
@@ -143,6 +189,39 @@ impl Env for SystemEnv {
 
     fn read_mixer(&mut self) -> Option<Mixer> {
         g6_osaudio::read_mixer()
+    }
+
+    fn read_os_settings(&mut self) -> Option<OsSettings> {
+        g6_osaudio::settings::read_settings()
+    }
+
+    fn set_default_endpoint(&mut self, endpoint: &str, role: DefaultRole) -> Result<(), String> {
+        g6_osaudio::settings::set_default_endpoint(endpoint, role)
+    }
+
+    fn set_balance(
+        &mut self,
+        flow: Flow,
+        endpoint: Option<&str>,
+        balance: i64,
+    ) -> Result<(), String> {
+        g6_osaudio::settings::set_balance(flow, endpoint, balance)
+    }
+
+    fn set_speaker_setup(&mut self, setup: SpeakerSetup) -> Result<(), String> {
+        g6_osaudio::settings::set_speaker_setup(setup)
+    }
+
+    fn speaker_test(
+        &mut self,
+        channel: Option<&str>,
+        report: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        g6_osaudio::settings::speaker_test(channel, report)
+    }
+
+    fn voice_test(&mut self, seconds: f64, report: &mut dyn FnMut(&str)) -> Result<(), String> {
+        g6_osaudio::settings::voice_test(seconds, report)
     }
 
     fn toggle_state_path(&self) -> PathBuf {

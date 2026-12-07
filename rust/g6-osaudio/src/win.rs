@@ -28,7 +28,7 @@ use windows::Win32::System::Com::{
     CoTaskMemFree, CoUninitialize, STGM_READ,
 };
 use windows::Win32::System::Variant::{VT_BLOB, VT_LPWSTR, VT_UI4};
-use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Result};
+use windows::core::{Interface, PCWSTR, PWSTR, Result};
 
 use crate::{
     DeviceFormat, EndpointVolume, Flow, FormatCache, FormatChoices, LevelRange, Probe,
@@ -37,10 +37,10 @@ use crate::{
 
 /// Joins the calling thread to the MTA and leaves it again on drop (only when this guard joined it). The raw-pointer
 /// marker makes it `!Send` and `!Sync`, so it can't be dropped on another thread.
-struct ComGuard(bool, PhantomData<*const ()>);
+pub(crate) struct ComGuard(bool, PhantomData<*const ()>);
 
 impl ComGuard {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // SAFETY: plain call with no pointers; an error (e.g. the thread already is an STA) just means we don't
         // own an initialisation and must not call CoUninitialize.
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -114,13 +114,16 @@ fn property(dev: &IMMDevice, key: &PROPERTYKEY) -> Result<Prop> {
     }
 }
 
-fn enumerator() -> Result<IMMDeviceEnumerator> {
+pub(crate) fn enumerator() -> Result<IMMDeviceEnumerator> {
     // SAFETY: creates the system's device enumerator object; no pointers passed.
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }
 }
 
 /// `_g6_devices`: active endpoints of one direction whose name looks like a G6, in enumeration order.
-fn g6_devices(en: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Vec<(String, IMMDevice)>> {
+pub(crate) fn g6_devices(
+    en: &IMMDeviceEnumerator,
+    flow: EDataFlow,
+) -> Result<Vec<(String, IMMDevice)>> {
     let mut out = Vec::new();
     // SAFETY: COM calls on interface pointers we own; indexes stay below the count the collection reported.
     unsafe {
@@ -139,7 +142,7 @@ fn g6_devices(en: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Vec<(String, 
     Ok(out)
 }
 
-fn device_id(dev: &IMMDevice) -> Result<String> {
+pub(crate) fn device_id(dev: &IMMDevice) -> Result<String> {
     // SAFETY: GetId returns a CoTaskMem string that `take_string` frees.
     unsafe { dev.GetId().map(take_string) }
 }
@@ -300,13 +303,16 @@ pub fn read_mixer() -> Option<crate::Mixer> {
     all().ok()
 }
 
-fn core_error(e: windows::core::Error) -> String {
+pub(crate) fn core_error(e: windows::core::Error) -> String {
     format!("Core Audio refused: {e}")
 }
 
 /// The G6 endpoint a write targets: the one `short` names, or for `None` the default endpoint of that direction when
 /// it is a G6 and otherwise the first one — the same pick the read makes for the playback master.
-fn endpoint_of(flow: EDataFlow, short: Option<&str>) -> std::result::Result<IMMDevice, String> {
+pub(crate) fn endpoint_of(
+    flow: EDataFlow,
+    short: Option<&str>,
+) -> std::result::Result<IMMDevice, String> {
     let en = enumerator().map_err(core_error)?;
     let mut devices = g6_devices(&en, flow).map_err(core_error)?;
     if devices.is_empty() {
@@ -328,7 +334,7 @@ fn endpoint_of(flow: EDataFlow, short: Option<&str>) -> std::result::Result<IMMD
     Ok(devices.swap_remove(found.unwrap_or(0)).1)
 }
 
-fn flow_of(flow: Flow) -> EDataFlow {
+pub(crate) fn flow_of(flow: Flow) -> EDataFlow {
     match flow {
         Flow::Playback => eRender,
         Flow::Recording => eCapture,
@@ -562,19 +568,6 @@ pub fn read_formats(
     Some(shown(crate::choices(current, &supported, state)))
 }
 
-/// `CPolicyConfigClient` and the Windows 7+ `IPolicyConfig` (undocumented; the interface Windows' own sound panel
-/// uses). Its methods after IUnknown's three: GetMixFormat, GetDeviceFormat, ResetDeviceFormat, SetDeviceFormat, ...
-const CLSID_POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
-const IID_POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
-const SET_DEVICE_FORMAT_SLOT: usize = 6;
-
-type SetDeviceFormat = unsafe extern "system" fn(
-    this: *mut c_void,
-    device: PCWSTR,
-    endpoint: *const WAVEFORMATEX,
-    mix: *const WAVEFORMATEX,
-) -> HRESULT;
-
 /// `set_device_format`: `IPolicyConfig::SetDeviceFormat` with the PCM format and its float mix format.
 pub fn set_device_format(
     flow: Flow,
@@ -590,29 +583,18 @@ pub fn set_device_format(
         .collect();
     let endpoint = wave_format(&format, false);
     let mix = wave_format(&format, true);
-    // SAFETY: CoCreateInstance gives an owned IUnknown; `query` writes an owned IPolicyConfig pointer, which `policy`
-    // takes over (released on drop). Slot 6 of its vtable is SetDeviceFormat with the signature above; the id and
-    // both formats outlive the call.
+    let policy = crate::win_settings::policy_config()?;
+    let (mut endpoint, mut mix) = (endpoint, mix);
+    // SAFETY: the id and both formats outlive the call; the formats are full WAVEFORMATEXTENSIBLE values that the
+    // call only reads.
     unsafe {
-        let unk: IUnknown = CoCreateInstance(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL)
-            .map_err(|e| format!("Windows' policy config is not there: {e}"))?;
-        let mut raw: *mut c_void = std::ptr::null_mut();
-        unk.query(&IID_POLICY_CONFIG, &mut raw)
+        policy
+            .SetDeviceFormat(
+                PCWSTR(id.as_ptr()),
+                (&raw mut endpoint).cast::<WAVEFORMATEX>(),
+                (&raw mut mix).cast::<WAVEFORMATEX>(),
+            )
             .ok()
-            .map_err(|e| format!("Windows' policy config has no IPolicyConfig: {e}"))?;
-        if raw.is_null() {
-            return Err("Windows' policy config has no IPolicyConfig.".into());
-        }
-        let policy = IUnknown::from_raw(raw);
-        let vtable = *(policy.as_raw() as *const *const usize);
-        let set: SetDeviceFormat = std::mem::transmute(*vtable.add(SET_DEVICE_FORMAT_SLOT));
-        set(
-            policy.as_raw(),
-            PCWSTR(id.as_ptr()),
-            (&raw const endpoint).cast::<WAVEFORMATEX>(),
-            (&raw const mix).cast::<WAVEFORMATEX>(),
-        )
-        .ok()
-        .map_err(|e| format!("Windows did not take the format: {e}"))
+            .map_err(|e| format!("Windows did not take the format: {e}"))
     }
 }

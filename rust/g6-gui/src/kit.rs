@@ -49,7 +49,33 @@ pub enum Hit {
     Inert(Why),
     /// The open colour picker covers this: what is under it can't be hit until it closes.
     Blocked,
+    /// A one-off job the window runs: a test sound, or a change to its saved lighting.
+    Run(Job),
 }
+
+/// What a [`Hit::Run`] does. None of it is a G6 setting: the tests play sound through Windows, the saved lighting
+/// lives in the per-user data folder (`g6_device::lighting_store`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Job {
+    /// Noise on one speaker (an index into `g6_osaudio::signal::SPEAKER_BITS`) of the G6 playback endpoint, or on
+    /// each in turn (`ALL_SPEAKERS`).
+    SpeakerTest(u8),
+    /// SBC's Voice Morph "Test": record the External Mic, then play it back.
+    VoiceTest,
+    /// Keep the colour shown as a swatch.
+    SaveSwatch,
+    /// Drop the colour shown from the saved swatches.
+    RemoveSwatch,
+    /// Keep the lighting shown as a new lighting profile.
+    SaveLighting,
+    /// Apply saved lighting profile `n`.
+    ApplyLighting(u8),
+    /// Delete saved lighting profile `n`.
+    DeleteLighting(u8),
+}
+
+/// [`Job::SpeakerTest`] on every speaker of the setup.
+pub const ALL_SPEAKERS: u8 = u8::MAX;
 
 /// Why a control doesn't write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -89,6 +115,10 @@ pub enum Why {
     DeviceInUse,
     /// A Voice Morph voice is picked only while Voice Morph is on.
     NeedsVoiceMorph,
+    /// Already Windows' default: Windows has no "not default", another device is made the default instead.
+    AlreadyDefault,
+    /// A Windows sound setting on a platform that has none.
+    NotWindows,
 }
 
 impl Why {
@@ -103,7 +133,7 @@ impl Why {
                 "Read only: Windows doesn't report this part's level range, so its level can't be set."
             }
             Why::SpeakerSetup => {
-                "Read only: how SoundBlaster Command writes the speaker setup isn't known yet."
+                "Windows keeps one speaker setup for the G6's playback endpoint: it is set on the Playback page, on the row of the output in use."
             }
             Why::NeedsMusic => "Needs the Music effect.",
             Why::NeedsPeriodEffect => "Needs the Pulsate or Cycle effect running.",
@@ -124,6 +154,10 @@ impl Why {
                 "Windows won't list this endpoint's formats: another application is using it in exclusive mode."
             }
             Why::NeedsVoiceMorph => "Needs Voice Morph.",
+            Why::AlreadyDefault => {
+                "Already the default. Windows has no \"not default\": make another device the default to change it."
+            }
+            Why::NotWindows => "A Windows sound setting: not available on this system.",
         }
     }
 }
@@ -1010,6 +1044,9 @@ pub struct RowSpec {
     /// A setting that matters only while the row above is on.
     pub child: bool,
     pub badge: Option<(String, Tone)>,
+    /// A mute drawn as a speaker icon right before the control (SBC's way: the mute beside its slider): whether it
+    /// is muted, and the setting a click writes.
+    pub mute: Option<(Option<bool>, Bind)>,
 }
 
 #[derive(Clone, Debug)]
@@ -1053,6 +1090,7 @@ pub fn row(label: &str, ctl: Ctl) -> RowSpec {
         ctl,
         child: false,
         badge: None,
+        mute: None,
     }
 }
 
@@ -1063,6 +1101,11 @@ impl RowSpec {
     }
     pub fn child(mut self) -> RowSpec {
         self.child = true;
+        self
+    }
+    /// The row's mute, as a speaker icon before its control.
+    pub fn mute(mut self, muted: Option<bool>, bind: Bind) -> RowSpec {
+        self.mute = Some((muted, bind));
         self
     }
     pub fn badge(mut self, text: &str, tone: Tone) -> RowSpec {
@@ -1296,6 +1339,23 @@ fn ctl_height(ctl: &Ctl) -> f32 {
     }
 }
 
+/// The widest a row gets, as SBC keeps its rows: on a wide card the control stays near its label (and the
+/// switches, dropdowns and readings of a card line up on this edge) instead of going to the card's far edge.
+pub const ROW_MAX_W: f32 = 680.0;
+
+/// The label column, as SBC lays out its rows: a label that fits in it has its control right after it, so a name
+/// and its setting stay together and the controls of a card start on one line.
+pub const LABEL_COL: f32 = 220.0;
+
+/// The room a row's mute icon takes before its control.
+pub const MUTE_W: f32 = 30.0;
+
+/// How much lower a row's help starts in the label-column layout, where the control shares the label's line.
+const COL_HELP_DROP: f32 = 4.0;
+
+/// The widest a slider gets in the label-column layout.
+const COL_SLIDER_W: f32 = 300.0;
+
 /// Where a row puts its label, help and control.
 struct RowLay {
     h: f32,
@@ -1304,6 +1364,8 @@ struct RowLay {
     ctl_w: f32,
     /// Where the control begins in a stacked row, from the row's top.
     ctl_y: f32,
+    /// In the label-column layout: where the control begins, from the row's left (after the mute icon).
+    ctl_x: Option<f32>,
     lines: Vec<String>,
     label_cy: f32,
 }
@@ -1320,6 +1382,7 @@ fn badge_room(p: &mut Painter, r: &RowSpec) -> f32 {
 /// The mockup's row: the label takes the room it needs on one line and the control the rest; a control that cannot
 /// shrink to what is left, or a help text that would run past two lines beside it, goes under the label.
 fn layout_row(p: &mut Painter, r: &RowSpec, inner_w: f32) -> RowLay {
+    let inner_w = inner_w.min(ROW_MAX_W);
     let indent = if r.child { 16.0 } else { 0.0 };
     let avail = inner_w - indent;
     let (want, min) = ctl_want(p, &r.ctl, avail);
@@ -1348,12 +1411,44 @@ fn layout_row(p: &mut Painter, r: &RowSpec, inner_w: f32) -> RowLay {
             stacked: false,
             ctl_w: w,
             ctl_y: 0.0,
+            ctl_x: None,
             lines: Vec::new(),
             label_cy: 17.0,
         };
     }
     let label_w = label_w_of(p, r);
-    let room = avail - label_w - CTL_GAP;
+    // Every slider keeps the mute icon's room, with or without one, so the sliders of a card start together.
+    let lead = if r.mute.is_some() || matches!(r.ctl, Ctl::Slider { .. }) {
+        MUTE_W
+    } else {
+        0.0
+    };
+    // A label longer than the column still has its control right after it, not at the row's far edge.
+    let col = (LABEL_COL - indent).max((label_w + CTL_GAP).ceil());
+    if avail - col - lead >= min {
+        let room = avail - col - lead;
+        let cw = match r.ctl {
+            Ctl::Slider { .. } => want.min(COL_SLIDER_W).min(room),
+            _ => want.min(room),
+        };
+        // the help runs under the label and the control, across the row
+        let lines = help(p, avail);
+        let h = if lines.is_empty() {
+            34.0
+        } else {
+            help_h(lines.len()).max(40.0) + COL_HELP_DROP
+        };
+        return RowLay {
+            h,
+            stacked: false,
+            ctl_w: cw,
+            ctl_y: 0.0,
+            ctl_x: Some(col + lead),
+            label_cy: if lines.is_empty() { h / 2.0 } else { 13.0 },
+            lines,
+        };
+    }
+    let room = avail - label_w - CTL_GAP - lead;
     let inline = if want <= room {
         Some(want)
     } else if min <= room {
@@ -1374,6 +1469,7 @@ fn layout_row(p: &mut Painter, r: &RowSpec, inner_w: f32) -> RowLay {
                 stacked: false,
                 ctl_w: cw,
                 ctl_y: 0.0,
+                ctl_x: None,
                 label_cy: if lines.is_empty() { h / 2.0 } else { 13.0 },
                 lines,
             };
@@ -1394,6 +1490,7 @@ fn layout_row(p: &mut Painter, r: &RowSpec, inner_w: f32) -> RowLay {
             _ => want.min(avail),
         },
         ctl_y: head,
+        ctl_x: None,
         label_cy: if lines.is_empty() { 15.0 } else { 13.0 },
         lines,
     }
@@ -1609,6 +1706,40 @@ fn draw_ctl(
     }
 }
 
+/// A mute as a speaker icon (crossed out while muted); a click asks for the other state.
+fn draw_mute(p: &mut Painter, env: &mut Env, r: Rect, muted: Option<bool>, bind: Bind) {
+    let pal = env.pal;
+    let hit = env.toggle_hit(muted, bind);
+    if env.is_hover(hit) && hit.acts() {
+        p.rbox(r, 4.0, mix(pal.text, pal.popup, 0.9));
+    }
+    let colour = if matches!(hit, Hit::Inert(_)) {
+        pal.muted
+    } else {
+        pal.text
+    };
+    p.icon(
+        if muted == Some(true) {
+            crate::icons::MUTED
+        } else {
+            crate::icons::SPEAKER
+        },
+        15.0,
+        r.cx(),
+        r.cy(),
+        colour,
+    );
+    env.hits.add(hit, r);
+    env.hits.add_tip(
+        r,
+        if muted == Some(true) {
+            "Muted: click to unmute."
+        } else {
+            "Click to mute."
+        },
+    );
+}
+
 fn draw_items(
     p: &mut Painter,
     env: &mut Env,
@@ -1622,9 +1753,10 @@ fn draw_items(
         match it {
             Item::Row(r) => {
                 let lay = layout_row(p, r, area.w);
+                let row_area = Rect::new(area.x, area.y, area.w.min(ROW_MAX_W), area.h);
                 let indent = if r.child { 16.0 } else { 0.0 };
                 let lx = area.x + indent;
-                let avail = area.w - indent;
+                let avail = row_area.w - indent;
                 if r.child {
                     p.fill(
                         Rect::new(area.x + 5.0, y + 2.0, p.px().max(1.0), lay.h - 4.0),
@@ -1635,6 +1767,8 @@ fn draw_items(
                 if !r.label.is_empty() {
                     let max = if lay.stacked {
                         avail
+                    } else if let Some(cx) = lay.ctl_x {
+                        cx - CTL_GAP
                     } else {
                         // A whole pixel of slack: the measured label must not come out a hair over its room.
                         (avail - lay.ctl_w - CTL_GAP).max(label_w_of(p, r) + 1.0)
@@ -1649,7 +1783,13 @@ fn draw_items(
                         Face::Ui,
                         SIZE_SMALL,
                         lx,
-                        y + 29.0 + HELP_LINE * i as f32,
+                        y + 29.0
+                            + if lay.ctl_x.is_some() {
+                                COL_HELP_DROP
+                            } else {
+                                0.0
+                            }
+                            + HELP_LINE * i as f32,
                         l,
                         pal.muted,
                         avail,
@@ -1657,11 +1797,24 @@ fn draw_items(
                 }
                 let ctl_r = if lay.stacked {
                     Rect::new(lx, y + lay.ctl_y, avail, lay.h - lay.ctl_y - 6.0)
+                } else if let Some(cx) = lay.ctl_x {
+                    // on the label's line: the help, if any, runs under both
+                    let h = if lay.lines.is_empty() { lay.h } else { 26.0 };
+                    Rect::new(lx + cx, y, lay.ctl_w, h)
                 } else if r.label.is_empty() {
                     Rect::new(lx, y, lay.ctl_w, lay.h)
                 } else {
-                    Rect::new(area.right() - lay.ctl_w, y, lay.ctl_w, lay.h)
+                    Rect::new(row_area.right() - lay.ctl_w, y, lay.ctl_w, lay.h)
                 };
+                if let Some((muted, bind)) = r.mute {
+                    let ir = Rect::new(
+                        ctl_r.x - MUTE_W,
+                        ctl_r.y + (ctl_r.h - 28.0).max(0.0) / 2.0,
+                        26.0,
+                        28.0,
+                    );
+                    draw_mute(p, env, ir, muted, bind);
+                }
                 draw_ctl(p, env, ground, pal, &r.ctl, ctl_r, lay.stacked);
                 y += lay.h;
             }
