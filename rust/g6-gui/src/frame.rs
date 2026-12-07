@@ -44,6 +44,9 @@ pub fn popup_area(size: (f32, f32)) -> Rect {
     Rect::new(0.0, TITLE_H, size.0.max(0.0), (size.1 - TITLE_H).max(0.0))
 }
 
+/// The widest a tip's text runs before it wraps.
+const TIP_MAX_W: f32 = 340.0;
+
 /// The gap between two toasts of the stack.
 const TOAST_GAP: f32 = 8.0;
 
@@ -219,7 +222,8 @@ pub fn draw_frame(
         .presence("tip", is_showing, fluent::ENTER, fluent::FADE);
     if t > 0.0 {
         if let Some((anchor, text)) = &tip_last {
-            Bubble::tip(p, text, *anchor, w, h).draw_presence(p, &pal, t);
+            // Several lines when the text is long: a row's help is a sentence or two.
+            Bubble::tip_wrapped(p, text, *anchor, w, h, TIP_MAX_W).draw_presence(p, &pal, t);
         }
     } else {
         *tip_last = None;

@@ -91,7 +91,7 @@ impl Page {
             Page::Microphone => icons::MIC,
             Page::Lighting => icons::BULB,
             Page::Chain => icons::CHAIN,
-            Page::Settings => icons::SLIDERS,
+            Page::Settings => mdshared_ui::glyph::SLIDERS,
         }
     }
 }

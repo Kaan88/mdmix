@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 use g6_proto::effects::Effect;
 use mdshared_text::Bitmap;
 use mdshared_ui::anim::{Clock, SystemClock};
+use mdshared_ui::clicks::{self, ClickCounter};
 use mdshared_ui::colour_picker;
+use mdshared_ui::cursor::{self, Cursor, CursorState};
 use mdshared_ui::frost::{self, Frost};
 use mdshared_ui::gfx::{Gfx, Painter, Rect};
 use mdshared_ui::keys::{self, Mods};
@@ -34,7 +36,7 @@ use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
+use winit::window::{ResizeDirection, Window, WindowId};
 
 use mdshared_app::backdrop::Backdrop;
 use mdshared_ui::corners::Corners;
@@ -265,7 +267,10 @@ struct App {
     /// A press that began on the open dropdown's list: only a release after one chooses an item.
     menu_down: bool,
     mods: Mods,
-    last_click: Option<(Instant, (f32, f32), u8)>,
+    /// Counts double and triple clicks.
+    clicks: ClickCounter,
+    /// The pointer's shape as the window last heard it.
+    cursor: CursorState,
     dialog: Option<Form>,
     /// The write path: what was asked for and not read back yet, the drag's throttle, Undo.
     desk: Desk,
@@ -344,7 +349,8 @@ impl App {
             pressed: None,
             menu_down: false,
             mods: Mods::default(),
-            last_click: None,
+            clicks: ClickCounter::default(),
+            cursor: CursorState::new(),
             dialog: None,
             desk: Desk::default(),
             capture: None,
@@ -1272,27 +1278,20 @@ impl App {
         crate::frame::tip_over(&self.hits, x, y)
     }
 
-    /// The pointer's shape at (`x`, `y`): a resize edge, not-allowed over a read-only control, or the arrow.
-    fn update_cursor(&self, x: f32, y: f32) {
-        if let Some(w) = &self.window {
-            let icon = match self.edge(x, y) {
-                Some(ResizeDirection::North | ResizeDirection::South) => CursorIcon::NsResize,
-                Some(ResizeDirection::East | ResizeDirection::West) => CursorIcon::EwResize,
-                Some(ResizeDirection::NorthWest | ResizeDirection::SouthEast) => {
-                    CursorIcon::NwseResize
-                }
-                Some(ResizeDirection::NorthEast | ResizeDirection::SouthWest) => {
-                    CursorIcon::NeswResize
-                }
-                None if self.fx.pick.is_some() => CursorIcon::Default,
-                None if self.dialog.is_none()
-                    && self.fx.menu.is_none()
-                    && matches!(self.hits.at(x, y), Some(Hit::Inert(_))) =>
-                {
-                    CursorIcon::NotAllowed
-                }
-                None => CursorIcon::Default,
-            };
+    /// The pointer's shape at (`x`, `y`): a resize edge, not-allowed over a read-only control, or the arrow. The
+    /// toolkit's `cursor` picks among them and tells the window only when the shape changes.
+    fn update_cursor(&mut self, x: f32, y: f32) {
+        let inert = self.fx.pick.is_none()
+            && self.dialog.is_none()
+            && self.fx.menu.is_none()
+            && matches!(self.hits.at(x, y), Some(Hit::Inert(_)));
+        let shape = cursor::pick([
+            cursor::of_window_edge(self.edge(x, y)),
+            inert.then_some(Cursor::NotAllowed),
+        ]);
+        if let Some(icon) = self.cursor.set(shape)
+            && let Some(w) = &self.window
+        {
             w.set_cursor(icon);
         }
     }
@@ -1308,26 +1307,25 @@ impl App {
         self.picker_release();
         self.pressed = None;
         self.menu_down = false;
-        self.last_click = None;
+        self.clicks.reset();
+        // Another window may have set the pointer's shape meanwhile.
+        self.cursor.forget();
         if let Some(f) = &mut self.dialog {
             let _ = f.cancel();
         }
     }
 
+    /// How many presses in a row this one is (1, 2 or 3), by the system's double-click time and rectangle: the
+    /// toolkit's click counter.
     fn clicks(&mut self, x: f32, y: f32) -> u8 {
-        let now = Instant::now();
-        let n = match self.last_click {
-            Some((t, (px, py), n))
-                if now.duration_since(t) <= platform::double_click_time()
-                    && (px - x).abs() < 4.0
-                    && (py - y).abs() < 4.0 =>
-            {
-                n.saturating_add(1)
-            }
-            _ => 1,
-        };
-        self.last_click = Some((now, (x, y), n));
-        n
+        let slop = clicks::click_slop(platform::double_click_size(), self.scale);
+        self.clicks.press(
+            Instant::now(),
+            (x, y),
+            (),
+            platform::double_click_time(),
+            slop,
+        ) as u8
     }
 
     fn pressed_at(&mut self, x: f32, y: f32) {
@@ -2091,6 +2089,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::CursorLeft { .. } => {
                 self.pointer = None;
+                // What the pointer looks like outside is not ours to know: tell the window again when it is back.
+                self.cursor.forget();
                 self.redraw();
             }
             WindowEvent::MouseInput {
