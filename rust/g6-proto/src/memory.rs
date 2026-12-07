@@ -39,6 +39,20 @@ impl OutputSettings {
         }
     }
 
+    /// `self` with every value `newer` knows taken from it: a read that missed some answers keeps the rest.
+    pub fn merged(self, newer: OutputSettings) -> OutputSettings {
+        fn pick<T: Copy>(old: Option<T>, new: Option<T>) -> Option<T> {
+            new.or(old)
+        }
+        OutputSettings {
+            sbx: std::array::from_fn(|i| pick(self.sbx[i], newer.sbx[i])),
+            sbx_master: pick(self.sbx_master, newer.sbx_master),
+            eq: pick(self.eq, newer.eq),
+            eq_preamp_db: pick(self.eq_preamp_db, newer.eq_preamp_db),
+            eq_bands_db: std::array::from_fn(|i| pick(self.eq_bands_db[i], newer.eq_bands_db[i])),
+        }
+    }
+
     fn is_empty(&self) -> bool {
         *self == OutputSettings::default()
     }
@@ -122,7 +136,8 @@ impl Memory {
             self.clear(last);
         }
         self.last_target = Some(target);
-        self.set(current, OutputSettings::from_status(before));
+        let kept = self.get(current).unwrap_or_default();
+        self.set(current, kept.merged(OutputSettings::from_status(before)));
         if current == target {
             return None;
         }
@@ -343,6 +358,27 @@ mod tests {
         assert_eq!(m.headphones.unwrap().eq, Some(false));
         // to the output in use: nothing to put back
         assert_eq!(m.switching(&before, Output::Headphones), None);
+    }
+
+    #[test]
+    fn a_partial_read_keeps_what_it_missed() {
+        let mut m = Memory::default();
+        let full = DeviceStatus {
+            output: Some("Speakers".into()),
+            eq_enabled: Some(true),
+            sbx_enabled: Some(true),
+            ..DeviceStatus::default()
+        };
+        m.switching(&full, Output::Speakers);
+        // the next read lost the SBX master answer
+        let partial = DeviceStatus {
+            sbx_enabled: None,
+            eq_enabled: Some(false),
+            ..full
+        };
+        m.switching(&partial, Output::Speakers);
+        let s = m.speakers.unwrap();
+        assert_eq!((s.eq, s.sbx_master), (Some(false), Some(true)));
     }
 
     #[test]
