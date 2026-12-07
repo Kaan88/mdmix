@@ -156,6 +156,10 @@ SBX effects:
           Main SBX switch. Cannot be on together with Scout mode.
       --scout-mode <{Enabled|Disabled}>
           Turn Scout mode on or off. Cannot be on together with SBX.
+      --sbx-profile <NAME>
+          Load one of SBC's SBX profiles: the five SBX effects' switches and levels, the Smart Volume mode, Scout Mode          and the SBX switch, e.g. "Gaming" or "adventure and action". The other --sbx-* options in the same          command are applied afterwards. The settings for the output currently in use are taken, as read from the          G6. Profiles: Gaming, Music, Movie, AdventureAndAction, ApexLegend, ArenaOfValor, BattleRoyale, CallofDutySeries, CounterStrikeGlobalOffensive, Cyberpunk2077, DeathStranding, DoomEternal, Dota2, DrivingSimulation, EFT, Fortnite, FPS, GenshinImpact, LeagueOfLegends, MetalGearSolidVThePhantomPain, MOBA, Overwatch, PlayerUnknown, ProjectCars, Rainbow6Siege, RDR2, RealTimeStrategy, RocketLeague, RPG, Stadium, TheWitcher3WildHunt.
+      --sbx-profile-output <{Speakers,Headphones}>
+          Take the profile's settings for this output instead of the one in use.
 
 Equalizer:
       --eq <{Enabled|Disabled}>

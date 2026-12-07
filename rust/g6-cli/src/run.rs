@@ -20,6 +20,7 @@ use g6_proto::memory::OutputSettings;
 use g6_proto::model::Output;
 use g6_proto::numtext::float_text;
 use g6_proto::plan::Host;
+use g6_proto::sbx_profiles::find_sbx_profile;
 use g6_proto::wire::{Batch, ProtoError};
 
 /// Reads the command line. Help and version go to stdout, a usage error to stderr.
@@ -57,6 +58,12 @@ pub fn parse_cli_args(argv: &[String], io: &mut Io) -> Result<Cli, CliError> {
     if let Some(name) = &cli.eq_preset {
         match find_eq_preset(name) {
             Ok(id) => cli.eq_preset = Some(id.to_string()),
+            Err(e) => return usage_error(&e.to_string(), io),
+        }
+    }
+    if let Some(name) = &cli.sbx_profile {
+        match find_sbx_profile(name) {
+            Ok(id) => cli.sbx_profile = Some(id.to_string()),
             Err(e) => return usage_error(&e.to_string(), io),
         }
     }

@@ -12,6 +12,7 @@ use g6_proto::model::{Channels, DacFilter, DecoderMode, MicEqPreset, Output, Sma
 use g6_proto::numtext::{float_text, parse_float, parse_int, quoted};
 use g6_proto::params::EQ_BAND_LABELS;
 use g6_proto::plan::{MixerSetting, Request, SbxSetting, Volume};
+use g6_proto::sbx_profiles::profile_ids;
 
 /// The version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -104,6 +105,13 @@ fn eq_preset_help() -> String {
          --eq-band in the same command are applied afterwards. The curve for the output currently in use is taken, \
          as read from the G6. Presets: {}.",
         preset_ids().collect::<Vec<_>>().join(", ")
+    )
+}
+
+fn sbx_profile_help() -> String {
+    format!(
+        "Load one of SBC's SBX profiles: the five SBX effects' switches and levels, the Smart Volume mode, Scout Mode          and the SBX switch, e.g. \"Gaming\" or \"adventure and action\". The other --sbx-* options in the same          command are applied afterwards. The settings for the output currently in use are taken, as read from the          G6. Profiles: {}.",
+        profile_ids().collect::<Vec<_>>().join(", ")
     )
 }
 
@@ -408,6 +416,12 @@ pub struct Cli {
     #[arg(long, help_heading = SBX, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true, help = "Turn Scout mode on or off. Cannot be on together with SBX.")]
     pub scout_mode: Option<String>,
+    #[arg(long, help_heading = SBX, value_name = "NAME", help = sbx_profile_help())]
+    pub sbx_profile: Option<String>,
+    #[arg(long, help_heading = SBX, value_name = "{Speakers,Headphones}",
+          value_parser = ["Speakers", "Headphones"], hide_possible_values = true,
+          help = "Take the profile's settings for this output instead of the one in use.")]
+    pub sbx_profile_output: Option<String>,
 
     // Equalizer
     #[arg(long, help_heading = EQUALIZER, value_name = "{Enabled|Disabled}", value_parser = ED,
@@ -495,7 +509,7 @@ pub fn render_help() -> String {
 }
 
 /// Settings that only change how an action runs; not an action on their own.
-const NON_ACTION: [&str; 7] = [
+const NON_ACTION: [&str; 8] = [
     "dry_run",
     "debug",
     "json",
@@ -503,6 +517,7 @@ const NON_ACTION: [&str; 7] = [
     "lighting_effect_period",
     "lighting_effect_duration",
     "eq_preset_output",
+    "sbx_profile_output",
 ];
 
 fn to_bool(s: &str) -> bool {
@@ -737,6 +752,8 @@ impl Cli {
             ("sbx_dialog_plus_value", i(&self.sbx_dialog_plus_value)),
             ("sbx", s(&self.sbx)),
             ("scout_mode", s(&self.scout_mode)),
+            ("sbx_profile", s(&self.sbx_profile)),
+            ("sbx_profile_output", s(&self.sbx_profile_output)),
             ("eq", s(&self.eq)),
             ("eq_preamp", f(&self.eq_preamp)),
             ("eq_band", bands),
@@ -856,6 +873,13 @@ impl Cli {
                 .recording_voice_clarity_mic_eq_preset
                 .as_deref()
                 .and_then(MicEqPreset::from_name),
+            sbx_profile: self.sbx_profile.clone().map(|id| {
+                let output = self
+                    .sbx_profile_output
+                    .as_deref()
+                    .and_then(Output::from_name);
+                (id, output)
+            }),
             sbx_effects: [
                 sbx(&self.sbx_surround, self.sbx_surround_value),
                 sbx(&self.sbx_crystalizer, self.sbx_crystalizer_value),

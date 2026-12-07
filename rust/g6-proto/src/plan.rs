@@ -12,6 +12,7 @@ use crate::model::{
     SmartVolumeMode,
 };
 use crate::numtext::{parse_float, quoted};
+use crate::sbx_profiles;
 use crate::wire::{Batch, HidReport, ProtoError, UsbRequest, refuse};
 
 /// A volume and the channels it goes to.
@@ -71,6 +72,9 @@ pub struct Request {
     pub mic_smart_volume: Option<bool>,
     pub mic_eq: Option<bool>,
     pub mic_eq_preset: Option<MicEqPreset>,
+    /// An SBX profile name (see [`sbx_profiles::find_sbx_profile`]) and the output whose settings to write; without
+    /// one, the output in use. Written before the single SBX settings, so those win.
+    pub sbx_profile: Option<(String, Option<Output>)>,
     /// In [`SbxControl::ALL`] order.
     pub sbx_effects: [SbxSetting; 5],
     pub smart_volume_mode: Option<SmartVolumeMode>,
@@ -120,6 +124,7 @@ pub enum Action {
     MicSmartVolume(bool),
     MicEq(bool),
     MicEqPreset(MicEqPreset),
+    SbxProfile(String, Option<Output>),
     SbxSwitch(SbxControl, bool),
     SbxLevel(SbxControl, i64),
     SmartVolumeMode(SmartVolumeMode),
@@ -211,6 +216,11 @@ impl Request {
         v.extend(self.mic_eq.map(A::MicEq));
         v.extend(self.mic_eq_preset.map(A::MicEqPreset));
 
+        v.extend(
+            self.sbx_profile
+                .clone()
+                .map(|(name, output)| A::SbxProfile(name, output)),
+        );
         // SBX features, switch before level; Smart Volume's mode follows its level
         for (f, s) in SbxControl::ALL.into_iter().zip(self.sbx_effects) {
             v.extend(s.enabled.map(|x| A::SbxSwitch(f, x)));
@@ -336,6 +346,14 @@ impl Action {
             A::MicSmartVolume(on) => hid(cmd::mic_smart_volume(*on)),
             A::MicEq(on) => hid(cmd::mic_eq(*on)),
             A::MicEqPreset(p) => hid(cmd::mic_eq_preset(*p)),
+            A::SbxProfile(name, output) => {
+                let output = output.unwrap_or_else(|| host.current_output());
+                let mut v = Vec::new();
+                for a in sbx_profiles::sbx_profile(name, output)?.actions() {
+                    v.extend(a.batches(host)?);
+                }
+                v
+            }
             A::SbxSwitch(f, on) => hid(cmd::sbx_switch(*f, *on)),
             A::SbxLevel(f, p) => hid(cmd::sbx_level(*f, *p)?),
             A::SmartVolumeMode(m) => hid(cmd::smart_volume_mode(*m)),

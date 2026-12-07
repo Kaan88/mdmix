@@ -1,0 +1,1617 @@
+{
+ "note": "SoundBlaster Command's G6 SBX profiles (%ProgramData%/Creative/SBCommand/Product/G6/Profiles, BaseProfile left out), in list order (SBC's Order field, then name). Settings Type 0 = speakers, 1 = headphones. Levels in percent (SBC stores 0..1); smart_volume_mode 0 Normal, 1 Loud, 2 Night.",
+ "profiles": {
+  "Gaming": {
+   "speakers": {
+    "surround": [
+     true,
+     12
+    ],
+    "crystalizer": [
+     true,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     12
+    ],
+    "crystalizer": [
+     true,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "Music": {
+   "speakers": {
+    "surround": [
+     true,
+     50
+    ],
+    "crystalizer": [
+     true,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     50
+    ],
+    "crystalizer": [
+     true,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "Movie": {
+   "speakers": {
+    "surround": [
+     true,
+     67
+    ],
+    "crystalizer": [
+     true,
+     65
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     40
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     67
+    ],
+    "crystalizer": [
+     true,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "AdventureAndAction": {
+   "speakers": {
+    "surround": [
+     true,
+     30
+    ],
+    "crystalizer": [
+     true,
+     20
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     30
+    ],
+    "crystalizer": [
+     true,
+     20
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "ApexLegend": {
+   "speakers": {
+    "surround": [
+     true,
+     20
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     20
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "ArenaOfValor": {
+   "speakers": {
+    "surround": [
+     true,
+     50
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     true,
+     30
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     50
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     true,
+     30
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "BattleRoyale": {
+   "speakers": {
+    "surround": [
+     true,
+     25
+    ],
+    "crystalizer": [
+     true,
+     35
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     true,
+     15
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     67
+    ],
+    "crystalizer": [
+     true,
+     40
+    ],
+    "bass": [
+     true,
+     30
+    ],
+    "smart_volume": [
+     true,
+     20
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "CallofDutySeries": {
+   "speakers": {
+    "surround": [
+     true,
+     30
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     50
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     20
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "CounterStrikeGlobalOffensive": {
+   "speakers": {
+    "surround": [
+     true,
+     20
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     20
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "Cyberpunk2077": {
+   "speakers": {
+    "surround": [
+     true,
+     67
+    ],
+    "crystalizer": [
+     true,
+     20
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     20
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     70
+    ],
+    "crystalizer": [
+     true,
+     20
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     40
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "DeathStranding": {
+   "speakers": {
+    "surround": [
+     true,
+     50
+    ],
+    "crystalizer": [
+     true,
+     20
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     true,
+     20
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     67
+    ],
+    "crystalizer": [
+     true,
+     20
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     20
+    ],
+    "dialog_plus": [
+     true,
+     20
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "DoomEternal": {
+   "speakers": {
+    "surround": [
+     true,
+     40
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     60
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     45
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "Dota2": {
+   "speakers": {
+    "surround": [
+     false,
+     67
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     true,
+     30
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     false,
+     67
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     true,
+     30
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "DrivingSimulation": {
+   "speakers": {
+    "surround": [
+     true,
+     12
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     12
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "EFT": {
+   "speakers": {
+    "surround": [
+     true,
+     20
+    ],
+    "crystalizer": [
+     true,
+     20
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     50
+    ],
+    "crystalizer": [
+     true,
+     20
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "Fortnite": {
+   "speakers": {
+    "surround": [
+     true,
+     25
+    ],
+    "crystalizer": [
+     true,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     55
+    ],
+    "crystalizer": [
+     true,
+     40
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "FPS": {
+   "speakers": {
+    "surround": [
+     true,
+     25
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     55
+    ],
+    "crystalizer": [
+     true,
+     40
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "GenshinImpact": {
+   "speakers": {
+    "surround": [
+     true,
+     40
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     60
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "LeagueOfLegends": {
+   "speakers": {
+    "surround": [
+     false,
+     67
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     true,
+     30
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     false,
+     67
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     true,
+     30
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "MetalGearSolidVThePhantomPain": {
+   "speakers": {
+    "surround": [
+     true,
+     50
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     50
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "MOBA": {
+   "speakers": {
+    "surround": [
+     true,
+     50
+    ],
+    "crystalizer": [
+     true,
+     40
+    ],
+    "bass": [
+     true,
+     25
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     true,
+     30
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     67
+    ],
+    "crystalizer": [
+     true,
+     50
+    ],
+    "bass": [
+     true,
+     30
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     true,
+     30
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "Overwatch": {
+   "speakers": {
+    "surround": [
+     true,
+     67
+    ],
+    "crystalizer": [
+     true,
+     20
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     67
+    ],
+    "crystalizer": [
+     true,
+     20
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "PlayerUnknown": {
+   "speakers": {
+    "surround": [
+     true,
+     45
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     45
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "ProjectCars": {
+   "speakers": {
+    "surround": [
+     true,
+     40
+    ],
+    "crystalizer": [
+     true,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     40
+    ],
+    "crystalizer": [
+     true,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "Rainbow6Siege": {
+   "speakers": {
+    "surround": [
+     true,
+     35
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     20
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     60
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "RDR2": {
+   "speakers": {
+    "surround": [
+     true,
+     50
+    ],
+    "crystalizer": [
+     true,
+     20
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     true,
+     20
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     67
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     true,
+     20
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     true,
+     40
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "RealTimeStrategy": {
+   "speakers": {
+    "surround": [
+     false,
+     67
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     50
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     false,
+     67
+    ],
+    "crystalizer": [
+     true,
+     30
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     50
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "RocketLeague": {
+   "speakers": {
+    "surround": [
+     true,
+     50
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     50
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     false,
+     74
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "RPG": {
+   "speakers": {
+    "surround": [
+     true,
+     35
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     true,
+     20
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     true,
+     15
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     35
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     true,
+     20
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     true,
+     15
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "Stadium": {
+   "speakers": {
+    "surround": [
+     true,
+     40
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     74
+    ],
+    "dialog_plus": [
+     true,
+     30
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     40
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     74
+    ],
+    "dialog_plus": [
+     true,
+     30
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  },
+  "TheWitcher3WildHunt": {
+   "speakers": {
+    "surround": [
+     true,
+     65
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   },
+   "headphones": {
+    "surround": [
+     true,
+     65
+    ],
+    "crystalizer": [
+     false,
+     50
+    ],
+    "bass": [
+     false,
+     50
+    ],
+    "smart_volume": [
+     true,
+     30
+    ],
+    "dialog_plus": [
+     false,
+     50
+    ],
+    "smart_volume_mode": 0,
+    "scout_mode": false,
+    "sbx": true
+   }
+  }
+ }
+}

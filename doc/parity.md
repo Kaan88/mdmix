@@ -22,6 +22,7 @@ AudioControl interface (needs the kernel driver detached on Linux).
 | SBX Smart Volume on/off + level + Night/Loud | ✅ | ✅ | HID | mode = `9606` (0 Normal, 1 Loud, 2 Night) |
 | SBX Dialog+ on/off + level | ✅ | ✅ | HID | as above |
 | SBX master switch | ✅ | ✅ | HID | write `5a2605 07 01 00 <on>`; mode register `5a260308ffff` → bit 0x01 (g6-sbc-session-c). Excludes Scout Mode |
+| SBX profiles (Gaming, Music, Movie, ...) | ✅ | via the settings | HID | app-side: `--sbx-profile NAME` (`--sbx-profile-output`) writes the five effects' switches and levels, the Smart Volume mode, Scout Mode and the SBX switch from SBC's profile files (`%ProgramData%/Creative/SBCommand/Product/G6/Profiles`, 31 profiles without `BaseProfile`, settings type 0 = speakers / 1 = headphones, assumed from the EQ presets' order). Not written: Bass `XOver` (always 80) and `SubWooferGain` (always false). The files hold no EQ; whether SBC also loads the same-named EQ preset is unconfirmed (capture to check) |
 | Mic boost 0/10/20/30 dB | ✅ | ✅ | HID | `5a3c0201` → `5a3c0401 00 02 <dB>` |
 | Voice clarity on/off, noise reduction, AEC, smart volume | ✅ | ✅ | HID | `95 04` NR (what `--recording-voice-clarity` writes), `95 05` NR level, `95 00` AEC, `95 2c` smart volume; Voice Clarity = mode bit 0x04, no own write (SBC turns it off with the last effect) |
 | Mic EQ on/off + presets | ✅ | ✅ | HID | `95 13` switch, `95 14–1b` gains matched to `MicrophoneEqualizerPreset` (PRESET_1/2 band `17` fixed: 2 dB, was ~0) |
