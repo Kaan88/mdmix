@@ -100,11 +100,16 @@ fn selected_source(hal: &mut dyn Hal, dev: DeviceId) -> Option<(u32, String)> {
     Some((id, source_key(&name).to_string()))
 }
 
-/// The id of the input source Windows calls `name`.
+/// Whether `name` is the playback side's; names match ignoring case, as on Windows.
+fn is_playback(name: &str) -> bool {
+    name.eq_ignore_ascii_case(PLAYBACK_NAME)
+}
+
+/// The id of the input source Windows calls `name` (ignoring case, as on Windows).
 fn source_id(hal: &mut dyn Hal, dev: DeviceId, name: &str) -> Result<u32, String> {
     hal.data_sources(dev, Flow::Recording)
         .into_iter()
-        .find(|(_, n)| source_key(n) == name)
+        .find(|(_, n)| source_key(n).eq_ignore_ascii_case(name))
         .map(|(id, _)| id)
         .ok_or_else(|| format!("The G6 has no input called {name} on macOS."))
 }
@@ -119,14 +124,14 @@ fn endpoint_device(
     let dev = g6(hal)?;
     match (flow, endpoint) {
         (_, None) => Ok(dev),
-        (Flow::Playback, Some(PLAYBACK_NAME)) => Ok(dev),
+        (Flow::Playback, Some(name)) if is_playback(name) => Ok(dev),
         (Flow::Playback, Some(name)) => {
             Err(format!("The G6 has no output called {name} on macOS."))
         }
         (Flow::Recording, Some(name)) => {
-            source_id(hal, dev, name)?;
+            let id = source_id(hal, dev, name)?;
             match selected_source(hal, dev) {
-                Some((_, now)) if now == name => Ok(dev),
+                Some((now_id, _)) if now_id == id => Ok(dev),
                 Some((_, now)) => Err(format!(
                     "macOS sets the volume of the G6's selected input only, which is {now}, not {name}."
                 )),
@@ -253,10 +258,13 @@ pub(crate) fn set_endpoint_volume(
         .collect();
     let (wrote, after) = write_levels(hal, dev, flow, &want);
     let percent = percent.clamp(0, 100);
-    if near(
-        loudest(&after).and_then(|(_, v)| percent_of_scalar(f64::from(v))),
-        percent,
-    ) {
+    // Every channel must read back as written, so a channel left behind (and the balance it changes) is an error.
+    let each = want.iter().all(|&(el, v)| {
+        let got = after.iter().find(|(e, _)| *e == el).map(|(_, g)| *g);
+        let pct = |x: f32| percent_of_scalar(f64::from(x));
+        got.is_some_and(|g| pct(v).is_some_and(|p| near(pct(g), p)))
+    });
+    if each {
         return Ok(());
     }
     Err(format!(
@@ -370,18 +378,20 @@ pub(crate) const NO_COMMUNICATION_ROLE: &str =
     "macOS has no default communication device; only Device can be set there.";
 
 /// Makes the G6 the default device of `flow`; for an input, `endpoint` (`None`: the selected one) is selected first.
+/// macOS has one default role, so `Both` (the CLI's default) is that role and `Communication` alone is refused.
 pub(crate) fn set_default_endpoint_of(
     hal: &mut dyn Hal,
     flow: Flow,
     endpoint: Option<&str>,
     role: crate::settings::DefaultRole,
 ) -> Result<(), String> {
-    if role.communication() {
+    if !role.device() {
         return Err(NO_COMMUNICATION_ROLE.into());
     }
     let dev = g6(hal)?;
     let want_source = match (flow, endpoint) {
-        (Flow::Playback, None | Some(PLAYBACK_NAME)) => None,
+        (Flow::Playback, None) => None,
+        (Flow::Playback, Some(name)) if is_playback(name) => None,
         (Flow::Playback, Some(name)) => {
             return Err(format!("The G6 has no output called {name} on macOS."));
         }
@@ -389,16 +399,22 @@ pub(crate) fn set_default_endpoint_of(
         (Flow::Recording, None) => None,
     };
     let mut wrote = Ok(());
-    if let Some((id, _)) = want_source
-        && hal.data_source(dev, flow) != Some(id)
-        && let Err(e) = hal.set_data_source(dev, flow, id)
+    if let Some((id, name)) = &want_source
+        && hal.data_source(dev, flow) != Some(*id)
     {
-        wrote = Err(e);
+        let set = hal.set_data_source(dev, flow, *id);
+        // The input first: a source that did not take leaves the default device alone, so nothing is half done.
+        if hal.data_source(dev, flow) != Some(*id) {
+            return Err(format!(
+                "macOS did not select the G6's {name} ({}); the default input was left alone.",
+                why(set)
+            ));
+        }
     }
     if hal.default_device(flow) != Some(dev)
         && let Err(e) = hal.set_default_device(flow, dev)
     {
-        wrote = wrote.and(Err(e));
+        wrote = Err(e);
     }
     let is_default = hal.default_device(flow) == Some(dev);
     let source_ok = want_source
@@ -424,7 +440,7 @@ pub(crate) fn set_default_endpoint(
     endpoint: &str,
     role: crate::settings::DefaultRole,
 ) -> Result<(), String> {
-    let flow = if endpoint == PLAYBACK_NAME {
+    let flow = if is_playback(endpoint) {
         Flow::Playback
     } else {
         Flow::Recording
@@ -515,7 +531,8 @@ fn format_device(
 ) -> Result<DeviceId, String> {
     let dev = g6(hal)?;
     match (flow, endpoint) {
-        (_, None) | (Flow::Playback, Some(PLAYBACK_NAME)) => Ok(dev),
+        (_, None) => Ok(dev),
+        (Flow::Playback, Some(name)) if is_playback(name) => Ok(dev),
         (Flow::Playback, Some(name)) => {
             Err(format!("The G6 has no output called {name} on macOS."))
         }

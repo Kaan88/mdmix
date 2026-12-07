@@ -26,6 +26,8 @@ struct Fake {
     deaf: bool,
     /// Writes fail with this error and change nothing.
     fail: Option<&'static str>,
+    /// A channel element whose volume writes change nothing.
+    stuck: Option<u32>,
     writes: usize,
 }
 
@@ -77,6 +79,7 @@ impl Fake {
             formats: offered(),
             deaf: false,
             fail: None,
+            stuck: None,
             writes: 0,
         }
     }
@@ -150,7 +153,7 @@ impl Hal for Fake {
         v: f32,
     ) -> Result<(), String> {
         assert_eq!(dev, G6);
-        if self.write()? {
+        if self.write()? && self.stuck != Some(element) {
             self.side(flow).volume[element as usize - 1] = v;
         }
         Ok(())
@@ -351,19 +354,57 @@ fn the_default_device_and_the_input_it_records_from() {
     )
     .unwrap();
     assert_eq!(f.writes, before);
-    for role in [DefaultRole::Communication, DefaultRole::Both] {
-        assert_eq!(
-            set_default_endpoint(&mut f, "Speakers", role).unwrap_err(),
-            NO_COMMUNICATION_ROLE
-        );
-    }
+    // macOS has one role: Both (the CLI's default) is it, Communication alone is refused
+    set_default_endpoint(&mut f, "Speakers", DefaultRole::Both).unwrap();
+    assert_eq!(
+        set_default_endpoint(&mut f, "Speakers", DefaultRole::Communication).unwrap_err(),
+        NO_COMMUNICATION_ROLE
+    );
     assert_eq!(f.writes, before);
+    // a source that did not take leaves the default input alone
+    f.default = [G6, 81];
+    f.deaf = true;
+    let e = set_default_endpoint(&mut f, "What U Hear", DefaultRole::Device).unwrap_err();
+    assert_eq!(
+        e,
+        "macOS did not select the G6's What U Hear (the value did not change); the default input was left alone."
+    );
+    assert_eq!((f.default, f.source), ([G6, 81], 2));
+    assert_eq!(f.writes, before + 1);
+    // the source took, the default device did not
+    f.deaf = false;
+    f.fail = None;
+    f.source = 4;
     f.deaf = true;
     let e = set_default_endpoint(&mut f, "What U Hear", DefaultRole::Device).unwrap_err();
     assert_eq!(
         e,
         "macOS did not make the G6's What U Hear the default input (the value did not change)."
     );
+}
+
+#[test]
+fn a_channel_left_behind_fails_the_volume() {
+    let mut f = Fake::new();
+    f.out.volume = vec![1.0, 0.5];
+    f.stuck = Some(2);
+    let e = set_endpoint_volume(&mut f, Flow::Playback, None, 50).unwrap_err();
+    assert_eq!(
+        e,
+        "macOS did not take 50% for the G6's output (the value did not change); it is 50%."
+    );
+    assert_eq!(f.out.volume, vec![0.5, 0.5]);
+}
+
+#[test]
+fn names_match_ignoring_case_as_on_windows() {
+    let mut f = Fake::new();
+    set_default_endpoint(&mut f, "speakers", DefaultRole::Both).unwrap();
+    assert_eq!(f.default[0], G6);
+    set_endpoint_volume(&mut f, Flow::Recording, Some("line in"), 40).unwrap();
+    set_default_endpoint(&mut f, "spdif in", DefaultRole::Device).unwrap();
+    assert_eq!((f.default[1], f.source), (G6, 3));
+    assert!(read_formats(&mut f, Flow::Playback, Some("SPEAKERS")).is_some());
 }
 
 #[test]

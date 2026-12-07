@@ -106,7 +106,7 @@ fn get_vec<T: Copy>(obj: AudioObjectID, a: AudioObjectPropertyAddress) -> Option
         return None;
     }
     // SAFETY: Core Audio wrote `size` bytes, whole `T`s of plain data.
-    unsafe { v.set_len(size as usize / size_of::<T>()) };
+    unsafe { v.set_len((size as usize / size_of::<T>()).min(n)) };
     Some(v)
 }
 
@@ -263,11 +263,18 @@ impl Hal for CoreAudio {
         element: u32,
         v: f32,
     ) -> Result<(), String> {
+        let v = v.clamp(0.0, 1.0);
         set(
             dev,
             addr(kAudioDevicePropertyVolumeScalar, scope(flow), element),
-            &v.clamp(0.0, 1.0),
-        )
+            &v,
+        )?;
+        // The device moves in steps, so near enough is there.
+        settle(|| {
+            self.volume(dev, flow, element)
+                .is_some_and(|g| (g - v).abs() < 0.01)
+        });
+        Ok(())
     }
 
     fn mute(&mut self, dev: DeviceId, flow: Flow, element: u32) -> Option<bool> {
@@ -279,7 +286,9 @@ impl Hal for CoreAudio {
             dev,
             addr(kAudioDevicePropertyMute, scope(flow), element),
             &u32::from(m),
-        )
+        )?;
+        settle(|| self.mute(dev, flow, element) == Some(m));
+        Ok(())
     }
 
     fn data_sources(&mut self, dev: DeviceId, flow: Flow) -> Vec<(u32, String)> {
