@@ -7,7 +7,8 @@ on:
 
 concurrency:
   group: rust-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A newer push to the same branch makes the older run moot.
+  cancel-in-progress: true
 
 jobs:
   check:
