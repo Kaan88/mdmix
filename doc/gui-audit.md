@@ -86,7 +86,7 @@ backdrop, palettes (`theme`, `tokens`).
 | `pages.rs` 1988 lines: eight pages | `pages/`: one file per page, plus `endpoint` (the gear panel Playback and Recording share) and `speakers` (the speaker test) |
 | `app.rs` 3019 lines | `app/`: `mod` (state, drawing, the loop), `pointer`, `keyboard`, `device`, `settings`, `tray` |
 | `desk.rs`, `intent.rs`, `worker.rs`, `frame.rs`, `chain.rs`: half of each was tests | Tests beside each file (`<name>_tests.rs`), the toolkit's own convention |
-| The 220 px label column and its exceptions | Gone: a measured column per card. A label longer than a quarter of the row does not widen the column, its control follows it. The rows under a gear are a grid of their own, so opening a gear moves nothing above it |
+| The 220 px label column and its exceptions | Gone: a measured column per card. A label longer than a third of the row, or than 220 px (now the most the column may be, not what it always is), does not widen the column: its control follows it. The rows under a gear are a grid of their own, so opening a gear moves nothing above it |
 | "May it write, and what does a click do" written out as the same `match` at eight call sites | `Env::slide_hit`, `Env::open_hit`, beside the `toggle_hit` there was |
 | Hover, pressed, focused and disabled worked out differently per control | One rule each in `Env` (`over`, `is_pressed`, `focused`, `held`), turned into the widget's `Look` in `kit/widgets.rs` |
 | The sidebar's volume region was the whole row, 30 px wider than the track the slider was drawn in, so the thumb sat off the pointer in a drag | The region is the track |
@@ -102,7 +102,7 @@ Kept in g6-gui behind a module of its own, or worked round as noted.
 | Needed here | Where it lives now | What the toolkit would need |
 |---|---|---|
 | A slider filled from its middle (balance, EQ gains, Bass and Treble) | `kit/bipolar.rs` (toolkit sizes and colours; a test checks only the fill differs) | `Slider::bipolar()` as `Knob::bipolar()` has, drawn by `slider::draw` |
-| A slider with no value (a level Windows has not given) | `kit::bipolar::track` | `slider::Look` or `draw_track` for "not known" |
+| A slider or a knob with no value (a level not read yet) | `kit::bipolar::track`; `dial.rs` draws the knob's track alone | A "not known" look on `slider` and `knob` |
 | A switch with no value | A dash drawn in `kit::widgets::switch` | A third, indeterminate look for `toggle` |
 | A reading in the middle of a knob | `dial.rs` draws the number over `draw_knob` | `draw_knob_with(.., label)`; the pointer line then starts outside the label |
 | A control that is out of use but still works (an effect that is bypassed) | `kit::widgets::dimmed`, a palette mixed towards the ground | A `Look::quiet` beside `disabled`, on every control |

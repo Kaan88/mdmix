@@ -3,7 +3,9 @@
 //!
 //! The rows of a card are a grid of four columns: the labels, a leading icon (a mute), the controls and a trailing
 //! icon (the gear). The label column is as wide as the longest label of the card and no wider, so every control
-//! starts on one line and sits right after its label; nothing is a fixed number of pixels from the card's edge. The
+//! starts on one line and sits right after its label; nothing is a fixed number of pixels from the card's edge. A
+//! label that would take more than its share of the row ([`LABEL_SHARE`], [`LABEL_MAX`]) is left out of the column
+//! and has its control after itself. The
 //! rows set in under another row (an endpoint's settings behind its gear) are a grid of their own, so opening them
 //! does not move the rows above. A control that does not fit beside the column goes under its label.
 
@@ -321,7 +323,7 @@ impl Grids {
             }
             // A label too long for its share of the row does not widen the column: its control follows it.
             let w = label_w(p, r) + LABEL_GAP;
-            if w <= (inner_w - indent) * LABEL_SHARE {
+            if w <= ((inner_w - indent) * LABEL_SHARE).min(LABEL_MAX) {
                 cols.label = cols.label.max(w);
             }
         }

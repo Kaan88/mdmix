@@ -58,9 +58,10 @@ pub const PICK_GAP: f32 = 6.0;
 pub const ROW_H: f32 = 40.0;
 /// The room between the longest label of a card and the controls' column.
 pub const LABEL_GAP: f32 = 20.0;
-/// The most of a row's width its label column may take: a longer label does not widen the column, its control
-/// follows it.
-pub const LABEL_SHARE: f32 = 0.25;
+/// The most a card's label column may take: a third of the row, and never more than [`LABEL_MAX`]. A longer label
+/// does not widen the column; its control follows it.
+pub const LABEL_SHARE: f32 = 1.0 / 3.0;
+pub const LABEL_MAX: f32 = 220.0;
 /// How far a row that belongs to the one above it (an endpoint's settings) is set in.
 pub const CHILD_INDENT: f32 = 16.0;
 /// The room a row's mute icon takes before its control.

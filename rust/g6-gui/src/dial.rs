@@ -10,7 +10,7 @@
 //! (`doc/gui-audit.md`).
 
 use mdshared_ui::anim::fluent;
-use mdshared_ui::gfx::{Face, Painter, Rect};
+use mdshared_ui::gfx::{Face, Painter, Rect, mix};
 use mdshared_ui::knob::{self, Knob};
 use mdshared_ui::slider::{self, Slider};
 
@@ -62,7 +62,23 @@ pub fn draw(
         disabled: !hit.acts(),
         buffered: None,
     };
-    knob::draw_knob(p, &pal, r, &model, look);
+    if shown.is_some() {
+        knob::draw_knob(p, &pal, r, &model, look);
+    } else {
+        // Not read: the knob's track alone, where `draw_knob` puts it. A pointer would say "zero".
+        let arc_r = r.w.min(r.h) / 2.0 - 1.0 - knob::KNOB_RING / 2.0;
+        let quiet = mix(pal.line, pal.text, 0.18);
+        p.arc(
+            r.cx(),
+            r.cy(),
+            arc_r,
+            knob::KNOB_RING,
+            model.angle_of(0.0),
+            model.angle_of(1.0),
+            quiet,
+            1.0,
+        );
+    }
     let ink = if lit && hit.acts() {
         pal.text
     } else {
