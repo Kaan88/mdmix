@@ -83,6 +83,10 @@ Source: "{#BinDir}\g6.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
+[InstallDelete]
+; A reinstall with the desktop shortcut unticked removes the one an earlier install made.
+Type: files; Name: "{autodesktop}\{#AppName}.lnk"; Tasks: not desktopicon
+
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
@@ -171,7 +175,14 @@ end;
 procedure AddToPath(const Dir: String);
 var Paths: String;
 begin
-  if not RegQueryStringValue(PathRoot, PathKey, 'Path', Paths) then Paths := '';
+  if not RegQueryStringValue(PathRoot, PathKey, 'Path', Paths) then begin
+    // A Path that exists but cannot be read as a string must not be overwritten.
+    if RegValueExists(PathRoot, PathKey, 'Path') then begin
+      Log('PATH not changed: the Path value exists but could not be read');
+      exit;
+    end;
+    Paths := '';
+  end;
   if PathHas(Paths, Dir) then exit;
   if (Paths <> '') and (Copy(Paths, Length(Paths), 1) <> ';') then Paths := Paths + ';';
   RegWriteExpandStringValue(PathRoot, PathKey, 'Path', Paths + Dir);
@@ -193,13 +204,19 @@ begin
       NewPaths := NewPaths + Part;
     end;
   end;
-  RegWriteExpandStringValue(PathRoot, PathKey, 'Path', NewPaths);
+  if NewPaths = '' then begin
+    if not RegDeleteValue(PathRoot, PathKey, 'Path') then Log('Could not delete the empty Path value');
+  end else
+    RegWriteExpandStringValue(PathRoot, PathKey, 'Path', NewPaths);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then begin
-    if WizardIsTaskSelected('addtopath') then AddToPath(ExpandConstant('{app}'))
+    // A folder with ';' in its name cannot be a PATH entry.
+    if Pos(';', ExpandConstant('{app}')) > 0 then
+      Log('PATH not changed: the install folder contains a semicolon')
+    else if WizardIsTaskSelected('addtopath') then AddToPath(ExpandConstant('{app}'))
     else RemoveFromPath(ExpandConstant('{app}'));
     if not WizardIsTaskSelected('autostart') then RemoveOurRunValue;
   end;
