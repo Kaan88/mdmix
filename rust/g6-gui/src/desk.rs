@@ -44,6 +44,9 @@ pub struct Pending {
     pub before: Option<Val>,
     /// It is Undo re-sending an old value.
     pub undo: bool,
+    /// Another control took over from this slider while its gesture was open: its answer says nothing about Undo,
+    /// which keeps the step of the control that displaced it.
+    pub displaced: bool,
 }
 
 /// The slider in hand.
@@ -54,6 +57,8 @@ struct Held {
     sent: Option<(Instant, Val)>,
     /// A value that came too soon after the last write: sent when its time comes.
     waiting: Option<Val>,
+    /// The read-back of the newest value came while the slider was still held (and was left for the release).
+    read_back: bool,
 }
 
 /// What Undo would do: set `setting` back from `after` to `before`.
@@ -88,6 +93,8 @@ pub struct Desk {
     /// A drag's waiting value whose slider was left for another control before its time came: sent by the next
     /// `tick`, so the newest value of a slider is never lost.
     flush: Option<(Setting, Val)>,
+    /// What the desk has to say that no call of the window caused (a flushed write that could not be built).
+    notice: Option<Toast>,
     pub undo: Option<Undo>,
     /// The pending values a read left unanswered, with their follow-up schedule.
     settling: BTreeMap<Setting, Settle>,
@@ -191,6 +198,7 @@ impl Desk {
     ) -> Result<Option<Cmd>, Toast> {
         if m.conn != Conn::Connected || !m.have_status {
             self.held = None;
+            self.flush = None;
             return Err(Toast::about(
                 s,
                 "The G6 is not connected, so nothing was changed.",
@@ -212,6 +220,7 @@ impl Desk {
                 val: v,
                 before,
                 undo,
+                displaced: false,
             },
         );
         // A new value replaces whatever the last one was waiting for.
@@ -222,9 +231,19 @@ impl Desk {
         // A drag of another setting is left behind (or a click ends it): what it still had waiting goes first.
         if let Some(h) = self.held
             && h.setting != s
-            && let Some(w) = h.waiting
+            && let Some(p) = self.pending.get_mut(&h.setting)
         {
-            self.flush = Some((h.setting, w));
+            p.displaced = true;
+            if let Some(w) = h.waiting {
+                self.flush = Some((h.setting, w));
+            } else {
+                // Nothing waiting: its last write is on its way, and a follow-up read settles it if its own
+                // read-back is not taken (it was skipped while the slider was held).
+                self.settling.entry(h.setting).or_insert(Settle {
+                    start: now,
+                    reads: 0,
+                });
+            }
         }
         match phase {
             Phase::Click => {
@@ -238,9 +257,13 @@ impl Desk {
                         setting: s,
                         sent: None,
                         waiting: None,
+                        read_back: false,
                     },
                 };
-                self.held = Some(held);
+                self.held = Some(Held {
+                    read_back: false,
+                    ..held
+                });
                 let due = held.sent.is_none_or(|(at, _)| now >= at + THROTTLE);
                 if due {
                     self.sent_now(s, v, now);
@@ -293,7 +316,18 @@ impl Desk {
     /// The waiting value of a drag, once its time has come.
     pub fn tick(&mut self, m: &Model, now: Instant) -> Option<Cmd> {
         if let Some((s, v)) = self.flush.take() {
-            return self.send(m, s, v).ok();
+            if m.conn != Conn::Connected {
+                self.pending.remove(&s);
+                return None;
+            }
+            return match self.send(m, s, v) {
+                Ok(c) => Some(c),
+                Err(t) => {
+                    self.pending.remove(&s);
+                    self.notice = Some(t);
+                    None
+                }
+            };
         }
         let h = self.held?;
         let v = h.waiting?;
@@ -302,6 +336,49 @@ impl Desk {
         }
         self.sent_now(h.setting, v, now);
         self.send(m, h.setting, v).ok()
+    }
+
+    /// A toast the desk left for the window (`tick` can only return a command).
+    pub fn take_notice(&mut self) -> Option<Toast> {
+        self.notice.take()
+    }
+
+    /// The gesture of a slider moved by keys ends (a key came up, or the keyboard left it). A value still waiting
+    /// goes now as the release; otherwise nothing is written again: the last write stands, and when its read-back
+    /// already came (it was left for this moment) it is settled here, else the worker's read-back or a follow-up read
+    /// settles it. A tap is one write, not two.
+    pub fn end_gesture(
+        &mut self,
+        m: &mut Model,
+        s: Setting,
+        now: Instant,
+    ) -> (Option<Cmd>, Option<Toast>) {
+        let Some(h) = self.held.filter(|h| h.setting == s) else {
+            return (None, None);
+        };
+        self.held = None;
+        if let Some(v) = h.waiting {
+            return match self.send(m, s, v) {
+                Ok(c) => (Some(c), None),
+                Err(t) => {
+                    self.pending.remove(&s);
+                    (None, Some(t))
+                }
+            };
+        }
+        let Some(p) = self.pending.get(&s).copied() else {
+            return (None, None);
+        };
+        if h.read_back {
+            let (mut good, mut bad) = (None, None);
+            self.answer(m, s, p, now, &mut good, &mut bad);
+            return (None, bad.or(good));
+        }
+        self.settling.entry(s).or_insert(Settle {
+            start: now,
+            reads: 0,
+        });
+        (None, None)
     }
 
     /// Ctrl+Z: the last confirmed setting goes back to the value it had, as a new write.
@@ -333,6 +410,7 @@ impl Desk {
             let had = !self.pending.is_empty();
             self.pending.clear();
             self.held = None;
+            self.flush = None;
             self.settling.clear();
             return if wrote || had {
                 Some(Toast {
@@ -372,6 +450,9 @@ impl Desk {
             }
             if self.dragging() == Some(w.setting) {
                 // The drag goes on; its release settles it.
+                if let Some(h) = &mut self.held {
+                    h.read_back = true;
+                }
                 continue;
             }
             self.answer(m, w.setting, p, now, &mut good, &mut bad);
@@ -539,6 +620,9 @@ impl Desk {
     }
 
     fn remember(&mut self, s: Setting, p: Pending, after: Val) {
+        if p.displaced {
+            return;
+        }
         self.undo = match p.before {
             Some(before) if s.undoable() && !p.undo && before != after => Some(Undo {
                 setting: s,
@@ -1093,6 +1177,94 @@ mod tests {
         let c = rig.desk.tick(&rig.m, rig.t);
         rig.run(c.into_iter().collect());
         assert_eq!(a.current(&rig.m), Some(Val::Int(21)));
+    }
+
+    /// Taps at about ten a second: one write each (the key-down's), none for the key-up, and each settles.
+    #[test]
+    fn key_taps_write_once_each_and_settle() {
+        let mut rig = Rig::new();
+        let s = Setting::EffectLevel(1);
+        for i in 0..5 {
+            let c = rig.act(s, Val::Int(10 + i), Phase::Drag);
+            assert!(c.is_some(), "tap {i} writes at once");
+            rig.run(c.into_iter().collect());
+            rig.later(100);
+            let (c, toast) = rig.desk.end_gesture(&mut rig.m, s, rig.t);
+            assert!(c.is_none(), "the key-up writes nothing");
+            assert!(toast.is_some(), "tap {i} is settled");
+            assert!(rig.desk.pending.is_empty());
+            assert_eq!(s.current(&rig.m), Some(Val::Int(10 + i)));
+        }
+        assert_eq!(rig.dev.writes.len(), 5);
+        assert!(rig.desk.undo.is_some());
+    }
+
+    /// A key-up before the read-back came: the worker's answer settles it as it comes.
+    #[test]
+    fn a_key_up_before_the_read_back_leaves_it_to_the_answer() {
+        let mut rig = Rig::new();
+        let s = Setting::EffectLevel(1);
+        let c = rig.act(s, Val::Int(10), Phase::Drag);
+        let (none, toast) = rig.desk.end_gesture(&mut rig.m, s, rig.t);
+        assert!(none.is_none() && toast.is_none());
+        assert!(rig.desk.pending.contains_key(&s));
+        rig.run(c.into_iter().collect());
+        assert!(rig.desk.pending.is_empty());
+        assert_eq!(s.current(&rig.m), Some(Val::Int(10)));
+    }
+
+    /// A value waiting when the keyboard leaves: it goes as the release.
+    #[test]
+    fn a_key_up_sends_a_waiting_value() {
+        let mut rig = Rig::new();
+        let s = Setting::EffectLevel(1);
+        let mut cmds: Vec<Cmd> = rig.act(s, Val::Int(10), Phase::Drag).into_iter().collect();
+        assert!(rig.act(s, Val::Int(11), Phase::Drag).is_none());
+        let (c, _) = rig.desk.end_gesture(&mut rig.m, s, rig.t);
+        cmds.extend(c);
+        rig.run(cmds);
+        assert_eq!(s.current(&rig.m), Some(Val::Int(11)));
+        assert!(rig.desk.pending.is_empty());
+    }
+
+    /// A control that takes over from a held slider keeps the Undo step: the slider's own answer, flushed or settled
+    /// later, does not replace it.
+    #[test]
+    fn a_displaced_slider_does_not_take_the_undo_step() {
+        let before = |rig: &Rig| rig.desk.undo.map(|u| u.setting);
+        // Nothing waiting: the slider's write is on its way, a follow-up read settles it.
+        let mut rig = Rig::new();
+        let a = Setting::EffectLevel(1);
+        let c = rig.act(a, Val::Int(10), Phase::Drag);
+        rig.run(c.into_iter().collect());
+        rig.click(Setting::Sbx, Val::On(false));
+        assert_eq!(before(&rig), Some(Setting::Sbx));
+        rig.later(2000);
+        while rig.follow() {}
+        assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
+        assert_eq!(before(&rig), Some(Setting::Sbx));
+        // A value waiting: it is flushed after the click and still leaves the click's step.
+        let mut rig = Rig::new();
+        let mut cmds: Vec<Cmd> = rig.act(a, Val::Int(10), Phase::Drag).into_iter().collect();
+        assert!(rig.act(a, Val::Int(11), Phase::Drag).is_none());
+        cmds.extend(rig.act(Setting::Sbx, Val::On(false), Phase::Click));
+        cmds.extend(rig.desk.tick(&rig.m, rig.t));
+        rig.run(cmds);
+        assert_eq!(a.current(&rig.m), Some(Val::Int(11)));
+        assert_eq!(before(&rig), Some(Setting::Sbx));
+    }
+
+    /// A flushed value is dropped, with its pending entry, when the G6 is no longer there to take it.
+    #[test]
+    fn a_flushed_value_is_not_sent_to_a_g6_that_went_away() {
+        let mut rig = Rig::new();
+        let (a, b) = (Setting::EffectLevel(1), Setting::EffectLevel(2));
+        let _ = rig.act(a, Val::Int(10), Phase::Drag);
+        let _ = rig.act(a, Val::Int(11), Phase::Drag);
+        let _ = rig.act(b, Val::Int(10), Phase::Drag);
+        rig.m.conn = Conn::Away("gone".into());
+        assert!(rig.desk.tick(&rig.m, rig.t).is_none());
+        assert!(!rig.desk.pending.contains_key(&a));
     }
 
     #[test]

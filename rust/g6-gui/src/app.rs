@@ -1163,7 +1163,15 @@ impl App {
         if self.capture.is_some() {
             return matches!(
                 name,
-                K::Left | K::Right | K::Up | K::Down | K::PageUp | K::PageDown | K::Home | K::End
+                K::Left
+                    | K::Right
+                    | K::Up
+                    | K::Down
+                    | K::PageUp
+                    | K::PageDown
+                    | K::Home
+                    | K::End
+                    | K::Tab
             );
         }
         if self.mods.ctrl || self.mods.alt {
@@ -1212,10 +1220,14 @@ impl App {
         if self.desk.dragging() != Some(s) {
             return;
         }
-        let shown = self.desk.shown(&self.model);
-        if let Some(v) = s.current(&shown) {
-            self.intent(s, v, Phase::Release);
+        let (cmd, toast) = self.desk.end_gesture(&mut self.model, s, Instant::now());
+        if let Some(c) = cmd {
+            self.send(c);
         }
+        if let Some(t) = toast {
+            self.say(t);
+        }
+        self.redraw();
     }
 
     /// The keyboard leaves its slider, after the keys' gesture is ended.
@@ -1249,10 +1261,13 @@ impl App {
         let (s, r) = order[to];
         self.release_keys();
         self.slider_focus = Some(s);
-        if r.y < self.view.y {
-            self.scroll_by(self.view.y - r.y + 12.0);
-        } else if r.bottom() > self.view.bottom() {
-            self.scroll_by(self.view.bottom() - r.bottom() - 12.0);
+        // The sidebar's slider is beside the page: nothing to scroll.
+        if r.x >= self.view.x {
+            if r.y < self.view.y {
+                self.scroll_by(self.view.y - r.y + 12.0);
+            } else if r.bottom() > self.view.bottom() {
+                self.scroll_by(self.view.bottom() - r.bottom() - 12.0);
+            }
         }
         self.redraw();
         true
@@ -1261,7 +1276,25 @@ impl App {
     fn key(&mut self, event_loop: &ActiveEventLoop, event: &winit::event::KeyEvent) {
         if event.state != ElementState::Pressed {
             // A nudge key coming up ends the keys' gesture: the last value is sent as the release and read back.
-            if self.dialog.is_none() && self.fx.pick.is_none() && self.fx.menu.is_none() {
+            use keys::KeyName as K;
+            let nudge_key = matches!(
+                keys::key_name(&event.logical_key),
+                Some(
+                    K::Left
+                        | K::Right
+                        | K::Up
+                        | K::Down
+                        | K::PageUp
+                        | K::PageDown
+                        | K::Home
+                        | K::End
+                )
+            );
+            if nudge_key
+                && self.dialog.is_none()
+                && self.fx.pick.is_none()
+                && self.fx.menu.is_none()
+            {
                 self.release_keys();
             }
             return;
@@ -1553,6 +1586,10 @@ impl ApplicationHandler<UserEvent> for App {
             self.redraw();
         }
         // A write the G6 didn't answer for is asked again, at 1 s, 3 s and 7 s; at 8 s the desk gives up and says so.
+        if let Some(t) = self.desk.take_notice() {
+            self.say(t);
+            self.redraw();
+        }
         if let Some(cmd) = self.desk.follow_up(now) {
             self.send(cmd);
             self.redraw();

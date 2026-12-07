@@ -1717,6 +1717,25 @@ mod tests {
     use mdshared_text::Bitmap;
     use mdshared_ui::gfx::Gfx;
 
+    /// A slider keeps where it was drawn: scrolled out of the view, or added after `clip_from` (the sidebar's), it is
+    /// still in the list the keyboard walks.
+    #[test]
+    fn sliders_are_listed_whole_whether_or_not_they_are_in_view() {
+        let mut h = Hits::default();
+        let start = h.len();
+        let (a, b) = (Setting::EffectLevel(0), Setting::EffectLevel(1));
+        h.add(Hit::Slide(a), Rect::new(0.0, 10.0, 100.0, 20.0));
+        h.add(Hit::Slide(b), Rect::new(0.0, 500.0, 100.0, 20.0));
+        h.clip_from(start, Rect::new(0.0, 0.0, 200.0, 100.0));
+        h.add(
+            Hit::Slide(Setting::MasterVolume),
+            Rect::new(0.0, 600.0, 100.0, 20.0),
+        );
+        assert!(h.rect_of(Hit::Slide(b)).is_none(), "cut out of the hits");
+        let all: Vec<Setting> = h.slides().map(|(s, _)| s).collect();
+        assert_eq!(all, [a, b, Setting::MasterVolume]);
+    }
+
     #[test]
     fn hits_answer_the_last_one_drawn() {
         let mut h = Hits::default();

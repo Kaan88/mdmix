@@ -326,7 +326,12 @@ tests and shots, not by resizing the live window.
   the slider; the generic row slider, the EQ bands and preamp, and the mixer faders all use it). With the colour
   picker open its keys were already the toolkit's (arrows move the marker, Shift for more, Tab between parts); they
   now go as `Phase::Drag` instead of `Click`, so a held arrow is coalesced, and accept or close sends what waited.
-  The keys' gesture ends with a `Phase::Release` of the value shown on key-up, and also when focus moves (press, Tab,
+  The keys' gesture ends on key-up of a nudge key (`Desk::end_gesture`): a value still waiting goes as the release;
+  otherwise nothing is written again (a tap is one write), and the last write is settled by its read-back, or by a
+  follow-up read when it hasn't come. A slider another control displaces gets the same, and its answer never takes
+  the Undo step from the control that displaced it. The sidebar's Master volume slider is in the Tab order (last) and
+  rings too. Any press, including a chain stage or the Direct mode pill, takes the keyboard off the slider. The
+  gesture also ends and also when focus moves (press, Tab,
   Escape, page switch, window focus lost), so the write is read back, settled (toast, spring back) and undoable; the
   desk sends a coalesced value that was waiting when another control takes over (`Desk::flush`). Accepting the picker
   after keys sends the colour as the release. Tab order and scrolling use the sliders' unclipped rects

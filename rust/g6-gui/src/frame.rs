@@ -438,12 +438,13 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         env.anim
             .value("side-volume", f32::from(v) / 100.0, fluent::MOVE)
     });
-    kit::slider(p, &live, track, frac, false, live.pane);
     let bind = if vol.is_some() {
         Bind::Live(Setting::MasterVolume)
     } else {
         Bind::Off(Why::NoEndpoint)
     };
+    env.focus_ring(p, bind, track, live.pane);
+    kit::slider(p, &live, track, frac, false, live.pane);
     let hit = match (env.gate(bind), frac) {
         (Ok(s), Some(_)) => Hit::Slide(s),
         (Ok(_), None) => Hit::Inert(Why::NotRead),
