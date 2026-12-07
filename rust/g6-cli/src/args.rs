@@ -7,13 +7,11 @@ use clap::{ArgAction, CommandFactory, FromArgMatches, Parser};
 
 use crate::argparse::Early;
 
-use g6_proto::apply::{MixerSetting, Request, SbxSetting, Volume};
 use g6_proto::eq_presets::preset_ids;
-use g6_proto::equalizer::EQ_BAND_FREQS;
-use g6_proto::pyfmt::{py_float, py_int, py_repr, py_str_repr};
-use g6_proto::types::{
-    Channels, DecoderMode, MicEqPreset, Output, PlaybackFilter, SmartVolumeSpecial,
-};
+use g6_proto::model::{Channels, DacFilter, DecoderMode, MicEqPreset, Output, SmartVolumeMode};
+use g6_proto::numtext::{float_text, parse_float, parse_int, quoted};
+use g6_proto::params::EQ_BAND_LABELS;
+use g6_proto::plan::{MixerSetting, Request, SbxSetting, Volume};
 
 /// The version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -65,11 +63,11 @@ fn int_0_100_step_20(s: &str) -> Result<i64, String> {
 }
 
 fn any_int(s: &str) -> Result<i64, String> {
-    py_int(s).ok_or_else(|| format!("invalid int value: {}", py_str_repr(s)))
+    parse_int(s).ok_or_else(|| format!("invalid int value: {}", quoted(s)))
 }
 
 fn any_float(s: &str) -> Result<f64, String> {
-    py_float(s).ok_or_else(|| format!("invalid float value: {}", py_str_repr(s)))
+    parse_float(s).ok_or_else(|| format!("invalid float value: {}", quoted(s)))
 }
 
 /// A time option: NaN and the infinities are refused.
@@ -80,13 +78,13 @@ fn seconds(s: &str) -> Result<f64, String> {
     } else {
         Err(format!(
             "must be a finite number of seconds, got {}",
-            py_str_repr(s)
+            quoted(s)
         ))
     }
 }
 
 fn filter_names() -> [&'static str; 4] {
-    PlaybackFilter::ALL.map(PlaybackFilter::name)
+    DacFilter::ALL.map(DacFilter::name)
 }
 
 fn mic_eq_preset_names() -> Vec<&'static str> {
@@ -96,7 +94,7 @@ fn mic_eq_preset_names() -> Vec<&'static str> {
 fn eq_band_help() -> String {
     format!(
         "Set one band to a gain in dB, e.g. --eq-band 1k -2.5; may be repeated. FREQ is one of {}.",
-        EQ_BAND_FREQS.join(", ")
+        EQ_BAND_LABELS.join(", ")
     )
 }
 
@@ -520,9 +518,9 @@ impl Cli {
     /// Every option's name and its value as text (`None` when not given, `True`/`False` for switches), in help order.
     pub fn py_values(&self) -> Vec<(&'static str, String)> {
         let none = || "None".to_string();
-        let s = |v: &Option<String>| v.as_deref().map_or_else(none, py_str_repr);
+        let s = |v: &Option<String>| v.as_deref().map_or_else(none, quoted);
         let i = |v: &Option<i64>| v.map_or_else(none, |v| v.to_string());
-        let f = |v: &Option<f64>| v.map_or_else(none, py_repr);
+        let f = |v: &Option<f64>| v.map_or_else(none, float_text);
         let b = |v: bool| if v { "True" } else { "False" }.to_string();
         let list = |items: Vec<String>| format!("[{}]", items.join(", "));
         let rgb = self
@@ -534,7 +532,7 @@ impl Cli {
                 v.as_chunks::<2>()
                     .0
                     .iter()
-                    .map(|pair| list(pair.iter().map(|x| py_str_repr(x)).collect()))
+                    .map(|pair| list(pair.iter().map(|x| quoted(x)).collect()))
                     .collect(),
             )
         });
@@ -555,7 +553,7 @@ impl Cli {
             ("playback_volume", i(&self.playback_volume)),
             (
                 "playback_volume_channels",
-                py_str_repr(&self.playback_volume_channels),
+                quoted(&self.playback_volume_channels),
             ),
             (
                 "playback_speakers_to_stereo",
@@ -606,7 +604,7 @@ impl Cli {
             ),
             (
                 "mixer_monitoring_line_in_volume_channels",
-                py_str_repr(&self.mixer_monitoring_line_in_volume_channels),
+                quoted(&self.mixer_monitoring_line_in_volume_channels),
             ),
             (
                 "mixer_monitoring_external_mic_mute",
@@ -618,7 +616,7 @@ impl Cli {
             ),
             (
                 "mixer_monitoring_external_mic_volume_channels",
-                py_str_repr(&self.mixer_monitoring_external_mic_volume_channels),
+                quoted(&self.mixer_monitoring_external_mic_volume_channels),
             ),
             (
                 "mixer_monitoring_spdif_in_mute",
@@ -630,7 +628,7 @@ impl Cli {
             ),
             (
                 "mixer_monitoring_spdif_in_volume_channels",
-                py_str_repr(&self.mixer_monitoring_spdif_in_volume_channels),
+                quoted(&self.mixer_monitoring_spdif_in_volume_channels),
             ),
             (
                 "mixer_recording_line_in_mute",
@@ -642,7 +640,7 @@ impl Cli {
             ),
             (
                 "mixer_recording_line_in_volume_channels",
-                py_str_repr(&self.mixer_recording_line_in_volume_channels),
+                quoted(&self.mixer_recording_line_in_volume_channels),
             ),
             (
                 "mixer_recording_external_mic_mute",
@@ -654,7 +652,7 @@ impl Cli {
             ),
             (
                 "mixer_recording_external_mic_volume_channels",
-                py_str_repr(&self.mixer_recording_external_mic_volume_channels),
+                quoted(&self.mixer_recording_external_mic_volume_channels),
             ),
             (
                 "mixer_recording_spdif_in_mute",
@@ -666,7 +664,7 @@ impl Cli {
             ),
             (
                 "mixer_recording_spdif_in_volume_channels",
-                py_str_repr(&self.mixer_recording_spdif_in_volume_channels),
+                quoted(&self.mixer_recording_spdif_in_volume_channels),
             ),
             (
                 "mixer_recording_what_u_hear_mute",
@@ -678,7 +676,7 @@ impl Cli {
             ),
             (
                 "mixer_recording_what_u_hear_volume_channels",
-                py_str_repr(&self.mixer_recording_what_u_hear_volume_channels),
+                quoted(&self.mixer_recording_what_u_hear_volume_channels),
             ),
             ("recording_mute", s(&self.recording_mute)),
             (
@@ -687,7 +685,7 @@ impl Cli {
             ),
             (
                 "recording_mic_recording_volume_channels",
-                py_str_repr(&self.recording_mic_recording_volume_channels),
+                quoted(&self.recording_mic_recording_volume_channels),
             ),
             ("recording_mic_boost_db", i(&self.recording_mic_boost_db)),
             (
@@ -700,7 +698,7 @@ impl Cli {
             ),
             (
                 "recording_mic_monitoring_volume_channels",
-                py_str_repr(&self.recording_mic_monitoring_volume_channels),
+                quoted(&self.recording_mic_monitoring_volume_channels),
             ),
             ("recording_voice_clarity", s(&self.recording_voice_clarity)),
             (
@@ -789,10 +787,10 @@ impl Cli {
             headphones_to_7_1: self.playback_headphones_to_7_1,
             direct_mode: b(&self.playback_direct_mode),
             spdif_out_direct_mode: b(&self.playback_spdif_out_direct_mode),
-            playback_filter: self
+            dac_filter: self
                 .playback_filter
                 .as_deref()
-                .and_then(PlaybackFilter::from_name),
+                .and_then(DacFilter::from_name),
             decoder_mode: self
                 .decoder_mode
                 .as_deref()
@@ -865,13 +863,10 @@ impl Cli {
                 sbx(&self.sbx_smart_volume, self.sbx_smart_volume_value),
                 sbx(&self.sbx_dialog_plus, self.sbx_dialog_plus_value),
             ],
-            smart_volume_special: self.sbx_smart_volume_special_value.as_deref().map(|v| {
-                if v == "Night" {
-                    SmartVolumeSpecial::Night
-                } else {
-                    SmartVolumeSpecial::Loud
-                }
-            }),
+            smart_volume_mode: self
+                .sbx_smart_volume_special_value
+                .as_deref()
+                .and_then(SmartVolumeMode::from_name),
             sbx: b(&self.sbx),
             scout_mode: b(&self.scout_mode),
             eq: b(&self.eq),

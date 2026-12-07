@@ -26,9 +26,10 @@ Phases 1 and 2 are done (step G0 of `doc/gui-plan.md`), and the HID half of phas
 `g6-proto`, `g6-device` (HID through `hidapi`), `g6-cli` (binary `g6`) and `g6-testui`, a throwaway egui test
 harness. Build, test and fixture commands are in `rust/README.md`.
 
-- **`g6-proto`**: every packet builder, enum and value range, the EQ presets, the lighting effects, the status
-  queries and parsers with a pure `collect_status`, and the order of writes in one place (`apply::Request::actions`).
-  Python's number formatting (`repr`, `format(x, 'g')`, half-even `round`) is in `pyfmt`.
+- **`g6-proto`**: one parameter table (`params`) that drives both the writes and the status reads, the other
+  write shapes (`commands`), the volume curves (`curves`), the settings as values (`model`), the EQ presets, the
+  lighting effects, the status queries with a pure `collect_status`, and the order of writes in one place
+  (`plan::Request::actions`). The number text the CLI prints and reads is in `numtext`.
 - **`g6-cli`**: Python's `main` step by step (parse, profile save/load, status, apply, lighting effect), behind a
   `Transport` trait (a recording transport and a dry-run one; tests answer status queries from transcripts) and an
   `Env` trait (status read, toggle state file, clock, output meter). `argparse.rs` reads the command line the way

@@ -24,7 +24,7 @@ The binary is `target/release/g6-testui(.exe)`.
 - Controls: output Speakers/Headphones, SBX, Scout Mode, each SBX effect's switch and level, EQ on/off, EQ preset
   (with the output whose curve it applies), Direct mode, DAC filter, decoder mode, and logo lighting (colour + on,
   off).
-- Each control builds a `g6_proto::apply::Request` with one setting and sends it the way the `g6` CLI does:
+- Each control builds a `g6_proto::plan::Request` with one setting and sends it the way the `g6` CLI does:
   `Request::actions`, then `Action::batches`, then `HidTransport::send_hid`. No command bytes are made up here.
   After each write it reads the status back.
 - The log at the bottom shows what the transport prints with `--debug`: each report as `00` + 64 bytes in hex, and

@@ -10,15 +10,15 @@ use crate::pyval::decode_text_file;
 use crate::status_fmt::format_status_with_mixer;
 use crate::transport::Transport;
 use crate::{CliError, Io, os_error_text};
-use g6_proto::apply::Host;
+use g6_proto::commands::{colour_frame, static_colour};
 use g6_proto::effects::{
     Effect, FRAME_INTERVAL_S, LevelFollower, MUSIC_FLOOR_DB, effect_frame, level_to_brightness,
 };
 use g6_proto::eq_presets::find_eq_preset;
-use g6_proto::lighting::{lighting_enable_set_rgb, lighting_frame};
-use g6_proto::packet::{Batch, ProtoError};
-use g6_proto::pyfmt::py_repr;
-use g6_proto::types::Output;
+use g6_proto::model::Output;
+use g6_proto::numtext::float_text;
+use g6_proto::plan::Host;
+use g6_proto::wire::{Batch, ProtoError};
 
 /// Reads the command line. Help and version go to stdout, a usage error to stderr.
 pub fn parse_cli_args(argv: &[String], io: &mut Io) -> Result<Cli, CliError> {
@@ -210,7 +210,7 @@ impl CliHost<'_> {
 }
 
 impl Host for CliHost<'_> {
-    fn next_toggle_state(&mut self) -> Result<Output, ProtoError> {
+    fn toggle_target(&mut self) -> Result<Output, ProtoError> {
         self.toggle().map_err(ProtoError)
     }
 
@@ -300,7 +300,7 @@ pub fn run_lighting_effect(
     if period <= 0.0 {
         return Err(CliError::msg(format!(
             "--lighting-effect-period must be greater than 0 (got {})",
-            py_repr(period)
+            float_text(period)
         )));
     }
     let mut meter: Option<Box<dyn FnMut() -> f64>> = None;
@@ -360,7 +360,7 @@ pub fn run_lighting_effect(
                     _ => None,
                 };
                 let (r, g, b, brightness) = effect_frame(effect, t, period, frame_rgb, level)?;
-                let reports = lighting_frame(r.into(), g.into(), b.into(), brightness.into())?;
+                let reports = colour_frame(r.into(), g.into(), b.into(), brightness.into())?;
                 if quiet {
                     device.send_hid(&reports, &mut io::sink())?;
                 } else {
@@ -378,7 +378,7 @@ pub fn run_lighting_effect(
     })();
 
     let [r, g, b] = rgb.unwrap_or([255, 0, 0]);
-    device.send_hid(&lighting_enable_set_rgb(r, g, b)?, io.out)?;
+    device.send_hid(&static_colour(r, g, b)?, io.out)?;
     streamed?;
     Ok(frames)
 }

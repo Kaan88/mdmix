@@ -5,10 +5,10 @@
 
 use crate::pyval::{PyVal, dumps_indent2};
 use g6_osaudio::{EndpointEntry, Mixer, format_mixer_rows};
-use g6_proto::equalizer::EQ_BAND_FREQS;
-use g6_proto::pyfmt::py_g;
+use g6_proto::model::{DacFilter, SbxFeature};
+use g6_proto::numtext::short_g;
+use g6_proto::params::EQ_BAND_LABELS;
 use g6_proto::status::DeviceStatus;
-use g6_proto::types::{PlaybackFilter, SbxEffect};
 
 fn opt<T>(v: Option<T>, f: impl FnOnce(T) -> PyVal) -> PyVal {
     v.map_or(PyVal::None, f)
@@ -74,7 +74,7 @@ pub fn mixer_to_pyval(m: &Mixer) -> PyVal {
 pub fn status_to_pyval_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>) -> PyVal {
     let sbx = opt(st.sbx.as_ref(), |effects| {
         PyVal::Dict(
-            SbxEffect::ALL
+            SbxFeature::ALL
                 .iter()
                 .zip(effects)
                 .map(|(e, state)| {
@@ -89,7 +89,7 @@ pub fn status_to_pyval_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>) -> P
     });
     let bands = opt(st.eq_bands_db.as_ref(), |bands| {
         PyVal::Dict(
-            EQ_BAND_FREQS
+            EQ_BAND_LABELS
                 .iter()
                 .zip(bands)
                 .map(|(f, db)| (f.to_string(), opt(*db, PyVal::Float)))
@@ -196,9 +196,10 @@ pub fn format_status_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>, as_jso
     if as_json {
         return dumps_indent2(&status_to_pyval_with_mixer(st, mixer));
     }
-    let dac = st.dac_filter.as_ref().map(|code| {
-        PlaybackFilter::from_name(code).map_or(code.clone(), |f| f.label().to_string())
-    });
+    let dac = st
+        .dac_filter
+        .as_ref()
+        .map(|code| DacFilter::from_name(code).map_or(code.clone(), |f| f.label().to_string()));
     let mut sections: Vec<(&str, Vec<(String, String)>)> = Vec::new();
     let mut section = |title: &'static str, rows: Vec<(&str, Cell)>| {
         let rows = rows
@@ -240,19 +241,19 @@ pub fn format_status_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>, as_jso
         ("scout mode", switch(st.scout_mode)),
     ];
     if let Some(effects) = &st.sbx {
-        for (effect, state) in SbxEffect::ALL.iter().zip(effects) {
+        for (effect, state) in SbxFeature::ALL.iter().zip(effects) {
             let mut value = format!("{}, level {}", on_off(state.enabled), level(state.level));
-            if *effect == SbxEffect::SmartVolume
+            if *effect == SbxFeature::SmartVolume
                 && let Some(mode) = st.smart_volume_mode.as_ref().filter(|m| !m.is_empty())
             {
                 value += &format!(", preset {mode}");
             }
             let label = match effect {
-                SbxEffect::Surround => "surround",
-                SbxEffect::Crystalizer => "crystalizer",
-                SbxEffect::Bass => "bass",
-                SbxEffect::SmartVolume => "smart volume",
-                SbxEffect::DialogPlus => "Dialog+",
+                SbxFeature::Surround => "surround",
+                SbxFeature::Crystalizer => "crystalizer",
+                SbxFeature::Bass => "bass",
+                SbxFeature::SmartVolume => "smart volume",
+                SbxFeature::DialogPlus => "Dialog+",
             };
             sbx.push((label, Cell::Text(value)));
         }
@@ -260,9 +261,9 @@ pub fn format_status_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>, as_jso
     section("SBX", sbx);
     let mut eq = vec![("equalizer", switch(st.eq_enabled))];
     if let Some(bands) = &st.eq_bands_db {
-        let db = |v: Option<f64>| v.map_or("unknown".into(), py_g);
+        let db = |v: Option<f64>| v.map_or("unknown".into(), short_g);
         eq.push(("preamp (dB)", Cell::Text(db(st.eq_preamp_db))));
-        let bands: Vec<String> = EQ_BAND_FREQS
+        let bands: Vec<String> = EQ_BAND_LABELS
             .iter()
             .zip(bands)
             .map(|(f, v)| format!("{f}:{}", db(*v)))

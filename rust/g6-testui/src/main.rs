@@ -2,7 +2,7 @@
 //! built on mdshared-ui (`doc/gui-plan.md`). Looks don't matter here; delete this crate once `g6-gui` exists.
 //!
 //! Every control writes to the device as soon as it's clicked (sliders on release). Each write goes through the
-//! same path as the `g6` CLI: a `g6_proto::apply::Request` with one setting, `Request::actions`, `Action::batches`,
+//! same path as the `g6` CLI: a `g6_proto::plan::Request` with one setting, `Request::actions`, `Action::batches`,
 //! and `HidTransport::send_hid`. Nothing here builds command bytes. After each write the full status is read back.
 //! Device I/O runs on a worker thread, one job at a time; the controls are disabled while it runs.
 
@@ -14,11 +14,11 @@ use eframe::egui;
 use g6_cli::hid_transport::{HidTransport, USB_NOT_BUILT};
 use g6_cli::status_fmt::format_status;
 use g6_cli::transport::Transport;
-use g6_proto::apply::{Host, Request, SbxSetting};
 use g6_proto::eq_presets;
-use g6_proto::packet::{Batch, ProtoError};
+use g6_proto::model::{DacFilter, DecoderMode, Output, SbxFeature};
+use g6_proto::plan::{Host, Request, SbxSetting};
 use g6_proto::status::DeviceStatus;
-use g6_proto::types::{DecoderMode, Output, PlaybackFilter, SbxEffect};
+use g6_proto::wire::{Batch, ProtoError};
 
 /// Log lines kept.
 const LOG_MAX: usize = 2000;
@@ -51,7 +51,7 @@ struct UiHost {
 }
 
 impl Host for UiHost {
-    fn next_toggle_state(&mut self) -> Result<Output, ProtoError> {
+    fn toggle_target(&mut self) -> Result<Output, ProtoError> {
         Err(ProtoError("the test UI has no toggle".into()))
     }
 
@@ -329,7 +329,7 @@ impl App {
             }
         });
         egui::Grid::new("sbx").num_columns(2).show(ui, |ui| {
-            for (i, effect) in SbxEffect::ALL.into_iter().enumerate() {
+            for (i, effect) in SbxFeature::ALL.into_iter().enumerate() {
                 let state = st.sbx_effect(effect).unwrap_or_default();
                 let name = effect_label(effect);
                 let flag = effect_flag(effect);
@@ -420,7 +420,7 @@ impl App {
             egui::ComboBox::from_id_salt("dac_filter")
                 .selected_text(&current)
                 .show_ui(ui, |ui| {
-                    for f in PlaybackFilter::ALL {
+                    for f in DacFilter::ALL {
                         if ui
                             .selectable_label(current == f.name(), f.label())
                             .clicked()
@@ -433,7 +433,7 @@ impl App {
                 want(
                     format!("--playback-filter {}", f.name()),
                     Request {
-                        playback_filter: Some(f),
+                        dac_filter: Some(f),
                         ..Request::default()
                     },
                 );
@@ -504,24 +504,24 @@ fn enabled(on: bool) -> &'static str {
     if on { "Enabled" } else { "Disabled" }
 }
 
-fn effect_label(e: SbxEffect) -> &'static str {
+fn effect_label(e: SbxFeature) -> &'static str {
     match e {
-        SbxEffect::Surround => "Surround",
-        SbxEffect::Crystalizer => "Crystalizer",
-        SbxEffect::Bass => "Bass",
-        SbxEffect::SmartVolume => "Smart Volume",
-        SbxEffect::DialogPlus => "Dialog+",
+        SbxFeature::Surround => "Surround",
+        SbxFeature::Crystalizer => "Crystalizer",
+        SbxFeature::Bass => "Bass",
+        SbxFeature::SmartVolume => "Smart Volume",
+        SbxFeature::DialogPlus => "Dialog+",
     }
 }
 
 /// The CLI flag for the effect's switch; its level flag adds `-value`. Only shown in the log.
-fn effect_flag(e: SbxEffect) -> &'static str {
+fn effect_flag(e: SbxFeature) -> &'static str {
     match e {
-        SbxEffect::Surround => "sbx-surround",
-        SbxEffect::Crystalizer => "sbx-crystalizer",
-        SbxEffect::Bass => "sbx-bass",
-        SbxEffect::SmartVolume => "sbx-smart-volume",
-        SbxEffect::DialogPlus => "sbx-dialog-plus",
+        SbxFeature::Surround => "sbx-surround",
+        SbxFeature::Crystalizer => "sbx-crystalizer",
+        SbxFeature::Bass => "sbx-bass",
+        SbxFeature::SmartVolume => "sbx-smart-volume",
+        SbxFeature::DialogPlus => "sbx-dialog-plus",
     }
 }
 

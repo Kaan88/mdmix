@@ -1,0 +1,312 @@
+//! From "what to change" to "what to send, in which order".
+//!
+//! A [`Request`] holds the settings to change. [`Request::actions`] puts them in write order, the one place that
+//! order is kept, and each [`Action`] builds its bytes only when it is applied, so a bad value fails after the
+//! writes before it have gone out.
+
+use crate::commands as cmd;
+use crate::eq_presets;
+use crate::model::{
+    AudioUnit, Channels, DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxFeature,
+    SmartVolumeMode,
+};
+use crate::numtext::{parse_float, quoted};
+use crate::wire::{Batch, HidReport, ProtoError, UsbRequest, refuse};
+
+/// A volume and the channels it goes to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Volume {
+    pub percent: i64,
+    pub channels: Channels,
+}
+
+/// The switch and the level of one SBX feature.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct SbxSetting {
+    pub enabled: Option<bool>,
+    pub level: Option<i64>,
+}
+
+/// The mute and the volume of one mixer unit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct MixerSetting {
+    pub mute: Option<bool>,
+    pub volume: Option<Volume>,
+}
+
+/// The settings to change; `None` and `false` leave a setting alone. A mute is `true` for muted.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Request {
+    pub toggle_output: bool,
+    pub set_output: Option<Output>,
+    pub playback_mute: Option<bool>,
+    pub playback_volume: Option<Volume>,
+    pub speakers_to_stereo: bool,
+    pub speakers_to_5_1: bool,
+    pub speakers_to_7_1: bool,
+    pub headphones_to_stereo: bool,
+    pub headphones_to_5_1: bool,
+    pub headphones_to_7_1: bool,
+    pub direct_mode: Option<bool>,
+    pub spdif_out_direct_mode: Option<bool>,
+    pub dac_filter: Option<DacFilter>,
+    pub decoder_mode: Option<DecoderMode>,
+    pub lighting_disable: bool,
+    /// Checked when applied.
+    pub lighting_rgb: Option<[i64; 3]>,
+    pub lighting_volume_ring: Option<bool>,
+    pub mixer_playback_mute: Option<bool>,
+    /// In [`AudioUnit::MIXER`] order.
+    pub mixer: [MixerSetting; 7],
+    pub recording_mute: Option<bool>,
+    pub mic_recording_volume: Option<Volume>,
+    pub mic_boost_db: Option<i64>,
+    pub mic_monitoring_mute: Option<bool>,
+    pub mic_monitoring_volume: Option<Volume>,
+    pub voice_clarity: Option<bool>,
+    pub noise_reduction_level: Option<i64>,
+    pub aec: Option<bool>,
+    pub mic_smart_volume: Option<bool>,
+    pub mic_eq: Option<bool>,
+    pub mic_eq_preset: Option<MicEqPreset>,
+    /// In [`SbxFeature::ALL`] order.
+    pub sbx_effects: [SbxSetting; 5],
+    pub smart_volume_mode: Option<SmartVolumeMode>,
+    pub sbx: Option<bool>,
+    pub scout_mode: Option<bool>,
+    pub eq: Option<bool>,
+    /// A preset name (see [`eq_presets::find_eq_preset`]) and the output whose curve to write; without one, the
+    /// output in use.
+    pub eq_preset: Option<(String, Option<Output>)>,
+    pub eq_preamp: Option<f64>,
+    /// Band label and gain as typed; both are checked when applied.
+    pub eq_bands: Vec<(String, String)>,
+    pub line_out_headphone_virtualization: Option<bool>,
+}
+
+/// One write: one setting, or for [`Action::EqPreset`] the preamp and the ten bands of a curve.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Action {
+    ToggleOutput,
+    SetOutput(Output),
+    PlaybackMute(bool),
+    PlaybackVolume(Volume),
+    SpeakersToStereo,
+    SpeakersTo5_1,
+    SpeakersTo7_1,
+    HeadphonesToStereo,
+    HeadphonesTo5_1,
+    HeadphonesTo7_1,
+    DirectMode(bool),
+    SpdifOutDirectMode(bool),
+    DacFilter(DacFilter),
+    DecoderMode(DecoderMode),
+    LightingDisable,
+    LightingRgb([i64; 3]),
+    LightingVolumeRing(bool),
+    MixerPlaybackMute(bool),
+    MixerMute(AudioUnit, bool),
+    MixerVolume(AudioUnit, Volume),
+    RecordingMute(bool),
+    MicRecordingVolume(Volume),
+    MicBoost(i64),
+    MicMonitoringMute(bool),
+    MicMonitoringVolume(Volume),
+    VoiceClarity(bool),
+    NoiseReductionLevel(i64),
+    Aec(bool),
+    MicSmartVolume(bool),
+    MicEq(bool),
+    MicEqPreset(MicEqPreset),
+    SbxSwitch(SbxFeature, bool),
+    SbxLevel(SbxFeature, i64),
+    SmartVolumeMode(SmartVolumeMode),
+    ModeSwitch(ModeSwitch, bool),
+    Eq(bool),
+    EqPreset(String, Option<Output>),
+    EqPreamp(f64),
+    EqBand(String, String),
+    LineOutHeadphoneVirtualization(bool),
+}
+
+/// What some actions need to ask the program that applies them.
+pub trait Host {
+    /// For [`Action::ToggleOutput`]: the output to switch to (the host remembers it for next time).
+    fn toggle_target(&mut self) -> Result<Output, ProtoError>;
+    /// For a preset without an output: the output in use, Headphones when it can't be told.
+    fn current_output(&mut self) -> Output;
+}
+
+impl Request {
+    /// The actions, in write order.
+    pub fn actions(&self) -> Vec<Action> {
+        use Action as A;
+        let mut v: Vec<Action> = Vec::new();
+
+        // playback path
+        if self.toggle_output {
+            v.push(A::ToggleOutput);
+        } else {
+            v.extend(self.set_output.map(A::SetOutput));
+        }
+        v.extend(self.playback_mute.map(A::PlaybackMute));
+        v.extend(self.playback_volume.map(A::PlaybackVolume));
+        let layouts = [
+            (self.speakers_to_stereo, A::SpeakersToStereo),
+            (self.speakers_to_5_1, A::SpeakersTo5_1),
+            (self.speakers_to_7_1, A::SpeakersTo7_1),
+            (self.headphones_to_stereo, A::HeadphonesToStereo),
+            (self.headphones_to_5_1, A::HeadphonesTo5_1),
+            (self.headphones_to_7_1, A::HeadphonesTo7_1),
+        ];
+        v.extend(layouts.into_iter().filter(|(on, _)| *on).map(|(_, a)| a));
+        v.extend(self.direct_mode.map(A::DirectMode));
+        v.extend(self.spdif_out_direct_mode.map(A::SpdifOutDirectMode));
+        v.extend(self.dac_filter.map(A::DacFilter));
+        v.extend(self.decoder_mode.map(A::DecoderMode));
+
+        // light
+        v.extend(self.lighting_disable.then_some(A::LightingDisable));
+        v.extend(self.lighting_rgb.map(A::LightingRgb));
+        v.extend(self.lighting_volume_ring.map(A::LightingVolumeRing));
+
+        // mixer: per unit, the mute before the volume
+        v.extend(self.mixer_playback_mute.map(A::MixerPlaybackMute));
+        for (unit, m) in AudioUnit::MIXER.into_iter().zip(self.mixer) {
+            v.extend(m.mute.map(|x| A::MixerMute(unit, x)));
+            v.extend(m.volume.map(|x| A::MixerVolume(unit, x)));
+        }
+
+        // microphone
+        v.extend(self.recording_mute.map(A::RecordingMute));
+        v.extend(self.mic_recording_volume.map(A::MicRecordingVolume));
+        v.extend(self.mic_boost_db.map(A::MicBoost));
+        v.extend(self.mic_monitoring_mute.map(A::MicMonitoringMute));
+        v.extend(self.mic_monitoring_volume.map(A::MicMonitoringVolume));
+        v.extend(self.voice_clarity.map(A::VoiceClarity));
+        v.extend(self.noise_reduction_level.map(A::NoiseReductionLevel));
+        v.extend(self.aec.map(A::Aec));
+        v.extend(self.mic_smart_volume.map(A::MicSmartVolume));
+        v.extend(self.mic_eq.map(A::MicEq));
+        v.extend(self.mic_eq_preset.map(A::MicEqPreset));
+
+        // SBX features, switch before level; Smart Volume's mode follows its level
+        for (f, s) in SbxFeature::ALL.into_iter().zip(self.sbx_effects) {
+            v.extend(s.enabled.map(|x| A::SbxSwitch(f, x)));
+            v.extend(s.level.map(|x| A::SbxLevel(f, x)));
+            if f == SbxFeature::SmartVolume {
+                v.extend(self.smart_volume_mode.map(A::SmartVolumeMode));
+            }
+        }
+
+        // SBX and Scout Mode exclude each other, so whichever is being switched on goes last
+        let mut modes = [
+            (ModeSwitch::Sbx, self.sbx),
+            (ModeSwitch::ScoutMode, self.scout_mode),
+        ];
+        modes.sort_by_key(|(_, on)| *on == Some(true));
+        for (which, on) in modes {
+            v.extend(on.map(|x| A::ModeSwitch(which, x)));
+        }
+
+        // equalizer: a preset before single values, so a preamp or band given with it wins
+        v.extend(self.eq.map(A::Eq));
+        v.extend(
+            self.eq_preset
+                .clone()
+                .map(|(name, output)| A::EqPreset(name, output)),
+        );
+        v.extend(self.eq_preamp.map(A::EqPreamp));
+        v.extend(
+            self.eq_bands
+                .iter()
+                .map(|(label, db)| A::EqBand(label.clone(), db.clone())),
+        );
+
+        v.extend(
+            self.line_out_headphone_virtualization
+                .map(A::LineOutHeadphoneVirtualization),
+        );
+        v
+    }
+}
+
+fn hid(reports: Vec<HidReport>) -> Vec<Batch> {
+    vec![Batch::Hid(reports)]
+}
+
+fn usb(requests: Vec<UsbRequest>) -> Vec<Batch> {
+    vec![Batch::Usb(requests)]
+}
+
+fn output_switch(o: Output) -> Vec<Batch> {
+    let mut r = cmd::select_output(o);
+    r.extend(cmd::legacy_output_tail(o));
+    hid(r)
+}
+
+impl Action {
+    /// The batches this action sends, in order.
+    pub fn batches(&self, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoError> {
+        use Action as A;
+        Ok(match self {
+            A::ToggleOutput => output_switch(host.toggle_target()?),
+            A::SetOutput(o) => output_switch(*o),
+            A::PlaybackMute(m) | A::MixerPlaybackMute(m) => usb(cmd::mute(AudioUnit::Playback, *m)),
+            A::PlaybackVolume(v) => usb(cmd::volume(AudioUnit::Playback, v.percent, v.channels)?),
+            A::SpeakersToStereo
+            | A::SpeakersTo5_1
+            | A::SpeakersTo7_1
+            | A::HeadphonesToStereo
+            | A::HeadphonesTo5_1
+            | A::HeadphonesTo7_1 => usb(cmd::legacy_speaker_layout()),
+            A::DirectMode(on) => hid(cmd::direct_mode(*on)),
+            A::SpdifOutDirectMode(on) => hid(cmd::spdif_direct(*on)),
+            A::DacFilter(f) => hid(cmd::dac_filter(*f)),
+            A::DecoderMode(m) => hid(cmd::decoder(*m)),
+            A::LightingDisable => hid(cmd::lighting_off()),
+            A::LightingRgb([r, g, b]) => hid(cmd::static_colour(*r, *g, *b)?),
+            A::LightingVolumeRing(lit) => hid(cmd::volume_ring(*lit)),
+            A::MixerMute(unit, m) => usb(cmd::mute(*unit, *m)),
+            A::MixerVolume(unit, v) => usb(cmd::volume(*unit, v.percent, v.channels)?),
+            A::RecordingMute(m) => usb(cmd::mute(AudioUnit::RecordMic, *m)),
+            A::MicRecordingVolume(v) => {
+                usb(cmd::volume(AudioUnit::RecordMic, v.percent, v.channels)?)
+            }
+            A::MicBoost(db) => hid(cmd::mic_boost(*db)?),
+            A::MicMonitoringMute(m) => usb(cmd::mute(AudioUnit::MonitorMic, *m)),
+            A::MicMonitoringVolume(v) => {
+                usb(cmd::volume(AudioUnit::MonitorMic, v.percent, v.channels)?)
+            }
+            A::VoiceClarity(on) => hid(cmd::noise_reduction(*on)),
+            A::NoiseReductionLevel(p) => hid(cmd::noise_reduction_level(*p)?),
+            A::Aec(on) => hid(cmd::echo_cancellation(*on)),
+            A::MicSmartVolume(on) => hid(cmd::mic_smart_volume(*on)),
+            A::MicEq(on) => hid(cmd::mic_eq(*on)),
+            A::MicEqPreset(p) => hid(cmd::mic_eq_preset(*p)),
+            A::SbxSwitch(f, on) => hid(cmd::sbx_switch(*f, *on)),
+            A::SbxLevel(f, p) => hid(cmd::sbx_level(*f, *p)?),
+            A::SmartVolumeMode(m) => hid(cmd::smart_volume_mode(*m)),
+            A::ModeSwitch(which, on) => hid(cmd::mode_switch(*which, *on)),
+            A::Eq(on) => hid(cmd::eq_switch(*on)),
+            A::EqPreset(name, output) => {
+                let output = output.unwrap_or_else(|| host.current_output());
+                let (preamp, bands) = eq_presets::eq_preset_values(name, output)?;
+                let mut v = hid(cmd::eq_preamp(preamp)?);
+                for (label, db) in bands {
+                    v.push(Batch::Hid(cmd::eq_band(label, db)?));
+                }
+                v
+            }
+            A::EqPreamp(db) => hid(cmd::eq_preamp(*db)?),
+            A::EqBand(label, db) => {
+                // the gain is read before the band is looked up
+                let Some(db) = parse_float(db) else {
+                    return refuse(format!("could not convert string to float: {}", quoted(db)));
+                };
+                hid(cmd::eq_band(label, db)?)
+            }
+            A::LineOutHeadphoneVirtualization(on) => hid(cmd::line_out_virtualization(*on)),
+        })
+    }
+}

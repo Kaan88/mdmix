@@ -248,7 +248,7 @@ toolkit's, and the window handle comes from `raw-window-handle` without `unsafe`
 **Built:** the write path and the pages that need only switches, segments, sliders and dropdowns. **Not run on the
 G6:** no write in this step went to a device; everything below was checked against a fake device in the tests.
 
-- **What writes** (HID only, each control one `g6` flag, through `g6_proto::apply::Action::batches`, so the reports are
+- **What writes** (HID only, each control one `g6` flag, through `g6_proto::plan::Action::batches`, so the reports are
   the CLI's; `intent.rs`): SBX (`--sbx`), Scout Mode (`--scout-mode`), each effect's switch and level
   (`--sbx-surround`, `--sbx-surround-value`, and so for Crystalizer, Bass, Smart Volume, Dialog+), Smart Volume's Loud
   and Night (`--sbx-smart-volume-special-value`); the output (`--set-output`; sidebar, Playback, Mixer), Direct mode

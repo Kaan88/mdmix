@@ -5,7 +5,7 @@
 //! for a repeated key), reads `NaN` / `Infinity`, keeps integers of any size, and its error messages name the
 //! character position. Profiles are tiny, so speed doesn't matter.
 
-use g6_proto::pyfmt::{py_repr, py_str_repr};
+use g6_proto::numtext::{float_text, quoted};
 
 /// A value as Python's `json.loads` returns it.
 #[derive(Clone, PartialEq, Debug)]
@@ -55,8 +55,8 @@ impl PyVal {
             PyVal::Bool(true) => "True".into(),
             PyVal::Bool(false) => "False".into(),
             PyVal::Int(s) => s.clone(),
-            PyVal::Float(f) => py_repr(*f),
-            PyVal::Str(s) => py_str_repr(s),
+            PyVal::Float(f) => float_text(*f),
+            PyVal::Str(s) => quoted(s),
             PyVal::List(items) => {
                 let inner: Vec<String> = items.iter().map(PyVal::repr).collect();
                 format!("[{}]", inner.join(", "))
@@ -64,7 +64,7 @@ impl PyVal {
             PyVal::Dict(items) => {
                 let inner: Vec<String> = items
                     .iter()
-                    .map(|(k, v)| format!("{}: {}", py_str_repr(k), v.repr()))
+                    .map(|(k, v)| format!("{}: {}", quoted(k), v.repr()))
                     .collect();
                 format!("{{{}}}", inner.join(", "))
             }
@@ -142,7 +142,7 @@ fn json_float(f: f64) -> String {
     } else if f == f64::NEG_INFINITY {
         "-Infinity".into()
     } else {
-        py_repr(f)
+        float_text(f)
     }
 }
 

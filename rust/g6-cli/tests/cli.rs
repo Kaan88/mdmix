@@ -15,8 +15,8 @@ use g6_cli::run::{main_with, parse_cli_args, without_option};
 use g6_cli::transport::{FakeTransport, RecordingTransport, Transport};
 use g6_cli::{CliError, Io};
 use g6_device::Lookup;
-use g6_proto::packet::{HidReport, hex, pad_report, unhex};
 use g6_proto::status::{DeviceStatus, collect_status};
+use g6_proto::wire::{HidReport, hex, pad_report, unhex};
 use serde_json::Value;
 
 fn manifest() -> PathBuf {
@@ -554,8 +554,10 @@ fn toggle_output_follows_the_state_file() {
         toggle: toggle.clone(),
     };
     let args = dry(&argv(&["--toggle-output"]));
-    let speakers = stripped_hex(&g6_proto::playback::toggle_to_speakers()[0]);
-    let headphones = stripped_hex(&g6_proto::playback::toggle_to_headphones()[0]);
+    let speakers =
+        stripped_hex(&g6_proto::commands::select_output(g6_proto::model::Output::Speakers)[0]);
+    let headphones =
+        stripped_hex(&g6_proto::commands::select_output(g6_proto::model::Output::Headphones)[0]);
 
     // no state file yet: Speakers
     let o = run(&args, &mut env);
@@ -627,8 +629,8 @@ impl Env for ClockEnv {
 #[test]
 fn ctrl_c_stops_a_lighting_effect_and_restores_the_colour() {
     use g6_cli::run::run_lighting_effect;
+    use g6_proto::commands::static_colour;
     use g6_proto::effects::Effect;
-    use g6_proto::lighting::lighting_enable_set_rgb;
     let rec = RecordingTransport::default();
     let mut device = rec.clone();
     let mut env = ClockEnv {
@@ -659,7 +661,7 @@ fn ctrl_c_stops_a_lighting_effect_and_restores_the_colour() {
     );
     assert!(String::from_utf8(err).unwrap().contains("Ctrl+C"));
     let log = rec.log.borrow();
-    let restore = lighting_enable_set_rgb(0, 255, 0).unwrap();
+    let restore = static_colour(0, 255, 0).unwrap();
     // every frame is the same number of reports, then the static colour
     let streamed = log.hid.len() - restore.len();
     assert!(frames > 0 && streamed.is_multiple_of(frames as usize));
@@ -1029,7 +1031,7 @@ fn awkward_command_lines_are_refused_as_recorded() {
 /// `%g`, rounding to 4 and 2 places, and to a whole number.
 #[test]
 fn float_formatting_sweep() {
-    use g6_proto::pyfmt::{py_g, py_repr, py_round, py_round_int};
+    use g6_proto::numtext::{float_text, round_decimals, round_even, short_g};
     let entries = data("float_formatting.json");
     assert!(entries.len() > 700);
     let float = |s: &Value| {
@@ -1038,16 +1040,16 @@ fn float_formatting_sweep() {
     };
     for e in entries {
         let x = float(&e["bits"]);
-        assert_eq!(py_repr(x), e["repr"].as_str().unwrap(), "repr {x:e}");
-        assert_eq!(py_g(x), e["g"].as_str().unwrap(), "g {x:e}");
+        assert_eq!(float_text(x), e["repr"].as_str().unwrap(), "repr {x:e}");
+        assert_eq!(short_g(x), e["g"].as_str().unwrap(), "g {x:e}");
         for (n, key) in [(4, "round4"), (2, "round2")] {
-            let (got, want) = (py_round(x, n), float(&e[key]));
+            let (got, want) = (round_decimals(x, n), float(&e[key]));
             assert!(
                 got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
                 "{key} {x:e}"
             );
         }
-        match (py_round_int(x), e["round"].as_str()) {
+        match (round_even(x), e["round"].as_str()) {
             (Some(got), Some(want)) => assert_eq!(got.to_string(), want, "round {x:e}"),
             // past i64 there is no value; only NaN, infinities and huge numbers get there
             (None, Some(want)) => assert!(want.len() > 18, "round {x:e}: {want}"),

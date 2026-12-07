@@ -1,5 +1,5 @@
 //! The G6's volumes, mutes, speaker setup and output peak level, read and written through the operating system's
-//! audio stack (Python: `g6_os_audio.py`).
+//! audio stack.
 //!
 //! On Windows the reads go through Core Audio (`IMMDeviceEnumerator`, `IAudioEndpointVolume`, the endpoints'
 //! `IDeviceTopology`, `PKEY_AudioEndpoint_PhysicalSpeakers`, `IAudioMeterInformation`); the writes set an endpoint's
@@ -19,10 +19,10 @@
 #[allow(unsafe_code)]
 mod win;
 
-/// Python's `G6_NAME_MARKERS`.
+/// Substrings of the endpoint names Windows gives the G6.
 pub const G6_NAME_MARKERS: [&str; 2] = ["BlasterX G6", "Blaster X G6"];
 
-/// `is_g6_endpoint`: a case-insensitive substring match.
+/// Whether an endpoint is the G6's: a case-insensitive match on [`G6_NAME_MARKERS`].
 pub fn is_g6_endpoint(name: &str) -> bool {
     let name = name.to_lowercase();
     G6_NAME_MARKERS
@@ -104,7 +104,7 @@ pub struct MonitoringEntry {
     pub level_range: Option<LevelRange>,
 }
 
-/// The `mixer` dict of the status. Each list keeps insertion order, like a Python dict.
+/// The `mixer` part of the status. Each list keeps the order its entries were first seen in.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mixer {
     pub playback: Vec<(String, EndpointEntry)>,
@@ -122,7 +122,7 @@ pub const MONITORING_LABELS: [(&str, &str); 3] = [
 /// The output itself; already reported as the playback endpoint.
 pub const OUTPUT_PART: &str = "Speaker";
 
-/// `d[key] = value` on an insertion-ordered dict: an existing key keeps its place.
+/// Sets `key` in an ordered list of pairs: an existing key keeps its place.
 fn set<V>(items: &mut Vec<(String, V)>, key: &str, value: V) {
     match items.iter_mut().find(|(k, _)| k == key) {
         Some((_, v)) => *v = value,
@@ -134,7 +134,7 @@ fn set<V>(items: &mut Vec<(String, V)>, key: &str, value: V) {
 /// driver's base name.
 pub fn monitoring_label(part_name: &str) -> &str {
     let mut base = part_name;
-    // Python strips ' Volume' and then ' Mute' (each at most once, in that order).
+    // ' Volume', then ' Mute', each taken off at most once
     for suffix in [" Volume", " Mute"] {
         if let Some(b) = base.strip_suffix(suffix) {
             base = b;
@@ -146,7 +146,7 @@ pub fn monitoring_label(part_name: &str) -> &str {
         .map_or(base, |(_, v)| v)
 }
 
-/// `group_monitoring`: merge '<X> Volume' and '<X> Mute' parts. Unknown names keep the driver's name.
+/// Merges the '<X> Volume' and '<X> Mute' parts into one entry per label. Unknown names keep the driver's name.
 pub fn group_monitoring(controls: &[TopologyControl]) -> Vec<(String, MonitoringEntry)> {
     let mut out: Vec<(String, MonitoringEntry)> = Vec::new();
     for ctl in controls {
@@ -162,7 +162,7 @@ pub fn group_monitoring(controls: &[TopologyControl]) -> Vec<(String, Monitoring
             }
         };
         let entry = &mut out[idx].1;
-        // Python: `if ctl.level_db:` tests the list, so a lone 0.0 still counts
+        // a part with any level counts, a lone 0.0 included
         // The first part of a label wins, as it does for the write (`monitoring_part`), so both act on one part.
         if let (Some(first), None) = (ctl.level_db.first(), entry.level_db) {
             entry.level_db = Some(*first);
@@ -229,12 +229,12 @@ pub fn build_mixer(
     }
 }
 
-/// Python's `round(x, 2)`: the exact decimal value rounded half to even, which is what `{:.2}` does.
+/// `x` to two decimals: the exact decimal value rounded half to even, which is what `{:.2}` does.
 pub fn round2(x: f64) -> f64 {
     format!("{x:.2}").parse().unwrap_or(x)
 }
 
-/// Python's `round(scalar * 100)`: half to even. `None` where Python's `round` raises (NaN, infinity).
+/// A scalar volume as a percentage, half to even. `None` for NaN and infinity.
 pub fn round_percent(scalar: f64) -> Option<i64> {
     let v = scalar * 100.0;
     v.is_finite().then(|| v.round_ties_even() as i64)
@@ -330,7 +330,7 @@ pub fn format_mixer_rows(mixer: &Mixer) -> Vec<(String, String)> {
 }
 
 /// Playback, recording and monitoring levels of the G6, or `None` when this platform has no reader or Core Audio
-/// failed anywhere (Python's `read_mixer_safely`: the mixer is optional extra information).
+/// failed anywhere: the mixer is optional extra information.
 pub fn read_mixer() -> Option<Mixer> {
     #[cfg(windows)]
     {
@@ -538,10 +538,10 @@ mod tests {
     }
 
     #[test]
-    fn rounding_follows_python() {
+    fn rounding_is_half_to_even() {
         assert_eq!(round2(-12.345_678), -12.35);
         assert_eq!(round2(0.125), 0.12); // exact tie: half to even
-        // f32 values widened to f64, as Core Audio hands them over (0.425f32 is 42.5000011...); Python: 43
+        // f32 values widened to f64, as Core Audio hands them over (0.425f32 is 42.5000011...), so 43
         assert_eq!(round_percent(f64::from(0.425f32)), Some(43));
         assert_eq!(round_percent(0.425), Some(42)); // an exact f64 tie goes to even
         assert_eq!(round_percent(1.0), Some(100));

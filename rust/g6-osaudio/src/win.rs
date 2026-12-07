@@ -153,7 +153,7 @@ fn endpoints(en: &IMMDeviceEnumerator) -> Result<Vec<EndpointVolume>> {
                     vol.GetMute()?,
                 )
             };
-            // Python's round() raises on NaN/inf, which ends up as `mixer: null`
+            // NaN or infinity can't be rounded, which ends up as `mixer: null`
             let level_percent = round_percent(f64::from(scalar)).ok_or(E_FAIL)?;
             results.push(EndpointVolume {
                 name,
@@ -184,7 +184,7 @@ fn part_activate<T: Interface>(part: &IPart) -> Option<T> {
 }
 
 fn read_part(part: &IPart) -> Result<Option<TopologyControl>> {
-    // `IAudioVolumeLevel` is Python's `IPerChannelDbLevel` read through the IAudioVolumeLevel IID
+    // the per-channel dB level interface, read through the IAudioVolumeLevel IID
     let level = part_activate::<IAudioVolumeLevel>(part);
     let mute = part_activate::<IAudioMute>(part);
     if level.is_none() && mute.is_none() {
@@ -275,7 +275,7 @@ fn speaker_mask(en: &IMMDeviceEnumerator) -> Result<Option<u32>> {
     Ok(None)
 }
 
-/// `read_mixer` on Windows: `None` on any Core Audio error, like Python's `read_mixer_safely`.
+/// `read_mixer` on Windows: `None` on any Core Audio error.
 pub fn read_mixer() -> Option<crate::Mixer> {
     let _com = ComGuard::new();
     fn all() -> Result<crate::Mixer> {

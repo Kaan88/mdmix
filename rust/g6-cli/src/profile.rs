@@ -6,9 +6,9 @@ use std::path::Path;
 
 use crate::pyval::{LoadError, PyVal, decode_text_file, dumps_indent2, loads};
 use crate::{CliError, os_error};
-use g6_proto::equalizer::EQ_BAND_FREQS;
+use g6_proto::model::{DacFilter, MicEqPreset, SbxFeature};
+use g6_proto::params::EQ_BAND_LABELS;
 use g6_proto::status::DeviceStatus;
-use g6_proto::types::{MicEqPreset, PlaybackFilter, SbxEffect};
 
 pub const PROFILE_VERSION: i64 = 1;
 
@@ -54,7 +54,7 @@ fn ed(v: bool) -> PyVal {
 }
 
 /// The CLI flag of an SBX effect ("sbx-smart-volume").
-fn sbx_flag(effect: SbxEffect) -> String {
+fn sbx_flag(effect: SbxFeature) -> String {
     format!("sbx-{}", effect.key().replace('_', "-"))
 }
 
@@ -73,7 +73,7 @@ pub fn profile_from_status(st: &DeviceStatus) -> PyVal {
     if let Some(f) = st
         .dac_filter
         .as_deref()
-        .filter(|f| PlaybackFilter::from_name(f).is_some())
+        .filter(|f| DacFilter::from_name(f).is_some())
     {
         put("playback-filter", PyVal::str(f));
     }
@@ -92,7 +92,7 @@ pub fn profile_from_status(st: &DeviceStatus) -> PyVal {
     put_bool(&mut put, "sbx", st.sbx_enabled);
     put_bool(&mut put, "scout-mode", st.scout_mode);
     if let Some(effects) = &st.sbx {
-        for (effect, state) in SbxEffect::ALL.into_iter().zip(effects) {
+        for (effect, state) in SbxFeature::ALL.into_iter().zip(effects) {
             let flag = sbx_flag(effect);
             put_bool(&mut put, &flag, state.enabled);
             if let Some(level) = state.level {
@@ -112,7 +112,7 @@ pub fn profile_from_status(st: &DeviceStatus) -> PyVal {
         put("eq-preamp", PyVal::Float(db));
     }
     if let Some(bands) = &st.eq_bands_db {
-        let pairs = EQ_BAND_FREQS
+        let pairs = EQ_BAND_LABELS
             .iter()
             .zip(bands)
             .filter_map(|(f, db)| db.map(|db| PyVal::List(vec![PyVal::str(*f), PyVal::Float(db)])))

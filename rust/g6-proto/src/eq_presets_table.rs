@@ -1,5 +1,5 @@
-// Generated from tests/vectors/eq_presets.json (SoundBlaster Command's G6 presets, see
-// g6_spec/eq_presets.py). tests/vectors.rs checks it against the JSON. Values: preamp, then 31 Hz .. 16 kHz, dB.
+// SBC's G6 equalizer presets: preamp, then 31 Hz .. 16 kHz, in dB, for speakers and for headphones.
+// tests/vectors.rs checks this table against tests/vectors/eq_presets.json.
 
 pub(crate) const TABLE: [(&str, [f64; 11], [f64; 11]); 43] = [
     (

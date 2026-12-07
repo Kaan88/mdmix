@@ -1,8 +1,8 @@
-//! The G6 over HID, through `hidapi` (Python: `g6_core.HidInterface` and `g6_status.hid_query`).
+//! The G6 over HID, through `hidapi`: finding it, writing reports, asking a status query.
 //!
-//! The device is found the way Python finds it: enumerate vendor 0x041e / product 0x3256 and take the first entry on
-//! USB interface 4 (data sent to interface 3 is ignored by the G6). Reports go out as the report id `0x00` followed
-//! by the 64-byte payload. Nothing here builds command bytes: callers pass what `g6-proto` built.
+//! The G6 is vendor 0x041e, product 0x3256; its vendor reports go to USB interface 4 (interface 3 ignores them), so
+//! the lookup takes the first entry on interface 4. A report goes out as the report id `0x00` and the 64 bytes.
+//! Nothing here builds command bytes: callers pass what `g6-proto` built.
 //!
 //! USB Audio Control (volumes, mutes, speaker layout) isn't here yet: phase 4 of `doc/rust-port.md`.
 
@@ -11,15 +11,15 @@
 use std::ffi::{CStr, CString};
 use std::fmt;
 
-use g6_proto::packet::{HidReport, REPORT_LEN};
 use g6_proto::status::{DeviceStatus, collect_status};
+use g6_proto::wire::{HidReport, REPORT_LEN};
 use hidapi::{HidApi, HidDevice};
 
 pub const VENDOR_ID: u16 = 0x041e;
 pub const PRODUCT_ID: u16 = 0x3256;
-/// The USB interface SoundBlaster Connect talks to.
+/// The USB interface that takes the vendor reports.
 pub const HID_INTERFACE: i32 = 4;
-/// Python's `HID_READ_TIMEOUT_MS`: how long a status query waits for its answer.
+/// How long a status query waits for its answer.
 pub const HID_READ_TIMEOUT_MS: i32 = 500;
 
 /// What a status read says when the G6's HID interface cannot be found.
@@ -79,8 +79,7 @@ impl Hid {
         Ok(Hid { api })
     }
 
-    /// Enumerates the G6 again (Python's `hid.enumerate(G6_VENDOR_ID, G6_PRODUCT_ID)`) and takes the first entry
-    /// on interface 4.
+    /// Lists the G6's interfaces afresh and takes the first one numbered 4.
     pub fn lookup(&mut self) -> Result<Lookup, DeviceError> {
         self.api.reset_devices()?;
         self.api.add_devices(VENDOR_ID, PRODUCT_ID)?;
@@ -100,7 +99,7 @@ impl Hid {
         })
     }
 
-    /// Python's `find_hid_path`.
+    /// The path of interface 4, if the G6 is there.
     pub fn find_path(&mut self) -> Result<Option<CString>, DeviceError> {
         Ok(match self.lookup()? {
             Lookup::Found(p) => Some(p),
@@ -112,8 +111,8 @@ impl Hid {
         Ok(Handle(self.api.open_path(path)?))
     }
 
-    /// Python's `hid_query`: open, write the query (blocking mode), wait up to [`HID_READ_TIMEOUT_MS`] for one
-    /// answer, close. `None` when nothing came back.
+    /// One query: open, write it (blocking mode), wait up to [`HID_READ_TIMEOUT_MS`] for one answer, close.
+    /// `None` when nothing came back.
     pub fn query(&self, path: &CStr, payload: &[u8]) -> Result<Option<HidReport>, DeviceError> {
         if payload.len() > REPORT_LEN {
             return Err(DeviceError(format!(
@@ -131,7 +130,7 @@ impl Hid {
         Ok((n > 0).then_some(resp))
     }
 
-    /// Python's `read_status` without the mixer: every status query, a failed one counting as no answer.
+    /// Every status query; one that fails counts as no answer.
     pub fn read_status(&self, path: &CStr) -> DeviceStatus {
         collect_status(|p| self.query(path, p).ok().flatten())
     }
@@ -171,7 +170,7 @@ impl Handle {
         Ok(buf[..n].to_vec())
     }
 
-    /// Manufacturer, product and serial number, as Python prints them after opening.
+    /// Manufacturer, product and serial number.
     pub fn strings(&self) -> [Option<String>; 3] {
         [
             self.0.get_manufacturer_string().ok().flatten(),
@@ -179,33 +178,6 @@ impl Handle {
             self.0.get_serial_number_string().ok().flatten(),
         ]
     }
-}
-
-/// Python's `repr()` of a `bytes` value; its messages print hidapi paths that way (`b'\\\\?\\hid#...'`).
-pub fn py_bytes_repr(b: &[u8]) -> String {
-    let quote = if b.contains(&b'\'') && !b.contains(&b'"') {
-        b'"'
-    } else {
-        b'\''
-    };
-    let mut s = String::from("b");
-    s.push(char::from(quote));
-    for &c in b {
-        match c {
-            b'\\' => s.push_str("\\\\"),
-            b'\t' => s.push_str("\\t"),
-            b'\n' => s.push_str("\\n"),
-            b'\r' => s.push_str("\\r"),
-            c if c == quote => {
-                s.push('\\');
-                s.push(char::from(c));
-            }
-            0x20..=0x7e => s.push(char::from(c)),
-            c => s.push_str(&format!("\\x{c:02x}")),
-        }
-    }
-    s.push(char::from(quote));
-    s
 }
 
 #[cfg(test)]
@@ -222,18 +194,6 @@ mod tests {
         assert_eq!(unless(&|| false, ask), Some(1));
         assert_eq!(unless(&|| true, ask), None);
         assert_eq!(asked.get(), 1);
-    }
-
-    #[test]
-    fn bytes_repr_matches_python() {
-        assert_eq!(
-            py_bytes_repr(br"\\?\hid#vid_041e&pid_3256&mi_04#7&1"),
-            r"b'\\\\?\\hid#vid_041e&pid_3256&mi_04#7&1'"
-        );
-        // from Python 3.13: repr(b"a'b"), repr(b'a\'"\x01')
-        assert_eq!(py_bytes_repr(b"a'b"), r#"b"a'b""#);
-        assert_eq!(py_bytes_repr(b"a'\"\x01"), r#"b'a\'"\x01'"#);
-        assert_eq!(py_bytes_repr(b"1-2.1:1.4"), "b'1-2.1:1.4'");
     }
 
     #[test]

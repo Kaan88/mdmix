@@ -10,8 +10,8 @@ use std::time::Instant;
 use crate::CliError;
 use crate::transport::{AVAILABILITY_CHECK_INTERVAL, Transport, plural};
 use g6_device::{DeviceError, Handle, Hid, Lookup, detect_error};
-use g6_proto::packet::{HidReport, UsbRequest, hex};
 use g6_proto::status::DeviceStatus;
+use g6_proto::wire::{HidReport, UsbRequest, hex};
 
 /// What a USB Audio Control write says until phase 4.
 pub const USB_NOT_BUILT: &str = "USB Audio Control (volumes, mutes, speaker layout) isn't built yet in the Rust \

@@ -7,9 +7,9 @@
 use std::time::Instant;
 
 use g6_proto::effects::Effect;
-use g6_proto::equalizer::{EQ_BAND_FREQS, EQ_DB_MAX, EQ_DB_MIN};
+use g6_proto::model::SbxFeature;
+use g6_proto::params::{EQ_BAND_LABELS, EQ_GAIN_MAX_DB, EQ_GAIN_MIN_DB};
 use g6_proto::status::DeviceStatus;
-use g6_proto::types::SbxEffect;
 use mdshared_ui::gfx::{Face, Painter, Rect, Rgb, mix};
 use mdshared_ui::meter::{LevelMeter, draw_meter};
 
@@ -145,21 +145,21 @@ pub fn cards(
 
 // ---- SBX ---------------------------------------------------------------------------------------
 
-pub(crate) const EFFECTS: [(SbxEffect, &str, &str); 5] = [
-    (SbxEffect::Surround, "Surround", "Widens the sound stage."),
+pub(crate) const EFFECTS: [(SbxFeature, &str, &str); 5] = [
+    (SbxFeature::Surround, "Surround", "Widens the sound stage."),
     (
-        SbxEffect::Crystalizer,
+        SbxFeature::Crystalizer,
         "Crystalizer",
         "Brings back detail in compressed music.",
     ),
-    (SbxEffect::Bass, "Bass", "Adds weight to low notes."),
+    (SbxFeature::Bass, "Bass", "Adds weight to low notes."),
     (
-        SbxEffect::SmartVolume,
+        SbxFeature::SmartVolume,
         "Smart Volume",
         "Evens out loud and quiet parts.",
     ),
     (
-        SbxEffect::DialogPlus,
+        SbxFeature::DialogPlus,
         "Dialog+",
         "Lifts voices over the background.",
     ),
@@ -194,7 +194,7 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
             )
             .item(),
         ];
-        if effect == SbxEffect::SmartVolume {
+        if effect == SbxFeature::SmartVolume {
             let sel = facts::index_of(&facts::SMART_MODES, s.smart_volume_mode.as_deref());
             items.push(
                 row(
@@ -258,7 +258,7 @@ fn equalizer(m: &Model) -> Vec<Card<'static>> {
 }
 
 fn db_frac(v: f64) -> f32 {
-    ((v - EQ_DB_MIN) / (EQ_DB_MAX - EQ_DB_MIN)).clamp(0.0, 1.0) as f32
+    ((v - EQ_GAIN_MIN_DB) / (EQ_GAIN_MAX_DB - EQ_GAIN_MIN_DB)).clamp(0.0, 1.0) as f32
 }
 
 fn eq_curve(
@@ -366,7 +366,7 @@ pub fn handle_column(area: Rect, band: usize) -> Rect {
 /// plus preamp, so the travel is moved by the preamp's share of the range.
 pub fn handle_track(column: Rect, pre: f64) -> Rect {
     let travel = column.h - 2.0 * HANDLE_INSET;
-    let shift = (pre / (EQ_DB_MAX - EQ_DB_MIN)) as f32 * travel;
+    let shift = (pre / (EQ_GAIN_MAX_DB - EQ_GAIN_MIN_DB)) as f32 * travel;
     Rect::new(
         column.x,
         column.y + HANDLE_INSET - 9.0 - shift,
@@ -478,7 +478,7 @@ fn eq_bands(
             );
         }
     }
-    debug_assert_eq!(EQ_BAND_FREQS.len(), 10);
+    debug_assert_eq!(EQ_BAND_LABELS.len(), 10);
 }
 
 /// What the speaker setup rows say about where their selection comes from.
@@ -1190,7 +1190,7 @@ mod tests {
 
     fn band_at(pre: f64, start: f64, y: f32) -> Val {
         let col = handle_column(eq_plot(Rect::new(0.0, 0.0, 600.0, 150.0)), 4);
-        let sl = Slider::new(EQ_DB_MIN as f32, EQ_DB_MAX as f32, start as f32)
+        let sl = Slider::new(EQ_GAIN_MIN_DB as f32, EQ_GAIN_MAX_DB as f32, start as f32)
             .step(0.5)
             .vertical();
         Setting::EqBand(4).val_of(sl.value_at(handle_track(col, pre), col.cx(), y))
@@ -1204,7 +1204,7 @@ mod tests {
             for db in [-12.0, -7.5, 0.0, 2.5, 6.0, 12.0] {
                 let y = handle_y(area, db + pre);
                 // Where the handle is drawn clamps at the plot's ends; inside it the mapping is exact.
-                if (EQ_DB_MIN..=EQ_DB_MAX).contains(&(db + pre)) {
+                if (EQ_GAIN_MIN_DB..=EQ_GAIN_MAX_DB).contains(&(db + pre)) {
                     assert_eq!(
                         band_at(pre, 0.0, y),
                         Val::Int((db * 10.0) as i64),

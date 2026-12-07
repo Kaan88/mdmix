@@ -661,8 +661,8 @@ mod tests {
     use crate::intent::OsWrite;
     use crate::sample::Sample;
     use crate::worker::{Device, Queue, serve};
-    use g6_proto::packet::HidReport;
     use g6_proto::status::DeviceStatus;
+    use g6_proto::wire::HidReport;
 
     /// A G6 that records every report, applies what it was asked (unless told not to) and can refuse or vanish.
     struct Fake {
@@ -817,7 +817,7 @@ mod tests {
     }
 
     fn hex(r: &HidReport) -> String {
-        g6_proto::packet::hex(r).trim_end_matches('0').to_string()
+        g6_proto::wire::hex(r).trim_end_matches('0').to_string()
     }
 
     /// The HID reports `tests/vectors/writes.json` keeps for this `g6` command line.
@@ -990,7 +990,7 @@ mod tests {
         let before = rig
             .m
             .status
-            .sbx_effect(g6_proto::types::SbxEffect::Surround)
+            .sbx_effect(g6_proto::model::SbxFeature::Surround)
             .unwrap()
             .level;
         let c = rig.act(Setting::EffectLevel(0), Val::Int(62), Phase::Click);

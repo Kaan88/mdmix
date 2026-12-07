@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::error::Error as _;
 
 use clap::{Arg, Command};
-use g6_proto::pyfmt::py_str_repr;
+use g6_proto::numtext::quoted;
 
 /// Why reading stopped before there was anything for clap.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,13 +359,12 @@ impl<'c> Reader<'c> {
         if !choices.is_empty() {
             for v in values {
                 if !choices.iter().any(|c| c.get_name() == v) {
-                    let names: Vec<String> =
-                        choices.iter().map(|c| py_str_repr(c.get_name())).collect();
+                    let names: Vec<String> = choices.iter().map(|c| quoted(c.get_name())).collect();
                     return Err(self.arg_error(
                         o,
                         format!(
                             "invalid choice: {} (choose from {})",
-                            py_str_repr(v),
+                            quoted(v),
                             names.join(", ")
                         ),
                     ));
@@ -387,7 +386,7 @@ impl<'c> Reader<'c> {
 }
 
 fn ignored(e: &str) -> String {
-    format!("ignored explicit argument {}", py_str_repr(e))
+    format!("ignored explicit argument {}", quoted(e))
 }
 
 /// argparse's `^-\d+$|^-\d*\.\d+$` (`$` also matches before a final newline). Only ASCII digits: Python's `\d`

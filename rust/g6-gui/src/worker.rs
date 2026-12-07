@@ -16,7 +16,7 @@
 //! [`Effector`] working the frame out from the effect, the clock and, for Music, the meter's playback [`Peak`]. The
 //! command that starts an effect is not a write: it is applied before that turn's writes, and it on its own causes no
 //! status read. Frames cause none either. Stopping the effect, or closing the window while it runs, puts the static
-//! colour back as the CLI does when its stream ends (`lighting_enable_set_rgb`); a frame that fails (the G6 went away)
+//! colour back as the CLI does when its stream ends (`static_colour`); a frame that fails (the G6 went away)
 //! ends the effect and comes back as one [`ReadResult`] carrying `effect_ended`.
 
 use std::ffi::CString;
@@ -27,14 +27,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use g6_device::{DeviceError, Handle, Hid, Lookup, STATUS_NOT_FOUND};
-use g6_proto::apply::{Action, Host};
+use g6_proto::commands::colour_frame;
 use g6_proto::effects::{
     Effect, FRAME_INTERVAL_S, LevelFollower, MUSIC_FLOOR_DB, Rgb, effect_frame, level_to_brightness,
 };
-use g6_proto::lighting::lighting_frame;
-use g6_proto::packet::{Batch, HidReport, ProtoError};
+use g6_proto::model::Output;
+use g6_proto::plan::{Action, Host};
 use g6_proto::status::DeviceStatus;
-use g6_proto::types::Output;
+use g6_proto::wire::{Batch, HidReport, ProtoError};
 
 use crate::intent::{OsWrite, Setting, Target, Val, rgb_val};
 use crate::model::MixerView;
@@ -57,13 +57,13 @@ pub enum Cmd {
     /// Start a lighting effect, or replace the one running. Frames go out at `FRAME_INTERVAL_S` with no status read.
     Effect(EffectRun),
     /// Stop the running effect (nothing when none runs). `restore` sends the run's `restore` colour as the CLI does
-    /// at the end of `--lighting-effect` (`lighting_enable_set_rgb`); false when the window sends a colour or
+    /// at the end of `--lighting-effect` (`static_colour`); false when the window sends a colour or
     /// `--lighting-disable` right after.
     StopEffect { restore: bool },
 }
 
 /// A lighting effect as the CLI's `--lighting-effect` streams it: `effect_frame(effect, t, period, rgb, level)`
-/// turned into `lighting_frame` reports.
+/// turned into `colour_frame` reports.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EffectRun {
     pub effect: Effect,
@@ -168,7 +168,7 @@ pub trait Device {
 struct NoHost;
 
 impl Host for NoHost {
-    fn next_toggle_state(&mut self) -> Result<Output, ProtoError> {
+    fn toggle_target(&mut self) -> Result<Output, ProtoError> {
         Err(ProtoError("The window has no output toggle.".into()))
     }
     fn current_output(&mut self) -> Output {
@@ -303,7 +303,7 @@ impl Effector {
         let (r, g, b, brightness) =
             effect_frame(self.run.effect, t, self.run.period, self.run.rgb, level)
                 .map_err(|e| e.0)?;
-        lighting_frame(r.into(), g.into(), b.into(), brightness.into()).map_err(|e| e.0)
+        colour_frame(r.into(), g.into(), b.into(), brightness.into()).map_err(|e| e.0)
     }
 }
 
@@ -647,7 +647,7 @@ fn describe(e: DeviceError) -> String {
 mod tests {
     use super::*;
     use crate::sample;
-    use g6_proto::lighting::lighting_enable_set_rgb;
+    use g6_proto::commands::static_colour;
 
     #[test]
     fn a_read_with_no_answers_is_not_a_status() {
@@ -683,8 +683,8 @@ mod tests {
 
     #[test]
     fn a_usb_write_is_refused() {
-        use g6_proto::apply::Volume;
-        use g6_proto::types::Channels;
+        use g6_proto::model::Channels;
+        use g6_proto::plan::Volume;
         let usb = Action::PlaybackVolume(Volume {
             percent: 50,
             channels: Channels::default(),
@@ -892,7 +892,7 @@ mod tests {
                 let reports = e.reports(now, 0.0).unwrap();
                 let (r, g, b, br) =
                     effect_frame(effect, seconds(start, now), period, rgb, None).unwrap();
-                let want = lighting_frame(r.into(), g.into(), b.into(), br.into()).unwrap();
+                let want = colour_frame(r.into(), g.into(), b.into(), br.into()).unwrap();
                 assert_eq!(reports, want, "{effect:?} at {t} s");
             }
         }
@@ -926,7 +926,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 reports,
-                lighting_frame(r.into(), g.into(), b.into(), br.into()).unwrap()
+                colour_frame(r.into(), g.into(), b.into(), br.into()).unwrap()
             );
             brightness.push(br);
         }
@@ -942,7 +942,7 @@ mod tests {
         assert_eq!(br, 0);
         assert_eq!(
             reports,
-            lighting_frame(r.into(), g.into(), b.into(), br.into()).unwrap()
+            colour_frame(r.into(), g.into(), b.into(), br.into()).unwrap()
         );
     }
 
@@ -1158,7 +1158,7 @@ mod tests {
             Seen::Send(w, reports) => {
                 assert_eq!(w.setting, Setting::Colour);
                 assert_eq!(w.val, rgb_val([9, 8, 7]));
-                assert_eq!(reports, lighting_enable_set_rgb(9, 8, 7).unwrap());
+                assert_eq!(reports, static_colour(9, 8, 7).unwrap());
             }
             other => panic!("expected the restore write, got {}", other.what()),
         }
@@ -1211,7 +1211,7 @@ mod tests {
             Seen::Send(w, reports) => {
                 assert_eq!(w.setting, Setting::Colour);
                 assert_eq!(w.val, rgb_val([1, 2, 3]));
-                assert_eq!(reports, &lighting_enable_set_rgb(1, 2, 3).unwrap());
+                assert_eq!(reports, &static_colour(1, 2, 3).unwrap());
             }
             other => panic!("expected the restore write, got {}", other.what()),
         }

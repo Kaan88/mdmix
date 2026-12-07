@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::CliError;
-use g6_proto::packet::{HidReport, UsbRequest, hex};
+use g6_proto::wire::{HidReport, UsbRequest, hex};
 
 /// The G6 as the CLI uses it. `out` takes the progress lines; a lighting effect passes a sink for its frames.
 pub trait Transport {

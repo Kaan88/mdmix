@@ -2,7 +2,7 @@
 //! action ([`Setting::action`]) or a Windows mixer value ([`Setting::target`], through Core Audio).
 //!
 //! Every HID setting maps to exactly one `g6` flag ([`Setting::flag`], [`argv`]) and to the same
-//! `g6_proto::apply::Action` the CLI builds for that flag, so the reports sent are the ones `tests/vectors/writes.json`
+//! `g6_proto::plan::Action` the CLI builds for that flag, so the reports sent are the ones `tests/vectors/writes.json`
 //! checks. Nothing here builds bytes: `Action::batches` does. The mixer settings have no CLI flag: they write the
 //! endpoint and topology controls Windows' own volume mixer writes. The speaker setup stays read only.
 //!
@@ -10,22 +10,22 @@
 //! frames from its own device worker ([`effect_cmds_in`] builds the commands) and nothing is read back.
 
 use g6_osaudio::Flow;
-use g6_proto::apply::Action;
 use g6_proto::effects::Effect;
 use g6_proto::eq_presets;
-use g6_proto::equalizer::{EQ_BAND_FREQS, EQ_DB_MAX, EQ_DB_MIN};
-use g6_proto::status::DeviceStatus;
-use g6_proto::types::{
-    DecoderMode, MicEqPreset, Output, PlaybackFilter, ProcessingMode, SbxEffect, SmartVolumeSpecial,
+use g6_proto::model::{
+    DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxFeature, SmartVolumeMode,
 };
+use g6_proto::params::{EQ_BAND_LABELS, EQ_GAIN_MAX_DB, EQ_GAIN_MIN_DB};
+use g6_proto::plan::Action;
+use g6_proto::status::DeviceStatus;
 
 use crate::facts;
 use crate::model::{MONITORING, MixerView, Model, RECORDING};
 use crate::prefs::SavedEffect;
 use crate::worker::{Cmd, EffectRun};
 
-/// One device setting the window can write. Effects and bands are by index into `SbxEffect::ALL` and
-/// `EQ_BAND_FREQS`; the mixer strips are by index into [`RECORDING`] and [`MONITORING`].
+/// One device setting the window can write. Effects and bands are by index into `SbxFeature::ALL` and
+/// `EQ_BAND_LABELS`; the mixer strips are by index into [`RECORDING`] and [`MONITORING`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Setting {
     Sbx,
@@ -134,7 +134,7 @@ pub fn hex_of(rgb: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-/// The SBX effects' names, in `SbxEffect::ALL` order.
+/// The SBX effects' names, in `SbxFeature::ALL` order.
 pub const EFFECT_NAMES: [&str; 5] = ["Surround", "Crystalizer", "Bass", "Smart Volume", "Dialog+"];
 #[cfg(test)]
 const EFFECT_FLAGS: [&str; 5] = [
@@ -200,8 +200,8 @@ fn strip_mut(list: &mut [crate::model::Strip], i: u8) -> &mut crate::model::Stri
         .expect("a strip index within its list")
 }
 
-fn effect(i: u8) -> SbxEffect {
-    SbxEffect::ALL[usize::from(i).min(4)]
+fn effect(i: u8) -> SbxFeature {
+    SbxFeature::ALL[usize::from(i).min(4)]
 }
 
 #[cfg(test)]
@@ -353,7 +353,7 @@ impl Setting {
             S::Eq => "--eq".into(),
             S::EqPreset => "--eq-preset".into(),
             S::EqPreamp => "--eq-preamp".into(),
-            S::EqBand(i) => format!("--eq-band {}", EQ_BAND_FREQS[usize::from(i).min(9)]),
+            S::EqBand(i) => format!("--eq-band {}", EQ_BAND_LABELS[usize::from(i).min(9)]),
             S::MicBoost => "--recording-mic-boost-db".into(),
             S::VoiceClarity => "--recording-voice-clarity".into(),
             S::NoiseReduction => "--recording-voice-clarity-noise-reduction".into(),
@@ -399,7 +399,7 @@ impl Setting {
             S::EffectLevel(_) => Some((0.0, 100.0, 1.0)),
             S::NoiseReduction => Some((0.0, 100.0, 20.0)),
             S::MasterVolume | S::RecordingVolume(_) => Some((0.0, 100.0, 1.0)),
-            S::EqPreamp | S::EqBand(_) => Some((EQ_DB_MIN as f32, EQ_DB_MAX as f32, 0.5)),
+            S::EqPreamp | S::EqBand(_) => Some((EQ_GAIN_MIN_DB as f32, EQ_GAIN_MAX_DB as f32, 0.5)),
             _ => None,
         }
     }
@@ -492,7 +492,7 @@ impl Setting {
     /// The choices of a dropdown, as (label, value).
     pub fn options(self) -> Vec<(String, Val)> {
         match self {
-            Setting::DacFilter => PlaybackFilter::ALL
+            Setting::DacFilter => DacFilter::ALL
                 .iter()
                 .enumerate()
                 .map(|(i, f)| (f.label().to_string(), Val::Int(i as i64)))
@@ -585,8 +585,8 @@ impl Setting {
             S::DacFilter => index(
                 s.dac_filter
                     .as_deref()
-                    .and_then(PlaybackFilter::from_name)
-                    .and_then(|f| PlaybackFilter::ALL.iter().position(|x| *x == f)),
+                    .and_then(DacFilter::from_name)
+                    .and_then(|f| DacFilter::ALL.iter().position(|x| *x == f)),
             ),
             S::Eq => on(s.eq_enabled),
             S::EqPreset => index(
@@ -700,9 +700,7 @@ impl Setting {
             S::DecoderMode => {
                 s.decoder_mode = facts::DECODER_MODES.get(idx).map(|n| n.to_string());
             }
-            S::DacFilter => {
-                s.dac_filter = PlaybackFilter::ALL.get(idx).map(|f| f.name().to_string())
-            }
+            S::DacFilter => s.dac_filter = DacFilter::ALL.get(idx).map(|f| f.name().to_string()),
             S::Eq => s.eq_enabled = Some(on),
             S::EqPreset => {
                 let out = facts::output_of(s);
@@ -801,13 +799,13 @@ impl Setting {
             Val::Int(_) => None,
         };
         Ok(match self {
-            S::Sbx => A::ProcessingMode(ProcessingMode::Sbx, on(v).ok_or_else(bad)?),
-            S::ScoutMode => A::ProcessingMode(ProcessingMode::ScoutMode, on(v).ok_or_else(bad)?),
-            S::EffectOn(i) => A::SbxToggle(effect(i), on(v).ok_or_else(bad)?),
+            S::Sbx => A::ModeSwitch(ModeSwitch::Sbx, on(v).ok_or_else(bad)?),
+            S::ScoutMode => A::ModeSwitch(ModeSwitch::ScoutMode, on(v).ok_or_else(bad)?),
+            S::EffectOn(i) => A::SbxSwitch(effect(i), on(v).ok_or_else(bad)?),
             S::EffectLevel(i) => A::SbxLevel(effect(i), int(v).ok_or_else(bad)?),
-            S::SmartMode => A::SmartVolumeSpecial(match idx(v) {
-                Some(1) => SmartVolumeSpecial::Loud,
-                Some(2) => SmartVolumeSpecial::Night,
+            S::SmartMode => A::SmartVolumeMode(match idx(v) {
+                Some(1) => SmartVolumeMode::Loud,
+                Some(2) => SmartVolumeMode::Night,
                 _ => {
                     return Err(
                         "The command line has no write for Smart Volume's Normal mode.".into(),
@@ -828,9 +826,9 @@ impl Setting {
                     .and_then(|n| DecoderMode::from_name(n))
                     .ok_or_else(bad)?,
             ),
-            S::DacFilter => A::PlaybackFilter(
+            S::DacFilter => A::DacFilter(
                 idx(v)
-                    .and_then(|i| PlaybackFilter::ALL.get(i).copied())
+                    .and_then(|i| DacFilter::ALL.get(i).copied())
                     .ok_or_else(bad)?,
             ),
             S::Eq => A::Eq(on(v).ok_or_else(bad)?),
@@ -845,7 +843,7 @@ impl Setting {
             }
             S::EqPreamp => A::EqPreamp(int(v).ok_or_else(bad)? as f64 / 10.0),
             S::EqBand(i) => A::EqBand(
-                EQ_BAND_FREQS[usize::from(i).min(9)].to_string(),
+                EQ_BAND_LABELS[usize::from(i).min(9)].to_string(),
                 tenths_text(int(v).ok_or_else(bad)?),
             ),
             S::MicBoost => A::MicBoost(int(v).ok_or_else(bad)?),
@@ -1177,14 +1175,8 @@ pub fn argv(s: Setting, v: Val, m: &Model) -> Result<Vec<String>, String> {
             ]
         }
         A::MicEqPreset(p) => flag(&own, &[p.name().into()]),
-        A::SmartVolumeSpecial(m) => flag(
-            &own,
-            &[match m {
-                SmartVolumeSpecial::Night => "Night".into(),
-                SmartVolumeSpecial::Loud => "Loud".into(),
-            }],
-        ),
-        A::PlaybackFilter(f) => flag(&own, &[f.name().into()]),
+        A::SmartVolumeMode(m) => flag(&own, &[m.name().into()]),
+        A::DacFilter(f) => flag(&own, &[f.name().into()]),
         A::DecoderMode(d) => flag(&own, &[d.name().into()]),
         A::SetOutput(o) => flag(&own, &[o.name().into()]),
         A::EqPreamp(_) | A::SbxLevel(..) | A::MicBoost(_) | A::NoiseReductionLevel(_) => {
@@ -1209,14 +1201,14 @@ pub fn argv(s: Setting, v: Val, m: &Model) -> Result<Vec<String>, String> {
 #[cfg(test)]
 pub(crate) mod test_device {
     use super::*;
-    use g6_proto::apply::Host;
-    use g6_proto::packet::{Batch, ProtoError, hex};
-    use g6_proto::types::Output;
+    use g6_proto::model::Output;
+    use g6_proto::plan::Host;
+    use g6_proto::wire::{Batch, ProtoError, hex};
 
     pub struct NoHost;
 
     impl Host for NoHost {
-        fn next_toggle_state(&mut self) -> Result<Output, ProtoError> {
+        fn toggle_target(&mut self) -> Result<Output, ProtoError> {
             Err(ProtoError("no toggle".into()))
         }
         fn current_output(&mut self) -> Output {

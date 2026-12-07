@@ -181,8 +181,8 @@ impl Sample {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use g6_proto::packet::{pad_report, unhex};
     use g6_proto::status::collect_status;
+    use g6_proto::wire::{pad_report, unhex};
 
     /// `live_status` is what the recorded transcript parses to.
     #[test]

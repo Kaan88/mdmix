@@ -1,9 +1,9 @@
 //! Words and numbers for what the status says: pure functions of a `DeviceStatus`, so the pages stay drawing.
 
 use g6_proto::eq_presets;
-use g6_proto::equalizer::EQ_BAND_FREQS;
+use g6_proto::model::{DacFilter, Output};
+use g6_proto::params::EQ_BAND_LABELS;
 use g6_proto::status::DeviceStatus;
-use g6_proto::types::{Output, PlaybackFilter};
 
 pub const DASH: &str = "—";
 
@@ -56,14 +56,14 @@ pub fn drop_direct_zeros(s: &mut DeviceStatus) {
 
 /// The labels of the DAC filter's four choices.
 pub fn filter_labels() -> Vec<&'static str> {
-    PlaybackFilter::ALL.iter().map(|f| f.label()).collect()
+    DacFilter::ALL.iter().map(|f| f.label()).collect()
 }
 
 pub const MIC_EQ_LABELS: [&str; 3] = ["Preset 10", "Preset DM 1", "Custom"];
 
 pub fn filter_label(s: &DeviceStatus) -> Option<String> {
     let name = s.dac_filter.as_deref()?;
-    Some(match PlaybackFilter::from_name(name) {
+    Some(match DacFilter::from_name(name) {
         Some(f) => f.label().to_string(),
         None => name.to_string(),
     })
@@ -142,7 +142,7 @@ pub fn eq_preset_name(s: &DeviceStatus) -> Option<&'static str> {
 
 pub fn band_labels() -> [String; 10] {
     std::array::from_fn(|i| {
-        let f = EQ_BAND_FREQS[i];
+        let f = EQ_BAND_LABELS[i];
         match f.strip_suffix('k') {
             Some(n) => format!("{n}k"),
             None => f.to_string(),

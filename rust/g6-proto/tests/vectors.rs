@@ -1,13 +1,13 @@
-//! The protocol crate against the vectors the Python code exports (`tests/vectors/`, see doc/rust-port.md).
+//! The protocol crate against the frozen data in `tests/vectors/`.
 
 use std::path::PathBuf;
 
 use g6_proto::effects::{Effect, LevelFollower, MUSIC_FLOOR_DB, effect_frame, level_to_brightness};
 use g6_proto::eq_presets;
-use g6_proto::equalizer::EQ_BAND_FREQS;
-use g6_proto::packet::{pad_report, unhex};
+use g6_proto::model::SbxFeature;
+use g6_proto::params::EQ_BAND_LABELS;
 use g6_proto::status::{DeviceStatus, collect_status};
-use g6_proto::types::SbxEffect;
+use g6_proto::wire::{pad_report, unhex};
 use serde_json::{Value, json};
 
 fn vectors(name: &str) -> Value {
@@ -132,11 +132,11 @@ fn eq_preset_lookup() {
     );
 }
 
-/// The JSON Python's `DeviceStatus.to_dict()` gives, without the OS mixer.
+/// The status JSON, without the OS mixer.
 fn status_json(s: &DeviceStatus) -> Value {
     let sbx = s.sbx.map(|states| {
         let mut m = serde_json::Map::new();
-        for (e, st) in SbxEffect::ALL.iter().zip(states) {
+        for (e, st) in SbxFeature::ALL.iter().zip(states) {
             m.insert(
                 e.key().into(),
                 json!({"enabled": st.enabled, "level": st.level}),
@@ -146,7 +146,7 @@ fn status_json(s: &DeviceStatus) -> Value {
     });
     let bands = s.eq_bands_db.map(|b| {
         let mut m = serde_json::Map::new();
-        for (f, v) in EQ_BAND_FREQS.iter().zip(b) {
+        for (f, v) in EQ_BAND_LABELS.iter().zip(b) {
             m.insert((*f).into(), json!(v));
         }
         Value::Object(m)
@@ -187,14 +187,14 @@ fn status_live_transcript() {
     let v = vectors("status_live.json");
     let exchanges = v["exchanges"].as_array().unwrap();
     let mut i = 0;
-    // feed the answers in order and check every query is the one Python sent at that point
+    // feed the answers in order and check every query is the one the transcript has at that point
     let status = collect_status(|q| {
         let ex = exchanges
             .get(i)
             .unwrap_or_else(|| panic!("query {i} beyond the transcript"));
         i += 1;
         assert_eq!(
-            g6_proto::packet::hex(q),
+            g6_proto::wire::hex(q),
             ex["query"].as_str().unwrap(),
             "query {}",
             i - 1

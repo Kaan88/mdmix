@@ -16,7 +16,7 @@ pub mod transport;
 use std::fmt;
 use std::io::{self, Write};
 
-use g6_proto::packet::ProtoError;
+use g6_proto::wire::ProtoError;
 
 pub use args::VERSION;
 
