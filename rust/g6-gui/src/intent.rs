@@ -844,7 +844,7 @@ impl Setting {
                 tenths_text(int(v).ok_or_else(bad)?),
             ),
             S::MicBoost => A::MicBoost(int(v).ok_or_else(bad)?),
-            S::VoiceClarity => A::VoiceClarity(on(v).ok_or_else(bad)?),
+            S::VoiceClarity => A::NoiseReduction(on(v).ok_or_else(bad)?),
             S::NoiseReduction => A::NoiseReductionLevel(int(v).ok_or_else(bad)?),
             S::Aec => A::Aec(on(v).ok_or_else(bad)?),
             S::MicSmartVolume => A::MicSmartVolume(on(v).ok_or_else(bad)?),

@@ -108,7 +108,7 @@ Mixer:
 
 Recording device settings:
       --recording-mic-boost-db <{0|10|20|30}>                                                                                                             Microphone boost in dB.
-      --recording-voice-clarity <{Enabled|Disabled}>                                                                                                      Turn voice clarity on or off.
+      --recording-voice-clarity <{Enabled|Disabled}>                                                                                                      Turn noise reduction on or off (SBC's Noise Reduction switch; the G6 shows Voice Clarity on while any microphone effect is on).
       --recording-voice-clarity-noise-reduction <{0|20|40|..|100}>                                                                                        Noise reduction strength in percent, in steps of 20.
       --recording-voice-clarity-aec <{Enabled|Disabled}>                                                                                                  Turn acoustic echo cancellation on or off.
       --recording-voice-clarity-smart-volume <{Enabled|Disabled}>                                                                                         Turn the microphone smart volume on or off.

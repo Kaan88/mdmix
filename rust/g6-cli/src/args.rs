@@ -318,7 +318,7 @@ pub struct Cli {
           help = "Microphone boost in dB.")]
     pub recording_mic_boost_db: Option<i64>,
     #[arg(long, help_heading = RECORDING_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Turn voice clarity on or off.")]
+          hide_possible_values = true, help = "Turn noise reduction on or off (SBC's Noise Reduction switch; the G6 shows Voice Clarity on while any microphone effect is on).")]
     pub recording_voice_clarity: Option<String>,
     #[arg(long, help_heading = RECORDING_HID, value_name = "{0|20|40|..|100}", value_parser = int_0_100_step_20,
           help = "Noise reduction strength in percent, in steps of 20.")]
@@ -847,7 +847,7 @@ impl Cli {
                 self.recording_mic_monitoring_volume,
                 &self.recording_mic_monitoring_volume_channels,
             ),
-            voice_clarity: b(&self.recording_voice_clarity),
+            noise_reduction: b(&self.recording_voice_clarity),
             noise_reduction_level: self.recording_voice_clarity_noise_reduction,
             aec: b(&self.recording_voice_clarity_aec),
             mic_smart_volume: b(&self.recording_voice_clarity_smart_volume),

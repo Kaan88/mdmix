@@ -122,8 +122,9 @@ pub fn profile_from_status(st: &DeviceStatus) -> PyVal {
     if let Some(db) = st.mic_boost_db.filter(|db| [0, 10, 20, 30].contains(db)) {
         put("recording-mic-boost-db", PyVal::int(db.into()));
     }
-    put_bool(&mut put, "recording-voice-clarity", st.voice_clarity);
     let rec = st.recording.unwrap_or_default();
+    // the option sets the noise reduction switch, so that is what is saved for it
+    put_bool(&mut put, "recording-voice-clarity", rec.noise_reduction);
     if let Some(level) = rec
         .noise_reduction_level
         .filter(|l| (0..=100).contains(l) && l % 20 == 0)

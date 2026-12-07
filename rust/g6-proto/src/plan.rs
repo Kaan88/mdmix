@@ -64,7 +64,8 @@ pub struct Request {
     pub mic_boost_db: Option<i64>,
     pub mic_monitoring_mute: Option<bool>,
     pub mic_monitoring_volume: Option<Volume>,
-    pub voice_clarity: Option<bool>,
+    /// The noise reduction switch (95 04), which `--recording-voice-clarity` sets.
+    pub noise_reduction: Option<bool>,
     pub noise_reduction_level: Option<i64>,
     pub aec: Option<bool>,
     pub mic_smart_volume: Option<bool>,
@@ -113,7 +114,7 @@ pub enum Action {
     MicBoost(i64),
     MicMonitoringMute(bool),
     MicMonitoringVolume(Volume),
-    VoiceClarity(bool),
+    NoiseReduction(bool),
     NoiseReductionLevel(i64),
     Aec(bool),
     MicSmartVolume(bool),
@@ -195,7 +196,7 @@ impl Request {
         v.extend(self.mic_boost_db.map(A::MicBoost));
         v.extend(self.mic_monitoring_mute.map(A::MicMonitoringMute));
         v.extend(self.mic_monitoring_volume.map(A::MicMonitoringVolume));
-        v.extend(self.voice_clarity.map(A::VoiceClarity));
+        v.extend(self.noise_reduction.map(A::NoiseReduction));
         v.extend(self.noise_reduction_level.map(A::NoiseReductionLevel));
         v.extend(self.aec.map(A::Aec));
         v.extend(self.mic_smart_volume.map(A::MicSmartVolume));
@@ -316,7 +317,7 @@ impl Action {
             A::MicMonitoringVolume(v) => {
                 usb(cmd::volume(AudioUnit::MonitorMic, v.percent, v.channels)?)
             }
-            A::VoiceClarity(on) => hid(cmd::noise_reduction(*on)),
+            A::NoiseReduction(on) => hid(cmd::noise_reduction(*on)),
             A::NoiseReductionLevel(p) => hid(cmd::noise_reduction_level(*p)?),
             A::Aec(on) => hid(cmd::echo_cancellation(*on)),
             A::MicSmartVolume(on) => hid(cmd::mic_smart_volume(*on)),
