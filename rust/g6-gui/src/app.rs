@@ -324,6 +324,10 @@ impl App {
         });
         if self.tray.is_none() {
             crate::log::report("the notification-area icon could not be made");
+            // Nothing to bring a hidden window back with: show it.
+            if self.start_hidden {
+                self.show_window();
+            }
         }
     }
 

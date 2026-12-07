@@ -1,9 +1,10 @@
 //! Windows glue for [`crate::desktop`]: the Run key and the tray icon. The icon lives on a thread of its own with a
-//! message-only window that receives its clicks; nothing here touches the app's own window.
+//! hidden window (never shown) that receives its clicks; nothing here touches the app's own window.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
@@ -19,10 +20,10 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON,
-    HWND_MESSAGE, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP,
+    WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -92,6 +93,23 @@ type Handler = Box<dyn Fn(TrayEvent) + Send>;
 thread_local! {
     /// The tray thread's handler (the window procedure runs on that thread).
     static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
+    /// The icon as it was added, to add again when Explorer restarts ("TaskbarCreated").
+    static ICON: RefCell<Option<NOTIFYICONDATAW>> = const { RefCell::new(None) };
+}
+
+/// The message Explorer broadcasts when the taskbar is made again (0 until registered).
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+/// Adds the icon, trying a few times: right after sign-in Explorer may not be ready yet.
+fn add_icon(nid: &NOTIFYICONDATAW) -> bool {
+    for _ in 0..10 {
+        // SAFETY: a fully filled NOTIFYICONDATAW for our own window.
+        if unsafe { Shell_NotifyIconW(NIM_ADD, nid) }.as_bool() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    false
 }
 
 fn emit(e: TrayEvent) {
@@ -125,6 +143,8 @@ fn show_menu(hwnd: HWND) {
             None,
         );
         let _ = DestroyMenu(menu);
+        // Microsoft's advice for a tray menu: a message after it, so a second click opens it again.
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         match cmd.0 as usize {
             MENU_SPEAKERS => emit(TrayEvent::Output(0)),
             MENU_HEADPHONES => emit(TrayEvent::Output(1)),
@@ -136,6 +156,15 @@ fn show_menu(hwnd: HWND) {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let created = TASKBAR_CREATED.load(Ordering::Relaxed);
+    if created != 0 && msg == created {
+        ICON.with(|i| {
+            if let Some(nid) = i.borrow().as_ref() {
+                add_icon(nid);
+            }
+        });
+        return LRESULT(0);
+    }
     match msg {
         TRAY_MESSAGE => {
             match lparam.0 as u32 {
@@ -190,16 +219,22 @@ impl TrayThread {
                         ..Default::default()
                     };
                     RegisterClassW(&class);
+                    TASKBAR_CREATED.store(
+                        RegisterWindowMessageW(w!("TaskbarCreated")),
+                        Ordering::Relaxed,
+                    );
                     let hwnd = match CreateWindowExW(
                         WINDOW_EX_STYLE(0),
                         w!("g6-gui-tray"),
                         w!("g6-gui tray"),
-                        WINDOW_STYLE(0),
+                        // A hidden top-level window (never shown): a message-only one would not hear
+                        // Explorer's "TaskbarCreated" broadcast.
+                        WS_OVERLAPPED,
                         0,
                         0,
                         0,
                         0,
-                        Some(HWND_MESSAGE),
+                        None,
                         None,
                         Some(module.into()),
                         None,
@@ -235,12 +270,13 @@ impl TrayThread {
                         ..Default::default()
                     };
                     nid.szTip[..tip.len()].copy_from_slice(&tip);
-                    if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+                    if !add_icon(&nid) {
                         let _ = DestroyIcon(icon);
                         let _ = DestroyWindow(hwnd);
                         let _ = tx.send(None);
                         return;
                     }
+                    ICON.with(|i| *i.borrow_mut() = Some(nid));
                     let _ = tx.send(Some(hwnd.0 as isize));
                     let mut msg = MSG::default();
                     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
