@@ -21,9 +21,10 @@ original Python version was removed on 2026-12-07 and lives in the git history).
 ## Conventions
 
 - Packet builders in `g6-proto` stay pure (bytes in, bytes out) and get unit tests.
-- `tests/vectors/*.json` are frozen data from the removed Python
-  version (their generators are in the git history only). After an intended change to what a command sends, edit the
-  JSON by hand together with the Rust change.
+- `tests/vectors/writes.json` is generated from the code: after an intended change to what a command sends, run
+  `UPDATE_VECTORS=1 cargo test -p g6-cli --test cli every_write_vector` and review the diff. Back every changed
+  byte with a g6-proto unit test using bytes from an SBC capture (`payloads/raw/g6-sbc-mit-*`). Other
+  `tests/vectors/*.json` files are edited by hand.
 - New readback: add the query and parser in `g6-proto::status`, plus a test using the captured response bytes.
 - Every GUI control maps to one CLI flag (`g6-gui/src/intent.rs`); tests check each flag appears once.
 - Version lives only in `[package] version` of the crates' `Cargo.toml` (`g6 --version` is `g6-cli`'s).
