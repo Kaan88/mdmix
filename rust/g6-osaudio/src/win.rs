@@ -297,7 +297,10 @@ pub(crate) fn core_error(e: windows::core::Error) -> String {
 
 /// The G6 endpoint a write targets: the one `short` names, or for `None` the default endpoint of that direction when
 /// it is a G6 and otherwise the first one — the same pick the read makes for the playback master.
-fn endpoint_of(flow: EDataFlow, short: Option<&str>) -> std::result::Result<IMMDevice, String> {
+pub(crate) fn endpoint_of(
+    flow: EDataFlow,
+    short: Option<&str>,
+) -> std::result::Result<IMMDevice, String> {
     let en = enumerator().map_err(core_error)?;
     let mut devices = g6_devices(&en, flow).map_err(core_error)?;
     if devices.is_empty() {
@@ -319,7 +322,7 @@ fn endpoint_of(flow: EDataFlow, short: Option<&str>) -> std::result::Result<IMMD
     Ok(devices.swap_remove(found.unwrap_or(0)).1)
 }
 
-fn flow_of(flow: Flow) -> EDataFlow {
+pub(crate) fn flow_of(flow: Flow) -> EDataFlow {
     match flow {
         Flow::Playback => eRender,
         Flow::Recording => eCapture,

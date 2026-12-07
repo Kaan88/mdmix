@@ -64,6 +64,15 @@ fn int_0_100_step_20(s: &str) -> Result<i64, String> {
     int_choice(s, (0..=100).step_by(20))
 }
 
+fn int_balance(s: &str) -> Result<i64, String> {
+    let v = any_int(s)?;
+    if (-100..=100).contains(&v) {
+        Ok(v)
+    } else {
+        Err(format!("invalid balance: '{v}' (from -100 to 100)"))
+    }
+}
+
 fn any_int(s: &str) -> Result<i64, String> {
     parse_int(s).ok_or_else(|| format!("invalid int value: {}", quoted(s)))
 }
@@ -111,7 +120,7 @@ fn eq_preset_help() -> String {
 
 fn sbx_profile_help() -> String {
     format!(
-        "Load one of SBC's SBX profiles: the five SBX effects' switches and levels, the Smart Volume mode, Scout Mode          and the SBX switch, e.g. \"Gaming\" or \"adventure and action\". The other --sbx-* options in the same          command are applied afterwards. The settings for the output currently in use are taken, as read from the          G6. Profiles: {}.",
+ "Load one of SBC's SBX profiles: the five SBX effects' switches and levels, the Smart Volume mode, Scout Mode and the SBX switch, e.g. \"Gaming\" or \"adventure and action\". The other --sbx-* options in the same command are applied afterwards. The settings for the output currently in use are taken, as read from the G6. Profiles: {}.",
         profile_ids().collect::<Vec<_>>().join(", ")
     )
 }
@@ -446,12 +455,28 @@ pub struct Cli {
 
     // Windows sound settings
     #[arg(long, help_heading = WINDOWS, value_name = "ENDPOINT",
-          help = "Make a G6 endpoint the Windows default device and/or default communication device of its direction                   (as the Sound control panel's \"Set as Default\" does). ENDPOINT is the endpoint's name without                   the device part: Speakers, External Mic, SPDIF In, What U Hear or Line In. --status shows the                   current ones.")]
+          help = "Make a G6 endpoint the Windows default device and/or default communication device of its direction (as the Sound control panel's \"Set as Default\" does). ENDPOINT is the endpoint's name without the device part: Speakers, External Mic, SPDIF In, What U Hear or Line In. --status shows the current ones.")]
     pub set_default_endpoint: Option<String>,
     #[arg(long, help_heading = WINDOWS, value_name = "{Device|Communication|Both}",
           value_parser = ["Device", "Communication", "Both"], hide_possible_values = true, default_value = "Both",
-          help = "Which default --set-default-endpoint sets (default: both).")]
+          help = "Which default --set-default-endpoint sets.")]
     pub set_default_endpoint_role: String,
+
+    #[arg(long, help_heading = WINDOWS, value_name = "{-100..100}", value_parser = int_balance, allow_hyphen_values = true,
+          help = "Left/right balance of the G6 playback endpoint (the default one when it is a G6, else the first) in Windows (-100 left only, 0 centred, 100 right only); --status shows it.")]
+    pub playback_balance: Option<i64>,
+    #[arg(long, help_heading = WINDOWS, value_name = "{-100..100}", value_parser = int_balance, allow_hyphen_values = true,
+          help = "Left/right balance of Line In in Windows (-100 left only, 0 centred, 100 right only); --status shows it.")]
+    pub mixer_recording_line_in_balance: Option<i64>,
+    #[arg(long, help_heading = WINDOWS, value_name = "{-100..100}", value_parser = int_balance, allow_hyphen_values = true,
+          help = "Left/right balance of External Mic in Windows (-100 left only, 0 centred, 100 right only); --status shows it.")]
+    pub mixer_recording_external_mic_balance: Option<i64>,
+    #[arg(long, help_heading = WINDOWS, value_name = "{-100..100}", value_parser = int_balance, allow_hyphen_values = true,
+          help = "Left/right balance of SPDIF In in Windows (-100 left only, 0 centred, 100 right only); --status shows it.")]
+    pub mixer_recording_spdif_in_balance: Option<i64>,
+    #[arg(long, help_heading = WINDOWS, value_name = "{-100..100}", value_parser = int_balance, allow_hyphen_values = true,
+          help = "Left/right balance of What U Hear in Windows (-100 left only, 0 centred, 100 right only); --status shows it.")]
+    pub mixer_recording_what_u_hear_balance: Option<i64>,
 
     // Saved settings
     #[arg(long, help_heading = PROFILES, value_name = "FILE",
@@ -773,6 +798,23 @@ impl Cli {
             (
                 "set_default_endpoint_role",
                 quoted(&self.set_default_endpoint_role),
+            ),
+            ("playback_balance", i(&self.playback_balance)),
+            (
+                "mixer_recording_line_in_balance",
+                i(&self.mixer_recording_line_in_balance),
+            ),
+            (
+                "mixer_recording_external_mic_balance",
+                i(&self.mixer_recording_external_mic_balance),
+            ),
+            (
+                "mixer_recording_spdif_in_balance",
+                i(&self.mixer_recording_spdif_in_balance),
+            ),
+            (
+                "mixer_recording_what_u_hear_balance",
+                i(&self.mixer_recording_what_u_hear_balance),
             ),
             ("profile_save", s(&self.profile_save)),
             ("profile_load", s(&self.profile_load)),

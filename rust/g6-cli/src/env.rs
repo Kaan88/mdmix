@@ -11,8 +11,8 @@ use crate::CliError;
 use crate::hid_transport::HidTransport;
 use crate::transport::{DryRunTransport, Transport};
 use g6_device::{Hid, Lookup, STATUS_NOT_FOUND, detect_error};
-use g6_osaudio::Mixer;
 use g6_osaudio::settings::{DefaultRole, OsSettings};
+use g6_osaudio::{Flow, Mixer};
 use g6_proto::status::DeviceStatus;
 
 /// The file in the temp directory that remembers the last output chosen by `--toggle-output`.
@@ -42,6 +42,16 @@ pub trait Env {
     /// `--set-default-endpoint`: makes a G6 endpoint a Windows default device.
     fn set_default_endpoint(&mut self, endpoint: &str, role: DefaultRole) -> Result<(), String> {
         let _ = (endpoint, role);
+        Err(OS_NOT_AVAILABLE.into())
+    }
+    /// `--playback-balance` and the mixer's `-balance` options; `endpoint` as for `g6_osaudio::set_endpoint_volume`.
+    fn set_balance(
+        &mut self,
+        flow: Flow,
+        endpoint: Option<&str>,
+        balance: i64,
+    ) -> Result<(), String> {
+        let _ = (flow, endpoint, balance);
         Err(OS_NOT_AVAILABLE.into())
     }
     /// Where `--toggle-output` remembers the last state.
@@ -164,6 +174,15 @@ impl Env for SystemEnv {
 
     fn set_default_endpoint(&mut self, endpoint: &str, role: DefaultRole) -> Result<(), String> {
         g6_osaudio::settings::set_default_endpoint(endpoint, role)
+    }
+
+    fn set_balance(
+        &mut self,
+        flow: Flow,
+        endpoint: Option<&str>,
+        balance: i64,
+    ) -> Result<(), String> {
+        g6_osaudio::settings::set_balance(flow, endpoint, balance)
     }
 
     fn toggle_state_path(&self) -> PathBuf {

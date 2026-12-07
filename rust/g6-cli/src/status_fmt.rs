@@ -94,7 +94,21 @@ pub fn os_settings_to_pyval(s: &OsSettings) -> PyVal {
                 .collect(),
         )
     });
-    dict(vec![("defaults", defaults)])
+    let balance = opt(s.balance.as_ref(), |list| {
+        let side = |flow| {
+            PyVal::Dict(
+                list.iter()
+                    .filter(|(f, _, _)| *f == flow)
+                    .map(|(_, name, b)| (name.clone(), PyVal::int(*b)))
+                    .collect(),
+            )
+        };
+        dict(vec![
+            ("playback", side(g6_osaudio::Flow::Playback)),
+            ("recording", side(g6_osaudio::Flow::Recording)),
+        ])
+    });
+    dict(vec![("defaults", defaults), ("balance", balance)])
 }
 
 /// The status as a JSON value, with the mixer read separately.

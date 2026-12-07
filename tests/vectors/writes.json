@@ -5196,6 +5196,41 @@
     "Communication"
    ],
    "hid": []
+  },
+  {
+   "argv": [
+    "--playback-balance",
+    "-30"
+   ],
+   "hid": []
+  },
+  {
+   "argv": [
+    "--mixer-recording-line-in-balance",
+    "20"
+   ],
+   "hid": []
+  },
+  {
+   "argv": [
+    "--mixer-recording-external-mic-balance",
+    "20"
+   ],
+   "hid": []
+  },
+  {
+   "argv": [
+    "--mixer-recording-spdif-in-balance",
+    "20"
+   ],
+   "hid": []
+  },
+  {
+   "argv": [
+    "--mixer-recording-what-u-hear-balance",
+    "20"
+   ],
+   "hid": []
   }
  ]
 }

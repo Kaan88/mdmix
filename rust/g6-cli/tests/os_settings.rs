@@ -49,11 +49,22 @@ impl Env for FakeOs {
                 default_device: true,
                 default_communication: false,
             }]),
+            balance: Some(vec![(Flow::Playback, "Speakers".into(), -20)]),
         })
     }
     fn set_default_endpoint(&mut self, endpoint: &str, role: DefaultRole) -> Result<(), String> {
         self.calls
             .push(format!("default {endpoint} {}", role.name()));
+        self.result()
+    }
+    fn set_balance(
+        &mut self,
+        flow: Flow,
+        endpoint: Option<&str>,
+        balance: i64,
+    ) -> Result<(), String> {
+        self.calls
+            .push(format!("balance {flow:?} {endpoint:?} {balance}"));
         self.result()
     }
     fn toggle_state_path(&self) -> PathBuf {
@@ -149,4 +160,42 @@ fn status_shows_the_defaults() {
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["windows"]["defaults"]["Speakers"]["default_device"], true);
     assert_eq!(v["windows"]["defaults"]["Speakers"]["flow"], "playback");
+    assert_eq!(v["windows"]["balance"]["playback"]["Speakers"], -20);
+    assert!(
+        text.contains("balance                 Speakers -20"),
+        "{text}"
+    );
+}
+
+#[test]
+fn balance_flags_set_each_endpoint() {
+    let mut env = FakeOs::default();
+    let (r, out) = run(
+        &[
+            "--playback-balance",
+            "-30",
+            "--mixer-recording-what-u-hear-balance",
+            "100",
+        ],
+        &mut env,
+    );
+    assert!(r.is_ok(), "{out}");
+    assert_eq!(
+        env.calls,
+        [
+            "balance Playback None -30",
+            "balance Recording Some(\"What U Hear\") 100"
+        ]
+    );
+    let (r, _) = run(&["--playback-balance", "101"], &mut env);
+    assert!(r.is_err());
+    let (_, out) = run(
+        &["--dry-run", "--mixer-recording-line-in-balance", "5"],
+        &mut env,
+    );
+    assert_eq!(
+        out,
+        "dry run: would set the Windows balance of Line In to +5
+"
+    );
 }

@@ -13,8 +13,9 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::core::{GUID, HSTRING, PCWSTR};
 
 use crate::Flow;
-use crate::settings::{DefaultRole, EndpointDefaults, OsSettings};
-use crate::win::{ComGuard, core_error, device_id, enumerator, g6_devices};
+use crate::settings::{DefaultRole, EndpointDefaults, OsSettings, balance_levels, balance_of};
+use crate::win::{ComGuard, core_error, device_id, endpoint_of, enumerator, flow_of, g6_devices};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
@@ -154,9 +155,56 @@ fn read_defaults() -> windows::core::Result<Vec<EndpointDefaults>> {
     Ok(out)
 }
 
+fn channel_volumes(dev: &IMMDevice) -> windows::core::Result<(IAudioEndpointVolume, Vec<f32>)> {
+    // SAFETY: Activate gives this thread its own reference; channel indexes stay below the reported count.
+    unsafe {
+        let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None)?;
+        let mut levels = Vec::new();
+        for ch in 0..vol.GetChannelCount()? {
+            levels.push(vol.GetChannelVolumeLevelScalar(ch)?);
+        }
+        Ok((vol, levels))
+    }
+}
+
+fn read_balance() -> windows::core::Result<Vec<(Flow, String, i64)>> {
+    let en = enumerator()?;
+    let mut out = Vec::new();
+    for (flow, kind) in [(eRender, Flow::Playback), (eCapture, Flow::Recording)] {
+        for (name, dev) in g6_devices(&en, flow)? {
+            if let Some(b) = balance_of(&channel_volumes(&dev)?.1) {
+                out.push((kind, crate::short_name(&name).to_string(), b));
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn set_balance(
+    flow: Flow,
+    short: Option<&str>,
+    balance: i64,
+) -> std::result::Result<(), String> {
+    let _com = ComGuard::new();
+    let dev = endpoint_of(flow_of(flow), short)?;
+    let (vol, levels) = channel_volumes(&dev).map_err(core_error)?;
+    if levels.len() < 2 {
+        return Err("This G6 endpoint has one channel, so it has no balance.".into());
+    }
+    let loud = levels[0].max(levels[1]);
+    for (ch, level) in balance_levels(loud, balance).into_iter().enumerate() {
+        // SAFETY: an owned interface pointer used on this thread only; channel 0 and 1 exist (checked above);
+        // the level is 0..1; null event context, as for the other writes.
+        unsafe { vol.SetChannelVolumeLevelScalar(ch as u32, level, std::ptr::null()) }
+            .map_err(|e| format!("Windows did not take the balance: {e}"))?;
+    }
+    Ok(())
+}
+
 pub fn read_settings() -> OsSettings {
     let _com = ComGuard::new();
     OsSettings {
         defaults: read_defaults().ok(),
+        balance: read_balance().ok(),
     }
 }

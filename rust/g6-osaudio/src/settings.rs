@@ -60,6 +60,26 @@ pub struct EndpointDefaults {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct OsSettings {
     pub defaults: Option<Vec<EndpointDefaults>>,
+    /// Left/right balance of each G6 endpoint with two or more channels: (flow, short name, -100..100).
+    pub balance: Option<Vec<(Flow, String, i64)>>,
+}
+
+/// The balance the first two channel volumes (0..1) stand for: 0 when they are equal, -100 when only the left one
+/// is heard, 100 when only the right one is. `None` with fewer than two channels.
+pub fn balance_of(channels: &[f32]) -> Option<i64> {
+    let (l, r) = (f64::from(*channels.first()?), f64::from(*channels.get(1)?));
+    let loud = l.max(r);
+    if loud <= 0.0 {
+        return Some(0);
+    }
+    let b = if l > r { -(1.0 - r / l) } else { 1.0 - l / r };
+    Some((b * 100.0).round() as i64)
+}
+
+/// The left and right channel volumes for `balance` (-100..100, clamped), keeping the louder side at `loud`.
+pub fn balance_levels(loud: f32, balance: i64) -> [f32; 2] {
+    let b = balance.clamp(-100, 100) as f32 / 100.0;
+    [loud * (1.0 - b.max(0.0)), loud * (1.0 + b.min(0.0))]
 }
 
 /// The rows `--status` adds to its Mixer section.
@@ -95,6 +115,10 @@ pub fn format_settings_rows(s: &OsSettings) -> Vec<(String, String)> {
             rows.push((label.to_string(), parts.join("; ")));
         }
     }
+    if let Some(list) = s.balance.as_ref().filter(|l| !l.is_empty()) {
+        let text: Vec<String> = list.iter().map(|(_, n, b)| format!("{n} {b:+}")).collect();
+        rows.push(("balance".to_string(), text.join(", ")));
+    }
     rows
 }
 
@@ -111,6 +135,21 @@ pub fn set_default_endpoint(endpoint: &str, role: DefaultRole) -> Result<(), Str
     #[cfg(not(windows))]
     {
         let _ = (endpoint, role);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
+/// Sets the left/right balance of a G6 endpoint (`IAudioEndpointVolume::SetChannelVolumeLevelScalar` on its first
+/// two channels): -100 is left only, 0 both alike, 100 right only. The louder side keeps the louder of the two
+/// current channel volumes, so the overall level stays. `endpoint` as for [`crate::set_endpoint_volume`].
+pub fn set_balance(flow: Flow, endpoint: Option<&str>, balance: i64) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        crate::win_settings::set_balance(flow, endpoint, balance)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (flow, endpoint, balance);
         Err(NOT_AVAILABLE.into())
     }
 }
@@ -156,6 +195,7 @@ mod tests {
                 d("External Mic", Flow::Recording, true, true),
                 d("Line In", Flow::Recording, false, false),
             ]),
+            balance: None,
         };
         let rows = format_settings_rows(&s);
         assert_eq!(rows[0].1, "playback Speakers; recording External Mic");
@@ -164,5 +204,29 @@ mod tests {
             "playback not a G6 endpoint; recording External Mic"
         );
         assert!(format_settings_rows(&OsSettings::default()).is_empty());
+        let s = OsSettings {
+            balance: Some(vec![
+                (Flow::Playback, "Speakers".into(), -20),
+                (Flow::Recording, "Line In".into(), 0),
+            ]),
+            ..OsSettings::default()
+        };
+        assert_eq!(format_settings_rows(&s)[0].1, "Speakers -20, Line In +0");
+    }
+
+    #[test]
+    fn balance_round_trips() {
+        assert_eq!(balance_of(&[0.5, 0.5]), Some(0));
+        assert_eq!(balance_of(&[0.5, 0.0]), Some(-100));
+        assert_eq!(balance_of(&[0.4, 0.8]), Some(50));
+        assert_eq!(balance_of(&[0.0, 0.0]), Some(0));
+        assert_eq!(balance_of(&[0.3]), None);
+        assert_eq!(balance_levels(0.8, 0), [0.8, 0.8]);
+        assert_eq!(balance_levels(0.8, -100), [0.8, 0.0]);
+        assert_eq!(balance_levels(0.8, 50), [0.4, 0.8]);
+        assert_eq!(balance_levels(1.0, 500), [0.0, 1.0]);
+        for b in [-100, -37, 0, 12, 100] {
+            assert_eq!(balance_of(&balance_levels(0.6, b)), Some(b));
+        }
     }
 }
