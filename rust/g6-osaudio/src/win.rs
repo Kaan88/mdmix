@@ -36,10 +36,10 @@ use crate::{
 
 /// Joins the calling thread to the MTA and leaves it again on drop (only when this guard joined it). The raw-pointer
 /// marker makes it `!Send` and `!Sync`, so it can't be dropped on another thread.
-struct ComGuard(bool, PhantomData<*const ()>);
+pub(crate) struct ComGuard(bool, PhantomData<*const ()>);
 
 impl ComGuard {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // SAFETY: plain call with no pointers; an error (e.g. the thread already is an STA) just means we don't
         // own an initialisation and must not call CoUninitialize.
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -102,13 +102,16 @@ fn property(dev: &IMMDevice, key: &PROPERTYKEY) -> Result<Prop> {
     }
 }
 
-fn enumerator() -> Result<IMMDeviceEnumerator> {
+pub(crate) fn enumerator() -> Result<IMMDeviceEnumerator> {
     // SAFETY: creates the system's device enumerator object; no pointers passed.
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }
 }
 
 /// `_g6_devices`: active endpoints of one direction whose name looks like a G6, in enumeration order.
-fn g6_devices(en: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Vec<(String, IMMDevice)>> {
+pub(crate) fn g6_devices(
+    en: &IMMDeviceEnumerator,
+    flow: EDataFlow,
+) -> Result<Vec<(String, IMMDevice)>> {
     let mut out = Vec::new();
     // SAFETY: COM calls on interface pointers we own; indexes stay below the count the collection reported.
     unsafe {
@@ -127,7 +130,7 @@ fn g6_devices(en: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Vec<(String, 
     Ok(out)
 }
 
-fn device_id(dev: &IMMDevice) -> Result<String> {
+pub(crate) fn device_id(dev: &IMMDevice) -> Result<String> {
     // SAFETY: GetId returns a CoTaskMem string that `take_string` frees.
     unsafe { dev.GetId().map(take_string) }
 }
@@ -288,7 +291,7 @@ pub fn read_mixer() -> Option<crate::Mixer> {
     all().ok()
 }
 
-fn core_error(e: windows::core::Error) -> String {
+pub(crate) fn core_error(e: windows::core::Error) -> String {
     format!("Core Audio refused: {e}")
 }
 

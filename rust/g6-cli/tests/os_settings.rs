@@ -1,0 +1,152 @@
+//! The Windows sound settings flags against a fake OS: what is called, what a dry run says, and that no G6 is opened
+//! for them. Nothing here touches the real Windows settings.
+
+use std::io::Write;
+use std::path::PathBuf;
+
+use g6_cli::env::Env;
+use g6_cli::run::main_with;
+use g6_cli::transport::Transport;
+use g6_cli::{CliError, Io};
+use g6_osaudio::Flow;
+use g6_osaudio::settings::{DefaultRole, EndpointDefaults, OsSettings};
+use g6_proto::status::DeviceStatus;
+
+/// Records every OS call; any G6 access fails the test.
+#[derive(Default)]
+struct FakeOs {
+    calls: Vec<String>,
+    fail: bool,
+}
+
+impl FakeOs {
+    fn result(&self) -> Result<(), String> {
+        if self.fail {
+            Err("Windows said no".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Env for FakeOs {
+    fn open_device(
+        &mut self,
+        _dry_run: bool,
+        _debug: bool,
+        _out: &mut dyn Write,
+    ) -> Result<Box<dyn Transport>, CliError> {
+        panic!("a Windows setting opens no G6")
+    }
+    fn read_status(&mut self) -> Result<DeviceStatus, CliError> {
+        Ok(DeviceStatus::default())
+    }
+    fn read_os_settings(&mut self) -> Option<OsSettings> {
+        Some(OsSettings {
+            defaults: Some(vec![EndpointDefaults {
+                name: "Speakers".into(),
+                flow: Flow::Playback,
+                default_device: true,
+                default_communication: false,
+            }]),
+        })
+    }
+    fn set_default_endpoint(&mut self, endpoint: &str, role: DefaultRole) -> Result<(), String> {
+        self.calls
+            .push(format!("default {endpoint} {}", role.name()));
+        self.result()
+    }
+    fn toggle_state_path(&self) -> PathBuf {
+        unreachable!()
+    }
+    fn reload_audio_services(
+        &mut self,
+        _: bool,
+        _: bool,
+        _: &mut dyn Write,
+    ) -> Result<(), CliError> {
+        unreachable!()
+    }
+    fn monotonic(&mut self) -> f64 {
+        0.0
+    }
+    fn sleep(&mut self, _seconds: f64) {}
+    fn output_meter(&mut self) -> Option<Box<dyn FnMut() -> f64>> {
+        None
+    }
+}
+
+fn run(args: &[&str], env: &mut FakeOs) -> (Result<(), CliError>, String) {
+    let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let r = main_with(
+        &argv,
+        env,
+        &mut Io {
+            out: &mut out,
+            err: &mut err,
+        },
+    );
+    (r, String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn set_default_endpoint_calls_windows() {
+    let mut env = FakeOs::default();
+    let (r, out) = run(&["--set-default-endpoint", "External Mic"], &mut env);
+    assert!(r.is_ok());
+    assert_eq!(env.calls, ["default External Mic Both"]);
+    assert!(
+        out.contains("External Mic is now the default device and default communication device")
+    );
+    let (r, _) = run(
+        &[
+            "--set-default-endpoint",
+            "Speakers",
+            "--set-default-endpoint-role",
+            "Communication",
+        ],
+        &mut env,
+    );
+    assert!(r.is_ok());
+    assert_eq!(env.calls[1], "default Speakers Communication");
+}
+
+#[test]
+fn a_dry_run_changes_nothing() {
+    let mut env = FakeOs::default();
+    let (r, out) = run(
+        &["--dry-run", "--set-default-endpoint", "Line In"],
+        &mut env,
+    );
+    assert!(r.is_ok());
+    assert!(env.calls.is_empty());
+    assert_eq!(
+        out,
+        "dry run: would make Line In the Windows default device and default communication device\n"
+    );
+}
+
+#[test]
+fn a_refusal_is_an_error() {
+    let mut env = FakeOs {
+        fail: true,
+        ..FakeOs::default()
+    };
+    let (r, _) = run(&["--set-default-endpoint", "Speakers"], &mut env);
+    assert!(matches!(r, Err(CliError::Msg(m)) if m == "Windows said no"));
+}
+
+#[test]
+fn status_shows_the_defaults() {
+    let mut env = FakeOs::default();
+    let (_, text) = run(&["--status"], &mut env);
+    assert!(
+        text.contains("default device          playback Speakers; recording not a G6 endpoint"),
+        "{text}"
+    );
+    let (_, json) = run(&["--status", "--json"], &mut env);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["windows"]["defaults"]["Speakers"]["default_device"], true);
+    assert_eq!(v["windows"]["defaults"]["Speakers"]["flow"], "playback");
+}

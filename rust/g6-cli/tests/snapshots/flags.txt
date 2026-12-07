@@ -84,5 +84,7 @@
 --eq-band | values 2 | names FREQ DB | default -
 --eq-preset | values 1 | names NAME | default -
 --eq-preset-output | values 1 | names {Speakers,Headphones} | default - | choices Speakers,Headphones
+--set-default-endpoint | values 1 | names ENDPOINT | default -
+--set-default-endpoint-role | values 1 | names {Device|Communication|Both} | default Both | choices Device,Communication,Both
 --profile-save | values 1 | names FILE | default -
 --profile-load | values 1 | names FILE | default -

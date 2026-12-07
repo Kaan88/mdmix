@@ -8,6 +8,8 @@ publish = false
 rust-version.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# already in the workspace through `windows`; named here because its `interface` macro (IPolicyConfig) refers to it
+windows-core = { version = "=0.62.2", default-features = false }
 windows = { version = "=0.62.2", default-features = false, features = [
     "Win32_Foundation",
     "Win32_Devices_FunctionDiscovery",

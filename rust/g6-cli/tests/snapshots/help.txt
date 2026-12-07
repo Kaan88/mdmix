@@ -173,6 +173,12 @@ Equalizer:
       --eq-preset-output <{Speakers,Headphones}>
           Take the preset's curve for this output instead of the one in use.
 
+Windows sound settings (Windows only):
+      --set-default-endpoint <ENDPOINT>
+          Make a G6 endpoint the Windows default device and/or default communication device of its direction                   (as the Sound control panel's "Set as Default" does). ENDPOINT is the endpoint's name without                   the device part: Speakers, External Mic, SPDIF In, What U Hear or Line In. --status shows the                   current ones.
+      --set-default-endpoint-role <{Device|Communication|Both}>
+          Which default --set-default-endpoint sets (default: both). [default: Both]
+
 Saved settings:
       --profile-save <FILE>  Read the G6's settings and store them in FILE.
       --profile-load <FILE>  Apply the settings stored in FILE; settings given on the command line are applied after them.

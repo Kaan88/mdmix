@@ -30,6 +30,7 @@ const RECORDING_AUDIO: &str = "Recording volume";
 const SBX: &str = "SBX effects";
 const EQUALIZER: &str = "Equalizer";
 const PROFILES: &str = "Saved settings";
+const WINDOWS: &str = "Windows sound settings (Windows only)";
 
 const ED: [&str; 2] = ["Enabled", "Disabled"];
 const CHANNELS: [&str; 3] = ["Both", "Left", "Right"];
@@ -443,6 +444,15 @@ pub struct Cli {
           help = "Take the preset's curve for this output instead of the one in use.")]
     pub eq_preset_output: Option<String>,
 
+    // Windows sound settings
+    #[arg(long, help_heading = WINDOWS, value_name = "ENDPOINT",
+          help = "Make a G6 endpoint the Windows default device and/or default communication device of its direction                   (as the Sound control panel's \"Set as Default\" does). ENDPOINT is the endpoint's name without                   the device part: Speakers, External Mic, SPDIF In, What U Hear or Line In. --status shows the                   current ones.")]
+    pub set_default_endpoint: Option<String>,
+    #[arg(long, help_heading = WINDOWS, value_name = "{Device|Communication|Both}",
+          value_parser = ["Device", "Communication", "Both"], hide_possible_values = true, default_value = "Both",
+          help = "Which default --set-default-endpoint sets (default: both).")]
+    pub set_default_endpoint_role: String,
+
     // Saved settings
     #[arg(long, help_heading = PROFILES, value_name = "FILE",
           help = "Read the G6's settings and store them in FILE.")]
@@ -509,7 +519,7 @@ pub fn render_help() -> String {
 }
 
 /// Settings that only change how an action runs; not an action on their own.
-const NON_ACTION: [&str; 8] = [
+const NON_ACTION: [&str; 9] = [
     "dry_run",
     "debug",
     "json",
@@ -518,6 +528,7 @@ const NON_ACTION: [&str; 8] = [
     "lighting_effect_duration",
     "eq_preset_output",
     "sbx_profile_output",
+    "set_default_endpoint_role",
 ];
 
 fn to_bool(s: &str) -> bool {
@@ -758,6 +769,11 @@ impl Cli {
             ("eq_preamp", f(&self.eq_preamp)),
             ("eq_band", bands),
             ("eq_preset", s(&self.eq_preset)),
+            ("set_default_endpoint", s(&self.set_default_endpoint)),
+            (
+                "set_default_endpoint_role",
+                quoted(&self.set_default_endpoint_role),
+            ),
             ("profile_save", s(&self.profile_save)),
             ("profile_load", s(&self.profile_load)),
             ("eq_preset_output", s(&self.eq_preset_output)),

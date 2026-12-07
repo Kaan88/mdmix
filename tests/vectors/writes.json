@@ -5180,6 +5180,22 @@
     "5a1207019601cdcc4c3d",
     "5a1103019601"
    ]
+  },
+  {
+   "argv": [
+    "--set-default-endpoint",
+    "Speakers"
+   ],
+   "hid": []
+  },
+  {
+   "argv": [
+    "--set-default-endpoint",
+    "External Mic",
+    "--set-default-endpoint-role",
+    "Communication"
+   ],
+   "hid": []
   }
  ]
 }

@@ -4,6 +4,7 @@
 //! left out.
 
 use crate::pyval::{PyVal, dumps_indent2};
+use g6_osaudio::settings::{OsSettings, format_settings_rows};
 use g6_osaudio::{EndpointEntry, Mixer, format_mixer_rows};
 use g6_proto::model::{DacFilter, SbxControl};
 use g6_proto::numtext::short_g;
@@ -68,6 +69,32 @@ pub fn mixer_to_pyval(m: &Mixer) -> PyVal {
         ("monitoring", monitoring),
         ("speaker_layout", s(&m.speaker_layout)),
     ])
+}
+
+/// The `windows` object of the JSON status: the Windows sound settings besides the volumes.
+pub fn os_settings_to_pyval(s: &OsSettings) -> PyVal {
+    let defaults = opt(s.defaults.as_ref(), |list| {
+        PyVal::Dict(
+            list.iter()
+                .map(|d| {
+                    let flow = match d.flow {
+                        g6_osaudio::Flow::Playback => "playback",
+                        g6_osaudio::Flow::Recording => "recording",
+                    };
+                    let v = dict(vec![
+                        ("flow", PyVal::str(flow)),
+                        ("default_device", PyVal::Bool(d.default_device)),
+                        (
+                            "default_communication",
+                            PyVal::Bool(d.default_communication),
+                        ),
+                    ]);
+                    (d.name.clone(), v)
+                })
+                .collect(),
+        )
+    });
+    dict(vec![("defaults", defaults)])
 }
 
 /// The status as a JSON value, with the mixer read separately.
@@ -193,8 +220,23 @@ pub fn format_status(st: &DeviceStatus, as_json: bool) -> String {
 
 /// The status as text, or as JSON, with the mixer read separately.
 pub fn format_status_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>, as_json: bool) -> String {
+    format_status_full(st, mixer, None, as_json)
+}
+
+/// As [`format_status_with_mixer`], plus the Windows sound settings: rows at the end of the Mixer section, and a
+/// `windows` key at the end of the JSON (left out without them).
+pub fn format_status_full(
+    st: &DeviceStatus,
+    mixer: Option<&Mixer>,
+    os: Option<&OsSettings>,
+    as_json: bool,
+) -> String {
     if as_json {
-        return dumps_indent2(&status_to_pyval_with_mixer(st, mixer));
+        let mut v = status_to_pyval_with_mixer(st, mixer);
+        if let (Some(os), PyVal::Dict(items)) = (os, &mut v) {
+            items.push(("windows".to_string(), os_settings_to_pyval(os)));
+        }
+        return dumps_indent2(&v);
     }
     let dac = st
         .dac_filter
@@ -306,11 +348,13 @@ pub fn format_status_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>, as_jso
                 .map(|(label, value)| format!("  {label:<24}{value}")),
         );
     }
-    if let Some(mixer) = mixer {
+    let os_rows = os.map(format_settings_rows).unwrap_or_default();
+    if mixer.is_some() || !os_rows.is_empty() {
         lines.push("Mixer".to_string());
+        let rows = mixer.map(format_mixer_rows).unwrap_or_default();
         lines.extend(
-            format_mixer_rows(mixer)
-                .iter()
+            rows.iter()
+                .chain(&os_rows)
                 .map(|(label, text)| format!("  {label:<24}{text}")),
         );
     }

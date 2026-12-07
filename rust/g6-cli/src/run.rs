@@ -7,7 +7,7 @@ use crate::args::{self, Cli, PROG, ParseError};
 use crate::env::Env;
 use crate::profile::{load_profile_argv, save_profile, settings_len};
 use crate::pyval::decode_text_file;
-use crate::status_fmt::format_status_with_mixer;
+use crate::status_fmt::format_status_full;
 use crate::transport::Transport;
 use crate::{CliError, Io, os_error_text};
 use g6_device::PendingMemory;
@@ -104,6 +104,15 @@ impl Cli {
         !c.has_action()
     }
 
+    /// Whether anything is left for the G6 once the status, a profile save and the Windows settings are taken out.
+    pub fn needs_device(&self) -> bool {
+        let mut c = self.clone();
+        c.status = false;
+        c.profile_save = None;
+        c.clear_os_settings();
+        c.has_action()
+    }
+
     /// `--status` and nothing else to do.
     pub fn only_status_requested(&self) -> bool {
         let mut c = self.clone();
@@ -155,18 +164,24 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
     if cli.status {
         let status = env.read_status()?;
         let mixer = env.read_mixer();
+        let os = env.read_os_settings();
         writeln!(
             io.out,
             "{}",
-            format_status_with_mixer(&status, mixer.as_ref(), cli.json)
+            format_status_full(&status, mixer.as_ref(), os.as_ref(), cli.json)
         )?;
         if cli.only_status_requested() {
             return Ok(());
         }
     }
 
+    // the Windows settings need no G6 over HID: a command line with nothing else opens no device
+    if !cli.needs_device() {
+        return crate::os_settings::apply_os_settings(&cli, env, io);
+    }
     let mut device = env.open_device(cli.dry_run, cli.debug, io.out)?;
     apply_requested_changes(device.as_mut(), &cli, env, io)?;
+    crate::os_settings::apply_os_settings(&cli, env, io)?;
 
     if let Some(name) = &cli.lighting_effect {
         let effect = Effect::from_name(name)?;

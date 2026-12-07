@@ -1154,6 +1154,7 @@ name = "g6-osaudio"
 version = "0.1.0"
 dependencies = [
  "windows",
+ "windows-core",
 ]
 
 [[package]]
