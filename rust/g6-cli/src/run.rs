@@ -285,11 +285,8 @@ impl Host for CliHost<'_> {
             .map_err(|e| ProtoError(e.to_string()))?;
             return Ok(None);
         }
-        let status = self
-            .env
-            .read_status()
-            .map_err(|e| ProtoError(e.to_string()))?;
-        Ok(status.direct_mode)
+        // a read that fails says nothing about Direct mode: S/PDIF Direct goes alone, as in the window
+        Ok(self.env.read_status().ok().and_then(|s| s.direct_mode))
     }
 
     fn current_output(&mut self) -> Output {

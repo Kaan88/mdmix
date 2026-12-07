@@ -1389,3 +1389,21 @@ fn a_typed_direct_switch_wins_over_the_profile_s_other_one() {
         "{spdif:?}"
     );
 }
+
+/// A real S/PDIF-out Direct on reads Direct mode first: on, Direct off follows; a read with no answers sends it alone.
+#[test]
+fn spdif_direct_on_follows_the_read_and_a_failed_read_sends_it_alone() {
+    let tmp = TempDir::new("spdif");
+    let args = ["--playback-spdif-out-direct-mode", "Enabled"];
+    // the live transcript has Direct mode on
+    let (sent, _) = real_run(&args, &tmp, live_exchanges());
+    let mut want = g6_proto::commands::spdif_direct(true);
+    want.extend(g6_proto::commands::direct_mode(false));
+    assert_eq!(sent, want);
+    let silent: Exchanges = live_exchanges()
+        .into_iter()
+        .map(|(q, _)| (q, None))
+        .collect();
+    let (sent, _) = real_run(&args, &tmp, silent);
+    assert_eq!(sent, g6_proto::commands::spdif_direct(true));
+}
