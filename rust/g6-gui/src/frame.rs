@@ -50,7 +50,12 @@ pub fn tip_over(hits: &Hits, x: f32, y: f32) -> Option<Over<Rect>> {
             text: why.text().to_string(),
             anchor: r,
         }),
-        _ => None,
+        Some(_) => hits.tip_at(x, y).map(|(r, text)| Over {
+            key: r,
+            text: text.to_string(),
+            anchor: r,
+        }),
+        None => None,
     }
 }
 

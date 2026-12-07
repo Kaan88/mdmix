@@ -19,6 +19,8 @@ use crate::model::{Model, Page};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Hit {
     Nav(Page),
+    /// A stage of the Signal chain: opens the page, but hovers and presses on its own (several share a page).
+    Stage(Page, u8),
     Settings,
     Retry,
     Refresh,
@@ -111,7 +113,11 @@ pub enum Bind {
 
 /// The regions the last frame drew, in drawing order; the one drawn last is on top.
 #[derive(Clone, Debug, Default)]
-pub struct Hits(Vec<(Hit, Rect)>, Vec<(Hit, Rect)>);
+pub struct Hits(
+    Vec<(Hit, Rect)>,
+    Vec<(Hit, Rect)>,
+    Vec<(Rect, &'static str)>,
+);
 
 impl Hit {
     /// Whether a click on the region does anything: the title row drags the window, a read-only control is inert,
@@ -124,6 +130,21 @@ impl Hit {
 impl Hits {
     pub fn add(&mut self, hit: Hit, r: Rect) {
         self.0.push((hit, r));
+    }
+
+    /// A tip for the control whose region is `r` (shown while it is the one under the pointer).
+    pub fn add_tip(&mut self, r: Rect, text: &'static str) {
+        self.2.push((r, text));
+    }
+
+    /// The tip for the region at the point, if its top region is one that has a tip.
+    pub fn tip_at(&self, x: f32, y: f32) -> Option<(Rect, &'static str)> {
+        let (_, top) = self.at_rect(x, y)?;
+        self.2
+            .iter()
+            .rev()
+            .find(|(r, _)| *r == top && r.contains(x, y))
+            .copied()
     }
 
     /// How many regions there are; a mark for `clip_from`.

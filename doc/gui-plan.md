@@ -298,15 +298,15 @@ G6:** no write in this step went to a device; everything below was checked again
 **Built:** `rust/g6-gui/src/chain.rs` (the chain moved out of `pages.rs`, which only keeps `lighting_bind` shared with the
 Lighting page). Under 730 px of page width (`chain::COLUMN_BELOW`, page area with its padding) each lane is a column and
 the Direct mode rail runs down the right of the SBX stage; wider, a lane runs left to right with the stages sharing the
-width (96 to 170 px, a second line wraps to two). The SBX, Equalizer, Voice Clarity and Lighting switches and the
-Direct mode button on the rail are live: the same `Setting`s and `Bind`s as their pages (`Hit::Set` through `toggle_hit`),
+width (each as wide as its title needs, 88 to 170 px, the state text wrapping to two lines; a lane that cannot hold one row wraps and the Direct mode button then sits at the right of the lane's title). The SBX, Equalizer, Voice Clarity and Lighting switches and the
+Direct mode button on the rail (a pill with its own small switch, the same size in every state, with the Playback page's help as its tooltip) are live: the same `Setting`s and `Bind`s as their pages (`Hit::Set` through `toggle_hit`),
 so they use the desk (80 ms coalescing, read-back, spring-back, toast, Undo) and are inert, with the reason, while the G6
 is away or not read; Lighting stays inert until a colour is known, as on its page. A switch's region is added after its
-stage's, so it beats the stage's "open page" click. The rail is drawn always (lit while Direct mode is on).
+stage's, so it beats the stage's "open page" click. The rail is drawn always (lit while Direct mode is on). A stage's hit is `Hit::Stage(page, id)`: it opens the page like `Hit::Nav`, but hover and press belong to that stage alone (the sidebar entry and the other stages sharing the page stay still).
 
-**Run:** fmt, clippy `-D warnings` and `cargo test --workspace` pass (162 tests in `g6-gui`, 13 of them in `chain`:
-model to stages, flow threshold, column and wide arrangement, bypass geometry, hit regions at five widths, inert
-states). Shots looked at: 760 x 900 (columns) and 1180 x 780 (wide), live and busy samples.
+**Run:** fmt, clippy `-D warnings` and `cargo test --workspace` pass (`chain` has 17 tests:
+model to stages, flow threshold, column and wide arrangement, bypass geometry, hit regions at six widths, inert
+states in both layouts, per-stage hits, titles not cut, the button's size and tip). Shots looked at: 760 x 900 (columns) and 1180 x 780 (wide), live and busy samples.
 
 **Not verified:** nothing clicked in a window, and no write on a G6. Not done: the "Signal chain" back button on pages
 opened from a stage and the keyboard focus hand-over both ways, since the app has no keyboard focus on buttons yet

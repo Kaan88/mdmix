@@ -1035,7 +1035,7 @@ impl App {
             return false;
         }
         match hit {
-            Hit::Nav(page) => self.set_page(page),
+            Hit::Nav(page) | Hit::Stage(page, _) => self.set_page(page),
             Hit::Settings => self.open_dialog(0),
             Hit::Retry | Hit::Refresh => self.ask_read(true),
             Hit::Min => {

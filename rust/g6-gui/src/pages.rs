@@ -50,6 +50,10 @@ fn mixer_mute_bind(present: Option<bool>, s: Setting) -> Bind {
     }
 }
 
+/// What Direct mode does, on its page and on the Signal chain's button.
+pub(crate) const DIRECT_HELP: &str =
+    "The shortest path to the DAC. Turns off SBX, Scout Mode and SPDIF-Out Direct.";
+
 fn toggle_row(label: &str, on: Option<bool>, bind: Bind) -> kit::RowSpec {
     row(label, Ctl::Toggle(on, bind))
 }
@@ -549,12 +553,19 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
         Card::new(
             "Output",
             vec![
-                row("Output", seg(&facts::OUTPUTS, out_idx, live(Setting::Output))).help("Keeps the volume.").item(),
+                row(
+                    "Output",
+                    seg(&facts::OUTPUTS, out_idx, live(Setting::Output)),
+                )
+                .help("Keeps the volume.")
+                .item(),
                 row(
                     "Volume",
                     Ctl::Slider {
                         frac: master.and_then(|x| x.volume).map(|v| f32::from(v) / 100.0),
-                        reading: master.and_then(|x| x.volume).map_or(DASH.into(), |v| v.to_string()),
+                        reading: master
+                            .and_then(|x| x.volume)
+                            .map_or(DASH.into(), |v| v.to_string()),
                         from_middle: false,
                         bind: vol_bind,
                     },
@@ -572,14 +583,22 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
             "Signal path",
             vec![
                 toggle_row("Direct mode", s.direct_mode, live(Setting::DirectMode))
-                    .help("The shortest path to the DAC. Turns off SBX, Scout Mode and SPDIF-Out Direct.")
+                    .help(DIRECT_HELP)
                     .item(),
-                toggle_row("SPDIF-Out Direct", s.spdif_direct, live(Setting::SpdifDirect))
-                    .help("Passes the stream to the optical output untouched. Turns off Direct mode.")
-                    .item(),
-                toggle_row("Headphone virtualization to Line Out", s.line_out_headphone_virtualization, live(Setting::LineOutVirt))
-                    .help("For Line Out: the Speakers output.")
-                    .item(),
+                toggle_row(
+                    "SPDIF-Out Direct",
+                    s.spdif_direct,
+                    live(Setting::SpdifDirect),
+                )
+                .help("Passes the stream to the optical output untouched. Turns off Direct mode.")
+                .item(),
+                toggle_row(
+                    "Headphone virtualization to Line Out",
+                    s.line_out_headphone_virtualization,
+                    live(Setting::LineOutVirt),
+                )
+                .help("For Line Out: the Speakers output.")
+                .item(),
             ],
         )
         .span(),
@@ -932,7 +951,6 @@ fn lighting(m: &Model) -> Vec<Card<'static>> {
     let colour = m.colour;
     let effect = m.effect;
     let hex = colour.map_or(DASH.to_string(), intent::hex_of);
-    // Turning the light on sends a colour; with none set from here, there is none to send.
     let head_bind = lighting_bind(m);
     // Music's colour is the effect's own while it runs; otherwise there is nothing for the switch to change.
     let wheel_bind = if effect == Some(Effect::Music) {

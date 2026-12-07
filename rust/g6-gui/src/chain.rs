@@ -78,8 +78,9 @@ const NODE_H: f32 = 92.0;
 const COL_H: f32 = 50.0;
 const WIRE: f32 = 20.0;
 const COL_WIRE: f32 = 14.0;
-const NODE_MIN: f32 = 96.0;
+const NODE_MIN: f32 = 88.0;
 const NODE_MAX: f32 = 170.0;
+const PILL_H: f32 = 24.0;
 const TOGGLE_SMALL: (f32, f32) = (34.0, 18.0);
 const BYPASS_LABEL: &str = "Direct mode";
 
@@ -299,7 +300,7 @@ pub fn arrange(
     flow: Flow,
     count: usize,
     area: Rect,
-    need: f32,
+    needs: &[f32],
     top: f32,
     shrink: Option<(usize, f32)>,
 ) -> Arranged {
@@ -328,7 +329,33 @@ pub fn arrange(
             }
         }
         Flow::Wide => {
-            let need = need.ceil().min(area.w);
+            // Every stage as wide as it needs, the rest of the width shared out (up to 170 px each): one row when
+            // they fit.
+            let total = needs.iter().sum::<f32>() + WIRE * (count - 1) as f32;
+            if total <= area.w {
+                let extra = (area.w - total) / count as f32;
+                let mut x = area.x;
+                let rects = needs
+                    .iter()
+                    .map(|n| {
+                        let w = (n + extra).floor().min(NODE_MAX.max(*n));
+                        let r = Rect::new(x, area.y + top, w, NODE_H);
+                        x += w + WIRE;
+                        r
+                    })
+                    .collect();
+                return Arranged {
+                    rects,
+                    height: NODE_H + top,
+                };
+            }
+            // Too many for one row: rows of an even length, every stage as wide as the widest needs.
+            let need = needs
+                .iter()
+                .copied()
+                .fold(NODE_MIN, f32::max)
+                .ceil()
+                .min(area.w);
             let per_row = (((area.w + WIRE) / (need + WIRE)).floor() as usize).clamp(1, count);
             // Rows of an even length, not a full row and a stray stage.
             let per_row = count.div_ceil(count.div_ceil(per_row));
@@ -390,7 +417,7 @@ pub fn bypass(
                     Rect::new(x1, top, px, mid - top),
                     Rect::new(x0, top, x1 - x0 + px, px),
                 ],
-                pill: Rect::new((x0 + x1) / 2.0 - pill_w / 2.0, top - 10.0, pill_w, 20.0),
+                pill: Rect::new((x0 + x1) / 2.0 - pill_w / 2.0, top - 12.0, pill_w, PILL_H),
             })
         }
         Flow::Column => {
@@ -408,7 +435,7 @@ pub fn bypass(
                     Rect::new(rail, up, px, down - up),
                     Rect::new(wx, down, rail - wx + px, px),
                 ],
-                pill: Rect::new(rail - pill_w / 2.0, a.cy() - 10.0, pill_w, 20.0),
+                pill: Rect::new(rail - pill_w / 2.0, a.cy() - PILL_H / 2.0, pill_w, PILL_H),
             })
         }
     }
@@ -423,7 +450,7 @@ pub fn draw_chain(p: &mut Painter, env: &mut Env, area: Rect) -> f32 {
         ("Microphone and inputs", mic_nodes(env.model), false),
         ("Device", device_nodes(env.model), false),
     ];
-    for (title, nodes, playback) in &lanes {
+    for (lane, (title, nodes, playback)) in lanes.iter().enumerate() {
         p.text(
             Face::Semibold,
             13.0,
@@ -441,21 +468,11 @@ pub fn draw_chain(p: &mut Painter, env: &mut Env, area: Rect) -> f32 {
             Rect::new(area.x, y, area.w, 0.0),
             nodes,
             *playback,
+            lane as u8,
         );
         y += 18.0;
     }
     y - area.y - 18.0
-}
-
-fn bypass_label(direct: Option<bool>) -> String {
-    format!(
-        "{BYPASS_LABEL}: {}",
-        match direct {
-            Some(true) => "On",
-            Some(false) => "Off",
-            None => DASH,
-        }
-    )
 }
 
 fn draw_lane(
@@ -465,16 +482,29 @@ fn draw_lane(
     area: Rect,
     nodes: &[Node],
     playback: bool,
+    lane: u8,
 ) -> f32 {
     let pal = env.pal;
-    // The stages share the lane's width (96 to 170 px); a second line wraps rather than widening one.
-    let need = NODE_MIN;
+    // A stage is as wide as its title needs (with its icon), at least 96 px; the stages share the lane's width up
+    // to 170 px, and a lane that cannot hold them in one row wraps.
+    let mut needs = Vec::new();
+    for n in nodes {
+        let icon = if n.icon.is_some() { 22.0 } else { 0.0 };
+        let tail = match (flow, n.switch.is_some()) {
+            (Flow::Column, true) => TOGGLE_SMALL.0 + 8.0,
+            _ => 0.0,
+        };
+        needs.push(
+            (p.measure(Face::Semibold, 13.0, &n.title).ceil() + 20.0 + icon + tail).max(NODE_MIN),
+        );
+    }
     let sbx = nodes.iter().position(|n| n.title == "SBX");
     let eq = nodes.iter().position(|n| n.title == "Equalizer");
     let direct_state = env.model.status.direct_mode;
     let direct = env.model.direct();
-    let label = bypass_label(direct_state);
-    let pill_w = (p.measure(Face::Semibold, 11.0, &label) + 16.0).ceil();
+    // The button is the same size in every state, so nothing moves when Direct mode changes.
+    let pill_w =
+        (p.measure(Face::Semibold, 11.0, BYPASS_LABEL) + 12.0 + 8.0 + TOGGLE_SMALL.0 + 8.0).ceil();
     let shrink = match (playback, sbx) {
         (true, Some(i)) => Some((i, pill_w + 16.0)),
         _ => None,
@@ -484,11 +514,11 @@ fn draw_lane(
     } else {
         0.0
     };
-    let laid = arrange(flow, nodes.len(), area, need, top, shrink);
+    let laid = arrange(flow, nodes.len(), area, &needs, top, shrink);
     let px = p.px().max(1.0) * 1.5;
     for (i, n) in nodes.iter().enumerate() {
         let r = laid.rects[i];
-        draw_node(p, env, n, r, flow);
+        draw_node(p, env, n, r, flow, lane * 8 + i as u8);
         if i > 0 {
             // The wire between this stage and the one before: cold while Direct mode bypasses SBX.
             let prev = laid.rects[i - 1];
@@ -513,47 +543,59 @@ fn draw_lane(
             }
         }
     }
-    if playback
-        && let (Some(s), Some(e)) = (sbx, eq)
-        && let Some(b) = bypass(flow, &laid.rects, s, e, pill_w, px)
-    {
-        // The bypass over SBX: Direct mode goes round it. Drawn always, lit while Direct mode is on.
-        let rail = if direct { pal.accent } else { pal.popup_line };
-        for bar in &b.bars {
-            p.fill(*bar, rail);
+    if playback && let (Some(si), Some(ei)) = (sbx, eq) {
+        let b = bypass(flow, &laid.rects, si, ei, pill_w, px);
+        // Joined by wires on one row: the rail goes round SBX. A wrapped lane has no rail; the button then sits
+        // at the right of the lane's title, still a control.
+        let (pill, rail) = match b {
+            Some(b) => (b.pill, Some(b.bars)),
+            None => (
+                Rect::new(
+                    area.right() - pill_w,
+                    area.y - 28.0 + 12.0 - PILL_H / 2.0,
+                    pill_w,
+                    PILL_H,
+                ),
+                None,
+            ),
+        };
+        let lit = if direct { pal.accent } else { pal.popup_line };
+        for bar in rail.iter().flatten() {
+            p.fill(*bar, lit);
         }
         let hit = env.toggle_hit(direct_state, Bind::Live(Setting::DirectMode));
         let hot = env.is_hover(hit) && hit.acts();
-        let fill = if direct {
-            pal.accent
-        } else {
-            mix(pal.popup, pal.text, if hot { 0.10 } else { 0.0 })
-        };
         p.frame(
-            b.pill,
-            10.0,
-            fill,
+            pill,
+            12.0,
+            mix(pal.popup, pal.text, if hot { 0.08 } else { 0.0 }),
             if direct { pal.accent } else { pal.popup_line },
         );
-        p.text_center(
+        p.text(
             Face::Semibold,
             11.0,
-            b.pill,
-            &label,
-            if direct { pal.on_accent } else { pal.text },
+            pill.x + 12.0,
+            pill.cy(),
+            BYPASS_LABEL,
+            pal.text,
+            pill.w - 12.0 - TOGGLE_SMALL.0 - 16.0,
         );
-        // At least 24 high to hit.
-        env.hits.add(
-            hit,
-            Rect::new(b.pill.x, b.pill.y - 2.0, b.pill.w, b.pill.h + 4.0),
+        let sw = Rect::new(
+            pill.right() - 8.0 - TOGGLE_SMALL.0,
+            pill.cy() - TOGGLE_SMALL.1 / 2.0,
+            TOGGLE_SMALL.0,
+            TOGGLE_SMALL.1,
         );
+        env.toggle(p, &pal, sw, direct_state);
+        env.hits.add(hit, pill);
+        env.hits.add_tip(pill, pages::DIRECT_HELP);
     }
     laid.height
 }
 
-fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow) {
+fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: u8) {
     let pal = env.pal;
-    let hover = n.page.is_some_and(|pg| env.is_hover(Hit::Nav(pg)));
+    let hover = n.page.is_some_and(|pg| env.is_hover(Hit::Stage(pg, id)));
     let (fill, edge) = match n.light {
         Light::Live => (pal.popup, mix(pal.popup_line, pal.accent, 0.45)),
         Light::Idle => (pal.popup, pal.popup_line),
@@ -579,8 +621,8 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow) {
     // The lamp is at the right of the title; a switch sits lower (wide) or at the right, centred (column).
     let tail = match (flow, n.switch.is_some()) {
         (Flow::Column, true) => TOGGLE_SMALL.0 + 8.0,
-        (_, true) => 0.0,
-        (_, false) => 18.0,
+        (Flow::Column, false) => 18.0,
+        (Flow::Wide, _) => 0.0,
     };
     let room = r.right() - x - 12.0 - tail;
     p.text(Face::Semibold, 13.0, x, title_y, &n.title, ink, room);
@@ -611,11 +653,17 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow) {
         Light::Off => pal.faint,
     };
     if n.switch.is_none() {
-        kit::led(p, r.right() - 14.0, title_y, led_c);
+        // The lamp: at the right of the title in a column, at the foot of the stage when wide.
+        let ly = if flow == Flow::Column {
+            title_y
+        } else {
+            r.bottom() - 20.0
+        };
+        kit::led(p, r.right() - 14.0, ly, led_c);
     }
     // The stage opens its page; its switch is drawn over that region and added after it, so the switch wins.
     if let Some(pg) = n.page {
-        env.hits.add(Hit::Nav(pg), r);
+        env.hits.add(Hit::Stage(pg, id), r);
     }
     if let Some((on, bind)) = n.switch {
         let cy = if flow == Flow::Column {
@@ -763,7 +811,7 @@ mod tests {
     #[test]
     fn a_column_stacks_the_stages_inside_the_width() {
         let area = Rect::new(20.0, 100.0, 400.0, 0.0);
-        let a = arrange(Flow::Column, 6, area, 150.0, 0.0, Some((2, 116.0)));
+        let a = arrange(Flow::Column, 6, area, &[150.0; 6], 0.0, Some((2, 116.0)));
         assert_eq!(a.rects.len(), 6);
         for (i, r) in a.rects.iter().enumerate() {
             assert_eq!(r.x, 20.0);
@@ -784,7 +832,7 @@ mod tests {
             Flow::Wide,
             6,
             Rect::new(20.0, 0.0, 690.0, 0.0),
-            NODE_MIN,
+            &[NODE_MIN; 6],
             0.0,
             None,
         );
@@ -794,7 +842,7 @@ mod tests {
     #[test]
     fn a_wide_lane_shares_the_width_and_wraps_evenly() {
         let area = Rect::new(0.0, 0.0, 900.0, 0.0);
-        let a = arrange(Flow::Wide, 6, area, NODE_MIN, 22.0, None);
+        let a = arrange(Flow::Wide, 6, area, &[NODE_MIN; 6], 22.0, None);
         assert!(a.rects.iter().all(|r| r.y == 22.0 && r.right() <= 900.0));
         assert!(a.rects.windows(2).all(|w| w[1].x >= w[0].right() + WIRE));
         // Too narrow for six: two rows of three, not five and a stray.
@@ -802,7 +850,7 @@ mod tests {
             Flow::Wide,
             6,
             Rect::new(0.0, 0.0, 520.0, 0.0),
-            140.0,
+            &[140.0; 6],
             0.0,
             None,
         );
@@ -817,7 +865,7 @@ mod tests {
             Flow::Wide,
             6,
             Rect::new(0.0, 0.0, 900.0, 0.0),
-            NODE_MIN,
+            &[NODE_MIN; 6],
             22.0,
             None,
         );
@@ -829,7 +877,7 @@ mod tests {
             Flow::Wide,
             6,
             Rect::new(0.0, 0.0, 520.0, 0.0),
-            140.0,
+            &[140.0; 6],
             0.0,
             None,
         );
@@ -837,7 +885,7 @@ mod tests {
         assert!(bypass(Flow::Wide, &wrapped.rects, 2, 3, 90.0, 1.5).is_none());
         // A column: the rail and its button are right of SBX, inside the width.
         let area = Rect::new(20.0, 0.0, 400.0, 0.0);
-        let col = arrange(Flow::Column, 6, area, 140.0, 0.0, Some((2, 106.0)));
+        let col = arrange(Flow::Column, 6, area, &[140.0; 6], 0.0, Some((2, 106.0)));
         let b = bypass(Flow::Column, &col.rects, 2, 3, 90.0, 1.5).unwrap();
         assert!(b.pill.x >= col.rects[2].right());
         assert!(b.pill.right() <= area.right() + 0.01);
@@ -853,7 +901,7 @@ mod tests {
     #[test]
     fn the_switches_and_the_direct_button_write_through_the_pages_settings_in_both_layouts() {
         let m = connected(Sample::Live.model());
-        for width in [480.0, 640.0, 729.0, 760.0, 1000.0] {
+        for width in [480.0, 640.0, 729.0, 760.0, 1000.0, 1100.0] {
             let (hits, _) = draw(&m, width);
             let mut seen = 0;
             for (hit, r) in hits.iter() {
@@ -878,16 +926,26 @@ mod tests {
         }
     }
 
+    /// The region of the stage with this title in lane 0 (playback), 1 (microphone) or 2 (device).
+    fn stage(hits: &kit::Hits, m: &Model, lane: u8, title: &str) -> (Hit, Rect) {
+        let nodes = [playback_nodes(m), mic_nodes(m), device_nodes(m)];
+        let i = nodes[lane as usize]
+            .iter()
+            .position(|n| n.title == title)
+            .unwrap() as u8;
+        let page = nodes[lane as usize][i as usize].page.unwrap();
+        let hit = Hit::Stage(page, lane * 8 + i);
+        (hit, hits.rect_of(hit).unwrap())
+    }
+
     #[test]
-    fn a_stage_without_a_switch_opens_its_page_and_the_switch_beats_it() {
+    fn a_stage_opens_its_page_from_its_body_and_its_switch_beats_the_body() {
         let m = connected(Sample::Live.model());
         let (hits, _) = draw(&m, 900.0);
-        let sbx = hits.rect_of(Hit::Nav(Page::Sbx)).unwrap();
-        // The middle of the stage opens SBX; its switch, at the right of the title row, does not.
-        assert_eq!(
-            hits.at(sbx.x + 20.0, sbx.y + 45.0),
-            Some(Hit::Nav(Page::Sbx))
-        );
+        let (hit, sbx) = stage(&hits, &m, 0, "SBX");
+        assert_eq!(hit, Hit::Stage(Page::Sbx, 2));
+        // The middle of the stage opens SBX; its switch, at the foot of the stage, does not.
+        assert_eq!(hits.at(sbx.x + 20.0, sbx.y + 45.0), Some(hit));
         assert_eq!(
             hits.at(sbx.right() - 12.0 - 17.0, sbx.y + NODE_H - 20.0),
             Some(Hit::Set(Setting::Sbx, Val::On(true)))
@@ -895,16 +953,119 @@ mod tests {
     }
 
     #[test]
+    fn stages_that_share_a_page_hover_and_press_on_their_own() {
+        let m = connected(Sample::Live.model());
+        for width in [500.0, 1000.0] {
+            let (hits, _) = draw(&m, width);
+            let ids: Vec<Hit> = [(0, "Decoder"), (0, "DAC"), (0, "Speakers")]
+                .iter()
+                .map(|(l, t)| stage(&hits, &m, *l, t).0)
+                .collect();
+            assert!(
+                ids.iter()
+                    .all(|h| matches!(h, Hit::Stage(Page::Playback, _)))
+            );
+            assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+            let mixer: Vec<Hit> = [(1, "Recording"), (1, "Monitoring"), (1, "Mixer")]
+                .iter()
+                .map(|(l, t)| stage(&hits, &m, *l, t).0)
+                .collect();
+            assert!(mixer[0] != mixer[1] && mixer[1] != mixer[2] && mixer[0] != mixer[2]);
+            // None of them is the sidebar's hit, so the list entry does not light with a stage.
+            assert!(hits.rect_of(Hit::Nav(Page::Playback)).is_none());
+        }
+    }
+
+    #[test]
     fn the_controls_are_inert_while_the_g6_is_away_or_not_read() {
         for m in [Sample::Away.model(), Sample::Reading.model()] {
-            let (hits, _) = draw(&m, 640.0);
+            for width in [640.0, 1000.0] {
+                let (hits, _) = draw(&m, width);
+                assert!(
+                    hits.iter().all(|(h, _)| !matches!(h, Hit::Set(..))),
+                    "a switch writes with no G6"
+                );
+                assert!(hits.iter().any(|(h, _)| matches!(h, Hit::Inert(_))));
+                // The stages still open their pages.
+                let (_, eq) = stage(&hits, &m, 0, "Equalizer");
+                assert!(matches!(
+                    hits.at(eq.x + 10.0, eq.y + 45.0),
+                    Some(Hit::Stage(Page::Equalizer, _))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn the_direct_mode_button_has_the_pages_help_and_a_size_that_does_not_depend_on_its_state() {
+        let on = connected(Sample::Live.model());
+        let mut off = on.clone();
+        off.status.direct_mode = Some(false);
+        let mut sizes = Vec::new();
+        for m in [&on, &off] {
+            for width in [500.0, 1000.0] {
+                let (hits, _) = draw(m, width);
+                let (_, r) = hits
+                    .iter()
+                    .find(|(h, _)| matches!(h, Hit::Set(Setting::DirectMode, _)))
+                    .expect("a live button");
+                let tip = hits.tip_at(r.cx(), r.cy()).expect("a tip");
+                assert_eq!(tip.1, pages::DIRECT_HELP);
+                assert!(tip.1.contains("Turns off SBX"));
+                // The stages did not move either.
+                let (_, sbx) = stage(&hits, m, 0, "SBX");
+                sizes.push((width, r.w, sbx.x, sbx.w));
+            }
+        }
+        for width in [500.0, 1000.0] {
+            let same: Vec<_> = sizes.iter().filter(|s| s.0 == width).collect();
             assert!(
-                hits.iter().all(|(h, _)| !matches!(h, Hit::Set(..))),
-                "a switch writes with no G6"
+                same.iter()
+                    .all(|s| s.1 == same[0].1 && s.2 == same[0].2 && s.3 == same[0].3)
             );
-            assert!(hits.iter().any(|(h, _)| matches!(h, Hit::Inert(_))));
-            // The stages still open their pages.
-            assert!(hits.rect_of(Hit::Nav(Page::Equalizer)).is_some());
+        }
+    }
+
+    #[test]
+    fn the_playback_lane_is_one_row_with_its_rail_from_the_threshold_up() {
+        for sample in [Sample::Live, Sample::Busy] {
+            let m = connected(sample.model());
+            for page_w in [730.0, 760.0, 966.0, 1100.0, 1400.0] {
+                let (hits, _) = draw(&m, page_w);
+                let ys: Vec<f32> = ["Decoder", "SBX", "Equalizer", "DAC"]
+                    .iter()
+                    .map(|t| stage(&hits, &m, 0, t).1.y)
+                    .collect();
+                assert!(ys.iter().all(|y| *y == ys[0]), "{page_w}: {ys:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_title_is_cut_in_a_wide_window() {
+        let m = connected(Sample::Busy.model());
+        let mut bmp = Bitmap::new(100, 100);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let nodes = [playback_nodes(&m), mic_nodes(&m), device_nodes(&m)];
+        for page_w in [730.0, 966.0, 1100.0, 1210.0, 1400.0] {
+            let (hits, _) = draw(&m, page_w);
+            for (lane, ns) in nodes.iter().enumerate() {
+                for (i, n) in ns.iter().enumerate() {
+                    let Some(pg) = n.page else { continue };
+                    let r = hits
+                        .rect_of(Hit::Stage(pg, lane as u8 * 8 + i as u8))
+                        .unwrap();
+                    let icon = if n.icon.is_some() { 22.0 } else { 0.0 };
+                    let want = p.measure(Face::Semibold, 13.0, &n.title) + 20.0 + icon;
+                    assert!(
+                        r.w + 0.5 >= want,
+                        "{page_w}: {} is {} wide, wants {want}",
+                        n.title,
+                        r.w
+                    );
+                }
+            }
         }
     }
 
