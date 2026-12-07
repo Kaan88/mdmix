@@ -156,9 +156,16 @@ pub enum UserEvent {
     /// A test sound's thread is done: what to say.
     Job(String),
     /// A click on the notification-area icon or its menu, or the icon entering the notification area.
+    #[cfg(not(target_os = "macos"))]
     Tray(g6_osaudio::desktop::TrayEvent),
     /// The grace period of a hidden start is over: without the icon in the tray yet, the window shows.
     TrayGrace,
+    /// macOS: the menu-bar item has clicks or a menu choice waiting (`mdshared_ui::tray::Tray::events`).
+    #[cfg(target_os = "macos")]
+    MenuBar,
+    /// macOS: the app was opened again while it runs (its Dock icon, Finder): the window shows.
+    #[cfg(target_os = "macos")]
+    Reopen,
 }
 
 const WHEEL_LINE: f32 = 48.0;
@@ -166,7 +173,9 @@ const WHEEL_LINE: f32 = 48.0;
 /// The window's title.
 const WINDOW_TITLE: &str = crate::APP_NAME;
 
-/// The notification-area icon (a glyph on transparent, hand-tuned at 16 and 32 px).
+/// The notification-area icon (a glyph on transparent, hand-tuned at 16 and 32 px). macOS has its own template glyph
+/// (`tray::menu_bar`).
+#[cfg(not(target_os = "macos"))]
 const TRAY_ICON: &[u8] = include_bytes!("../../assets/mdmix-tray.ico");
 /// The app's icon: the window's title, the taskbar and Alt+Tab.
 #[cfg(windows)]
@@ -212,6 +221,14 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     platform::watch_motion_reduced(move || {
         let _ = motion.send_event(UserEvent::Motion);
     });
+    // A click on the Dock icon (or opening the bundle again) shows a window hidden in the menu bar.
+    #[cfg(target_os = "macos")]
+    {
+        let reopen = proxy.clone();
+        mdshared_ui::open_documents::on_reopen(move || {
+            let _ = reopen.send_event(UserEvent::Reopen);
+        });
+    }
     let meter_proxy = proxy.clone();
     let job_proxy = proxy.clone();
     // The meter thread's playback peak, read by the worker for the Music lighting effect.
@@ -233,8 +250,13 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
         app.instance = Some(instance);
     }
     app.start_hidden = app.prefs.starts_hidden(tray);
+    // On macOS the menu-bar item is made on the running loop's thread (AppKit's rule), when the window is.
     if tray || app.prefs.tray {
-        app.start_tray();
+        if cfg!(target_os = "macos") {
+            app.tray_at_start = true;
+        } else {
+            app.start_tray();
+        }
     }
     if let Some(path) = g6_device::lighting_store::lighting_store_path() {
         match g6_device::lighting_store::LightingStore::load(&path) {
@@ -329,7 +351,9 @@ struct App {
     /// Asks the running speaker test to stop; a fresh flag for each test.
     sound_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The notification-area icon, while it is on.
-    tray: Option<g6_osaudio::desktop::Tray>,
+    tray: Option<tray::TrayIcon>,
+    /// The icon is to be made once the loop runs (macOS).
+    tray_at_start: bool,
     /// Started with `--tray`: the window stays hidden until the icon shows it.
     start_hidden: bool,
     /// The single-instance mutex this copy holds, and the record of the window a second start hands over to.
@@ -389,6 +413,7 @@ impl App {
             speaker_testing: false,
             sound_stop: Default::default(),
             tray: None,
+            tray_at_start: false,
             start_hidden: false,
             #[cfg(windows)]
             instance: None,
@@ -709,6 +734,9 @@ impl ApplicationHandler<UserEvent> for App {
         if self.window.is_some() {
             return;
         }
+        if std::mem::take(&mut self.tray_at_start) {
+            self.start_tray();
+        }
         let (w, h) = self.prefs.size.unwrap_or((1180, 780));
         let attributes = Window::default_attributes()
             .with_title(WINDOW_TITLE)
@@ -784,7 +812,12 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Read(r) => self.read_done(*r),
+            #[cfg(not(target_os = "macos"))]
             UserEvent::Tray(e) => self.tray_event(event_loop, e),
+            #[cfg(target_os = "macos")]
+            UserEvent::MenuBar => self.menu_bar_events(event_loop),
+            #[cfg(target_os = "macos")]
+            UserEvent::Reopen => self.show_window(),
             UserEvent::TrayGrace => {
                 if tray::grace_shows(self.start_hidden, self.icon_shown()) {
                     crate::log::report(
