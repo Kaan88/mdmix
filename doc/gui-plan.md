@@ -331,8 +331,8 @@ tests and shots, not by resizing the live window.
   follow-up read when it hasn't come. A slider another control displaces gets the same, and its answer never takes
   the Undo step from the control that displaced it. The sidebar's Master volume slider is in the Tab order (last) and
   rings too. Any press, including a chain stage or the Direct mode pill, takes the keyboard off the slider. The
-  gesture also ends and also when focus moves (press, Tab,
-  Escape, page switch, window focus lost), so the write is read back, settled (toast, spring back) and undoable; the
+  gesture also ends when focus moves (press, Tab, Escape, page switch, window focus lost), so the write is read
+  back, settled (toast, spring back) and undoable; the
   desk sends a coalesced value that was waiting when another control takes over (`Desk::flush`). Accepting the picker
   after keys sends the colour as the release. Tab order and scrolling use the sliders' unclipped rects
   (`Hits::slides`), so a slider scrolled out of view is reached and scrolled to. Arrows don't scroll the page while
