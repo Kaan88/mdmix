@@ -230,12 +230,24 @@ fn reports_with(action: &Action, before: Before) -> Result<Vec<HidReport>, Strin
 
 /// The read some writes need first: an output switch keeps the settings of the output it leaves and writes back
 /// those kept for the one it enters; S/PDIF-out Direct going on turns Direct mode off when it was on.
-fn read_before(dev: &mut dyn Device, action: &Action) -> Before {
+///
+/// The output being left is taken from reads made here, never from the window's model or a read-back merged with a
+/// write. After an earlier write in the same turn the G6 may still be settling and answer the output wrongly, so it
+/// is read twice, and a third time when the two disagree; the last read is the one used.
+fn read_before(dev: &mut dyn Device, action: &Action, after_write: bool) -> Before {
     match action {
-        Action::SetOutput(to) => Before {
-            restore: dev.read().ok().and_then(|s| dev.output_memory(&s, *to)),
-            direct_on: None,
-        },
+        Action::SetOutput(to) => {
+            let mut s = dev.read().ok();
+            if after_write {
+                let again = dev.read().ok();
+                let differs = again.as_ref().map(|x| &x.output) != s.as_ref().map(|x| &x.output);
+                s = if differs { dev.read().ok() } else { again };
+            }
+            Before {
+                restore: s.and_then(|s| dev.output_memory(&s, *to)),
+                direct_on: None,
+            }
+        }
         Action::SpdifOutDirectMode(true) => Before {
             restore: None,
             direct_on: dev.read().ok().and_then(|s| s.direct_mode),
@@ -246,6 +258,7 @@ fn read_before(dev: &mut dyn Device, action: &Action) -> Before {
 
 /// One turn: the writes in order, then the status read.
 pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
+    let mut wrote = false;
     let writes = q
         .writes
         .iter()
@@ -254,7 +267,8 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
             val: w.val,
             result: match &w.target {
                 Target::Hid(action) => {
-                    let before = read_before(dev, action);
+                    let before = read_before(dev, action, wrote);
+                    wrote = true;
                     let result = reports_with(action, before).and_then(|r| dev.send(w, &r));
                     if matches!(action, Action::SetOutput(_)) {
                         dev.switch_sent(result.is_ok());
@@ -774,6 +788,8 @@ mod tests {
     struct Remembers {
         sent: Vec<HidReport>,
         asked: Option<(Option<String>, Output)>,
+        /// The next reads answer Headphones, as a G6 settling after a write might (the live sample is on Speakers).
+        wrong_reads: usize,
     }
 
     impl Device for Remembers {
@@ -785,7 +801,12 @@ mod tests {
             Ok(())
         }
         fn read(&mut self) -> Result<DeviceStatus, String> {
-            Ok(sample::live_status())
+            let mut s = sample::live_status();
+            if self.wrong_reads > 0 {
+                self.wrong_reads -= 1;
+                s.output = Some("Headphones".into());
+            }
+            Ok(s)
         }
         fn mixer(&mut self) -> Option<MixerView> {
             None
@@ -814,6 +835,7 @@ mod tests {
         let mut dev = Remembers {
             sent: Vec::new(),
             asked: None,
+            wrong_reads: 0,
         };
         let mut q = Queue::default();
         q.add(Cmd::Write(Write {
@@ -832,6 +854,7 @@ mod tests {
         let mut dev = Remembers {
             sent: Vec::new(),
             asked: None,
+            wrong_reads: 0,
         };
         let mut q = Queue::default();
         q.add(Cmd::Write(Write {
@@ -847,6 +870,33 @@ mod tests {
         want.extend(g6_proto::commands::eq_switch(true));
         want.extend(g6_proto::commands::eq_switch(true));
         assert_eq!(dev.sent, want);
+    }
+
+    #[test]
+    fn after_another_write_the_output_left_is_read_again_until_two_reads_agree() {
+        assert_eq!(sample::live_status().output.as_deref(), Some("Speakers"));
+        let mut dev = Remembers {
+            sent: Vec::new(),
+            asked: None,
+            // The first read before the switch answers wrongly.
+            wrong_reads: 1,
+        };
+        let mut q = Queue::default();
+        q.add(Cmd::Write(Write {
+            setting: Setting::Eq,
+            val: Val::On(true),
+            target: Target::Hid(Action::Eq(true)),
+        }));
+        q.add(Cmd::Write(Write {
+            setting: Setting::Output,
+            val: Val::Int(1),
+            target: Target::Hid(Action::SetOutput(Output::Headphones)),
+        }));
+        serve(&mut dev, &q);
+        assert_eq!(
+            dev.asked,
+            Some((Some("Speakers".into()), Output::Headphones))
+        );
     }
 
     /// A G6 that leaves the output unanswered for its first reads after a write.
