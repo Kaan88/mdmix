@@ -11,24 +11,18 @@ use crate::wire::{HidReport, LEAD};
 
 pub const Q_FIRMWARE: &[u8] = &[LEAD, 0x07, 0x01, 0x02];
 pub const Q_OUTPUT: &[u8] = &[LEAD, 0x2c, 0x01, 0x01];
-/// The switch flags; tried in turn until one is answered.
-pub const Q_FLAGS: [&[u8]; 2] = [
-    &[LEAD, 0x02, 0x0a, 0x39, 0x81, 0x00],
-    &[LEAD, 0x39, 0x01, 0x01],
-];
+/// The switch flags, answered `5a 39 05 01 <A> <B> ..`.
+pub const Q_FLAGS: &[u8] = &[LEAD, 0x39, 0x01, 0x01];
 pub const Q_DAC_FILTER: &[u8] = &[LEAD, 0x6c, 0x01, 0x01];
-pub const Q_LIGHT: [&[u8]; 2] = [
-    &[LEAD, 0x02, 0x0a, 0x3a, 0x00, 0x06, 0x01, 0x00],
-    &[LEAD, 0x3a, 0x02, 0x07, 0x01],
-];
-pub const Q_RING: [&[u8]; 2] = [
-    &[LEAD, 0x02, 0x0a, 0x3a, 0x00, 0x0e, 0x01, 0x00],
-    &[LEAD, 0x3a, 0x02, 0x10, 0x01],
-];
+/// The RGB light, answered `5a 3a 02 07 <on>`.
+pub const Q_LIGHT: &[u8] = &[LEAD, 0x3a, 0x01, 0x07];
+/// The volume ring, answered `5a 3a 02 10 <on>`.
+pub const Q_RING: &[u8] = &[LEAD, 0x3a, 0x01, 0x10];
 pub const Q_MIC_BOOST: &[u8] = &[LEAD, 0x3c, 0x02, 0x01];
 
-/// Prefixes of the answers that carry the two flag bytes.
-const A_FLAGS: [[u8; 4]; 2] = [[LEAD, 0x39, 0x05, 0x01], [LEAD, 0x39, 0x09, 0x02]];
+/// The answer that carries the two flag bytes. `5a 39 09 02 ..` (the answer to `5a 39 01 02`) has another layout
+/// and is not one.
+const A_FLAGS: [u8; 4] = [LEAD, 0x39, 0x05, 0x01];
 const A_DAC_FILTER: [u8; 4] = [LEAD, 0x6c, 0x03, 0x01];
 const A_LIGHT: [u8; 4] = [LEAD, 0x3a, 0x02, 0x07];
 const A_RING: [u8; 4] = [LEAD, 0x3a, 0x02, 0x10];
@@ -117,7 +111,7 @@ pub struct ModeFlags {
 }
 
 pub fn parse_mode_flags(r: &HidReport) -> Option<ModeFlags> {
-    if !A_FLAGS.iter().any(|p| r[..4] == p[..]) {
+    if r[..4] != A_FLAGS {
         return None;
     }
     let (a, b) = (r[4], r[5]);
@@ -232,7 +226,7 @@ pub fn collect_status(mut query: impl FnMut(&[u8]) -> Option<HidReport>) -> Devi
         output: query(Q_OUTPUT).as_ref().map(parse_output),
         ..DeviceStatus::default()
     };
-    if let Some(f) = first_answer(&mut query, &Q_FLAGS, parse_mode_flags) {
+    if let Some(f) = query(Q_FLAGS).as_ref().and_then(parse_mode_flags) {
         s.mode_flags = Some(f.flags);
         s.direct_mode = Some(f.direct_mode);
         s.spdif_direct = Some(f.spdif_direct);
@@ -243,10 +237,10 @@ pub fn collect_status(mut query: impl FnMut(&[u8]) -> Option<HidReport>) -> Devi
         .as_ref()
         .and_then(parse_decoder);
     s.dac_filter = query(Q_DAC_FILTER).as_ref().and_then(parse_dac_filter);
-    s.rgb_enabled = first_answer(&mut query, &Q_LIGHT, parse_rgb);
+    s.rgb_enabled = query(Q_LIGHT).as_ref().and_then(parse_rgb);
     // the flags carry the ring too; it is asked for only when they didn't come
     if s.ring_enabled.is_none() {
-        s.ring_enabled = first_answer(&mut query, &Q_RING, parse_ring);
+        s.ring_enabled = query(Q_RING).as_ref().and_then(parse_ring);
     }
 
     let mut read = |p: Param| -> Option<f64> {
@@ -307,10 +301,45 @@ pub fn collect_status(mut query: impl FnMut(&[u8]) -> Option<HidReport>) -> Devi
     s
 }
 
-fn first_answer<T>(
-    query: &mut impl FnMut(&[u8]) -> Option<HidReport>,
-    asks: &[&[u8]],
-    parse: impl Fn(&HidReport) -> Option<T>,
-) -> Option<T> {
-    asks.iter().find_map(|q| query(q).as_ref().and_then(&parse))
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::hid;
+
+    #[test]
+    fn flags_come_only_from_their_own_answer() {
+        // g6-sbc-mit-a, launch: 5a 39 01 01 -> 5a 39 05 01 20 40 00 04 (Direct on, ring dark)
+        let f = parse_mode_flags(&hid(&[0x5a, 0x39, 0x05, 0x01, 0x20, 0x40, 0x00, 0x04])).unwrap();
+        assert!(f.direct_mode && !f.spdif_direct && !f.ring_enabled);
+        assert!(!f.line_out_headphone_virtualization);
+        // 5a 39 01 02 -> 5a 39 09 02 20 64 02 04 is a different layout; read as flags it would claim S/PDIF Direct
+        // and Line Out virtualisation
+        assert_eq!(
+            parse_mode_flags(&hid(&[0x5a, 0x39, 0x09, 0x02, 0x20, 0x64, 0x02, 0x04])),
+            None
+        );
+    }
+
+    #[test]
+    fn light_and_ring_answers() {
+        // g6-sbc-mit-a: 5a 3a 01 07 -> 5a 3a 02 07, 5a 3a 01 10 -> 5a 3a 02 10 (both off)
+        assert_eq!(parse_rgb(&hid(&[0x5a, 0x3a, 0x02, 0x07])), Some(false));
+        assert_eq!(parse_rgb(&hid(&[0x5a, 0x3a, 0x02, 0x07, 0x01])), Some(true));
+        assert_eq!(parse_ring(&hid(&[0x5a, 0x3a, 0x02, 0x10])), Some(false));
+        assert_eq!(parse_rgb(&hid(&[0x5a, 0x3a, 0x02, 0x10, 0x01])), None);
+    }
+
+    #[test]
+    fn only_queries_sbc_sends() {
+        let mut asked = Vec::new();
+        collect_status(|q| {
+            asked.push(q.to_vec());
+            None
+        });
+        // the old mode-flag and light queries were never answered and cost 500 ms each
+        assert!(asked.iter().all(|q| q[1] != 0x02), "{asked:x?}");
+        assert!(asked.contains(&Q_FLAGS.to_vec()));
+        assert!(asked.contains(&Q_LIGHT.to_vec()));
+        assert!(asked.contains(&Q_RING.to_vec()));
+    }
 }

@@ -1,5 +1,5 @@
 {
- "note": "Read-only HID status transcript from a real G6 (queries in the order collect_status sends them; responses without trailing zeros, null = no answer) and what the Python parsers make of it. Feed the responses to the Rust parsers and compare.",
+ "note": "Read-only HID status transcript from a real G6 (queries in the order collect_status sends them; responses without trailing zeros, null = no answer) and what the parsers make of it. Edited by hand when the queries changed: the two never-answered 5a 02 0a queries were dropped and the light query became SBC's 5a 3a 01 07, whose answer has the same form (5a 3a 02 07, seen in g6-sbc-mit-a).",
  "exchanges": [
   {
    "query": "5a070102",
@@ -8,10 +8,6 @@
   {
    "query": "5a2c0101",
    "response": "5a2c050102"
-  },
-  {
-   "query": "5a020a398100",
-   "response": null
   },
   {
    "query": "5a390101",
@@ -26,11 +22,7 @@
    "response": "5a6c030102"
   },
   {
-   "query": "5a020a3a00060100",
-   "response": null
-  },
-  {
-   "query": "5a3a020701",
+   "query": "5a3a0107",
    "response": "5a3a0207"
   },
   {
