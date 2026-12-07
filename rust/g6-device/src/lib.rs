@@ -13,10 +13,11 @@ pub mod lighting_store;
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use g6_proto::memory::{Memory, OutputSettings};
 use g6_proto::model::Output;
-use g6_proto::status::{DeviceStatus, collect_status};
+use g6_proto::status::{DeviceStatus, answers, collect_status};
 use g6_proto::wire::{HidReport, REPORT_LEN};
 use hidapi::{HidApi, HidDevice};
 
@@ -203,9 +204,15 @@ impl Hid {
         Ok(Handle(self.api.open_path(path)?))
     }
 
-    /// One query: open, write it (blocking mode), wait up to [`HID_READ_TIMEOUT_MS`] for one answer, close.
-    /// `None` when nothing came back.
-    pub fn query(&self, path: &CStr, payload: &[u8]) -> Result<Option<HidReport>, DeviceError> {
+    /// One query: open, write it (blocking mode), read until a report `accept` takes or [`HID_READ_TIMEOUT_MS`]
+    /// has passed, close. Reports `accept` turns down (unsolicited ones, answers to something else) are skipped.
+    /// `None` when no accepted report came back in time.
+    pub fn query(
+        &self,
+        path: &CStr,
+        payload: &[u8],
+        accept: impl Fn(&HidReport) -> bool,
+    ) -> Result<Option<HidReport>, DeviceError> {
         if payload.len() > REPORT_LEN {
             return Err(DeviceError(format!(
                 "HID query payload too long: {} > {REPORT_LEN}",
@@ -217,20 +224,51 @@ impl Hid {
         let h = self.open(path)?;
         h.0.set_blocking_mode(true)?;
         h.write_report(&report)?;
-        let mut resp = [0u8; REPORT_LEN];
-        let n = h.0.read_timeout(&mut resp, HID_READ_TIMEOUT_MS)?;
-        Ok((n > 0).then_some(resp))
+        let deadline = Instant::now() + Duration::from_millis(HID_READ_TIMEOUT_MS as u64);
+        first_accepted(deadline, &accept, |wait_ms| {
+            let mut resp = [0u8; REPORT_LEN];
+            let n = h.0.read_timeout(&mut resp, wait_ms)?;
+            Ok((n > 0).then_some(resp))
+        })
+    }
+
+    /// A status query whose answer must be one to `payload` ([`answers`]).
+    pub fn ask(&self, path: &CStr, payload: &[u8]) -> Option<HidReport> {
+        self.query(path, payload, |r| answers(payload, r))
+            .ok()
+            .flatten()
     }
 
     /// Every status query; one that fails counts as no answer.
     pub fn read_status(&self, path: &CStr) -> DeviceStatus {
-        collect_status(|p| self.query(path, p).ok().flatten())
+        collect_status(|p| self.ask(path, p))
     }
 
     /// [`Hid::read_status`] that stops asking once `abort` says so: each remaining query counts as no answer and
     /// goes unsent, so a caller that is leaving is not held up by the rest of the read.
     pub fn read_status_unless(&self, path: &CStr, abort: impl Fn() -> bool) -> DeviceStatus {
-        collect_status(|p| unless(&abort, || self.query(path, p).ok().flatten()))
+        collect_status(|p| unless(&abort, || self.ask(path, p)))
+    }
+}
+
+/// Reads with `read(wait_ms)` until a report `accept` takes or `deadline` passes. `read` gives `None` when its wait
+/// ran out with nothing.
+fn first_accepted(
+    deadline: Instant,
+    accept: &impl Fn(&HidReport) -> bool,
+    mut read: impl FnMut(i32) -> Result<Option<HidReport>, DeviceError>,
+) -> Result<Option<HidReport>, DeviceError> {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        // at least 1 ms: 0 would mean "don't wait" to hidapi
+        let wait = i32::try_from(left.as_millis()).unwrap_or(i32::MAX).max(1);
+        match read(wait)? {
+            Some(r) if accept(&r) => return Ok(Some(r)),
+            _ => {}
+        }
     }
 }
 
@@ -275,6 +313,51 @@ impl Handle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn report(b: &[u8]) -> HidReport {
+        let mut r = [0u8; REPORT_LEN];
+        r[..b.len()].copy_from_slice(b);
+        r
+    }
+
+    #[test]
+    fn a_query_skips_reports_that_are_not_its_answer() {
+        let q = g6_proto::status::Q_OUTPUT;
+        let mut arriving = vec![
+            Some(report(&[0x5a, 0x6c, 0x03, 0x01, 0x02])),
+            Some(report(&[0x5a, 0x6e, 0x02, 0x01])),
+            Some(report(&[0x5a, 0x11, 0x32, 0x01])),
+            None,
+            Some(report(&[0x5a, 0x2c, 0x05, 0x01, 0x04])),
+        ]
+        .into_iter();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let got = first_accepted(deadline, &|r| answers(q, r), |_| {
+            Ok(arriving.next().flatten())
+        })
+        .unwrap();
+        assert_eq!(got.map(|r| r[4]), Some(0x04));
+    }
+
+    #[test]
+    fn a_query_gives_up_at_its_deadline() {
+        let deadline = Instant::now() + Duration::from_millis(30);
+        let mut reads = 0;
+        let got = first_accepted(deadline, &|_| false, |wait| {
+            reads += 1;
+            assert!(wait >= 1);
+            std::thread::sleep(Duration::from_millis(5));
+            Ok(Some(report(&[0x5a, 0x6e, 0x02, 0x01])))
+        })
+        .unwrap();
+        assert_eq!(got, None);
+        assert!(reads >= 1);
+        // an error ends the query
+        let e = first_accepted(Instant::now() + Duration::from_secs(1), &|_| true, |_| {
+            Err(DeviceError("gone".into()))
+        });
+        assert!(e.is_err());
+    }
 
     #[test]
     fn an_aborted_read_asks_nothing() {

@@ -215,7 +215,7 @@ impl Transport for HidTransport {
     }
 
     fn query(&mut self, payload: &[u8]) -> Option<HidReport> {
-        self.hid.query(&self.path, payload).ok().flatten()
+        self.hid.ask(&self.path, payload)
     }
 }
 
