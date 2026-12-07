@@ -308,13 +308,31 @@ stage's, so it beats the stage's "open page" click. The rail is drawn always (li
 model to stages, flow threshold, column and wide arrangement, bypass geometry, hit regions at six widths, inert
 states in both layouts, per-stage hits, titles not cut, the button's size and tip). Shots looked at: 760 x 900 (columns) and 1180 x 780 (wide), live and busy samples.
 
-**Not verified:** nothing clicked in a window, and no write on a G6. Not done: the "Signal chain" back button on pages
-opened from a stage and the keyboard focus hand-over both ways, since the app has no keyboard focus on buttons yet
-(it needs a focus model first, and the slider-nudge work touches the same ground). Stages are still reached by the
-pointer only. The Recording and Monitoring stages are two stacked stages, not the mockup's split box; the cold wire
+**Not verified:** nothing clicked in a window, and no write on a G6. The Recording and Monitoring stages are two stacked stages, not the mockup's split box; the cold wire
 before the Mixer is not drawn. The 730 px rule uses the page area, as the mockup's container query does; checked in unit
 tests and shots, not by resizing the live window.
 
+- **Focus model and back button (branch `f/focus-model`, 2026-12-07):** one focus for the keyboard, `kit::Focus`
+  (`Slide(setting)`, `Stage(page, id)`, `Switch(setting)`, `Back`), replaces `slider_focus`; a switch is named by its
+  setting alone, since its hit carries the value the next click writes. `Hits::add_focusable` records a chain stage,
+  a stage's switch, the Direct mode pill and the back button whole (like a slider's rect); `Hits::focus_order` is
+  every slider and focusable in drawing order, each once (sidebar slider still last). Tab / Shift+Tab go through it
+  (`App::focus_next`, scrolled into view as before); Enter / Space on a button call `activate_hit` with the hit the
+  last frame drew, the click's path (`Hit::Set` -> `App::intent`, `Phase::Click`); Escape lets any focus go. Inert
+  regions are not focusable, and after each frame a button focus whose region is gone or inert (G6 away / not read,
+  gated) is dropped (`App::settle_focus`); a slider's focus keeps its own rules. The slider gesture rules are
+  untouched: `release_keys` / `end_gesture` act only on a `Focus::Slide`, and every focus move still ends the gesture
+  first. A page opened from a stage (click or Enter) has a "Signal chain" button (`Hit::Back`, the BACK glyph, left of
+  the title on the header line, first in the Tab order) with the keyboard on it; pressing it returns to the chain with
+  the keyboard on that stage. A page reached any other way has no back button. Rings: `Env::button_ring`, the slider's
+  accent ring drawn behind the stage, switch, pill or back button. Tests: Tab order and wrap on the chain, Enter and
+  Space writing what a click writes (one write, the focus following the flipped switch), hand-over on open and back
+  (keys and pointer), focus dropped on a gated switch and kept on a stage.
+  **Unverified:** nothing was run in a window or on a G6: the ring's look on stages and switches (light, dark,
+  Mica/Acrylic), the back button's look and its fit beside a long title at narrow widths (no shot draws it; `shot.rs`
+  has no back-button option), that a pointer click on a stage leaving a visible ring on the back button feels right,
+  and Space/Enter key repeat (each repeat is another click). Other pages' buttons (segments, dropdowns, sidebar
+  entries) are not in the Tab order yet.
 - **Keyboard nudge (branch `f/slider-keys`):** a slider has the keyboard after a press on it, or Tab / Shift+Tab (next
   or previous slider of the page in drawing order, scrolled into view); Escape, a press elsewhere or a page switch
   lets it go. Left/Down are one step down, Right/Up one up (the slider's own step: 1 for percents, 0.5 dB for the EQ,

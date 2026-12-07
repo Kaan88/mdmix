@@ -72,6 +72,7 @@ pub fn render(args: &ShotArgs) -> Bitmap {
         pressed: None,
         dragging: None,
         focus: None,
+        back: false,
         frosted: args.backdrop != Backdrop::Off,
         meters: &meters,
     };

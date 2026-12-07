@@ -21,6 +21,8 @@ pub enum Hit {
     Nav(Page),
     /// A stage of the Signal chain: opens the page, but hovers and presses on its own (several share a page).
     Stage(Page, u8),
+    /// The "Signal chain" button of a page opened from a chain stage: back to the chain, focus on that stage.
+    Back,
     Settings,
     Retry,
     Refresh,
@@ -111,12 +113,37 @@ pub enum Bind {
     Off(Why),
 }
 
+/// What the keyboard has: a slider (the arrow keys move it) or a button (Enter and Space press it). A switch is
+/// named by its setting alone, since its hit carries the value the next click writes and that flips with every click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    Slide(Setting),
+    Stage(Page, u8),
+    Switch(Setting),
+    Back,
+}
+
+impl Focus {
+    /// The focus a region gives, for the regions the keyboard reaches (an inert one gives none).
+    pub fn of(hit: Hit) -> Option<Focus> {
+        match hit {
+            Hit::Slide(s) => Some(Focus::Slide(s)),
+            Hit::Stage(p, i) => Some(Focus::Stage(p, i)),
+            Hit::Set(s, _) => Some(Focus::Switch(s)),
+            Hit::Back => Some(Focus::Back),
+            _ => None,
+        }
+    }
+}
+
 /// The regions the last frame drew, in drawing order; the one drawn last is on top.
 #[derive(Clone, Debug, Default)]
 pub struct Hits(
     Vec<(Hit, Rect)>,
     Vec<(Hit, Rect)>,
     Vec<(Rect, &'static str)>,
+    /// What Tab reaches (the sliders and the focusable buttons), whole and in drawing order.
+    Vec<(Hit, Rect)>,
 );
 
 impl Hit {
@@ -134,7 +161,42 @@ impl Hits {
         if matches!(hit, Hit::Slide(_)) {
             self.1.push((hit, r));
         }
+        if matches!(hit, Hit::Slide(_)) {
+            self.3.push((hit, r));
+        }
         self.0.push((hit, r));
+    }
+
+    /// A region the keyboard reaches with Tab (a chain stage, a switch, the back button), kept whole like a slider's
+    /// so one scrolled out of view is reached and scrolled to. An inert region is added but not reachable.
+    pub fn add_focusable(&mut self, hit: Hit, r: Rect) {
+        if hit.acts() && !matches!(hit, Hit::Slide(_)) && Focus::of(hit).is_some() {
+            self.3.push((hit, r));
+        }
+        self.add(hit, r);
+    }
+
+    /// What Tab goes through, in drawing order with the sidebar's slider last: the focusable regions and the
+    /// sliders, each once, with the region's hit (what Enter or Space does) and its whole rectangle.
+    pub fn focus_order(&self) -> Vec<(Focus, Hit, Rect)> {
+        let mut out: Vec<(Focus, Hit, Rect)> = Vec::new();
+        for (h, r) in &self.3 {
+            if let Some(f) = Focus::of(*h)
+                && !out.iter().any(|(g, _, _)| *g == f)
+            {
+                out.push((f, *h, *r));
+            }
+        }
+        out
+    }
+
+    /// The region the keyboard's focus names this frame, with its whole rectangle; none when it isn't drawn or is
+    /// inert now.
+    pub fn focused(&self, f: Focus) -> Option<(Hit, Rect)> {
+        self.focus_order()
+            .into_iter()
+            .find(|(g, _, _)| *g == f)
+            .map(|(_, h, r)| (h, r))
     }
 
     /// A tip for the control whose region is `r` (shown while it is the one under the pointer).
@@ -239,8 +301,8 @@ pub struct Env<'a> {
     pub anim: &'a mut Animator,
     /// The slider in hand: it follows the pointer without gliding.
     pub dragging: Option<Setting>,
-    /// The slider the keyboard has: ringed, and what the arrow keys move.
-    pub focus: Option<Setting>,
+    /// What the keyboard has: ringed; a slider is what the arrow keys move.
+    pub focus: Option<Focus>,
     /// What the page's widgets are named under, so a switch of page never moves one page's knob into the next's.
     scope: Id,
     /// How many widgets of the page asked for a name so far this frame: the order they are drawn in is their name.
@@ -366,8 +428,18 @@ impl<'a> Env<'a> {
 
     /// Rings a bound slider's `r` when the keyboard has it. Drawn before the slider, which sits on `ground`.
     pub fn focus_ring(&self, p: &mut Painter, bind: Bind, r: Rect, ground: Rgb) {
-        if matches!(bind, Bind::Live(s) if self.focus == Some(s)) && self.gate(bind).is_ok() {
+        if matches!(bind, Bind::Live(s) if self.focus == Some(Focus::Slide(s)))
+            && self.gate(bind).is_ok()
+        {
             p.frame(r.inset(-2.0), 7.0, ground, self.pal.accent);
+        }
+    }
+
+    /// Rings a button's `r` (corner radius `radius`) when the keyboard has `hit`: the slider's accent ring, drawn
+    /// before the button, which sits on `ground`. Nothing for an inert hit: a gated control has no focus.
+    pub fn button_ring(&self, p: &mut Painter, hit: Hit, r: Rect, radius: f32, ground: Rgb) {
+        if hit.acts() && self.focus.is_some() && self.focus == Focus::of(hit) {
+            p.frame(r.inset(-2.0), radius + 2.0, ground, self.pal.accent);
         }
     }
 

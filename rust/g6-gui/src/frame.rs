@@ -22,7 +22,7 @@ use crate::facts::{self, DASH};
 use crate::fx::Fx;
 use crate::icons;
 use crate::intent::{Setting, Val};
-use crate::kit::{self, Bind, Env, Hit, Hits, Tone, Why, chrome_pal};
+use crate::kit::{self, Bind, Env, Focus, Hit, Hits, Tone, Why, chrome_pal};
 use crate::levels::Meters;
 use crate::model::{Conn, Model, Page};
 use crate::pages;
@@ -31,6 +31,8 @@ use crate::prefs::Prefs;
 pub const SIDE_W: f32 = 236.0;
 pub(crate) const PAD: f32 = 20.0;
 const NAV_H: f32 = 34.0;
+/// The button back to the Signal chain on a page opened from one of its stages.
+pub const BACK_LABEL: &str = "Signal chain";
 
 /// The part of the window a flyout may use: everything under the title row. A menu and the colour picker are placed
 /// in it, so neither leaves the window at any edge.
@@ -77,8 +79,10 @@ pub struct FrameIn<'a> {
     pub pressed: Option<Hit>,
     /// The slider in hand.
     pub dragging: Option<Setting>,
-    /// The slider the keyboard has.
-    pub focus: Option<Setting>,
+    /// What the keyboard has: a slider or a button.
+    pub focus: Option<Focus>,
+    /// The page was opened from a stage of the Signal chain: its header has the "Signal chain" button back.
+    pub back: bool,
     /// Draw the window's own caption buttons (not in `--shot` of a bare page? always true today).
     pub frosted: bool,
     /// The live playback meter's channels, or no source at all: the Mixer's strips draw a level, or [`levels::NO_METER`].
@@ -629,11 +633,33 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
     // (the mockup's `.phead`: h2 17 px, the description 11.5 px, 12 px apart).
     let page = input.page;
     let cy = y + 2.0 + 11.5;
-    let tw = p.measure(Face::Semibold, kit::SIZE_H2, page.title());
+    // Opened from a chain stage: the way back is first on the line, and the title moves right of it.
+    let back_w = if input.back {
+        let bw = (p.measure(Face::Ui, 12.5, BACK_LABEL) + 12.0 + 16.0 + 10.0).ceil();
+        let b = Rect::new(x, cy - 13.0, bw, 26.0);
+        env.button_ring(p, Hit::Back, b, 5.0, pal.page);
+        env.button(p, &pal, b, "", Hit::Back);
+        p.icon(glyph::BACK, 14.0, b.x + 15.0, b.cy(), pal.text);
+        p.text(
+            Face::Ui,
+            12.5,
+            b.x + 28.0,
+            b.cy(),
+            BACK_LABEL,
+            pal.text,
+            bw - 30.0,
+        );
+        env.hits.add_focusable(Hit::Back, b);
+        bw + 12.0
+    } else {
+        0.0
+    };
+    let x_title = x + back_w;
+    let tw = p.measure(Face::Semibold, kit::SIZE_H2, page.title()) + back_w;
     p.text(
         Face::Semibold,
         kit::SIZE_H2,
-        x,
+        x_title,
         cy,
         page.title(),
         pal.text,
@@ -781,6 +807,7 @@ mod tests {
             pressed: None,
             dragging: None,
             focus: None,
+            back: false,
             frosted: false,
             meters,
         };
@@ -947,6 +974,7 @@ mod tests {
             pressed: None,
             dragging: None,
             focus: None,
+            back: false,
             frosted: false,
             meters: &meters,
         };
@@ -1052,6 +1080,7 @@ mod tests {
                 pressed: None,
                 dragging: None,
                 focus: None,
+                back: false,
                 frosted: false,
                 meters: &meters,
             };

@@ -565,6 +565,7 @@ fn draw_lane(
         }
         let hit = env.toggle_hit(direct_state, Bind::Live(Setting::DirectMode));
         let hot = env.is_hover(hit) && hit.acts();
+        env.button_ring(p, hit, pill, 12.0, pal.page);
         p.frame(
             pill,
             12.0,
@@ -587,7 +588,7 @@ fn draw_lane(
             TOGGLE_SMALL.1,
         );
         env.toggle(p, &pal, sw, direct_state);
-        env.hits.add(hit, pill);
+        env.hits.add_focusable(hit, pill);
         env.hits.add_tip(pill, pages::DIRECT_HELP);
     }
     laid.height
@@ -606,6 +607,9 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: 
     } else {
         fill
     };
+    if let Some(pg) = n.page {
+        env.button_ring(p, Hit::Stage(pg, id), r, 8.0, pal.page);
+    }
     p.frame(r, 8.0, fill, edge);
     let faint = n.light != Light::Live;
     let ink = if faint { pal.muted } else { pal.text };
@@ -663,7 +667,7 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: 
     }
     // The stage opens its page; its switch is drawn over that region and added after it, so the switch wins.
     if let Some(pg) = n.page {
-        env.hits.add(Hit::Stage(pg, id), r);
+        env.hits.add_focusable(Hit::Stage(pg, id), r);
     }
     if let Some((on, bind)) = n.switch {
         let cy = if flow == Flow::Column {
@@ -677,11 +681,12 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: 
             TOGGLE_SMALL.0,
             TOGGLE_SMALL.1,
         );
-        env.toggle(p, &pal, b, on);
         // At least 24 high to hit.
         let hit = env.toggle_hit(on, bind);
+        env.button_ring(p, hit, b, b.h / 2.0, fill);
+        env.toggle(p, &pal, b, on);
         env.hits
-            .add(hit, Rect::new(b.x - 3.0, b.y - 3.0, b.w + 6.0, b.h + 6.0));
+            .add_focusable(hit, Rect::new(b.x - 3.0, b.y - 3.0, b.w + 6.0, b.h + 6.0));
     }
 }
 
