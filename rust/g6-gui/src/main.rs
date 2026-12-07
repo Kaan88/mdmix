@@ -9,6 +9,7 @@
 mod app;
 mod args;
 mod cache;
+mod chain;
 mod desk;
 mod dialog;
 mod facts;

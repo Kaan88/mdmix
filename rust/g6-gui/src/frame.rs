@@ -29,7 +29,7 @@ use crate::pages;
 use crate::prefs::Prefs;
 
 pub const SIDE_W: f32 = 236.0;
-const PAD: f32 = 20.0;
+pub(crate) const PAD: f32 = 20.0;
 const NAV_H: f32 = 34.0;
 
 /// The part of the window a flyout may use: everything under the title row. A menu and the colour picker are placed
@@ -687,7 +687,7 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
     let start = y;
     env.begin_scope(page);
     let used = if page == Page::Chain {
-        pages::draw_chain(p, env, Rect::new(x, y, w, 0.0))
+        crate::chain::draw_chain(p, env, Rect::new(x, y, w, 0.0))
     } else {
         let cards = pages::cards(page, input.model, input.prefs, input.meters, input.now);
         kit::flow(p, env, Rect::new(x, y, w, 0.0), &cards)

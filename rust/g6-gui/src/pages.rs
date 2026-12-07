@@ -11,11 +11,9 @@ use g6_proto::equalizer::{EQ_BAND_FREQS, EQ_DB_MAX, EQ_DB_MIN};
 use g6_proto::status::DeviceStatus;
 use g6_proto::types::SbxEffect;
 use mdshared_ui::gfx::{Face, Painter, Rect, Rgb, mix};
-use mdshared_ui::glyph;
 use mdshared_ui::meter::{LevelMeter, draw_meter};
 
 use crate::facts::{self, DASH};
-use crate::icons;
 use crate::intent::{self, SWATCHES, Setting, Val};
 use crate::kit::{
     self, Bind, Card, Ctl, Draw, Env, Hit, Item, Part, Tone, Why, dd, dimmed, live_seg, row, seg,
@@ -120,7 +118,7 @@ pub fn tags(page: Page, m: &Model) -> Vec<(String, Tone)> {
     out
 }
 
-/// The cards of a page. The signal chain isn't made of cards: see [`draw_chain`]. `meters` is the live playback
+/// The cards of a page. The signal chain isn't made of cards: see `chain::draw_chain`. `meters` is the live playback
 /// level (Windows only); without a source the Mixer's strips say so rather than show a level.
 pub fn cards(
     page: Page,
@@ -143,7 +141,7 @@ pub fn cards(
 
 // ---- SBX ---------------------------------------------------------------------------------------
 
-const EFFECTS: [(SbxEffect, &str, &str); 5] = [
+pub(crate) const EFFECTS: [(SbxEffect, &str, &str); 5] = [
     (SbxEffect::Surround, "Surround", "Widens the sound stage."),
     (
         SbxEffect::Crystalizer,
@@ -918,6 +916,15 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
 
 // ---- Lighting ----------------------------------------------------------------------------------
 
+/// The Lighting switch: turning the light on sends a colour; with none set from here, there is none to send.
+pub(crate) fn lighting_bind(m: &Model) -> Bind {
+    if m.status.rgb_enabled != Some(true) && m.colour.is_none() {
+        Bind::Off(Why::NoColour)
+    } else {
+        live(Setting::Lighting)
+    }
+}
+
 fn lighting(m: &Model) -> Vec<Card<'static>> {
     let s = &m.status;
     let on = s.rgb_enabled;
@@ -926,11 +933,7 @@ fn lighting(m: &Model) -> Vec<Card<'static>> {
     let effect = m.effect;
     let hex = colour.map_or(DASH.to_string(), intent::hex_of);
     // Turning the light on sends a colour; with none set from here, there is none to send.
-    let head_bind = if on != Some(true) && colour.is_none() {
-        Bind::Off(Why::NoColour)
-    } else {
-        live(Setting::Lighting)
-    };
+    let head_bind = lighting_bind(m);
     // Music's colour is the effect's own while it runs; otherwise there is nothing for the switch to change.
     let wheel_bind = if effect == Some(Effect::Music) {
         live(Setting::MusicWheel)
@@ -1155,431 +1158,6 @@ pub fn appearance_rows(prefs: &Prefs) -> Vec<Item> {
 fn corners_help() -> &'static str {
     mdshared_ui::corners::setting_help()
 }
-
-// ---- Signal chain ------------------------------------------------------------------------------
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Light {
-    Live,
-    Idle,
-    Off,
-}
-
-struct Node {
-    title: String,
-    sub: String,
-    light: Light,
-    page: Option<Page>,
-    switch: Option<Option<bool>>,
-    icon: Option<&'static str>,
-    color: Option<Rgb>,
-}
-
-fn node(title: &str, sub: impl Into<String>, light: Light, page: Option<Page>) -> Node {
-    Node {
-        title: title.into(),
-        sub: sub.into(),
-        light,
-        page,
-        switch: None,
-        icon: None,
-        color: None,
-    }
-}
-
-impl Node {
-    fn sw(mut self, on: Option<bool>) -> Node {
-        self.switch = Some(on);
-        self
-    }
-    fn icon(mut self, g: &'static str) -> Node {
-        self.icon = Some(g);
-        self
-    }
-}
-
-const NODE_H: f32 = 62.0;
-const WIRE: f32 = 20.0;
-const NODE_MIN: f32 = 120.0;
-
-fn playback_nodes(m: &Model) -> Vec<Node> {
-    let s = &m.status;
-    let direct = m.direct();
-    let on = |v: Option<bool>| v == Some(true);
-    let sbx_sub = if direct {
-        "Bypassed".to_string()
-    } else if on(s.scout_mode) {
-        "Scout Mode".into()
-    } else if on(s.sbx_enabled) {
-        let names: Vec<&str> = EFFECTS
-            .iter()
-            .filter(|(e, _, _)| s.sbx_effect(*e).and_then(|x| x.enabled) == Some(true))
-            .map(|(_, n, _)| *n)
-            .collect();
-        if names.is_empty() {
-            "No effect on".into()
-        } else {
-            names.join(", ")
-        }
-    } else {
-        "Off".into()
-    };
-    let sbx_light = if direct {
-        Light::Idle
-    } else if on(s.sbx_enabled) || on(s.scout_mode) {
-        Light::Live
-    } else {
-        Light::Off
-    };
-    let eq_sub = match (s.eq_enabled, facts::eq_curve(s)) {
-        (Some(true), Some(_)) => facts::eq_preset_name(s).unwrap_or("Custom").to_string(),
-        (Some(true), None) => "On".into(),
-        (Some(false), _) => "Off".into(),
-        (None, _) => DASH.into(),
-    };
-    let out_name = s.output.clone().unwrap_or_else(|| "Output".into());
-    let out_sub = match m.mixer.as_ref().map(|x| x.master) {
-        Some(Strip {
-            volume: Some(v),
-            muted,
-            ..
-        }) if muted != Some(true) => format!("Volume {v}"),
-        Some(Strip {
-            muted: Some(true), ..
-        }) => "Muted".into(),
-        _ => "Volume —".into(),
-    };
-    vec![
-        node("PC audio", "USB · SPDIF In", Light::Live, None).icon(glyph::RIGHT),
-        node(
-            "Decoder",
-            s.decoder_mode
-                .as_ref()
-                .map_or(DASH.into(), |d| format!("{d} range")),
-            Light::Live,
-            Some(Page::Playback),
-        ),
-        node("SBX", sbx_sub, sbx_light, Some(Page::Sbx)).sw(s.sbx_enabled),
-        node(
-            "Equalizer",
-            eq_sub,
-            if on(s.eq_enabled) {
-                Light::Live
-            } else {
-                Light::Off
-            },
-            Some(Page::Equalizer),
-        )
-        .sw(s.eq_enabled),
-        node(
-            "DAC",
-            facts::filter_label(s).map_or(DASH.into(), |f| {
-                f.replace(" Roll-off / ", ", ").replace(" Phase", "")
-            }),
-            Light::Live,
-            Some(Page::Playback),
-        ),
-        node(&out_name, out_sub, Light::Live, Some(Page::Playback)).icon(icons::SPEAKER),
-    ]
-}
-
-/// A stage's second line from a strip: "Muted", "Volume 80", "-9 dB", or "Volume —" when Windows gave none.
-fn strip_sub(st: Option<Strip>, db: bool) -> String {
-    match st {
-        Some(Strip {
-            muted: Some(true), ..
-        }) => "Muted".into(),
-        Some(Strip {
-            volume: Some(v), ..
-        }) if !db => format!("Volume {v}"),
-        Some(Strip { db: Some(d), .. }) if db => facts::db(d),
-        _ => "Volume —".into(),
-    }
-}
-
-fn mic_nodes(m: &Model) -> Vec<Node> {
-    let s = &m.status;
-    // Recording and monitoring of the External Mic, the microphone input of the chain.
-    let rec_mic = m.mixer.as_ref().map(|v| v.recording[1]);
-    let mon_mic = m.mixer.as_ref().map(|v| v.monitoring[1]);
-    let rec = s.recording.unwrap_or_default();
-    let vc = s.voice_clarity == Some(true);
-    let more = [rec.acoustic_echo_cancellation, rec.smart_volume, rec.mic_eq]
-        .iter()
-        .filter(|v| **v == Some(true))
-        .count();
-    let vc_sub = if vc {
-        format!(
-            "Noise reduction {}{}",
-            rec.noise_reduction_level
-                .map_or(DASH.into(), |v| v.to_string()),
-            if more > 0 {
-                format!(", {more} more")
-            } else {
-                String::new()
-            }
-        )
-    } else if s.voice_clarity.is_none() {
-        DASH.into()
-    } else {
-        "Off".into()
-    };
-    vec![
-        node("Mic in", "External Mic", Light::Live, None).icon(icons::MIC),
-        node(
-            "Mic boost",
-            s.mic_boost_db.map_or(DASH.into(), |d| format!("+{d} dB")),
-            Light::Live,
-            Some(Page::Microphone),
-        ),
-        node(
-            "Voice Clarity",
-            vc_sub,
-            if vc { Light::Live } else { Light::Off },
-            Some(Page::Microphone),
-        )
-        .sw(s.voice_clarity),
-        node(
-            "Recording",
-            strip_sub(rec_mic, false),
-            if rec_mic.and_then(|s| s.muted) == Some(true) {
-                Light::Off
-            } else {
-                Light::Live
-            },
-            Some(Page::Mixer),
-        ),
-        node(
-            "Monitoring",
-            strip_sub(mon_mic, true),
-            if mon_mic.and_then(|s| s.muted) == Some(false) {
-                Light::Live
-            } else {
-                Light::Idle
-            },
-            Some(Page::Mixer),
-        ),
-        node(
-            "Mixer",
-            match m.mixer.as_ref().map(|v| (v.mix_muted, v.master.volume)) {
-                Some((Some(true), _)) => "Mix muted".into(),
-                Some((_, Some(v))) => format!("Master {v}"),
-                _ => "Levels —".into(),
-            },
-            Light::Live,
-            Some(Page::Mixer),
-        )
-        .icon(icons::MIXER),
-    ]
-}
-
-fn device_nodes(m: &Model) -> Vec<Node> {
-    let s = &m.status;
-    let mut light = node(
-        "Lighting",
-        match s.rgb_enabled {
-            Some(true) => "On",
-            Some(false) => "Off",
-            None => DASH,
-        },
-        if s.rgb_enabled == Some(true) {
-            Light::Live
-        } else {
-            Light::Off
-        },
-        Some(Page::Lighting),
-    )
-    .sw(s.rgb_enabled)
-    .icon(icons::BULB);
-    light.color = None;
-    vec![
-        light,
-        node(
-            "G6",
-            s.firmware.clone().unwrap_or_else(|| DASH.into()),
-            Light::Live,
-            Some(Page::Settings),
-        )
-        .icon(glyph::INFO),
-    ]
-}
-
-/// The signal chain: three lanes of stages. Returns the height used. A lane wraps into more rows when the page is
-/// too narrow for it (the column layout under 730 px is step G8).
-pub fn draw_chain(p: &mut Painter, env: &mut Env, area: Rect) -> f32 {
-    let mut y = area.y;
-    let lanes: [(&str, Vec<Node>, bool); 3] = [
-        ("Playback", playback_nodes(env.model), true),
-        ("Microphone and inputs", mic_nodes(env.model), false),
-        ("Device", device_nodes(env.model), false),
-    ];
-    for (title, nodes, playback) in &lanes {
-        p.text(
-            Face::Semibold,
-            13.0,
-            area.x,
-            y + 12.0,
-            title,
-            env.pal.text,
-            area.w,
-        );
-        y += 28.0;
-        y += draw_lane(p, env, Rect::new(area.x, y, area.w, 0.0), nodes, *playback);
-        y += 18.0;
-    }
-    y - area.y - 18.0
-}
-
-fn draw_lane(p: &mut Painter, env: &mut Env, area: Rect, nodes: &[Node], playback: bool) -> f32 {
-    let pal = env.pal;
-    // Every stage is as wide as the widest title needs (with its icon and its lamp or switch) and a good part of the
-    // longest second line; the lane wraps into more rows when that many do not fit side by side.
-    let mut need = NODE_MIN;
-    for n in nodes {
-        let tail = if n.switch.is_some() {
-            TOGGLE_SMALL.0 + 8.0
-        } else {
-            18.0
-        };
-        let head = p.measure(Face::Semibold, 13.0, &n.title)
-            + 24.0
-            + tail
-            + if n.icon.is_some() { 22.0 } else { 0.0 };
-        let sub = p.measure(Face::Ui, kit::SIZE_SMALL, &n.sub).min(150.0) + 24.0;
-        need = need.max(head).max(sub);
-    }
-    let need = need.ceil().min(area.w);
-    let per_row = (((area.w + WIRE) / (need + WIRE)).floor() as usize).clamp(1, nodes.len());
-    // Rows of an even length, not a full row and a stray stage.
-    let per_row = nodes.len().div_ceil(nodes.len().div_ceil(per_row));
-    let in_row = per_row.min(nodes.len());
-    let node_w = ((area.w - WIRE * (in_row - 1) as f32) / in_row as f32)
-        .floor()
-        .min(need.max(210.0));
-    let direct = env.model.direct();
-    let mut rows = 0;
-    // Positions of SBX's neighbours' wires, for the bypass.
-    let mut bypass: Option<(f32, f32, f32)> = None;
-    for (i, n) in nodes.iter().enumerate() {
-        let (row_i, col) = (i / per_row, i % per_row);
-        rows = row_i + 1;
-        let x = area.x + col as f32 * (node_w + WIRE);
-        let y = area.y + row_i as f32 * (NODE_H + 28.0) + if playback { 22.0 } else { 0.0 };
-        let r = Rect::new(x, y, node_w, NODE_H);
-        draw_node(p, env, n, r);
-        if col > 0 {
-            // The wire between this stage and the one before: cold while Direct mode bypasses SBX.
-            let cold = playback && direct && (n.title == "SBX" || n.title == "Equalizer");
-            let c = if cold {
-                pal.popup_line
-            } else {
-                mix(pal.muted, pal.page, 0.35)
-            };
-            let px = p.px().max(1.0) * 1.5;
-            p.fill(
-                Rect::new(x - WIRE + 2.0, y + NODE_H / 2.0 - px / 2.0, WIRE - 4.0, px),
-                c,
-            );
-            p.fill(Rect::new(x - 6.0, y + NODE_H / 2.0 - 3.0, px, 6.0), c);
-            if playback && n.title == "SBX" {
-                bypass = Some((x - WIRE / 2.0, y, 0.0));
-            }
-            if playback
-                && n.title == "Equalizer"
-                && let Some((x0, y0, _)) = bypass
-            {
-                bypass = Some((x0, y0, x - WIRE / 2.0));
-            }
-        }
-    }
-    if playback
-        && direct
-        && let Some((x0, y0, x1)) = bypass.filter(|b| b.2 > 0.0)
-    {
-        // The bypass over SBX: Direct mode goes round it.
-        let c = pal.accent;
-        let px = p.px().max(1.0) * 1.5;
-        let top = y0 - 12.0;
-        p.fill(Rect::new(x0, top, px, y0 + NODE_H / 2.0 - top), c);
-        p.fill(Rect::new(x1, top, px, y0 + NODE_H / 2.0 - top), c);
-        p.fill(Rect::new(x0, top, x1 - x0 + px, px), c);
-        let label = "Direct mode";
-        let w = p.measure(Face::Semibold, 11.0, label) + 16.0;
-        let b = Rect::new((x0 + x1) / 2.0 - w / 2.0, top - 10.0, w, 20.0);
-        p.frame(b, 10.0, mix(pal.popup, pal.accent, 0.14), c);
-        p.text_center(Face::Semibold, 11.0, b, label, pal.accent);
-    }
-    let lane_h = rows as f32 * (NODE_H + 28.0) - 28.0 + if playback { 22.0 } else { 0.0 };
-    lane_h.max(NODE_H)
-}
-
-fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect) {
-    let pal = env.pal;
-    let hover = n.page.is_some_and(|pg| env.is_hover(Hit::Nav(pg)));
-    let (fill, edge) = match n.light {
-        Light::Live => (pal.popup, mix(pal.popup_line, pal.accent, 0.45)),
-        Light::Idle => (pal.popup, pal.popup_line),
-        Light::Off => (mix(pal.popup, pal.page, 0.45), pal.popup_line),
-    };
-    let fill = if hover {
-        mix(fill, pal.text, 0.05)
-    } else {
-        fill
-    };
-    p.frame(r, 8.0, fill, edge);
-    let faint = n.light != Light::Live;
-    let ink = if faint { pal.muted } else { pal.text };
-    let mut x = r.x + 12.0;
-    if let Some(g) = n.icon {
-        p.icon(g, 14.0, x + 7.0, r.y + 19.0, ink);
-        x += 22.0;
-    }
-    let room = r.right()
-        - x
-        - 12.0
-        - if n.switch.is_some() {
-            TOGGLE_SMALL.0 + 8.0
-        } else {
-            18.0
-        };
-    p.text(Face::Semibold, 13.0, x, r.y + 19.0, &n.title, ink, room);
-    p.text(
-        Face::Ui,
-        11.5,
-        r.x + 12.0,
-        r.y + 42.0,
-        &n.sub,
-        pal.muted,
-        r.w - 24.0,
-    );
-    let led_c = match n.light {
-        Light::Live => [0x3f, 0xb9, 0x50],
-        Light::Idle => pal.warn,
-        Light::Off => pal.faint,
-    };
-    match n.switch {
-        Some(on) => {
-            let dim = pal;
-            env.toggle(
-                p,
-                &dim,
-                Rect::new(
-                    r.right() - 12.0 - TOGGLE_SMALL.0,
-                    r.y + 19.0 - TOGGLE_SMALL.1 / 2.0,
-                    TOGGLE_SMALL.0,
-                    TOGGLE_SMALL.1,
-                ),
-                on,
-            );
-        }
-        None => kit::led(p, r.right() - 14.0, r.y + 19.0, led_c),
-    }
-    if let Some(pg) = n.page {
-        env.hits.add(Hit::Nav(pg), r);
-    }
-}
-
-const TOGGLE_SMALL: (f32, f32) = (34.0, 18.0);
 
 #[cfg(test)]
 mod tests {

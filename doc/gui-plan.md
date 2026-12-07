@@ -293,6 +293,28 @@ G6:** no write in this step went to a device; everything below was checked again
   sends a waiting drag value were only exercised through their parts in tests. No keyboard nudge for sliders. The
   EQ curve's handles aren't draggable (G5 changes that, below); the band sliders under it are.
 
+### G8: signal chain columns (2026-12-07, Windows, cargo 1.99.1)
+
+**Built:** `rust/g6-gui/src/chain.rs` (the chain moved out of `pages.rs`, which only keeps `lighting_bind` shared with the
+Lighting page). Under 730 px of page width (`chain::COLUMN_BELOW`, page area with its padding) each lane is a column and
+the Direct mode rail runs down the right of the SBX stage; wider, a lane runs left to right with the stages sharing the
+width (96 to 170 px, a second line wraps to two). The SBX, Equalizer, Voice Clarity and Lighting switches and the
+Direct mode button on the rail are live: the same `Setting`s and `Bind`s as their pages (`Hit::Set` through `toggle_hit`),
+so they use the desk (80 ms coalescing, read-back, spring-back, toast, Undo) and are inert, with the reason, while the G6
+is away or not read; Lighting stays inert until a colour is known, as on its page. A switch's region is added after its
+stage's, so it beats the stage's "open page" click. The rail is drawn always (lit while Direct mode is on).
+
+**Run:** fmt, clippy `-D warnings` and `cargo test --workspace` pass (162 tests in `g6-gui`, 13 of them in `chain`:
+model to stages, flow threshold, column and wide arrangement, bypass geometry, hit regions at five widths, inert
+states). Shots looked at: 760 x 900 (columns) and 1180 x 780 (wide), live and busy samples.
+
+**Not verified:** nothing clicked in a window, and no write on a G6. Not done: the "Signal chain" back button on pages
+opened from a stage and the keyboard focus hand-over both ways, since the app has no keyboard focus on buttons yet
+(it needs a focus model first, and the slider-nudge work touches the same ground). Stages are still reached by the
+pointer only. The Recording and Monitoring stages are two stacked stages, not the mockup's split box; the cold wire
+before the Mixer is not drawn. The 730 px rule uses the page area, as the mockup's container query does; checked in unit
+tests and shots, not by resizing the live window.
+
 ## Motion (step G3, written 2026-11-24)
 
 Built on the toolkit's `anim` module (`docs/ANIMATION.md` of markdown-shared-rs), pinned to its pushed `feat/anim`
