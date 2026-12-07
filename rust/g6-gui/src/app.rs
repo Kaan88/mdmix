@@ -176,8 +176,6 @@ struct App {
     focus: Option<Focus>,
     /// The chain stage the page was opened from: the page shows the "Signal chain" button, which goes back to it.
     from_stage: Option<(Page, u8)>,
-    /// The back button's focus is ringed: the stage was opened by the keyboard (a click keeps the focus unringed).
-    back_ring: bool,
     /// `hits` is the drawn page's: a page switch makes them stale until the next frame, and the keys then neither
     /// walk the Tab order nor drop a focus they can't find.
     hits_fresh: bool,
@@ -237,7 +235,6 @@ impl App {
             capture: None,
             focus: None,
             from_stage: None,
-            back_ring: false,
             hits_fresh: false,
             levels,
             meters: Meters::none(),
@@ -764,7 +761,7 @@ impl App {
             now,
             pressed: self.pressed,
             dragging: self.capture.as_ref().map(|c| c.setting),
-            focus: self.ringed_focus(),
+            focus: self.focus,
             back: self.from_stage.is_some(),
             frosted: self.frost.key().is_some(),
             meters: &self.meters,
@@ -1066,23 +1063,16 @@ impl App {
         }
         match hit {
             Hit::Nav(page) => self.set_page(page),
-            // From a stage, the page shows the way back and the keyboard is on it; back, it is on the stage again.
+            // From a stage, the page shows the way back (the keys hand the focus over, `slider_key`).
             Hit::Stage(page, id) => {
                 self.set_page(page);
                 if self.page == page {
                     self.from_stage = Some((page, id));
-                    self.release_keys();
-                    self.focus = Some(Focus::Back);
-                    self.back_ring = false;
                 }
             }
             Hit::Back => {
-                let stage = self.from_stage.take();
+                self.from_stage = None;
                 self.set_page(Page::Chain);
-                if let Some((page, id)) = stage {
-                    self.release_keys();
-                    self.focus = Some(Focus::Stage(page, id));
-                }
             }
             Hit::Settings => self.open_dialog(0),
             Hit::Retry | Hit::Refresh => self.ask_read(true),
@@ -1235,10 +1225,19 @@ impl App {
             }
             return match self.focus_hit(f) {
                 Some(hit) => {
+                    let stage = self.from_stage;
                     self.activate_hit(hit);
-                    // Opened by the keyboard: the back button's focus shows.
-                    if self.focus == Some(Focus::Back) {
-                        self.back_ring = true;
+                    // Pressed by the keyboard, the focus is handed over: a stage's page has it on its back button,
+                    // and back on the chain it is on that stage again. (A click leaves no focus; Tab then starts at
+                    // the back button.)
+                    match hit {
+                        Hit::Stage(page, _) if self.page == page => {
+                            self.focus = Some(Focus::Back);
+                        }
+                        Hit::Back => {
+                            self.focus = stage.map(|(page, id)| Focus::Stage(page, id));
+                        }
+                        _ => {}
                     }
                     true
                 }
@@ -1318,11 +1317,6 @@ impl App {
             }
             Focus::Slide(_) => None,
         }
-    }
-
-    /// The focus as the frame rings it: the back button's only when the keyboard opened the page.
-    fn ringed_focus(&self) -> Option<Focus> {
-        self.focus.filter(|f| *f != Focus::Back || self.back_ring)
     }
 
     /// After a frame: a button that has the keyboard and was not drawn as one that acts (gone, or gated while the G6
@@ -1841,7 +1835,7 @@ mod tests {
             now: Instant::now(),
             pressed: None,
             dragging: None,
-            focus: app.ringed_focus(),
+            focus: app.focus,
             back: app.from_stage.is_some(),
             frosted: false,
             meters: &app.meters,
@@ -2181,7 +2175,7 @@ mod tests {
     }
 
     /// A stage opened with Enter shows the way back with the keyboard on it; the back button (Space) returns to the
-    /// chain with the keyboard on that stage. A click on a stage does the same.
+    /// chain with the keyboard on that stage.
     #[test]
     fn opening_a_page_from_a_stage_and_going_back_hand_the_focus_over() {
         use keys::KeyName as K;
@@ -2211,12 +2205,12 @@ mod tests {
         );
         assert!(rx.try_recv().is_err(), "nothing written");
 
-        // By the pointer: the same hand-over.
+        // By the pointer the page opens with no focus (the click test below).
         let (_, r) = app.hits.focused(stage).unwrap();
         let (x, y) = (r.x + 8.0, r.y + 8.0);
         app.pressed_at(x, y);
         app.released_at(x, y);
-        assert_eq!((app.page, app.focus), (Page::Sbx, Some(Focus::Back)));
+        assert_eq!((app.page, app.focus), (Page::Sbx, None));
         // A page reached from the sidebar has no back button, and the way back is forgotten.
         app.activate_hit(Hit::Nav(Page::Mixer));
         draw_now(&mut app);
@@ -2341,21 +2335,35 @@ mod tests {
         );
     }
 
-    /// The back button's focus is ringed only when the keyboard opened the page; a click keeps the focus unringed.
+    /// A page opened by a click on a stage has no focus, and the first Tab lands on the back button; one opened by
+    /// the keyboard has the focus on its back button. A click on the back button leaves no focus either.
     #[test]
-    fn the_back_button_is_ringed_only_when_the_keyboard_opened_the_page() {
+    fn a_click_opens_a_stage_without_focus_and_tab_starts_at_the_back_button() {
         use keys::KeyName as K;
         let (mut app, _rx) = chain_app();
-        app.focus = Some(Focus::Stage(Page::Sbx, 2));
-        assert!(app.slider_key(Some(&K::Enter), false));
-        assert_eq!(app.ringed_focus(), Some(Focus::Back));
-        app.activate_hit(Hit::Back);
-        draw_now(&mut app);
-        let (_, r) = app.hits.focused(Focus::Stage(Page::Sbx, 2)).unwrap();
+        let stage = Focus::Stage(Page::Sbx, 2);
+        let (_, r) = app.hits.focused(stage).unwrap();
         app.pressed_at(r.x + 8.0, r.y + 8.0);
         app.released_at(r.x + 8.0, r.y + 8.0);
+        assert_eq!((app.page, app.focus), (Page::Sbx, None));
+        assert!(
+            !app.slider_key(Some(&K::Space), false),
+            "no hidden focus to press"
+        );
+        assert_eq!(app.page, Page::Sbx);
+        draw_now(&mut app);
+        assert!(app.slider_key(Some(&K::Tab), false));
         assert_eq!(app.focus, Some(Focus::Back));
-        assert_eq!(app.ringed_focus(), None);
+        // By the pointer, back leaves no focus.
+        let (_, b) = app.hits.focused(Focus::Back).unwrap();
+        app.pressed_at(b.cx(), b.cy());
+        app.released_at(b.cx(), b.cy());
+        assert_eq!((app.page, app.focus), (Page::Chain, None));
+        // By the keyboard, the page opens with the focus on the back button.
+        draw_now(&mut app);
+        app.focus = Some(stage);
+        assert!(app.slider_key(Some(&K::Enter), false));
+        assert_eq!((app.page, app.focus), (Page::Sbx, Some(Focus::Back)));
     }
 
     #[test]

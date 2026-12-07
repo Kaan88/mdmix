@@ -328,13 +328,13 @@ tests and shots, not by resizing the live window.
   gated) is dropped (`App::settle_focus`); a slider's focus keeps its own rules. The slider gesture rules are
   untouched: `release_keys` / `end_gesture` act only on a `Focus::Slide`, and every focus move still ends the gesture
   first. A page opened from a stage (click or Enter) has a "Signal chain" button (`Hit::Back`, the BACK glyph, left of
-  the title on the header line, first in the Tab order; the title gets what is left of the width) with the keyboard
-  on it, ringed only when the keyboard opened the page; pressing it returns to the chain with the keyboard on that
-  stage. A page reached any other way has no back button. Rings: `Env::button_ring`, the slider's
+  the title on the header line, first in the Tab order; the title gets what is left of the width). Opened by the
+  keyboard, the focus is on it, and pressing it by the keyboard returns to the chain with the focus on that stage;
+  by the pointer either way leaves no focus (the first Tab then lands on the back button). A page reached any other way has no back button. Rings: `Env::button_ring`, the slider's
   accent ring drawn behind the stage, switch, pill or back button. Tests: Tab order and wrap on the chain, Enter and
   Space writing what a click writes (one write, the focus following the flipped switch), hand-over on open and back
   (keys and pointer), focus dropped on a gated switch and kept on a stage, held Space/Enter acting once, keys before
-  the next frame, the switch value taken at the press, the back ring only after keys, and the back button and title
+  the next frame, the switch value taken at the press, no focus after a click (first Tab on the back button), and the back button and title
   fitting at the narrowest window (760 px, every page, both themes; a unit test, not a shot).
   **Unverified:** nothing was run in a window or on a G6: the ring's look on stages and switches (light, dark,
   Mica/Acrylic), the back button's look (no shot draws it; `shot.rs` has no back-button option), and that winit marks
