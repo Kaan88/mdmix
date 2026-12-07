@@ -81,15 +81,15 @@ risk.
   [soundblaster-x-g6-cli](https://github.com/nils-skowasch/soundblaster-x-g6-cli). It was worked out from
   Wireshark / USBPcap captures.
 - This repository continues that project, with its full history. It adds the GUI, status read-back, EQ presets,
-  lighting effects, profiles and a hardware-free test suite. That Python code, now removed from the tree (it is in the
-  git history), was the reference the Rust version was tested against: `tests/vectors/` records exactly what it sent,
-  and is kept as frozen data.
+  lighting effects, profiles and a hardware-free test suite. The current code was rewritten from the owner's own
+  USB captures of Sound Blaster Command (`payloads/raw/g6-sbc-mit-*`); no code from the original project remains.
 - Design and plans: the [GUI mockup](doc/mockups/01-sbc-sidebar.html), the [GUI plan](doc/gui-plan.md), the
   [Rust port plan](doc/rust-port.md) and the [USB protocol notes](doc/protocol.md).
 
 ## Licence
 
-GPL-2.0-only, the same as the project it derives from. See [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE), from this commit on. Earlier releases (up to and including alpha.2) and the earlier git
+history remain under GPL-2.0-only, as before.
 
 *Sound Blaster, Sound BlasterX, SBX and Sound Blaster Command are trademarks of Creative Technology Ltd. They're used
 here only to say which device this software works with.*

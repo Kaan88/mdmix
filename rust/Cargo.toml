@@ -6,7 +6,7 @@ default-members = ["g6-proto", "g6-device", "g6-osaudio", "g6-cli"]
 
 [workspace.package]
 edition = "2024"
-license = "GPL-2.0-only"
+license = "MIT"
 publish = false
 rust-version = "1.99"
 

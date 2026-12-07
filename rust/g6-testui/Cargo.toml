@@ -3,7 +3,7 @@ name = "g6-testui"
 version = "0.1.0"
 description = "Throwaway egui test harness for trying the Rust port on a real G6. Not the real GUI."
 edition.workspace = true
-license = "GPL-2.0-only"
+license = "MIT"
 publish = false
 rust-version.workspace = true
 

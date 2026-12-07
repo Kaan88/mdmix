@@ -731,7 +731,7 @@ launched (not started, to stay away from the device).
 (`udev_rule_matches_python`, `version_matches_python`). CI is now `.github/workflows/rust.yml` (Windows: fmt, clippy,
 test). Release review fixes: the script needs a clean tree and records the commit, writes THIRD-PARTY-LICENSES.txt, the
 C runtime is linked statically (`rust/.cargo/config.toml`), and the GUI appends panics and startup errors to
-`%LOCALAPPDATA%\g6-gui\g6-gui.log`. Open: the licence of winit (Apache-2.0) against GPL-2.0-only is the user's call.
+`%LOCALAPPDATA%\g6-gui\g6-gui.log`. The winit licence (Apache-2.0) question is settled by the MIT relicense.
 
 ## Tests
 
