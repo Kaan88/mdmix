@@ -207,6 +207,10 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     let Some(instance) = claim_single_instance() else {
         return 0;
     };
+    #[cfg(target_os = "macos")]
+    if !claim_single_instance_macos() {
+        return 0;
+    }
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {
@@ -712,6 +716,16 @@ fn claim_single_instance() -> Option<mdshared_app::single_mutex::Guard> {
         return None;
     }
     None
+}
+
+/// macOS: the hook for one running copy. Opening the bundle again starts no second copy (LaunchServices sends the
+/// running one a reopen, which `open_documents::on_reopen` answers by showing the window); only a start by path, from
+/// a terminal, runs a second one. Until the toolkit's macOS single-instance module lands, every start runs: then this
+/// asks it, hands the running copy its reopen, and answers false to end this start. Not `mdshared_app::single`, which
+/// listens on TCP.
+#[cfg(target_os = "macos")]
+fn claim_single_instance_macos() -> bool {
+    true
 }
 
 #[cfg(windows)]
