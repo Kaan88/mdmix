@@ -1194,8 +1194,8 @@ fn every_setting_has_a_live_control_and_the_rest_say_why_not() {
     }
 }
 
-/// The speaker test has a button per speaker of Windows' setup (5.1 in the busy sample) and one for all; the
-/// Recording page has Voice Morph's Test; the Lighting page saves swatches and profiles and applies saved ones.
+/// On Windows the speaker test has a button per speaker of Windows' setup (5.1 in the busy sample) and one for all
+/// (elsewhere none yet); the Recording page has Voice Morph's Test; the Lighting page saves swatches and profiles and applies saved ones.
 #[test]
 fn the_test_sounds_and_saved_lighting_have_their_buttons() {
     use crate::kit::{ALL_SPEAKERS, Job};
