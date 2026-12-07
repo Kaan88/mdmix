@@ -281,20 +281,20 @@ fn monitoring(en: &IMMDeviceEnumerator) -> Result<Vec<TopologyControl>> {
     Ok(controls.into_iter().map(|(_, c)| c).collect())
 }
 
-/// `speaker_mask`: the speaker setup of the first G6 playback endpoint that names one: the channel mask of the
-/// device format Windows uses (what the Configure speakers dialog shows), else PKEY_AudioEndpoint_PhysicalSpeakers.
-fn speaker_mask(en: &IMMDeviceEnumerator) -> Result<Option<u32>> {
-    for (_name, dev) in g6_devices(en, eRender)? {
-        if let (Some(f), _) = current_format(&dev)
-            && f.mask != 0
-        {
-            return Ok(Some(f.mask));
-        }
-        if let Prop::U32(mask) = property(&dev, &PKEY_AudioEndpoint_PhysicalSpeakers)? {
-            return Ok(Some(mask));
-        }
+/// `speaker_mask`: the speaker setup of the G6 playback endpoint the writes pick (`endpoint_of(eRender, None)`, as
+/// the speaker setup write does): the channel mask of the device format Windows uses (what the Configure speakers
+/// dialog shows), else PKEY_AudioEndpoint_PhysicalSpeakers. `None` without one.
+fn speaker_mask() -> Option<u32> {
+    let dev = endpoint_of(eRender, None).ok()?;
+    if let (Some(f), _) = current_format(&dev)
+        && f.mask != 0
+    {
+        return Some(f.mask);
     }
-    Ok(None)
+    match property(&dev, &PKEY_AudioEndpoint_PhysicalSpeakers) {
+        Ok(Prop::U32(mask)) => Some(mask),
+        _ => None,
+    }
 }
 
 /// `read_mixer` on Windows: `None` on any Core Audio error.
@@ -304,7 +304,7 @@ pub fn read_mixer() -> Option<crate::Mixer> {
         let en = enumerator()?;
         let eps = endpoints(&en)?;
         let mon = monitoring(&en)?;
-        let mask = speaker_mask(&en)?;
+        let mask = speaker_mask();
         Ok(build_mixer(&eps, &mon, mask))
     }
     all().ok()
@@ -465,32 +465,24 @@ impl Meter {
     }
 
     /// The peak of each metering channel (0..1), left first. An endpoint that meters one channel gives that reading
-    /// for both; a failed read gives `[0.0, 0.0]`.
-    pub fn peaks(&self) -> [f64; 2] {
+    /// for both; a failed read is an error.
+    pub fn peaks(&self) -> std::result::Result<[f64; 2], String> {
         // SAFETY: COM calls on a pointer this struct owns, used only on the thread that created it (`Meter` is
         // `!Send` because the interface pointer is). `values` is sized to the count the endpoint reported.
-        let channels = unsafe { self.meter.GetMeteringChannelCount() }
-            .map(|n| n.min(8) as usize)
-            .unwrap_or(0);
-        if channels == 0 {
-            return [0.0, 0.0];
+        let channels = unsafe { self.meter.GetMeteringChannelCount() }.map_err(core_error)?;
+        let mut values = vec![0.0f32; channels.min(8) as usize];
+        if !values.is_empty() {
+            // SAFETY: as above; the slice has room for every channel asked for.
+            unsafe { self.meter.GetChannelsPeakValues(&mut values) }.map_err(core_error)?;
         }
-        let mut values = vec![0.0f32; channels];
-        if unsafe { self.meter.GetChannelsPeakValues(&mut values) }.is_err() {
-            return [0.0, 0.0];
-        }
-        if channels == 1 {
-            [f64::from(values[0]); 2]
-        } else {
-            [f64::from(values[0]), f64::from(values[1])]
-        }
+        crate::two_channel_peaks(&values).ok_or_else(|| "The G6 meters no channel.".into())
     }
 }
 
+/// The meter of the G6 playback endpoint the writes pick (the default one when it is a G6, else the first).
 pub fn open_meter() -> Option<Meter> {
     let com = ComGuard::new();
-    let en = enumerator().ok()?;
-    let (_name, dev) = g6_devices(&en, eRender).ok()?.into_iter().next()?;
+    let dev = endpoint_of(eRender, None).ok()?;
     // SAFETY: Activate gives us our own reference to the meter interface.
     let meter: IAudioMeterInformation = unsafe { dev.Activate(CLSCTX_ALL, None) }.ok()?;
     Some(Meter { meter, _com: com })

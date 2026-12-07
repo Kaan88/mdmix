@@ -859,8 +859,9 @@ impl OutputMeter {
     }
 
     /// The peak of each metering channel, 0.0..=1.0, left first: the endpoint's first two channels, or its one mono
-    /// reading for both. A failed read (device gone) gives `[0.0, 0.0]`.
-    pub fn peaks(&self) -> [f64; 2] {
+    /// reading for both. A failed read (the device went away, say) is an error, so the caller can tell it from
+    /// silence and open the meter again.
+    pub fn peaks(&self) -> Result<[f64; 2], String> {
         #[cfg(windows)]
         {
             self.0.peaks()
@@ -869,6 +870,16 @@ impl OutputMeter {
         {
             match self.0 {}
         }
+    }
+}
+
+/// The left and right peaks from an endpoint's per-channel readings: a mono endpoint's one reading for both,
+/// `None` without any channel.
+pub fn two_channel_peaks(values: &[f32]) -> Option<[f64; 2]> {
+    match values {
+        [] => None,
+        [mono] => Some([f64::from(*mono); 2]),
+        [l, r, ..] => Some([f64::from(*l), f64::from(*r)]),
     }
 }
 
@@ -1316,6 +1327,13 @@ mod tests {
         };
         let e = apply_device_format(&mut gone, want).unwrap_err();
         assert!(e.contains("could not be read"), "{e}");
+    }
+
+    #[test]
+    fn peaks_take_the_first_two_channels() {
+        assert_eq!(two_channel_peaks(&[]), None);
+        assert_eq!(two_channel_peaks(&[0.5]), Some([0.5, 0.5]));
+        assert_eq!(two_channel_peaks(&[0.25, 0.5, 1.0]), Some([0.25, 0.5]));
     }
 
     #[cfg(not(windows))]
