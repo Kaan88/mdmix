@@ -67,7 +67,9 @@ The pages follow SBC's grouping (from the owner's SBC screenshots), in this app'
   Volume mode (Normal / Loud / Night) as a segmented row. A dial is a slider underneath (same `Setting`, same flag,
   keys, focus ring, desk throttle, read-back, spring-back, Undo); it is dragged up and down from where it stands,
   200 px for the whole range, and never jumps on a press. The wheel scrolls the page, as over the sliders.
-- Equalizer: unchanged (master switch in the header, preset, preamp and ten bands). No Bass/Treble: not supported.
+- Equalizer: master switch in the header, preset, a smooth curve, Bass and Treble, preamp and ten bands. Bass and
+  Treble are views of the 62 Hz and 8 kHz bands (`g6-sbc-mit-d`), not settings of their own: same setting and flag,
+  moved in whole dB, each with its own keyboard focus apart from its band's upright slider.
 - Playback: Output (output, volume, mute, speaker setup per output); Signal path (Direct Mode | SPDIF-Out Direct
   Mode side by side, Filters = DAC filter, headphone virtualization to Line Out); Decoder (Dolby DRC Normal / Full /
   Night). No Audio Quality: not supported.
