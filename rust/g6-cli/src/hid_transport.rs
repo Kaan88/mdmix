@@ -100,8 +100,8 @@ impl HidTransport {
         Ok(())
     }
 
-    fn print_open_failure(p: &str, e: &CliError, out: &mut dyn Write) -> Result<(), CliError> {
-        writeln!(out, "could not open the G6 at {p}: {e}")?;
+    /// The udev hint after a failed open on Linux (the error itself ends the run).
+    fn print_open_failure(out: &mut dyn Write) -> Result<(), CliError> {
         writeln!(
             out,
             "On Linux this usually means the current user may not access the device. A file in /etc/udev/rules.d/ \
@@ -170,31 +170,31 @@ impl Transport for HidTransport {
     }
 
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError> {
+        // the held handle (a lighting effect) and a fresh one fail alike: the error ends the run with exit code 1
         if let Some(h) = &self.held {
             return Self::write_reports(h, reports, self.debug, out);
         }
-        let p = self.path_repr();
-        let debug = self.debug;
-        let sent = (|| -> Result<(), CliError> {
-            let h = self.hid.open(&self.path).map_err(device_error)?;
-            let [manufacturer, product, serial] =
-                h.strings().map(|s| s.unwrap_or_else(|| "unknown".into()));
-            writeln!(
-                out,
-                "opened the G6: manufacturer {manufacturer}, product {product}, serial {serial}"
-            )?;
-            let written = h
-                .set_nonblocking()
-                .map_err(device_error)
-                .and_then(|()| Self::write_reports(&h, reports, debug, out));
-            drop(h);
-            written
-        })();
-        match sent {
-            Ok(()) => Ok(()),
-            // reported and then carried on with, so the exit code stays 0
-            Err(e) => Self::print_open_failure(&p, &e, out),
-        }
+        let h = match self.hid.open(&self.path) {
+            Ok(h) => h,
+            Err(e) => {
+                let e = device_error(e);
+                if cfg!(target_os = "linux") {
+                    Self::print_open_failure(out)?;
+                }
+                return Err(CliError::Msg(format!(
+                    "could not open the G6 at {}: {e}",
+                    self.path_repr()
+                )));
+            }
+        };
+        let [manufacturer, product, serial] =
+            h.strings().map(|s| s.unwrap_or_else(|| "unknown".into()));
+        writeln!(
+            out,
+            "opened the G6: manufacturer {manufacturer}, product {product}, serial {serial}"
+        )?;
+        h.set_nonblocking().map_err(device_error)?;
+        Self::write_reports(&h, reports, self.debug, out)
     }
 
     fn send_usb(&mut self, _requests: &[UsbRequest], _out: &mut dyn Write) -> Result<(), CliError> {

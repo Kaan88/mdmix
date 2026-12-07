@@ -105,6 +105,8 @@ fn status_from(ex: &Exchanges) -> DeviceStatus {
 
 enum Device {
     Recording(RecordingTransport),
+    /// A real G6 whose every HID write fails, as an open or write error does.
+    Failing,
     /// A dry run whose device lookup found this.
     DryRun(Lookup),
 }
@@ -137,10 +139,11 @@ impl Env for TestEnv {
         match &self.device {
             // a real run only ever reaches the recording transport
             Device::DryRun(_) => assert!(dry_run, "only a recording device runs for real"),
-            Device::Recording(_) => {}
+            Device::Recording(_) | Device::Failing => {}
         }
         match &self.device {
             Device::Recording(r) => Ok(Box::new(r.clone())),
+            Device::Failing => Ok(Box::new(Failing)),
             Device::DryRun(lookup) => open_dry_run_device(Ok(lookup.clone()), debug, out),
         }
     }
@@ -185,6 +188,40 @@ impl Env for TestEnv {
 
     fn output_meter(&mut self) -> Option<Box<dyn FnMut() -> f64>> {
         None
+    }
+}
+
+/// Every write fails.
+struct Failing;
+
+impl Transport for Failing {
+    fn is_hid_available_to(
+        &mut self,
+        _out: &mut dyn Write,
+        _err: &mut dyn Write,
+    ) -> Result<bool, CliError> {
+        Ok(true)
+    }
+    fn is_audio_available(&mut self) -> bool {
+        false
+    }
+    fn claim_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
+        Err(CliError::msg("no"))
+    }
+    fn release_audio(&mut self, _out: &mut dyn Write) -> Result<(), CliError> {
+        Ok(())
+    }
+    fn send_hid(&mut self, _r: &[HidReport], _out: &mut dyn Write) -> Result<(), CliError> {
+        Err(CliError::msg(
+            "could not open the G6 at test: access denied",
+        ))
+    }
+    fn send_usb(
+        &mut self,
+        _r: &[g6_proto::wire::UsbRequest],
+        _out: &mut dyn Write,
+    ) -> Result<(), CliError> {
+        Err(CliError::msg("no"))
     }
 }
 
@@ -1281,6 +1318,20 @@ Headphones sbx=-,-,-,-,- master=- eq=1 preamp=- bands=-,-,-,-,-,-,-,-,-,-
     want.extend(eq_switch(true));
     want.extend(eq_switch(true));
     assert_eq!(sent, want);
+}
+
+#[test]
+fn a_failed_send_exits_1_and_keeps_no_memory() {
+    let tmp = TempDir::new("memory-failed-send");
+    let mut env = TestEnv {
+        device: Device::Failing,
+        status: Some(live_on(0x02)),
+        toggle: tmp.0.join("toggle"),
+    };
+    let (_, err, code) = shown(run(&argv(&["--set-output", "Headphones"]), &mut env));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("access denied"), "{err}");
+    assert!(!tmp.0.join("output-memory.txt").exists());
 }
 
 #[test]
