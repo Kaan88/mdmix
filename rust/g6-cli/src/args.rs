@@ -97,6 +97,13 @@ fn voice_morph_voice_names() -> Vec<&'static str> {
     VoiceMorphVoice::all().map(VoiceMorphVoice::name).collect()
 }
 
+fn voice_morph_voice_help() -> String {
+    format!(
+        "Choose the Voice Morph voice, heard while Voice Morph is on. VOICE is one of {}.",
+        voice_morph_voice_names().join(", ")
+    )
+}
+
 fn eq_band_help() -> String {
     format!(
         "Set one band to a gain in dB, e.g. --eq-band 1k -2.5; may be repeated. FREQ is one of {}.",
@@ -345,11 +352,11 @@ pub struct Cli {
           help = "Choose the microphone equalizer preset.")]
     pub recording_voice_clarity_mic_eq_preset: Option<String>,
     #[arg(long, help_heading = RECORDING_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Turn Voice Morph on or off.")]
+          hide_possible_values = true, help = "Turn Voice Morph on or off (a running Sound Blaster Command can turn it back on).")]
     pub recording_voice_morph: Option<String>,
     #[arg(long, help_heading = RECORDING_HID, value_name = "VOICE",
           value_parser = voice_morph_voice_names(), hide_possible_values = true,
-          help = "Choose the Voice Morph voice, heard while Voice Morph is on. VOICE is one of NEUTRAL, MALE, FEMALE, KID, ELDERLY, DEEP_VOICE, FROM_UP_NORTH, UNSTABLE, EMO, ELF, DWARF, DEMON, INFILTRATOR, BRUTE, ORC, MARINE, CHIPMUNK, ROBOT.")]
+          help = voice_morph_voice_help())]
     pub recording_voice_morph_voice: Option<String>,
 
     // Recording volume

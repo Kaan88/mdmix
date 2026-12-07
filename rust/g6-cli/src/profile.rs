@@ -152,10 +152,11 @@ pub fn profile_from_status(st: &DeviceStatus) -> PyVal {
         put("recording-voice-clarity-mic-eq-preset", PyVal::str(p));
     }
     put_bool(&mut put, "recording-voice-morph", rec.voice_morph);
+    // the voice is saved only while it is heard: loading it writes the voice, which means nothing with Voice Morph off
     if let Some(v) = st
         .voice_morph_voice
         .as_deref()
-        .filter(|v| VoiceMorphVoice::from_name(v).is_some())
+        .filter(|v| rec.voice_morph == Some(true) && VoiceMorphVoice::from_name(v).is_some())
     {
         put("recording-voice-morph-voice", PyVal::str(v));
     }
@@ -285,4 +286,69 @@ pub fn load_profile_argv(path: &str) -> Result<Vec<String>, CliError> {
         Err(LoadError::Value(e)) => return Err(CliError::Msg(e)),
     };
     profile_to_argv(&profile).map_err(CliError::Msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use g6_proto::status::RecordingStatus;
+
+    fn settings(st: &DeviceStatus) -> Vec<(String, PyVal)> {
+        let PyVal::Dict(top) = profile_from_status(st) else {
+            panic!("not a dict")
+        };
+        let Some((_, PyVal::Dict(s))) = top.into_iter().find(|(k, _)| k == "settings") else {
+            panic!("no settings")
+        };
+        s
+    }
+
+    fn get<'a>(s: &'a [(String, PyVal)], k: &str) -> Option<&'a PyVal> {
+        s.iter().find(|(n, _)| n == k).map(|(_, v)| v)
+    }
+
+    #[test]
+    fn voice_morph_and_its_voice_are_saved_while_on() {
+        let mut st = DeviceStatus {
+            recording: Some(RecordingStatus {
+                voice_morph: Some(true),
+                ..RecordingStatus::default()
+            }),
+            voice_morph_voice: Some("DEEP_VOICE".into()),
+            ..DeviceStatus::default()
+        };
+        let s = settings(&st);
+        assert_eq!(
+            get(&s, "recording-voice-morph"),
+            Some(&PyVal::str("Enabled"))
+        );
+        assert_eq!(
+            get(&s, "recording-voice-morph-voice"),
+            Some(&PyVal::str("DEEP_VOICE"))
+        );
+        assert_eq!(
+            profile_to_argv(&profile_from_status(&st)).unwrap(),
+            [
+                "--recording-voice-morph",
+                "Enabled",
+                "--recording-voice-morph-voice",
+                "DEEP_VOICE"
+            ]
+        );
+        // values that are no voice are left out
+        st.voice_morph_voice = Some("CUSTOM".into());
+        assert_eq!(get(&settings(&st), "recording-voice-morph-voice"), None);
+        // with Voice Morph off only the switch is saved
+        st.voice_morph_voice = Some("ROBOT".into());
+        st.recording = Some(RecordingStatus {
+            voice_morph: Some(false),
+            ..RecordingStatus::default()
+        });
+        let s = settings(&st);
+        assert_eq!(
+            get(&s, "recording-voice-morph"),
+            Some(&PyVal::str("Disabled"))
+        );
+        assert_eq!(get(&s, "recording-voice-morph-voice"), None);
+    }
 }
