@@ -76,6 +76,7 @@ const TRAY_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 /// Whether `exe` runs from an app bundle (`<name>.app/Contents/MacOS/<exe>`). Only a bundle is sent the Dock's reopen,
 /// so on macOS the window hides into the menu bar only then: a copy started by its path keeps its window, whatever
 /// the prefs say, since a menu-bar item crowded out of the bar would leave it no way back.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // called on macOS only; tested everywhere
 pub(super) fn in_app_bundle(exe: &std::path::Path) -> bool {
     let named = |p: Option<&std::path::Path>, name: &str| {
         p.and_then(std::path::Path::file_name)
