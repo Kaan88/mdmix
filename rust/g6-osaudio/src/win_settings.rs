@@ -14,7 +14,8 @@ use windows::core::{GUID, HSTRING, PCWSTR};
 
 use crate::Flow;
 use crate::settings::{
-    DefaultRole, EndpointDefaults, OsSettings, SpeakerSetup, balance_levels, balance_of,
+    DefaultRole, EndpointDefaults, OsSettings, SpeakerEndpoint, SpeakerSetup, apply_speaker_setup,
+    balance_levels, balance_of,
 };
 use crate::win::{ComGuard, core_error, device_id, endpoint_of, enumerator, flow_of, g6_devices};
 use std::ffi::c_void;
@@ -242,87 +243,118 @@ fn with_channels(format: &WAVEFORMATEXTENSIBLE, channels: u16, mask: u32) -> WAV
     f
 }
 
-pub fn set_speaker_setup(setup: SpeakerSetup) -> std::result::Result<(), String> {
-    let _com = ComGuard::new();
-    let dev = endpoint_of(eRender, None)?;
-    let id = HSTRING::from(device_id(&dev).map_err(core_error)?);
-    let pid = PCWSTR(id.as_ptr());
-    let policy = policy_config()?;
-    let mut value = PROPVARIANT::from(setup.mask());
-    // SAFETY: `id` outlives the calls; `value` is a VT_UI4 variant we own (no allocation to clear); the formats
-    // Windows hands back are CoTaskMem blocks read as WAVEFORMATEXTENSIBLE only when their tag and size say so,
-    // copied, and freed once.
-    unsafe {
-        // Read both formats first: nothing is written unless the channel count can be changed too.
-        let mut device: *mut WAVEFORMATEX = std::ptr::null_mut();
-        policy
-            .GetDeviceFormat(pid, BOOL(0), &mut device)
-            .ok()
-            .map_err(|e| format!("Windows did not report the device format: {e}"))?;
-        let mut mix: *mut WAVEFORMATEX = std::ptr::null_mut();
-        let got_mix = policy.GetMixFormat(pid, &mut mix).ok();
-        let read = |p: *mut WAVEFORMATEX| -> Option<WAVEFORMATEXTENSIBLE> {
-            if p.is_null() {
+/// The G6 playback endpoint through `IPolicyConfig`, for [`apply_speaker_setup`].
+struct PolicyEndpoint {
+    policy: IPolicyConfig,
+    id: HSTRING,
+}
+
+impl PolicyEndpoint {
+    fn pid(&self) -> PCWSTR {
+        PCWSTR(self.id.as_ptr())
+    }
+
+    /// The device format (`mix: false`) or mix format, when it is an extensible one.
+    fn read(&self, mix: bool) -> Option<WAVEFORMATEXTENSIBLE> {
+        let mut p: *mut WAVEFORMATEX = std::ptr::null_mut();
+        // SAFETY: `id` outlives the call; Windows hands back a CoTaskMem block, read as WAVEFORMATEXTENSIBLE only
+        // when its tag and size say so, copied, and freed once.
+        unsafe {
+            let hr = if mix {
+                self.policy.GetMixFormat(self.pid(), &mut p)
+            } else {
+                self.policy.GetDeviceFormat(self.pid(), BOOL(0), &mut p)
+            };
+            if hr.is_err() || p.is_null() {
                 return None;
             }
             let f = &*p;
-            (u32::from(f.wFormatTag) == WAVE_FORMAT_EXTENSIBLE
+            let out = (u32::from(f.wFormatTag) == WAVE_FORMAT_EXTENSIBLE
                 && usize::from(f.cbSize) + std::mem::size_of::<WAVEFORMATEX>()
                     >= std::mem::size_of::<WAVEFORMATEXTENSIBLE>())
-            .then(|| std::ptr::read_unaligned(p.cast::<WAVEFORMATEXTENSIBLE>()))
-        };
-        let (dev_fmt, mix_fmt) = (read(device), read(mix));
-        CoTaskMemFree(Some(device as *const c_void));
-        if got_mix.is_ok() {
-            CoTaskMemFree(Some(mix as *const c_void));
+            .then(|| std::ptr::read_unaligned(p.cast::<WAVEFORMATEXTENSIBLE>()));
+            CoTaskMemFree(Some(p as *const c_void));
+            out
         }
-        let (Some(mut old_dev), Some(mut old_mix)) = (dev_fmt, mix_fmt) else {
-            return Err("The G6's device format is not an extensible one, so its speaker setup was left alone.".into());
-        };
-        // The format first: when Windows refuses the channel count, nothing has changed.
-        let mut new_dev = with_channels(&old_dev, setup.channels(), setup.mask());
-        let mut new_mix = with_channels(&old_mix, setup.channels(), setup.mask());
-        policy
-            .SetDeviceFormat(
-                pid,
-                (&mut new_dev as *mut WAVEFORMATEXTENSIBLE).cast(),
-                (&mut new_mix as *mut WAVEFORMATEXTENSIBLE).cast(),
+    }
+}
+
+impl SpeakerEndpoint for PolicyEndpoint {
+    type Format = (WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE);
+
+    fn formats(&mut self) -> std::result::Result<Self::Format, String> {
+        match (self.read(false), self.read(true)) {
+            (Some(d), Some(m)) => Ok((d, m)),
+            _ => Err("The G6's device format could not be read or is not an extensible one".into()),
+        }
+    }
+
+    fn with_setup(&self, f: &Self::Format, setup: SpeakerSetup) -> Self::Format {
+        (
+            with_channels(&f.0, setup.channels(), setup.mask()),
+            with_channels(&f.1, setup.channels(), setup.mask()),
+        )
+    }
+
+    fn set_formats(&mut self, f: &Self::Format) -> std::result::Result<(), String> {
+        let (mut d, mut m) = *f;
+        // SAFETY: `id` outlives the call; both formats are ours and only read by Windows.
+        unsafe {
+            self.policy.SetDeviceFormat(
+                self.pid(),
+                (&mut d as *mut WAVEFORMATEXTENSIBLE).cast(),
+                (&mut m as *mut WAVEFORMATEXTENSIBLE).cast(),
             )
-            .ok()
-            .map_err(|e| {
-                format!(
-                    "Windows did not take a {}-channel device format, so the speaker setup was left alone: {e}",
-                    setup.channels()
-                )
-            })?;
-        if let Err(e) = policy
-            .SetPropertyValue(
-                pid,
+        }
+        .ok()
+        .map_err(|e| e.to_string())
+    }
+
+    fn format_mask(&mut self) -> Option<u32> {
+        self.read(false).map(|f| f.dwChannelMask)
+    }
+
+    fn set_physical_speakers(&mut self, mask: u32) -> std::result::Result<(), String> {
+        let mut value = PROPVARIANT::from(mask);
+        // SAFETY: `id` outlives the call; `value` is a VT_UI4 variant we own (no allocation to clear).
+        unsafe {
+            self.policy.SetPropertyValue(
+                self.pid(),
                 BOOL(0),
                 &PKEY_AudioEndpoint_PhysicalSpeakers,
                 &mut value,
             )
-            .ok()
-        {
-            // Put the old format back, so the setup and the format agree again.
-            let back = policy
-                .SetDeviceFormat(
-                    pid,
-                    (&mut old_dev as *mut WAVEFORMATEXTENSIBLE).cast(),
-                    (&mut old_mix as *mut WAVEFORMATEXTENSIBLE).cast(),
-                )
-                .ok();
-            return Err(match back {
-                Ok(()) => {
-                    format!("Windows did not take the speaker setup (the format was put back): {e}")
-                }
-                Err(b) => format!(
-                    "Windows did not take the speaker setup, and the old format could not be put back ({b}): {e}"
-                ),
-            });
         }
-        Ok(())
+        .ok()
+        .map_err(|e| e.to_string())
     }
+
+    fn physical_speakers(&mut self) -> Option<u32> {
+        let mut value = PROPVARIANT::default();
+        // SAFETY: `id` outlives the call; `value` is ours and its drop clears whatever Windows put in it.
+        unsafe {
+            self.policy.GetPropertyValue(
+                self.pid(),
+                BOOL(0),
+                &PKEY_AudioEndpoint_PhysicalSpeakers,
+                &mut value,
+            )
+        }
+        .ok()
+        .ok()?;
+        u32::try_from(&value).ok()
+    }
+}
+
+pub fn set_speaker_setup(setup: SpeakerSetup) -> std::result::Result<(), String> {
+    let _com = ComGuard::new();
+    let dev = endpoint_of(eRender, None)?;
+    let id = HSTRING::from(device_id(&dev).map_err(core_error)?);
+    let mut ep = PolicyEndpoint {
+        policy: policy_config()?,
+        id,
+    };
+    apply_speaker_setup(&mut ep, setup)
 }
 
 pub fn read_settings() -> OsSettings {
