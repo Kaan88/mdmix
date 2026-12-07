@@ -1,0 +1,174 @@
+Control a Sound BlasterX G6 from the command line
+
+Usage: g6 [OPTIONS]
+
+Options:
+  -h, --help  Print this help and exit.
+
+General:
+      --dry-run                        Print what would be sent instead of talking to the G6.
+      --debug                          Also print the raw bytes that are sent (and any replies).
+      --version                        Print the version and exit.
+      --claim-and-release              Take the G6's USB audio control interface away from the kernel driver while the command runs and hand it back afterwards. Linux only. Until it is handed back the G6 has no audio output; --reload-audio-services restores it.
+      --reload-audio-services          Reload ALSA and restart the user's PipeWire services.
+      --reload-audio-services-no-sudo  Like --reload-audio-services, but reload ALSA without sudo.
+      --status                         Read the G6's state (read-only) and print it. This happens before any change given in the same command.
+      --json                           With --status: print JSON instead of text.
+
+Playback device settings:
+      --toggle-output                                                                                                                      Switch the sound output to the one that is not in use.
+      --set-output <{Speakers|Headphones}>                                                                                                 Select the sound output.
+      --playback-direct-mode <{Enabled|Disabled}>                                                                                          Turn Direct mode on or off.
+      --playback-spdif-out-direct-mode <{Enabled|Disabled}>                                                                                Turn Direct mode for the S/PDIF output on or off.
+      --playback-filter <{FAST_ROLL_OFF_MINIMUM_PHASE|SLOW_ROLL_OFF_MINIMUM_PHASE|FAST_ROLL_OFF_LINEAR_PHASE|SLOW_ROLL_OFF_LINEAR_PHASE}>  Choose the DAC filter.
+      --playback-line-out-headphone-virtualization <{Enabled|Disabled}>                                                                    Let headphone virtualization also act on the line output.
+
+Playback volume and speaker layout:
+      --playback-mute <{Enabled|Disabled}>
+          Mute or unmute playback (Enabled = muted).
+      --playback-volume <{0..100}>
+          Playback volume in percent.
+      --playback-volume-channels <{Both|Left|Right}>
+          Channels that --playback-volume applies to (default: both).
+      --playback-speakers-to-stereo
+          Use stereo on the speaker output.
+      --playback-speakers-to-5-1
+          Use 5.1 on the speaker output.
+      --playback-speakers-to-7-1
+          Use 7.1 on the speaker output.
+      --playback-headphones-to-stereo
+          Use stereo on the headphone output.
+      --playback-headphones-to-5-1
+          Use 5.1 on the headphone output.
+      --playback-headphones-to-7-1
+          Use 7.1 on the headphone output.
+
+Decoder:
+      --decoder-mode <{Normal|Full|Night}>  Choose the decoder mode.
+
+Lighting:
+      --lighting-disable
+          Switch the RGB lighting off.
+      --lighting-rgb <{0..255}> <{0..255}> <{0..255}>
+          Switch the RGB lighting on with this colour (three values, each 0 to 255).
+      --lighting-volume-ring <{Enabled,Disabled}>
+          Turn the light ring around the volume knob on or off.
+      --lighting-effect <{pulsate,cycle,music}>
+          Animate the RGB light from this computer; the G6 cannot store an effect. The command keeps running until Ctrl+C or --lighting-effect-duration and then leaves the plain colour set. pulsate fades --lighting-rgb (default red) in and out, cycle walks round the colour wheel, music follows the loudness of the G6's output (Windows only) in the --lighting-rgb colour, or in changing colours without one.
+      --lighting-effect-period <SECONDS>
+          Length of one round of the effect, in seconds. Defaults: pulsate 2, cycle 6, music colour change 12.
+      --lighting-effect-duration <SECONDS>
+          Stop the effect after this many seconds (default: keep going until Ctrl+C).
+
+Mixer:
+      --mixer-playback-mute <{Enabled|Disabled}>
+          Mute or unmute the mixer's playback channel (Enabled = muted).
+      --mixer-monitoring-line-in-mute <{Enabled|Disabled}>
+          Mute or unmute line-in monitoring (Enabled = muted).
+      --mixer-monitoring-line-in-volume <{0|10|20|..|100}>
+          Line-in monitoring volume in percent, in steps of 10.
+      --mixer-monitoring-line-in-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-monitoring-line-in-volume applies to (default: both).
+      --mixer-monitoring-external-mic-mute <{Enabled|Disabled}>
+          Mute or unmute external microphone monitoring (Enabled = muted).
+      --mixer-monitoring-external-mic-volume <{0|10|20|..|100}>
+          External microphone monitoring volume in percent, in steps of 10.
+      --mixer-monitoring-external-mic-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-monitoring-external-mic-volume applies to (default: both).
+      --mixer-monitoring-spdif-in-mute <{Enabled|Disabled}>
+          Mute or unmute S/PDIF-in monitoring (Enabled = muted).
+      --mixer-monitoring-spdif-in-volume <{0|10|20|..|100}>
+          S/PDIF-in monitoring volume in percent, in steps of 10.
+      --mixer-monitoring-spdif-in-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-monitoring-spdif-in-volume applies to (default: both).
+      --mixer-recording-line-in-mute <{Enabled|Disabled}>
+          Mute or unmute line-in recording (Enabled = muted).
+      --mixer-recording-line-in-volume <{0|10|20|..|100}>
+          Line-in recording volume in percent, in steps of 10.
+      --mixer-recording-line-in-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-recording-line-in-volume applies to (default: both).
+      --mixer-recording-external-mic-mute <{Enabled|Disabled}>
+          Mute or unmute external microphone recording (Enabled = muted).
+      --mixer-recording-external-mic-volume <{0|10|20|..|100}>
+          External microphone recording volume in percent, in steps of 10.
+      --mixer-recording-external-mic-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-recording-external-mic-volume applies to (default: both).
+      --mixer-recording-spdif-in-mute <{Enabled|Disabled}>
+          Mute or unmute S/PDIF-in recording (Enabled = muted).
+      --mixer-recording-spdif-in-volume <{0|10|20|..|100}>
+          S/PDIF-in recording volume in percent, in steps of 10.
+      --mixer-recording-spdif-in-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-recording-spdif-in-volume applies to (default: both).
+      --mixer-recording-what-u-hear-mute <{Enabled|Disabled}>
+          Mute or unmute recording of what you hear (Enabled = muted).
+      --mixer-recording-what-u-hear-volume <{0|10|20|..|100}>
+          What-you-hear recording volume in percent, in steps of 10.
+      --mixer-recording-what-u-hear-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-recording-what-u-hear-volume applies to (default: both).
+
+Recording device settings:
+      --recording-mic-boost-db <{0|10|20|30}>                                                                                                             Microphone boost in dB.
+      --recording-voice-clarity <{Enabled|Disabled}>                                                                                                      Turn voice clarity on or off.
+      --recording-voice-clarity-noise-reduction <{0|20|40|..|100}>                                                                                        Noise reduction strength in percent, in steps of 20.
+      --recording-voice-clarity-aec <{Enabled|Disabled}>                                                                                                  Turn acoustic echo cancellation on or off.
+      --recording-voice-clarity-smart-volume <{Enabled|Disabled}>                                                                                         Turn the microphone smart volume on or off.
+      --recording-voice-clarity-mic-eq <{Enabled|Disabled}>                                                                                               Turn the microphone equalizer on or off.
+      --recording-voice-clarity-mic-eq-preset <{PRESET_1|PRESET_2|PRESET_3|PRESET_4|PRESET_5|PRESET_6|PRESET_7|PRESET_8|PRESET_9|PRESET_10|PRESET_DM_1}>  Choose the microphone equalizer preset.
+
+Recording volume:
+      --recording-mute <{Enabled|Disabled}>
+          Mute or unmute recording (Enabled = muted).
+      --recording-mic-recording-volume <{0|10|20|..|100}>
+          Microphone recording volume in percent, in steps of 10.
+      --recording-mic-recording-volume-channels <{Both|Left|Right}>
+          Channels that --recording-mic-recording-volume applies to (default: both).
+      --recording-mic-monitoring-mute <{Enabled|Disabled}>
+          Mute or unmute microphone monitoring (Enabled = muted).
+      --recording-mic-monitoring-volume <{0|10|20|..|100}>
+          Microphone monitoring volume in percent, in steps of 10.
+      --recording-mic-monitoring-volume-channels <{Both|Left|Right}>
+          Channels that --recording-mic-monitoring-volume applies to (default: both).
+
+SBX effects:
+      --sbx-surround <{Enabled|Disabled}>
+          Turn the Surround effect on or off.
+      --sbx-surround-value <{0..100}>
+          Strength of the Surround effect, 0 to 100.
+      --sbx-crystalizer <{Enabled|Disabled}>
+          Turn the Crystalizer effect on or off.
+      --sbx-crystalizer-value <{0..100}>
+          Strength of the Crystalizer effect, 0 to 100.
+      --sbx-bass <{Enabled|Disabled}>
+          Turn the Bass effect on or off.
+      --sbx-bass-value <{0..100}>
+          Strength of the Bass effect, 0 to 100.
+      --sbx-smart-volume <{Enabled|Disabled}>
+          Turn the Smart Volume effect on or off.
+      --sbx-smart-volume-value <{0..100}>
+          Level of the Smart Volume effect, 0 to 100.
+      --sbx-smart-volume-special-value <{Night|Loud}>
+          Use a Smart Volume preset instead of a level; takes precedence over --sbx-smart-volume-value.
+      --sbx-dialog-plus <{Enabled|Disabled}>
+          Turn the Dialog+ effect on or off.
+      --sbx-dialog-plus-value <{0..100}>
+          Strength of the Dialog+ effect, 0 to 100.
+      --sbx <{Enabled|Disabled}>
+          Main SBX switch. Cannot be on together with Scout mode.
+      --scout-mode <{Enabled|Disabled}>
+          Turn Scout mode on or off. Cannot be on together with SBX.
+
+Equalizer:
+      --eq <{Enabled|Disabled}>
+          Turn the equalizer on or off.
+      --eq-preamp <DB>
+          Equalizer preamp gain in dB.
+      --eq-band <FREQ> <DB>
+          Set one band to a gain in dB, e.g. --eq-band 1k -2.5; may be repeated. FREQ is one of 31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k.
+      --eq-preset <NAME>
+          Load a named equalizer preset (preamp and all ten bands), e.g. "Rock" or "hip hop". --eq-preamp and --eq-band in the same command are applied afterwards. The curve for the output currently in use is taken, as read from the G6. Presets: Acoustic, Classical, Country, Dance, Flat, HipHop, Jazz, Pop, RnB, Rock, Vocal, Gaming, AdventureAndAction, ApexLegend, ArenaOfValor, BattleRoyale, CallofDutySeries, CounterStrikeGlobalOffensive, Cyberpunk2077, DeathStranding, DoomEternal, Dota2, DrivingSimulation, EFT, Fortnite, FPS, GenshinImpact, LeagueOfLegends, MetalGearSolidVThePhantomPain, MOBA, Overwatch, PlayerUnknown, ProjectCars, RealTimeStrategy, RDR2, RocketLeague, RPG, Stadium, TheWitcher3WildHunt, Rainbow6Siege, Music, Movie, FootstepEnhancer.
+      --eq-preset-output <{Speakers,Headphones}>
+          Take the preset's curve for this output instead of the one in use.
+
+Saved settings:
+      --profile-save <FILE>  Read the G6's settings and store them in FILE.
+      --profile-load <FILE>  Apply the settings stored in FILE; settings given on the command line are applied after them.

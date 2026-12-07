@@ -1,6 +1,5 @@
-//! How writes reach the G6: the dry run (which prints what Python's `G6Device` prints in a dry run), a recorder for
-//! tests, and a fake that answers status queries from a transcript. The real device is
-//! [`crate::hid_transport::HidTransport`].
+//! How writes reach the G6: the dry run (which says what it would send), a recorder for tests, and a fake that
+//! answers status queries from a transcript. The real device is [`crate::hid_transport::HidTransport`].
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -13,8 +12,7 @@ use g6_proto::packet::{HidReport, UsbRequest, hex};
 
 /// The G6 as the CLI uses it. `out` takes the progress lines; a lighting effect passes a sink for its frames.
 pub trait Transport {
-    /// Whether the HID interface can be written to. Progress goes to `out`; a failed check goes to `err`, as
-    /// Python prints it on stderr.
+    /// Whether the HID interface can be written to. Progress goes to `out`; a failed check is reported on `err`.
     fn is_hid_available_to(
         &mut self,
         out: &mut dyn Write,
@@ -39,10 +37,10 @@ pub trait Transport {
     }
 }
 
-/// The device path Python shows for a dry run without a G6.
-pub const DRY_RUN_DEVICE_PATH: &str = "dry-run";
+/// The device path shown for a dry run without a G6.
+pub const DRY_RUN_DEVICE_PATH: &str = "none";
 
-/// Python's `G6Device` in a dry run: sends nothing, prints what it would do.
+/// Sends nothing and says what it would have sent. Every line starts with `dry run:` (or is indented under one).
 pub struct DryRunTransport {
     debug: bool,
     path: String,
@@ -55,7 +53,7 @@ impl DryRunTransport {
         Self::with_path(DRY_RUN_DEVICE_PATH, debug)
     }
 
-    /// A dry run on the G6 that was found: `path` is the path as Python prints it (`b'...'`).
+    /// A dry run on the G6 that was found, at `path` (as shown to the user).
     pub fn with_path(path: &str, debug: bool) -> Self {
         DryRunTransport {
             debug,
@@ -66,8 +64,8 @@ impl DryRunTransport {
     }
 }
 
-/// Python checks HID availability again only after this long.
-const AVAILABILITY_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+/// The availability of the HID interface is announced again only after this long.
+pub(crate) const AVAILABILITY_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 impl Transport for DryRunTransport {
     fn is_hid_available_to(
@@ -80,15 +78,10 @@ impl Transport for DryRunTransport {
             .is_none_or(|t| t.elapsed() > AVAILABILITY_CHECK_INTERVAL);
         if due {
             self.hid_checked_at = Some(Instant::now());
-            let p = &self.path;
             writeln!(
                 out,
-                "About to check availability of HID interface at path: {p} ..."
-            )?;
-            writeln!(
-                out,
-                "About to check availability of HID interface at path: {p}: This is a dry run. No availability \
-                 check is performed!"
+                "dry run: skipping the HID availability check (device {})",
+                self.path
             )?;
         }
         Ok(true)
@@ -98,81 +91,71 @@ impl Transport for DryRunTransport {
         self.audio_claimed
     }
 
-    // From reading g6_core.AudioInterface.claim_interface; Python's dry run of it is never run here, as the
-    // repo's rules ask (it cuts system audio when not a dry run).
+    // Never run for real by the tests or the maintainers' dry runs: claiming cuts system audio on Linux.
     fn claim_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError> {
         writeln!(
             out,
-            "About to check if kernel driver is attached to G6 device ..."
-        )?;
-        writeln!(
-            out,
-            "About to check if kernel driver is attached to G6 device: This is a dry run - kernel driver is not \
-             checked!"
-        )?;
-        writeln!(out, "About to claim the audio interface from G6 device ...")?;
-        writeln!(
-            out,
-            "This is a dry run. No interface is claimed from the G6 device!"
+            "dry run: not claiming the USB audio interface from the kernel driver"
         )?;
         self.audio_claimed = true;
-        writeln!(
-            out,
-            "About to claim the audio interface from G6 device: ok."
-        )?;
-        writeln!(out, "About to configure USB device ...")?;
-        writeln!(
-            out,
-            "This is a dry run. No configuration is applied to the G6 device!"
-        )?;
-        writeln!(out, "About to configure USB device: ok.")?;
         Ok(())
     }
 
     fn release_audio(&mut self, out: &mut dyn Write) -> Result<(), CliError> {
         writeln!(
             out,
-            "This is a dry run. No interface is released and no kernel driver is attached to the G6 device!"
+            "dry run: not releasing the USB audio interface (nothing was claimed)"
         )?;
         self.audio_claimed = false;
         Ok(())
     }
 
     fn send_hid(&mut self, reports: &[HidReport], out: &mut dyn Write) -> Result<(), CliError> {
-        // a dry run never holds the handle, so every send "opens" it
-        let p = &self.path;
-        writeln!(out, "Opening the device '{p}' ...")?;
         writeln!(
             out,
-            "Opening the device '{p}': This is a dry run. Device has not been opened."
+            "dry run: would send {} HID {} to device {}",
+            reports.len(),
+            plural(reports.len(), "report", "reports"),
+            self.path
         )?;
-        writeln!(out, "Sending HID data to G6 ...")?;
-        for r in reports {
-            if self.debug {
-                writeln!(out, "00{}", hex(r))?;
+        if self.debug {
+            for (i, r) in reports.iter().enumerate() {
+                // the leading 00 is the report id that goes in front on the wire
+                writeln!(out, "  hid {}: 00{}", i + 1, hex(r))?;
             }
-            writeln!(out, "This is a dry run. No data has been sent to the G6!")?;
         }
-        writeln!(out, "Sending HID data to G6: ok.")?;
         Ok(())
     }
 
     fn send_usb(&mut self, requests: &[UsbRequest], out: &mut dyn Write) -> Result<(), CliError> {
-        writeln!(out, "Sending audio data to G6 ...")?;
-        for r in requests {
-            if self.debug {
-                writeln!(out, "bmRequestType: {:02x}", r.bm_request_type)?;
-                writeln!(out, "bRequest: {:02x}", r.b_request)?;
-                writeln!(out, "wValue: {}", hex(&r.w_value))?;
-                writeln!(out, "wIndex: {}", hex(&r.w_index))?;
-                writeln!(out, "wLength: {}", hex(&r.w_length))?;
-                writeln!(out, "data_fragment: {}", hex(&r.data))?;
+        writeln!(
+            out,
+            "dry run: would send {} USB control {}",
+            requests.len(),
+            plural(requests.len(), "request", "requests")
+        )?;
+        if self.debug {
+            for (i, r) in requests.iter().enumerate() {
+                writeln!(
+                    out,
+                    "  usb {}: type {:02x}, request {:02x}, value {}, index {}, length {}, data {}",
+                    i + 1,
+                    r.bm_request_type,
+                    r.b_request,
+                    hex(&r.w_value),
+                    hex(&r.w_index),
+                    hex(&r.w_length),
+                    hex(&r.data)
+                )?;
             }
-            writeln!(out, "This is a dry run. No data has been sent to the G6!")?;
         }
-        writeln!(out, "Sending audio data to G6: ok.")?;
         Ok(())
     }
+}
+
+/// `one` for 1, `many` otherwise.
+pub(crate) fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 { one } else { many }
 }
 
 /// What a [`RecordingTransport`] saw.
@@ -182,8 +165,8 @@ pub struct Recorded {
     pub usb: Vec<UsbRequest>,
 }
 
-/// Records every write and prints nothing, like the recorder behind `tests/vectors/writes.json`. Both interfaces
-/// count as available.
+/// Records every write and prints nothing (the vectors in `tests/vectors/writes.json` are what it is compared with).
+/// Both interfaces count as available.
 #[derive(Clone, Default)]
 pub struct RecordingTransport {
     pub log: Rc<RefCell<Recorded>>,

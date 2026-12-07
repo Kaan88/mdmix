@@ -1,4 +1,4 @@
-//! Python's `main`: parse, save/load a profile, print the status, apply the changes, run a lighting effect.
+//! The run itself: parse, save or load a profile, print the status, apply the changes, run a lighting effect.
 
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -20,13 +20,13 @@ use g6_proto::packet::{Batch, ProtoError};
 use g6_proto::pyfmt::py_repr;
 use g6_proto::types::Output;
 
-/// Python's `parse_cli_args`, printing where argparse prints.
+/// Reads the command line. Help and version go to stdout, a usage error to stderr.
 pub fn parse_cli_args(argv: &[String], io: &mut Io) -> Result<Cli, CliError> {
     let mut cli = match args::parse(argv) {
         Ok(cli) => cli,
         Err(ParseError::Usage(m)) => return usage_error(&m, io),
         Err(ParseError::Clap(e)) => {
-            // only help and version get this far: argparse has had its say on everything else
+            // only help and version get this far; the argument reader has dealt with every other problem
             let text = e.render().to_string();
             if e.use_stderr() {
                 write!(io.err, "{text}")?;
@@ -45,10 +45,10 @@ pub fn parse_cli_args(argv: &[String], io: &mut Io) -> Result<Cli, CliError> {
         Err(CliError::msg(message))
     };
     if !cli.has_action() {
-        return refuse("No meaningful argument has been specified!", io);
+        return refuse("nothing to do: give at least one option", io);
     } else if cli.toggle_output && cli.set_output.is_some() {
         return refuse(
-            "Only one of the following CLI arguments may be specified: '--toggle-output', '--set-output'!",
+            "--toggle-output and --set-output cannot be used together",
             io,
         );
     }
@@ -61,13 +61,16 @@ pub fn parse_cli_args(argv: &[String], io: &mut Io) -> Result<Cli, CliError> {
     Ok(cli)
 }
 
-/// argparse's `parser.error()`: usage and message on stderr, exit code 2.
+/// A usage error: the message and a pointer to the help on stderr, exit code 2.
 fn usage_error<T>(message: &str, io: &mut Io) -> Result<T, CliError> {
-    writeln!(io.err, "usage: {PROG}\n{PROG}: error: {message}")?;
+    writeln!(
+        io.err,
+        "error: {message}\nRun '{PROG} --help' to list the options."
+    )?;
     Err(CliError::Exit(2))
 }
 
-/// Python's `_without_option`: `argv` without `option VALUE` and `option=VALUE` (the exact spelling only).
+/// `argv` without `option VALUE` and `option=VALUE` (the exact spelling only).
 pub fn without_option(argv: &[String], option: &str) -> Vec<String> {
     let prefix = format!("{option}=");
     let mut out = Vec::new();
@@ -100,7 +103,7 @@ impl Cli {
     }
 }
 
-/// Python's `main(argv)`.
+/// Runs the command line `argv` (without the program name).
 pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), CliError> {
     let mut cli = parse_cli_args(argv, io)?;
 
@@ -110,7 +113,7 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
         let profile = save_profile(path, &env.read_status()?)?;
         writeln!(
             io.out,
-            "Saved {} settings to {path}",
+            "wrote {} settings to {path}",
             settings_len(&profile)
         )?;
     }
@@ -185,14 +188,22 @@ impl CliHost<'_> {
             } else {
                 Output::Headphones
             };
-            writeln!(self.out, "Toggle from {current} -> {}", next.name())
-                .map_err(|e| e.to_string())?;
+            writeln!(
+                self.out,
+                "toggling the output: {current} -> {}",
+                next.name()
+            )
+            .map_err(|e| e.to_string())?;
             next
         } else {
-            writeln!(self.out, "Toggle to Speakers").map_err(|e| e.to_string())?;
+            writeln!(
+                self.out,
+                "toggling the output: no earlier state, using Speakers"
+            )
+            .map_err(|e| e.to_string())?;
             Output::Speakers
         };
-        // recorded even in a dry run, as Python does
+        // recorded even in a dry run
         std::fs::write(&path, next.name()).map_err(io_err)?;
         Ok(next)
     }
@@ -221,8 +232,8 @@ fn send(device: &mut dyn Transport, batch: &Batch, out: &mut dyn Write) -> Resul
     }
 }
 
-/// Python's `device_set_audio_effects`: every requested change in order, then release and reload as asked, even
-/// after an error. An error while releasing or reloading wins over an earlier one, as in Python's `finally`.
+/// Every requested change in order, then release and reload as asked, even after an error. An error while releasing
+/// or reloading wins over an earlier one.
 pub fn device_set_audio_effects(
     device: &mut dyn Transport,
     cli: &Cli,
@@ -230,17 +241,14 @@ pub fn device_set_audio_effects(
     io: &mut Io,
 ) -> Result<(), CliError> {
     if !device.is_hid_available_to(io.out, io.err)? {
-        return Err(CliError::msg(
-            "The G6 HID interface should be available at this point!",
-        ));
+        return Err(CliError::msg("the G6's HID interface is not available"));
     }
-    // claim_and_release is implemented from reading the Python source only: it cuts system audio on Linux, so
-    // it is never run, not even as a dry run, to compare (see doc/rust-port.md)
+    // claim_and_release cuts system audio on Linux, so it is never run unattended (see CLAUDE.md)
     if cli.claim_and_release {
         device.claim_audio(io.out)?;
         if !device.is_audio_available() {
             return Err(CliError::msg(
-                "The G6 AudioControl interface should be available at this point! Claiming the interface failed.",
+                "claiming the G6's USB audio interface failed",
             ));
         }
     }
@@ -271,9 +279,9 @@ pub fn device_set_audio_effects(
     applied
 }
 
-/// Python's `run_lighting_effect`: stream frames until the duration runs out or Ctrl+C, then set the static colour (red
-/// without one). A dry run sends one period's frames without waiting. Returns the number of frames sent.
-#[allow(clippy::too_many_arguments)] // the same parameters as the Python function
+/// Streams frames until the duration runs out or Ctrl+C, then sets the static colour (red without one). A dry run
+/// sends one period's frames without waiting. Returns the number of frames sent.
+#[allow(clippy::too_many_arguments)] // each one is a separate setting of the run
 pub fn run_lighting_effect(
     device: &mut dyn Transport,
     env: &mut dyn Env,
@@ -285,13 +293,13 @@ pub fn run_lighting_effect(
     quiet: bool,
     io: &mut Io,
 ) -> Result<u64, CliError> {
-    // `period or default`: 0.0 means the default too, NaN doesn't
+    // a period of 0 means the default too; NaN is not replaced
     let period = period
         .filter(|p| *p != 0.0)
         .unwrap_or(effect.default_period());
     if period <= 0.0 {
         return Err(CliError::msg(format!(
-            "--lighting-effect-period must be > 0, got {}",
+            "--lighting-effect-period must be greater than 0 (got {})",
             py_repr(period)
         )));
     }
@@ -305,7 +313,7 @@ pub fn run_lighting_effect(
         };
         if meter.is_none() {
             return Err(CliError::msg(
-                "--lighting-effect music needs the G6 output level, which is only readable on Windows",
+                "the music effect needs the G6's output level, which can only be read on Windows",
             ));
         }
         follower = Some(LevelFollower::default());
@@ -317,11 +325,11 @@ pub fn run_lighting_effect(
         if duration.is_none() {
             writeln!(
                 io.err,
-                "Lighting effect {} running, Ctrl+C to stop.",
+                "{} effect running; press Ctrl+C to stop",
                 effect.name()
             )?;
         }
-        // Ctrl+C ends the stream; the colour below is still restored, as Python's KeyboardInterrupt handler does
+        // Ctrl+C ends the stream; the colour below is still restored
         env.watch_interrupt()?;
         duration
     };
@@ -376,5 +384,5 @@ pub fn run_lighting_effect(
 }
 
 fn byte(v: i64) -> Result<u8, CliError> {
-    u8::try_from(v).map_err(|_| CliError::msg(format!("colour value {v} is out of range 0..255")))
+    u8::try_from(v).map_err(|_| CliError::msg(format!("colour value {v} is outside 0..255")))
 }

@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use g6_cli::env::SystemEnv;
 use g6_cli::{Io, run};
 
-/// Python's stdout and stderr are text streams: on Windows every "\n" goes out as "\r\n".
+/// Text output: on Windows every "\n" goes out as "\r\n".
 struct TextStream<W: Write>(W);
 
 impl<W: Write> Write for TextStream<W> {

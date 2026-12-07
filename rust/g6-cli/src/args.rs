@@ -1,7 +1,7 @@
-//! The command line, as Python's `parse_cli_args` defines it: same flags, value names, choices and defaults,
-//! grouped under the same headings. [`crate::argparse`] reads the arguments the way argparse does (abbreviations,
-//! values that start with "-", its error messages) and clap then fills in [`Cli`]. A repeated flag keeps the last
-//! value; `--eq-band` collects every pair.
+//! The command line: every option with its value names, choices and default, and the help grouped by topic.
+//! [`crate::argparse`] first reads the raw arguments (abbreviated flags, values that start with "-", the error text
+//! of a bad value) and clap then fills in [`Cli`]. A repeated flag keeps its last value; `--eq-band` collects every
+//! pair.
 
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser};
 
@@ -15,27 +15,27 @@ use g6_proto::types::{
     Channels, DecoderMode, MicEqPreset, Output, PlaybackFilter, SmartVolumeSpecial,
 };
 
-/// Python's `VERSION`.
+/// The version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// What argparse calls the program in usage lines and errors.
-pub const PROG: &str = "soundblaster-x-g6-cli";
+/// The program name shown in usage lines and errors.
+pub const PROG: &str = "g6";
 
-const GENERAL: &str = "General options";
-const PLAYBACK_HID: &str = "Playback [HID]";
-const PLAYBACK_AUDIO: &str = "Playback [Audio]";
-const DECODER: &str = "Decoder [HID]";
-const LIGHTING: &str = "Lighting [HID]";
-const MIXER: &str = "Mixer [Audio]";
-const RECORDING_HID: &str = "Recording [HID]";
-const RECORDING_AUDIO: &str = "Recording [Audio]";
-const SBX: &str = "SBX [HID]";
-const EQUALIZER: &str = "Equalizer [HID]";
-const PROFILES: &str = "Profiles";
+const GENERAL: &str = "General";
+const PLAYBACK_HID: &str = "Playback device settings";
+const PLAYBACK_AUDIO: &str = "Playback volume and speaker layout";
+const DECODER: &str = "Decoder";
+const LIGHTING: &str = "Lighting";
+const MIXER: &str = "Mixer";
+const RECORDING_HID: &str = "Recording device settings";
+const RECORDING_AUDIO: &str = "Recording volume";
+const SBX: &str = "SBX effects";
+const EQUALIZER: &str = "Equalizer";
+const PROFILES: &str = "Saved settings";
 
 const ED: [&str; 2] = ["Enabled", "Disabled"];
 const CHANNELS: [&str; 3] = ["Both", "Left", "Right"];
 
-// argparse converts with int() first and then checks the choices, naming them all
+// A whole number is read first and then checked against the allowed values, which an error names in full.
 fn int_choice(s: &str, choices: impl Iterator<Item = i64> + Clone) -> Result<i64, String> {
     let v = any_int(s)?;
     if choices.clone().any(|c| c == v) {
@@ -72,7 +72,7 @@ fn any_float(s: &str) -> Result<f64, String> {
     py_float(s).ok_or_else(|| format!("invalid float value: {}", py_str_repr(s)))
 }
 
-/// A time option: NaN and the infinities are refused, as Python's `_seconds` does.
+/// A time option: NaN and the infinities are refused.
 fn seconds(s: &str) -> Result<f64, String> {
     let v = any_float(s)?;
     if v.is_finite() {
@@ -95,328 +95,328 @@ fn mic_eq_preset_names() -> Vec<&'static str> {
 
 fn eq_band_help() -> String {
     format!(
-        "Set one band, e.g. --eq-band 1k -2.5 (repeatable). FREQ: {}.",
+        "Set one band to a gain in dB, e.g. --eq-band 1k -2.5; may be repeated. FREQ is one of {}.",
         EQ_BAND_FREQS.join(", ")
     )
 }
 
 fn eq_preset_help() -> String {
     format!(
-        "Apply one of SoundBlaster Command's presets (preamp and all ten bands), e.g. \"Rock\" or \"hip hop\"; \
-         --eq-preamp and --eq-band given too are applied after it. Uses the curve for the current output (read from \
-         the G6). Names: {}.",
+        "Load a named equalizer preset (preamp and all ten bands), e.g. \"Rock\" or \"hip hop\". --eq-preamp and \
+         --eq-band in the same command are applied afterwards. The curve for the output currently in use is taken, \
+         as read from the G6. Presets: {}.",
         preset_ids().collect::<Vec<_>>().join(", ")
     )
 }
 
-/// One field per argparse option, named after its `dest`, in argparse's group order.
+/// One field per option, named after the flag, in the order the help lists them.
 #[derive(Parser, Debug, Clone, Default)]
 #[command(
     name = PROG,
     bin_name = PROG,
-    override_usage = PROG,
-    about = "SoundBlaster X G6 CLI",
+    override_usage = "g6 [OPTIONS]",
+    about = "Control a Sound BlasterX G6 from the command line",
     version = VERSION,
     args_override_self = true,
     disable_version_flag = true,
     disable_help_flag = true
 )]
 pub struct Cli {
-    #[arg(short = 'h', long, action = ArgAction::Help, help = "show this help message and exit")]
+    #[arg(short = 'h', long, action = ArgAction::Help, help = "Print this help and exit.")]
     pub help: Option<bool>,
 
-    // General options
+    // General
     #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
-          help = "Used to verify the available hex_line files, without making any calls against the G6 device.")]
+          help = "Print what would be sent instead of talking to the G6.")]
     pub dry_run: bool,
     #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
-          help = "Print communication data with the G6 device to the console.")]
+          help = "Also print the raw bytes that are sent (and any replies).")]
     pub debug: bool,
     #[arg(long, help_heading = GENERAL, action = ArgAction::Version,
-          help = "show program's version number and exit")]
+          help = "Print the version and exit.")]
     pub version: Option<bool>,
     #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
-          help = "Let the application exclusively claim the G6's USB AudioControl interface from the kernel and \
-                  release it afterwards. This will disconnect the G6 device from the kernel sound driver \
-                  \"snd-usb-audio\" leading the system not having any audio output. Use `--reload-audio-services` \
-                  to reload the kernel sound driver and make the audio output available again.")]
+          help = "Take the G6's USB audio control interface away from the kernel driver while the command runs and \
+                  hand it back afterwards. Linux only. Until it is handed back the G6 has no audio output; \
+                  --reload-audio-services restores it.")]
     pub claim_and_release: bool,
     #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
-          help = "Reload ALSA and restart user PipeWire services.")]
+          help = "Reload ALSA and restart the user's PipeWire services.")]
     pub reload_audio_services: bool,
     #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
-          help = "Reload audio services, but do not use sudo for ALSA reload (implies --reload-audio-services).")]
+          help = "Like --reload-audio-services, but reload ALSA without sudo.")]
     pub reload_audio_services_no_sudo: bool,
     #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
-          help = "Read the current device state over HID (read-only) and print it. Runs before any other \
-                  requested change.")]
+          help = "Read the G6's state (read-only) and print it. This happens before any change given in the same \
+                  command.")]
     pub status: bool,
     #[arg(long, help_heading = GENERAL, action = ArgAction::SetTrue,
-          help = "With --status: print the state as JSON.")]
+          help = "With --status: print JSON instead of text.")]
     pub json: bool,
 
-    // Playback [HID]
+    // Playback device settings
     #[arg(long, help_heading = PLAYBACK_HID, action = ArgAction::SetTrue,
-          help = "Toggles the sound output between Speakers and Headphones.")]
+          help = "Switch the sound output to the one that is not in use.")]
     pub toggle_output: bool,
     #[arg(long, help_heading = PLAYBACK_HID, value_name = "{Speakers|Headphones}",
           value_parser = ["Speakers", "Headphones"], hide_possible_values = true,
-          help = "Sets the sound output to the specified option.")]
+          help = "Select the sound output.")]
     pub set_output: Option<String>,
     #[arg(long, help_heading = PLAYBACK_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Enable/disable Direct Mode.")]
+          hide_possible_values = true, help = "Turn Direct mode on or off.")]
     pub playback_direct_mode: Option<String>,
     #[arg(long, help_heading = PLAYBACK_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Enable/disable SPDIF-Out Direct Mode.")]
+          hide_possible_values = true, help = "Turn Direct mode for the S/PDIF output on or off.")]
     pub playback_spdif_out_direct_mode: Option<String>,
     #[arg(long, help_heading = PLAYBACK_HID,
           value_name = "{FAST_ROLL_OFF_MINIMUM_PHASE|SLOW_ROLL_OFF_MINIMUM_PHASE|FAST_ROLL_OFF_LINEAR_PHASE|SLOW_ROLL_OFF_LINEAR_PHASE}",
           value_parser = filter_names(), hide_possible_values = true,
-          help = "Set playback filter by enum name.")]
+          help = "Choose the DAC filter.")]
     pub playback_filter: Option<String>,
     #[arg(long, help_heading = PLAYBACK_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true,
-          help = "Apply headphone virtualization to Line Out too (SBC: Speakers settings).")]
+          help = "Let headphone virtualization also act on the line output.")]
     pub playback_line_out_headphone_virtualization: Option<String>,
 
-    // Playback [Audio]
+    // Playback volume and speaker layout
     #[arg(long, help_heading = PLAYBACK_AUDIO, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Mute/unmute playback.")]
+          hide_possible_values = true, help = "Mute or unmute playback (Enabled = muted).")]
     pub playback_mute: Option<String>,
     #[arg(long, help_heading = PLAYBACK_AUDIO, value_name = "{0..100}", value_parser = int_0_100,
-          help = "Set playback volume as integer.")]
+          help = "Playback volume in percent.")]
     pub playback_volume: Option<i64>,
     #[arg(long, help_heading = PLAYBACK_AUDIO, value_name = "{Both|Left|Right}", value_parser = CHANNELS,
           default_value = "Both", hide_possible_values = true, hide_default_value = true,
-          help = "Set playback volume channels for --playback-volume.")]
+          help = "Channels that --playback-volume applies to (default: both).")]
     pub playback_volume_channels: String,
-    #[arg(long, help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue, help = "Switch speakers output to stereo.")]
+    #[arg(long, help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue, help = "Use stereo on the speaker output.")]
     pub playback_speakers_to_stereo: bool,
     #[arg(long = "playback-speakers-to-5-1", help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Switch speakers output to 5.1.")]
+          help = "Use 5.1 on the speaker output.")]
     pub playback_speakers_to_5_1: bool,
     #[arg(long = "playback-speakers-to-7-1", help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Switch speakers output to 7.1.")]
+          help = "Use 7.1 on the speaker output.")]
     pub playback_speakers_to_7_1: bool,
     #[arg(long, help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Switch headphones output to stereo.")]
+          help = "Use stereo on the headphone output.")]
     pub playback_headphones_to_stereo: bool,
     #[arg(long = "playback-headphones-to-5-1", help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Switch headphones output to 5.1.")]
+          help = "Use 5.1 on the headphone output.")]
     pub playback_headphones_to_5_1: bool,
     #[arg(long = "playback-headphones-to-7-1", help_heading = PLAYBACK_AUDIO, action = ArgAction::SetTrue,
-          help = "Switch headphones output to 7.1.")]
+          help = "Use 7.1 on the headphone output.")]
     pub playback_headphones_to_7_1: bool,
 
-    // Decoder [HID]
+    // Decoder
     #[arg(long, help_heading = DECODER, value_name = "{Normal|Full|Night}", value_parser = ["Normal", "Full", "Night"],
-          hide_possible_values = true, help = "Set decoder mode.")]
+          hide_possible_values = true, help = "Choose the decoder mode.")]
     pub decoder_mode: Option<String>,
 
-    // Lighting [HID]
-    #[arg(long, help_heading = LIGHTING, action = ArgAction::SetTrue, help = "Disable device lighting.")]
+    // Lighting
+    #[arg(long, help_heading = LIGHTING, action = ArgAction::SetTrue, help = "Switch the RGB lighting off.")]
     pub lighting_disable: bool,
     #[arg(long, help_heading = LIGHTING, num_args = 3, value_names = ["{0..255}", "{0..255}", "{0..255}"],
           value_parser = any_int, allow_hyphen_values = true,
-          // a store, as in argparse: given twice, the second colour replaces the first
-          action = ArgAction::Set, help = "Enable lighting and set RGB.")]
+          // given twice, the second colour replaces the first
+          action = ArgAction::Set, help = "Switch the RGB lighting on with this colour (three values, each 0 to 255).")]
     pub lighting_rgb: Option<Vec<i64>>,
     #[arg(long, help_heading = LIGHTING, value_name = "{Enabled,Disabled}", value_parser = ED,
           hide_possible_values = true,
-          help = "Enable or disable the volume ring light (bright LED under the volume knob).")]
+          help = "Turn the light ring around the volume knob on or off.")]
     pub lighting_volume_ring: Option<String>,
     #[arg(long, help_heading = LIGHTING, value_name = "{pulsate,cycle,music}",
           value_parser = ["pulsate", "cycle", "music"], hide_possible_values = true,
-          help = "Animate the RGB light from this computer, like SoundBlaster Command does (the G6 stores no \
-                  effect). Runs in the foreground until Ctrl+C or --lighting-effect-duration, then leaves the static \
-                  colour. Pulsate uses the --lighting-rgb colour (default red). Music follows the level of what the \
-                  G6 plays (Windows), in the --lighting-rgb colour or a slow colour cycle without one.")]
+          help = "Animate the RGB light from this computer; the G6 cannot store an effect. The command keeps \
+                  running until Ctrl+C or --lighting-effect-duration and then leaves the plain colour set. pulsate \
+                  fades --lighting-rgb (default red) in and out, cycle walks round the colour wheel, music follows \
+                  the loudness of the G6's output (Windows only) in the --lighting-rgb colour, or in changing \
+                  colours without one.")]
     pub lighting_effect: Option<String>,
     #[arg(long, help_heading = LIGHTING, value_name = "SECONDS", value_parser = seconds,
-          help = "Seconds per round: pulsate dark-bright-dark (default 2), cycle once around the colour wheel \
-                  (default 6), music colour cycle (default 12).")]
+          help = "Length of one round of the effect, in seconds. Defaults: pulsate 2, cycle 6, music colour \
+                  change 12.")]
     pub lighting_effect_period: Option<f64>,
     #[arg(long, help_heading = LIGHTING, value_name = "SECONDS", value_parser = seconds,
-          help = "Stop the effect after this many seconds (default: run until Ctrl+C).")]
+          help = "Stop the effect after this many seconds (default: keep going until Ctrl+C).")]
     pub lighting_effect_duration: Option<f64>,
 
-    // Mixer [Audio]
+    // Mixer
     #[arg(long, help_heading = MIXER, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Mute/unmute mixer playback.")]
+          hide_possible_values = true, help = "Mute or unmute the mixer's playback channel (Enabled = muted).")]
     pub mixer_playback_mute: Option<String>,
     #[arg(long, help_heading = MIXER, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Mute/unmute line-in monitoring.")]
+          hide_possible_values = true, help = "Mute or unmute line-in monitoring (Enabled = muted).")]
     pub mixer_monitoring_line_in_mute: Option<String>,
     #[arg(long, help_heading = MIXER, value_name = "{0|10|20|..|100}", value_parser = int_0_100_step_10,
-          help = "Set line-in monitoring volume as integer.")]
+          help = "Line-in monitoring volume in percent, in steps of 10.")]
     pub mixer_monitoring_line_in_volume: Option<i64>,
     #[arg(long, help_heading = MIXER, value_name = "{Both|Left|Right}", value_parser = CHANNELS,
           default_value = "Both", hide_possible_values = true, hide_default_value = true,
-          help = "Define channels for --mixer-monitoring-line-in-volume.")]
+          help = "Channels that --mixer-monitoring-line-in-volume applies to (default: both).")]
     pub mixer_monitoring_line_in_volume_channels: String,
     #[arg(long, help_heading = MIXER, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Mute/unmute external mic monitoring.")]
+          hide_possible_values = true, help = "Mute or unmute external microphone monitoring (Enabled = muted).")]
     pub mixer_monitoring_external_mic_mute: Option<String>,
     #[arg(long, help_heading = MIXER, value_name = "{0|10|20|..|100}", value_parser = int_0_100_step_10,
-          help = "Set external mic monitoring volume as integer.")]
+          help = "External microphone monitoring volume in percent, in steps of 10.")]
     pub mixer_monitoring_external_mic_volume: Option<i64>,
     #[arg(long, help_heading = MIXER, value_name = "{Both|Left|Right}", value_parser = CHANNELS,
           default_value = "Both", hide_possible_values = true, hide_default_value = true,
-          help = "Define channels for --mixer-monitoring-external-mic-volume.")]
+          help = "Channels that --mixer-monitoring-external-mic-volume applies to (default: both).")]
     pub mixer_monitoring_external_mic_volume_channels: String,
     #[arg(long, help_heading = MIXER, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Mute/unmute spdif-in monitoring.")]
+          hide_possible_values = true, help = "Mute or unmute S/PDIF-in monitoring (Enabled = muted).")]
     pub mixer_monitoring_spdif_in_mute: Option<String>,
     #[arg(long, help_heading = MIXER, value_name = "{0|10|20|..|100}", value_parser = int_0_100_step_10,
-          help = "Set spdif-in monitoring volume as integer.")]
+          help = "S/PDIF-in monitoring volume in percent, in steps of 10.")]
     pub mixer_monitoring_spdif_in_volume: Option<i64>,
     #[arg(long, help_heading = MIXER, value_name = "{Both|Left|Right}", value_parser = CHANNELS,
           default_value = "Both", hide_possible_values = true, hide_default_value = true,
-          help = "Define channels for --mixer-monitoring-spdif-in-volume.")]
+          help = "Channels that --mixer-monitoring-spdif-in-volume applies to (default: both).")]
     pub mixer_monitoring_spdif_in_volume_channels: String,
     #[arg(long, help_heading = MIXER, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Mute/unmute line-in recording.")]
+          hide_possible_values = true, help = "Mute or unmute line-in recording (Enabled = muted).")]
     pub mixer_recording_line_in_mute: Option<String>,
     #[arg(long, help_heading = MIXER, value_name = "{0|10|20|..|100}", value_parser = int_0_100_step_10,
-          help = "Set line-in recording volume as integer.")]
+          help = "Line-in recording volume in percent, in steps of 10.")]
     pub mixer_recording_line_in_volume: Option<i64>,
     #[arg(long, help_heading = MIXER, value_name = "{Both|Left|Right}", value_parser = CHANNELS,
           default_value = "Both", hide_possible_values = true, hide_default_value = true,
-          help = "Define channels for --mixer-recording-line-in-volume.")]
+          help = "Channels that --mixer-recording-line-in-volume applies to (default: both).")]
     pub mixer_recording_line_in_volume_channels: String,
     #[arg(long, help_heading = MIXER, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Mute/unmute external mic recording.")]
+          hide_possible_values = true, help = "Mute or unmute external microphone recording (Enabled = muted).")]
     pub mixer_recording_external_mic_mute: Option<String>,
     #[arg(long, help_heading = MIXER, value_name = "{0|10|20|..|100}", value_parser = int_0_100_step_10,
-          help = "Set external mic recording volume as integer.")]
+          help = "External microphone recording volume in percent, in steps of 10.")]
     pub mixer_recording_external_mic_volume: Option<i64>,
     #[arg(long, help_heading = MIXER, value_name = "{Both|Left|Right}", value_parser = CHANNELS,
           default_value = "Both", hide_possible_values = true, hide_default_value = true,
-          help = "Define channels for --mixer-recording-external-mic-volume.")]
+          help = "Channels that --mixer-recording-external-mic-volume applies to (default: both).")]
     pub mixer_recording_external_mic_volume_channels: String,
     #[arg(long, help_heading = MIXER, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Mute/unmute spdif-in recording.")]
+          hide_possible_values = true, help = "Mute or unmute S/PDIF-in recording (Enabled = muted).")]
     pub mixer_recording_spdif_in_mute: Option<String>,
     #[arg(long, help_heading = MIXER, value_name = "{0|10|20|..|100}", value_parser = int_0_100_step_10,
-          help = "Set spdif-in recording volume as integer.")]
+          help = "S/PDIF-in recording volume in percent, in steps of 10.")]
     pub mixer_recording_spdif_in_volume: Option<i64>,
     #[arg(long, help_heading = MIXER, value_name = "{Both|Left|Right}", value_parser = CHANNELS,
           default_value = "Both", hide_possible_values = true, hide_default_value = true,
-          help = "Define channels for --mixer-recording-spdif-in-volume.")]
+          help = "Channels that --mixer-recording-spdif-in-volume applies to (default: both).")]
     pub mixer_recording_spdif_in_volume_channels: String,
     #[arg(long, help_heading = MIXER, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Mute/unmute what-u-hear recording.")]
+          hide_possible_values = true, help = "Mute or unmute recording of what you hear (Enabled = muted).")]
     pub mixer_recording_what_u_hear_mute: Option<String>,
     #[arg(long, help_heading = MIXER, value_name = "{0|10|20|..|100}", value_parser = int_0_100_step_10,
-          help = "Set what-u-hear recording volume as integer.")]
+          help = "What-you-hear recording volume in percent, in steps of 10.")]
     pub mixer_recording_what_u_hear_volume: Option<i64>,
     #[arg(long, help_heading = MIXER, value_name = "{Both|Left|Right}", value_parser = CHANNELS,
           default_value = "Both", hide_possible_values = true, hide_default_value = true,
-          help = "Define channels for --mixer-recording-what-u-hear-volume.")]
+          help = "Channels that --mixer-recording-what-u-hear-volume applies to (default: both).")]
     pub mixer_recording_what_u_hear_volume_channels: String,
 
-    // Recording [HID]
+    // Recording device settings
     #[arg(long, help_heading = RECORDING_HID, value_name = "{0|10|20|30}", value_parser = int_0_30_step_10,
-          help = "Set mic boost in dB as integer.")]
+          help = "Microphone boost in dB.")]
     pub recording_mic_boost_db: Option<i64>,
     #[arg(long, help_heading = RECORDING_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Enable/disable voice clarity.")]
+          hide_possible_values = true, help = "Turn voice clarity on or off.")]
     pub recording_voice_clarity: Option<String>,
     #[arg(long, help_heading = RECORDING_HID, value_name = "{0|20|40|..|100}", value_parser = int_0_100_step_20,
-          help = "Set noise reduction level as integer.")]
+          help = "Noise reduction strength in percent, in steps of 20.")]
     pub recording_voice_clarity_noise_reduction: Option<i64>,
     #[arg(long, help_heading = RECORDING_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true,
-          help = "Enable/disable acoustic echo cancellation (AEC).")]
+          help = "Turn acoustic echo cancellation on or off.")]
     pub recording_voice_clarity_aec: Option<String>,
     #[arg(long, help_heading = RECORDING_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Enable/disable smart volume.")]
+          hide_possible_values = true, help = "Turn the microphone smart volume on or off.")]
     pub recording_voice_clarity_smart_volume: Option<String>,
     #[arg(long, help_heading = RECORDING_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Enable/disable mic equalizer.")]
+          hide_possible_values = true, help = "Turn the microphone equalizer on or off.")]
     pub recording_voice_clarity_mic_eq: Option<String>,
     #[arg(long, help_heading = RECORDING_HID,
           value_name = "{PRESET_1|PRESET_2|PRESET_3|PRESET_4|PRESET_5|PRESET_6|PRESET_7|PRESET_8|PRESET_9|PRESET_10|PRESET_DM_1}",
           value_parser = mic_eq_preset_names(), hide_possible_values = true,
-          help = "Set mic equalizer preset by enum name.")]
+          help = "Choose the microphone equalizer preset.")]
     pub recording_voice_clarity_mic_eq_preset: Option<String>,
 
-    // Recording [Audio]
+    // Recording volume
     #[arg(long, help_heading = RECORDING_AUDIO, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Mute/unmute recording.")]
+          hide_possible_values = true, help = "Mute or unmute recording (Enabled = muted).")]
     pub recording_mute: Option<String>,
     #[arg(long, help_heading = RECORDING_AUDIO, value_name = "{0|10|20|..|100}", value_parser = int_0_100_step_10,
-          help = "Set mic recording volume as integer.")]
+          help = "Microphone recording volume in percent, in steps of 10.")]
     pub recording_mic_recording_volume: Option<i64>,
     #[arg(long, help_heading = RECORDING_AUDIO, value_name = "{Both|Left|Right}", value_parser = CHANNELS,
           default_value = "Both", hide_possible_values = true, hide_default_value = true,
-          help = "Define channels --recording-mic-recording-volume.")]
+          help = "Channels that --recording-mic-recording-volume applies to (default: both).")]
     pub recording_mic_recording_volume_channels: String,
     #[arg(long, help_heading = RECORDING_AUDIO, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Enable/disable mic monitoring.")]
+          hide_possible_values = true, help = "Mute or unmute microphone monitoring (Enabled = muted).")]
     pub recording_mic_monitoring_mute: Option<String>,
     #[arg(long, help_heading = RECORDING_AUDIO, value_name = "{0|10|20|..|100}", value_parser = int_0_100_step_10,
-          help = "Set mic monitoring volume as integer.")]
+          help = "Microphone monitoring volume in percent, in steps of 10.")]
     pub recording_mic_monitoring_volume: Option<i64>,
     #[arg(long, help_heading = RECORDING_AUDIO, value_name = "{Both|Left|Right}", value_parser = CHANNELS,
           default_value = "Both", hide_possible_values = true, hide_default_value = true,
-          help = "Define channels for --recording-mic-monitoring-volume.")]
+          help = "Channels that --recording-mic-monitoring-volume applies to (default: both).")]
     pub recording_mic_monitoring_volume_channels: String,
 
-    // SBX [HID]
+    // SBX effects
     #[arg(long, help_heading = SBX, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true,
-          help = "Enables or disables the Surround sound effect.")]
+          help = "Turn the Surround effect on or off.")]
     pub sbx_surround: Option<String>,
     #[arg(long, help_heading = SBX, value_name = "{0..100}", value_parser = int_0_100,
-          help = "Set the value for the Surround sound effect as integer.")]
+          help = "Strength of the Surround effect, 0 to 100.")]
     pub sbx_surround_value: Option<i64>,
     #[arg(long, help_heading = SBX, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true,
-          help = "Enables or disables the Crystalizer sound effect.")]
+          help = "Turn the Crystalizer effect on or off.")]
     pub sbx_crystalizer: Option<String>,
     #[arg(long, help_heading = SBX, value_name = "{0..100}", value_parser = int_0_100,
-          help = "Set the value for the Crystalizer sound effect as integer.")]
+          help = "Strength of the Crystalizer effect, 0 to 100.")]
     pub sbx_crystalizer_value: Option<i64>,
     #[arg(long, help_heading = SBX, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true,
-          help = "Enables or disables the Bass sound effect.")]
+          help = "Turn the Bass effect on or off.")]
     pub sbx_bass: Option<String>,
     #[arg(long, help_heading = SBX, value_name = "{0..100}", value_parser = int_0_100,
-          help = "Set the value for the Bass sound effect as integer.")]
+          help = "Strength of the Bass effect, 0 to 100.")]
     pub sbx_bass_value: Option<i64>,
     #[arg(long, help_heading = SBX, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true,
-          help = "Enables or disables the Smart-Volume sound effect.")]
+          help = "Turn the Smart Volume effect on or off.")]
     pub sbx_smart_volume: Option<String>,
     #[arg(long, help_heading = SBX, value_name = "{0..100}", value_parser = int_0_100,
-          help = "Set the value for the Smart-Volume sound effect as value.")]
+          help = "Level of the Smart Volume effect, 0 to 100.")]
     pub sbx_smart_volume_value: Option<i64>,
     #[arg(long, help_heading = SBX, value_name = "{Night|Loud}", value_parser = ["Night", "Loud"],
           hide_possible_values = true,
-          help = "Set the value for the Smart-Volume sound effect as string (supersedes --set-smart-volume-value).")]
+          help = "Use a Smart Volume preset instead of a level; takes precedence over --sbx-smart-volume-value.")]
     pub sbx_smart_volume_special_value: Option<String>,
     #[arg(long, help_heading = SBX, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true,
-          help = "Enables or disables the Dialog-Plus sound effect.")]
+          help = "Turn the Dialog+ effect on or off.")]
     pub sbx_dialog_plus: Option<String>,
     #[arg(long, help_heading = SBX, value_name = "{0..100}", value_parser = int_0_100,
-          help = "Set the value for the Dialog-Plus sound effect as integer.")]
+          help = "Strength of the Dialog+ effect, 0 to 100.")]
     pub sbx_dialog_plus_value: Option<i64>,
     #[arg(long, help_heading = SBX, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true,
-          help = "SBX master switch (SBC: SBX Profile toggle). Excludes Scout Mode.")]
+          help = "Main SBX switch. Cannot be on together with Scout mode.")]
     pub sbx: Option<String>,
     #[arg(long, help_heading = SBX, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Scout Mode. Excludes the SBX effects.")]
+          hide_possible_values = true, help = "Turn Scout mode on or off. Cannot be on together with SBX.")]
     pub scout_mode: Option<String>,
 
-    // Equalizer [HID]
+    // Equalizer
     #[arg(long, help_heading = EQUALIZER, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Enable/disable the equalizer.")]
+          hide_possible_values = true, help = "Turn the equalizer on or off.")]
     pub eq: Option<String>,
     #[arg(long, help_heading = EQUALIZER, value_name = "DB", value_parser = any_float,
-          help = "Equalizer preamp in dB.")]
+          help = "Equalizer preamp gain in dB.")]
     pub eq_preamp: Option<f64>,
     #[arg(long, help_heading = EQUALIZER, num_args = 2, value_names = ["FREQ", "DB"],
           action = ArgAction::Append, allow_hyphen_values = true, help = eq_band_help())]
@@ -428,15 +428,15 @@ pub struct Cli {
     pub eq_preset: Option<String>,
     #[arg(long, help_heading = EQUALIZER, value_name = "{Speakers,Headphones}",
           value_parser = ["Speakers", "Headphones"], hide_possible_values = true,
-          help = "Use the preset's curve for this output instead of the current one.")]
+          help = "Take the preset's curve for this output instead of the one in use.")]
     pub eq_preset_output: Option<String>,
 
-    // Profiles
+    // Saved settings
     #[arg(long, help_heading = PROFILES, value_name = "FILE",
-          help = "Read the current settings from the G6 and write them to FILE.")]
+          help = "Read the G6's settings and store them in FILE.")]
     pub profile_save: Option<String>,
     #[arg(long, help_heading = PROFILES, value_name = "FILE",
-          help = "Apply the settings in FILE. Other settings given in the same command are applied after it.")]
+          help = "Apply the settings stored in FILE; settings given on the command line are applied after them.")]
     pub profile_load: Option<String>,
 }
 
@@ -450,7 +450,7 @@ pub fn command() -> clap::Command {
 pub enum ParseError {
     /// clap's help or version display.
     Clap(clap::Error),
-    /// argparse's usage error: print "usage: ..." and this message on stderr, exit 2.
+    /// A usage error: report this message on stderr and exit with 2.
     Usage(String),
 }
 
@@ -463,7 +463,7 @@ impl std::fmt::Display for ParseError {
     }
 }
 
-/// The clap ids in the order Python's `parse_cli_args` registers them: help first, `--version` after `--debug`.
+/// The clap ids in the order the options are read: help first, `--version` after `--debug`.
 fn registration_order() -> Vec<&'static str> {
     let mut order = vec!["help"];
     for (dest, _) in Cli::default().py_values() {
@@ -491,7 +491,7 @@ pub fn parse(argv: &[String]) -> Result<Cli, ParseError> {
     Cli::from_arg_matches(&matches).map_err(|e| ParseError::Clap(e.format(&mut cmd)))
 }
 
-/// Python's help text is argparse's; this is clap's rendering of the same options.
+/// The help text.
 pub fn render_help() -> String {
     command().render_help().to_string()
 }
@@ -517,7 +517,7 @@ fn channels(s: &str) -> Channels {
 }
 
 impl Cli {
-    /// Every argparse `dest` and the `repr` of its value in Python's namespace, in argparse's order.
+    /// Every option's name and its value as text (`None` when not given, `True`/`False` for switches), in help order.
     pub fn py_values(&self) -> Vec<(&'static str, String)> {
         let none = || "None".to_string();
         let s = |v: &Option<String>| v.as_deref().map_or_else(none, py_str_repr);
@@ -749,7 +749,7 @@ impl Cli {
         ]
     }
 
-    /// Python's `has_action`: something to do besides options that only change how it is done.
+    /// Whether anything is asked for besides options that only change how it is done.
     pub fn has_action(&self) -> bool {
         self.py_values().into_iter().any(|(name, value)| {
             value != "None"

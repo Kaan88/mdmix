@@ -1,4 +1,4 @@
-//! `--status` output, as text or JSON (Python: `format_status`, `DeviceStatus.to_dict`).
+//! `--status` output, as text or JSON.
 //!
 //! The mixer part (volumes from the OS audio stack, `g6-osaudio`) is passed in separately; without it it is `null` /
 //! left out.
@@ -26,7 +26,7 @@ fn dict(items: Vec<(&str, PyVal)>) -> PyVal {
     PyVal::Dict(items.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
-/// `DeviceStatus.to_dict()` with no mixer.
+/// The status as a JSON value, with no mixer.
 pub fn status_to_pyval(st: &DeviceStatus) -> PyVal {
     status_to_pyval_with_mixer(st, None)
 }
@@ -48,7 +48,7 @@ fn endpoint_dict(items: &[(String, EndpointEntry)]) -> PyVal {
     )
 }
 
-/// The `mixer` dict of `read_mixer()`.
+/// The `mixer` object of the JSON status.
 pub fn mixer_to_pyval(m: &Mixer) -> PyVal {
     let monitoring = PyVal::Dict(
         m.monitoring
@@ -70,7 +70,7 @@ pub fn mixer_to_pyval(m: &Mixer) -> PyVal {
     ])
 }
 
-/// `DeviceStatus.to_dict()` with the mixer read separately.
+/// The status as a JSON value, with the mixer read separately.
 pub fn status_to_pyval_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>) -> PyVal {
     let sbx = opt(st.sbx.as_ref(), |effects| {
         PyVal::Dict(
@@ -161,9 +161,9 @@ enum Cell {
 impl Cell {
     fn render(&self) -> String {
         match self {
-            Cell::Unknown => "?".into(),
-            Cell::Switch(true) => "On".into(),
-            Cell::Switch(false) => "Off".into(),
+            Cell::Unknown => "unknown".into(),
+            Cell::Switch(true) => "on".into(),
+            Cell::Switch(false) => "off".into(),
             Cell::Text(t) => t.clone(),
         }
     }
@@ -177,21 +177,21 @@ fn switch(v: Option<bool>) -> Cell {
     v.map_or(Cell::Unknown, Cell::Switch)
 }
 
-/// `fmt` for a switch inside a longer value.
+/// A switch inside a longer value.
 fn on_off(v: Option<bool>) -> String {
     switch(v).render()
 }
 
 fn level(v: Option<i64>) -> String {
-    v.map_or("?".into(), |l| l.to_string())
+    v.map_or("unknown".into(), |l| l.to_string())
 }
 
-/// `format_status(status, as_json)` with no mixer.
+/// The status as text.
 pub fn format_status(st: &DeviceStatus, as_json: bool) -> String {
     format_status_with_mixer(st, None, as_json)
 }
 
-/// `format_status(status, as_json)` for a status whose `mixer` is `mixer`.
+/// The status as text, or as JSON, with the mixer read separately.
 pub fn format_status_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>, as_json: bool) -> String {
     if as_json {
         return dumps_indent2(&status_to_pyval_with_mixer(st, mixer));
@@ -199,100 +199,131 @@ pub fn format_status_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>, as_jso
     let dac = st.dac_filter.as_ref().map(|code| {
         PlaybackFilter::from_name(code).map_or(code.clone(), |f| f.label().to_string())
     });
-    let mut rows: Vec<(&str, Cell)> = vec![
-        ("Firmware", text(&st.firmware)),
-        ("Output", text(&st.output)),
-        ("Decoder mode", text(&st.decoder_mode)),
-        ("DAC filter", text(&dac)),
-        ("Direct mode", switch(st.direct_mode)),
-        ("SPDIF direct", switch(st.spdif_direct)),
-        (
-            "Line Out virt",
-            switch(st.line_out_headphone_virtualization),
-        ),
-        ("RGB light", switch(st.rgb_enabled)),
-        ("Volume ring", switch(st.ring_enabled)),
+    let mut sections: Vec<(&str, Vec<(String, String)>)> = Vec::new();
+    let mut section = |title: &'static str, rows: Vec<(&str, Cell)>| {
+        let rows = rows
+            .into_iter()
+            .map(|(label, cell)| (label.to_string(), cell.render()))
+            .collect();
+        sections.push((title, rows));
+    };
+
+    section(
+        "Device",
+        vec![
+            ("firmware", text(&st.firmware)),
+            ("output", text(&st.output)),
+        ],
+    );
+    section(
+        "Playback",
+        vec![
+            ("decoder mode", text(&st.decoder_mode)),
+            ("DAC filter", text(&dac)),
+            ("direct mode", switch(st.direct_mode)),
+            ("S/PDIF direct mode", switch(st.spdif_direct)),
+            (
+                "line-out virtualization",
+                switch(st.line_out_headphone_virtualization),
+            ),
+        ],
+    );
+    section(
+        "Lighting",
+        vec![
+            ("RGB light", switch(st.rgb_enabled)),
+            ("volume ring", switch(st.ring_enabled)),
+        ],
+    );
+    let mut sbx = vec![
         ("SBX", switch(st.sbx_enabled)),
-        ("Scout mode", switch(st.scout_mode)),
+        ("scout mode", switch(st.scout_mode)),
     ];
     if let Some(effects) = &st.sbx {
         for (effect, state) in SbxEffect::ALL.iter().zip(effects) {
-            let mut value = format!("{}, {}", on_off(state.enabled), level(state.level));
-            // Python checks the mode is a non-empty string
+            let mut value = format!("{}, level {}", on_off(state.enabled), level(state.level));
             if *effect == SbxEffect::SmartVolume
                 && let Some(mode) = st.smart_volume_mode.as_ref().filter(|m| !m.is_empty())
             {
-                value += &format!(", {mode}");
+                value += &format!(", preset {mode}");
             }
             let label = match effect {
-                SbxEffect::Surround => "Surround",
-                SbxEffect::Crystalizer => "Crystalizer",
-                SbxEffect::Bass => "Bass",
-                SbxEffect::SmartVolume => "Smart volume",
+                SbxEffect::Surround => "surround",
+                SbxEffect::Crystalizer => "crystalizer",
+                SbxEffect::Bass => "bass",
+                SbxEffect::SmartVolume => "smart volume",
                 SbxEffect::DialogPlus => "Dialog+",
             };
-            rows.push((label, Cell::Text(value)));
+            sbx.push((label, Cell::Text(value)));
         }
     }
-    rows.push(("Equalizer", switch(st.eq_enabled)));
+    section("SBX", sbx);
+    let mut eq = vec![("equalizer", switch(st.eq_enabled))];
     if let Some(bands) = &st.eq_bands_db {
-        let db = |v: Option<f64>| v.map_or("?".into(), py_g);
+        let db = |v: Option<f64>| v.map_or("unknown".into(), py_g);
+        eq.push(("preamp (dB)", Cell::Text(db(st.eq_preamp_db))));
         let bands: Vec<String> = EQ_BAND_FREQS
             .iter()
             .zip(bands)
             .map(|(f, v)| format!("{f}:{}", db(*v)))
             .collect();
-        rows.push((
-            "EQ (dB)",
-            Cell::Text(format!(
-                "preamp {} | {}",
-                db(st.eq_preamp_db),
-                bands.join(" ")
-            )),
-        ));
+        eq.push(("bands (dB)", Cell::Text(bands.join(" "))));
     }
-    rows.push((
-        "Mic boost",
-        st.mic_boost_db
-            .map_or(Cell::Unknown, |v| Cell::Text(format!("{v} dB"))),
-    ));
-    rows.push(("Voice clarity", switch(st.voice_clarity)));
-    if let Some(rec) = &st.recording {
-        rows.push((
-            "Noise reduct.",
+    section("Equalizer", eq);
+    let mut rec = vec![
+        (
+            "mic boost",
+            st.mic_boost_db
+                .map_or(Cell::Unknown, |v| Cell::Text(format!("{v} dB"))),
+        ),
+        ("voice clarity", switch(st.voice_clarity)),
+    ];
+    if let Some(r) = &st.recording {
+        rec.push((
+            "noise reduction",
             Cell::Text(format!(
-                "{}, {}",
-                on_off(rec.noise_reduction),
-                level(rec.noise_reduction_level)
+                "{}, level {}",
+                on_off(r.noise_reduction),
+                level(r.noise_reduction_level)
             )),
         ));
-        rows.push(("Echo cancel.", switch(rec.acoustic_echo_cancellation)));
-        rows.push(("Mic smart vol", switch(rec.smart_volume)));
-        let mut mic_eq = on_off(rec.mic_eq);
+        rec.push(("echo cancellation", switch(r.acoustic_echo_cancellation)));
+        rec.push(("mic smart volume", switch(r.smart_volume)));
+        let mut mic_eq = on_off(r.mic_eq);
         if let Some(p) = st.mic_eq_preset.as_ref().filter(|p| !p.is_empty()) {
-            mic_eq += &format!(", {p}");
+            mic_eq += &format!(", preset {p}");
         }
-        rows.push(("Mic EQ", Cell::Text(mic_eq)));
+        rec.push(("mic equalizer", Cell::Text(mic_eq)));
     }
-    let mut lines: Vec<String> = rows
-        .iter()
-        .map(|(label, cell)| format!("{label:<13} {}", cell.render()))
-        .collect();
+    section("Recording", rec);
+
+    let mut lines: Vec<String> = Vec::new();
+    for (title, rows) in &sections {
+        lines.push(title.to_string());
+        lines.extend(
+            rows.iter()
+                .map(|(label, value)| format!("  {label:<24}{value}")),
+        );
+    }
     if let Some(mixer) = mixer {
+        lines.push("Mixer".to_string());
         lines.extend(
             format_mixer_rows(mixer)
                 .iter()
-                .map(|(label, text)| format!("{label:<13} {text}")),
+                .map(|(label, text)| format!("  {label:<24}{text}")),
         );
     }
-    lines.join("\n")
+    lines.join(
+        "
+",
+    )
 }
 
 #[cfg(test)]
 mod mixer_tests {
     use super::*;
 
-    // JSON and text with a mixer are compared with Python's output in tests/parity.rs
+    // the full text and JSON are snapshot-tested in tests/cli.rs
     #[test]
     fn no_mixer_means_null_and_no_rows() {
         let st = DeviceStatus::default();

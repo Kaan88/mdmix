@@ -16,27 +16,26 @@ use g6_device::{
 use g6_osaudio::Mixer;
 use g6_proto::status::DeviceStatus;
 
-/// Python's `TOGGLE_STATE_TEMP_FILE_NAME`.
+/// The file in the temp directory that remembers the last output chosen by `--toggle-output`.
 pub const TOGGLE_STATE_FILE_NAME: &str = "g6-cli-toggle-state";
 
 pub trait Env {
-    /// Python's `detect_device`: the G6, or in a dry run without one, a placeholder.
+    /// The G6, or in a dry run without one, a placeholder.
     fn open_device(
         &mut self,
         dry_run: bool,
         debug: bool,
         out: &mut dyn Write,
     ) -> Result<Box<dyn Transport>, CliError>;
-    /// Python's `read_status()` (HID reads only; it ignores `--dry-run` there too).
+    /// Reads the status over HID (reading only, so a dry run does it too).
     fn read_status(&mut self) -> Result<DeviceStatus, CliError>;
-    /// Python's `read_mixer_safely()`: volumes from the OS audio stack, `None` when unavailable. Called for
-    /// `--status` only.
+    /// Volumes from the OS audio stack, `None` when unavailable. Called for `--status` only.
     fn read_mixer(&mut self) -> Option<Mixer> {
         None
     }
     /// Where `--toggle-output` remembers the last state.
     fn toggle_state_path(&self) -> PathBuf;
-    /// `G6Api.reload_alsa_and_pipewire`.
+    /// Reloads ALSA and restarts the user's PipeWire services.
     fn reload_audio_services(
         &mut self,
         sudo: bool,
@@ -48,8 +47,8 @@ pub trait Env {
     fn sleep(&mut self, seconds: f64);
     /// The G6's output peak meter (0..1), where the OS has one.
     fn output_meter(&mut self) -> Option<Box<dyn FnMut() -> f64>>;
-    /// From here on Ctrl+C is reported by [`Env::interrupted`] instead of ending the process (Python's
-    /// `KeyboardInterrupt` in a lighting effect). Called before a lighting effect starts streaming.
+    /// From here on Ctrl+C is reported by [`Env::interrupted`] instead of ending the process. Called before a
+    /// lighting effect starts streaming.
     fn watch_interrupt(&mut self) -> Result<(), CliError> {
         Ok(())
     }
@@ -59,19 +58,17 @@ pub trait Env {
     }
 }
 
-/// The text of Python's `IOError` for a G6 that pyusb doesn't find (its lookup comes before the HID one).
+/// Why no G6 was found at all.
 pub fn usb_not_found_text() -> String {
     format!(
-        "No SoundBlaster X G6 device could be found by pyusb library having vendor_id='{VENDOR_ID:#x}' and \
-         product_id='{PRODUCT_ID:#x}'. Is the device connected to your system? Are you allowed to access the \
-         device (missing udev-rules in linux)?"
+        "no USB device {VENDOR_ID:04x}:{PRODUCT_ID:04x} found; is the G6 plugged in, and may this user access it? \
+         (Linux needs a udev rule)"
     )
 }
 
-/// The device lookup of Python's `detect_device` in a dry run, from what the HID enumeration found: the G6's
-/// interface 4 (then the dry run goes by its real path), or the placeholder device with the reason.
-/// Python looks for the USB Audio Control interface first (pyusb); the port has no USB lookup, so a G6 that
-/// HID finds counts as found, and a G6 that HID doesn't find is reported as pyusb not finding it.
+/// The device lookup of a dry run, from what the HID enumeration found: the G6's interface 4 (then the dry run
+/// goes by its real path), or the placeholder device with the reason. There is no USB lookup yet, so a G6 that
+/// HID finds counts as found, and one that HID doesn't find is reported as not found at all.
 pub fn open_dry_run_device(
     lookup: Result<Lookup, CliError>,
     debug: bool,
@@ -80,7 +77,7 @@ pub fn open_dry_run_device(
     let reason = match lookup {
         Ok(Lookup::Found(path)) => {
             let shown = py_bytes_repr(path.as_bytes());
-            writeln!(out, "Device with HID interface detected at path: {shown}")?;
+            writeln!(out, "G6 found, HID path {shown}")?;
             return Ok(Box::new(DryRunTransport::with_path(&shown, debug)));
         }
         Ok(Lookup::NoInterface) => detect_error(true),
@@ -89,13 +86,13 @@ pub fn open_dry_run_device(
     };
     writeln!(
         out,
-        "This is a dry run. G6 not detected ({reason}); using a placeholder device."
+        "dry run: no G6 found, carrying on without a device. Reason: {reason}"
     )?;
     Ok(Box::new(DryRunTransport::new(debug)))
 }
 
-/// `tempfile.gettempdir()`: Python looks at TMPDIR, TEMP and TMP first, in that order.
-pub fn python_temp_dir() -> PathBuf {
+/// The temp directory: TMPDIR, TEMP and TMP win over the system's own, in that order, if they name a directory.
+pub fn temp_dir() -> PathBuf {
     ["TMPDIR", "TEMP", "TMP"]
         .iter()
         .filter_map(std::env::var_os)
@@ -135,7 +132,7 @@ impl Env for SystemEnv {
         if !dry_run {
             return Ok(Box::new(HidTransport::detect(debug, out)?));
         }
-        // Python looks for the G6 in a dry run too (reading only); a dry run works without one
+        // the G6 is looked for in a dry run too (reading only); a dry run works without one
         let lookup = Hid::new()
             .and_then(|mut hid| hid.lookup())
             .map_err(|e| CliError::Msg(e.0));
@@ -155,7 +152,7 @@ impl Env for SystemEnv {
     }
 
     fn toggle_state_path(&self) -> PathBuf {
-        python_temp_dir().join(TOGGLE_STATE_FILE_NAME)
+        temp_dir().join(TOGGLE_STATE_FILE_NAME)
     }
 
     fn reload_audio_services(
@@ -165,10 +162,7 @@ impl Env for SystemEnv {
         out: &mut dyn Write,
     ) -> Result<(), CliError> {
         if dry_run {
-            writeln!(
-                out,
-                "This is a dry run. ALSA and PipeWire will not be reloaded."
-            )?;
+            writeln!(out, "dry run: not reloading ALSA and PipeWire")?;
             return Ok(());
         }
         Err(CliError::msg(

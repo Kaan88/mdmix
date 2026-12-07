@@ -1,0 +1,86 @@
+--help | values - | names - | default -
+--dry-run | values - | names - | default -
+--debug | values - | names - | default -
+--version | values - | names - | default -
+--claim-and-release | values - | names - | default -
+--reload-audio-services | values - | names - | default -
+--reload-audio-services-no-sudo | values - | names - | default -
+--status | values - | names - | default -
+--json | values - | names - | default -
+--toggle-output | values - | names - | default -
+--set-output | values 1 | names {Speakers|Headphones} | default - | choices Speakers,Headphones
+--playback-direct-mode | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--playback-spdif-out-direct-mode | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--playback-filter | values 1 | names {FAST_ROLL_OFF_MINIMUM_PHASE|SLOW_ROLL_OFF_MINIMUM_PHASE|FAST_ROLL_OFF_LINEAR_PHASE|SLOW_ROLL_OFF_LINEAR_PHASE} | default - | choices FAST_ROLL_OFF_MINIMUM_PHASE,SLOW_ROLL_OFF_MINIMUM_PHASE,FAST_ROLL_OFF_LINEAR_PHASE,SLOW_ROLL_OFF_LINEAR_PHASE
+--playback-line-out-headphone-virtualization | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--playback-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--playback-volume | values 1 | names {0..100} | default - | accepts 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100
+--playback-volume-channels | values 1 | names {Both|Left|Right} | default Both | choices Both,Left,Right
+--playback-speakers-to-stereo | values - | names - | default -
+--playback-speakers-to-5-1 | values - | names - | default -
+--playback-speakers-to-7-1 | values - | names - | default -
+--playback-headphones-to-stereo | values - | names - | default -
+--playback-headphones-to-5-1 | values - | names - | default -
+--playback-headphones-to-7-1 | values - | names - | default -
+--decoder-mode | values 1 | names {Normal|Full|Night} | default - | choices Normal,Full,Night
+--lighting-disable | values - | names - | default -
+--lighting-rgb | values 3 | names {0..255} {0..255} {0..255} | default -
+--lighting-volume-ring | values 1 | names {Enabled,Disabled} | default - | choices Enabled,Disabled
+--lighting-effect | values 1 | names {pulsate,cycle,music} | default - | choices pulsate,cycle,music
+--lighting-effect-period | values 1 | names SECONDS | default -
+--lighting-effect-duration | values 1 | names SECONDS | default -
+--mixer-playback-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--mixer-monitoring-line-in-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--mixer-monitoring-line-in-volume | values 1 | names {0|10|20|..|100} | default - | accepts 0,10,20,30,40,50,60,70,80,90,100
+--mixer-monitoring-line-in-volume-channels | values 1 | names {Both|Left|Right} | default Both | choices Both,Left,Right
+--mixer-monitoring-external-mic-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--mixer-monitoring-external-mic-volume | values 1 | names {0|10|20|..|100} | default - | accepts 0,10,20,30,40,50,60,70,80,90,100
+--mixer-monitoring-external-mic-volume-channels | values 1 | names {Both|Left|Right} | default Both | choices Both,Left,Right
+--mixer-monitoring-spdif-in-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--mixer-monitoring-spdif-in-volume | values 1 | names {0|10|20|..|100} | default - | accepts 0,10,20,30,40,50,60,70,80,90,100
+--mixer-monitoring-spdif-in-volume-channels | values 1 | names {Both|Left|Right} | default Both | choices Both,Left,Right
+--mixer-recording-line-in-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--mixer-recording-line-in-volume | values 1 | names {0|10|20|..|100} | default - | accepts 0,10,20,30,40,50,60,70,80,90,100
+--mixer-recording-line-in-volume-channels | values 1 | names {Both|Left|Right} | default Both | choices Both,Left,Right
+--mixer-recording-external-mic-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--mixer-recording-external-mic-volume | values 1 | names {0|10|20|..|100} | default - | accepts 0,10,20,30,40,50,60,70,80,90,100
+--mixer-recording-external-mic-volume-channels | values 1 | names {Both|Left|Right} | default Both | choices Both,Left,Right
+--mixer-recording-spdif-in-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--mixer-recording-spdif-in-volume | values 1 | names {0|10|20|..|100} | default - | accepts 0,10,20,30,40,50,60,70,80,90,100
+--mixer-recording-spdif-in-volume-channels | values 1 | names {Both|Left|Right} | default Both | choices Both,Left,Right
+--mixer-recording-what-u-hear-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--mixer-recording-what-u-hear-volume | values 1 | names {0|10|20|..|100} | default - | accepts 0,10,20,30,40,50,60,70,80,90,100
+--mixer-recording-what-u-hear-volume-channels | values 1 | names {Both|Left|Right} | default Both | choices Both,Left,Right
+--recording-mic-boost-db | values 1 | names {0|10|20|30} | default - | accepts 0,10,20,30
+--recording-voice-clarity | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--recording-voice-clarity-noise-reduction | values 1 | names {0|20|40|..|100} | default - | accepts 0,20,40,60,80,100
+--recording-voice-clarity-aec | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--recording-voice-clarity-smart-volume | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--recording-voice-clarity-mic-eq | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--recording-voice-clarity-mic-eq-preset | values 1 | names {PRESET_1|PRESET_2|PRESET_3|PRESET_4|PRESET_5|PRESET_6|PRESET_7|PRESET_8|PRESET_9|PRESET_10|PRESET_DM_1} | default - | choices PRESET_1,PRESET_2,PRESET_3,PRESET_4,PRESET_5,PRESET_6,PRESET_7,PRESET_8,PRESET_9,PRESET_10,PRESET_DM_1
+--recording-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--recording-mic-recording-volume | values 1 | names {0|10|20|..|100} | default - | accepts 0,10,20,30,40,50,60,70,80,90,100
+--recording-mic-recording-volume-channels | values 1 | names {Both|Left|Right} | default Both | choices Both,Left,Right
+--recording-mic-monitoring-mute | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--recording-mic-monitoring-volume | values 1 | names {0|10|20|..|100} | default - | accepts 0,10,20,30,40,50,60,70,80,90,100
+--recording-mic-monitoring-volume-channels | values 1 | names {Both|Left|Right} | default Both | choices Both,Left,Right
+--sbx-surround | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--sbx-surround-value | values 1 | names {0..100} | default - | accepts 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100
+--sbx-crystalizer | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--sbx-crystalizer-value | values 1 | names {0..100} | default - | accepts 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100
+--sbx-bass | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--sbx-bass-value | values 1 | names {0..100} | default - | accepts 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100
+--sbx-smart-volume | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--sbx-smart-volume-value | values 1 | names {0..100} | default - | accepts 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100
+--sbx-smart-volume-special-value | values 1 | names {Night|Loud} | default - | choices Night,Loud
+--sbx-dialog-plus | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--sbx-dialog-plus-value | values 1 | names {0..100} | default - | accepts 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100
+--sbx | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--scout-mode | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--eq | values 1 | names {Enabled|Disabled} | default - | choices Enabled,Disabled
+--eq-preamp | values 1 | names DB | default -
+--eq-band | values 2 | names FREQ DB | default -
+--eq-preset | values 1 | names NAME | default -
+--eq-preset-output | values 1 | names {Speakers,Headphones} | default - | choices Speakers,Headphones
+--profile-save | values 1 | names FILE | default -
+--profile-load | values 1 | names FILE | default -

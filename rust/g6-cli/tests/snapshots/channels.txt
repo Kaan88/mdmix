@@ -1,0 +1,90 @@
+--playback-volume-channels
+[both]
+usb 21 01 0102 0001 0200 68f2
+usb 21 01 0202 0001 0200 68f2
+[left]
+usb 21 01 0102 0001 0200 68f2
+[right]
+usb 21 01 0202 0001 0200 68f2
+
+--mixer-monitoring-line-in-volume-channels
+[both]
+usb 21 01 0102 0009 0200 68f2
+usb 21 01 0202 0009 0200 68f2
+[left]
+usb 21 01 0102 0009 0200 68f2
+[right]
+usb 21 01 0202 0009 0200 68f2
+
+--mixer-monitoring-external-mic-volume-channels
+[both]
+usb 21 01 0102 000a 0200 68f2
+usb 21 01 0202 000a 0200 68f2
+[left]
+usb 21 01 0102 000a 0200 68f2
+[right]
+usb 21 01 0202 000a 0200 68f2
+
+--mixer-monitoring-spdif-in-volume-channels
+[both]
+usb 21 01 0102 000c 0200 68f2
+usb 21 01 0202 000c 0200 68f2
+[left]
+usb 21 01 0102 000c 0200 68f2
+[right]
+usb 21 01 0202 000c 0200 68f2
+
+--mixer-recording-line-in-volume-channels
+[both]
+usb 21 01 0102 0003 0200 57f8
+usb 21 01 0202 0003 0200 57f8
+[left]
+usb 21 01 0102 0003 0200 57f8
+[right]
+usb 21 01 0202 0003 0200 57f8
+
+--mixer-recording-external-mic-volume-channels
+[both]
+usb 21 01 0102 0004 0200 57f8
+usb 21 01 0202 0004 0200 57f8
+[left]
+usb 21 01 0102 0004 0200 57f8
+[right]
+usb 21 01 0202 0004 0200 57f8
+
+--mixer-recording-spdif-in-volume-channels
+[both]
+usb 21 01 0102 0005 0200 57f8
+usb 21 01 0202 0005 0200 57f8
+[left]
+usb 21 01 0102 0005 0200 57f8
+[right]
+usb 21 01 0202 0005 0200 57f8
+
+--mixer-recording-what-u-hear-volume-channels
+[both]
+usb 21 01 0102 0006 0200 57f8
+usb 21 01 0202 0006 0200 57f8
+[left]
+usb 21 01 0102 0006 0200 57f8
+[right]
+usb 21 01 0202 0006 0200 57f8
+
+--recording-mic-recording-volume-channels
+[both]
+usb 21 01 0102 0004 0200 57f8
+usb 21 01 0202 0004 0200 57f8
+[left]
+usb 21 01 0102 0004 0200 57f8
+[right]
+usb 21 01 0202 0004 0200 57f8
+
+--recording-mic-monitoring-volume-channels
+[both]
+usb 21 01 0102 000a 0200 68f2
+usb 21 01 0202 000a 0200 68f2
+[left]
+usb 21 01 0102 000a 0200 68f2
+[right]
+usb 21 01 0202 000a 0200 68f2
+

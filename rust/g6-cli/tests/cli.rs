@@ -1,0 +1,919 @@
+//! The CLI end to end, without a device: every flag still parses and produces the command bytes recorded in
+//! `tests/vectors/writes.json`, and the help text, dry-run output and status output match the plain-text snapshots in
+//! `tests/snapshots/`. After an intended change of wording, regenerate the snapshots with
+//! `UPDATE_SNAPSHOTS=1 cargo test -p g6-cli` and read the diff.
+
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::PathBuf;
+
+use g6_cli::args;
+use g6_cli::env::{Env, open_dry_run_device};
+use g6_cli::profile::{load_profile_argv, profile_file_text, profile_from_status, profile_to_argv};
+use g6_cli::pyval::loads;
+use g6_cli::run::{main_with, parse_cli_args, without_option};
+use g6_cli::transport::{FakeTransport, RecordingTransport, Transport};
+use g6_cli::{CliError, Io};
+use g6_device::Lookup;
+use g6_proto::packet::{HidReport, hex, pad_report, unhex};
+use g6_proto::status::{DeviceStatus, collect_status};
+use serde_json::Value;
+
+fn manifest() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn read_json(path: PathBuf) -> Value {
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_str(&text).expect("valid JSON")
+}
+
+fn writes_vectors() -> Value {
+    read_json(manifest().join("../../tests/vectors/writes.json"))
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap().to_string())
+        .collect()
+}
+
+fn argv(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|s| s.to_string()).collect()
+}
+
+/// Compare `actual` with `tests/snapshots/{name}.txt`; with `UPDATE_SNAPSHOTS=1` write it instead.
+fn snapshot(name: &str, actual: &str) {
+    let path = manifest()
+        .join("tests/snapshots")
+        .join(format!("{name}.txt"));
+    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+        std::fs::write(&path, actual).unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e} (UPDATE_SNAPSHOTS=1 creates it)", path.display()))
+        .replace("\r\n", "\n");
+    assert_eq!(actual, want, "snapshot {name} differs");
+}
+
+/// A fresh empty directory under the system temp dir, removed when dropped.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("g6-cli-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        TempDir(p)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+type Exchanges = Vec<(Vec<u8>, Option<HidReport>)>;
+
+fn exchanges(v: &Value) -> Exchanges {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let q = unhex(e["query"].as_str().unwrap()).unwrap();
+            let a = e["response"]
+                .as_str()
+                .map(|r| pad_report(&unhex(r).unwrap()).unwrap());
+            (q, a)
+        })
+        .collect()
+}
+
+/// The status transcript of a real G6 (`tests/vectors/status_live.json`).
+fn live_exchanges() -> Exchanges {
+    exchanges(&read_json(manifest().join("../../tests/vectors/status_live.json"))["exchanges"])
+}
+
+fn status_from(ex: &Exchanges) -> DeviceStatus {
+    let mut device = FakeTransport::new(ex.clone());
+    collect_status(|q| device.query(q))
+}
+
+enum Device {
+    Recording(RecordingTransport),
+    /// A dry run whose device lookup found this.
+    DryRun(Lookup),
+}
+
+/// The outside world for a test run: a fixed device, a status transcript, a toggle file in a temp dir and a clock
+/// that never moves.
+struct TestEnv {
+    device: Device,
+    status: Option<Exchanges>,
+    toggle: PathBuf,
+}
+
+impl TestEnv {
+    fn dry(toggle: PathBuf) -> Self {
+        TestEnv {
+            device: Device::DryRun(Lookup::NoDevice),
+            status: None,
+            toggle,
+        }
+    }
+}
+
+impl Env for TestEnv {
+    fn open_device(
+        &mut self,
+        dry_run: bool,
+        debug: bool,
+        out: &mut dyn Write,
+    ) -> Result<Box<dyn Transport>, CliError> {
+        assert!(dry_run, "tests only run dry");
+        match &self.device {
+            Device::Recording(r) => Ok(Box::new(r.clone())),
+            Device::DryRun(lookup) => open_dry_run_device(Ok(lookup.clone()), debug, out),
+        }
+    }
+
+    fn read_status(&mut self) -> Result<DeviceStatus, CliError> {
+        match &self.status {
+            Some(ex) => Ok(status_from(ex)),
+            None => panic!("this run shouldn't read the status"),
+        }
+    }
+
+    fn toggle_state_path(&self) -> PathBuf {
+        self.toggle.clone()
+    }
+
+    fn reload_audio_services(
+        &mut self,
+        _sudo: bool,
+        dry_run: bool,
+        out: &mut dyn Write,
+    ) -> Result<(), CliError> {
+        assert!(dry_run, "never reload audio services here");
+        writeln!(out, "(audio services not reloaded in tests)")?;
+        Ok(())
+    }
+
+    fn monotonic(&mut self) -> f64 {
+        0.0
+    }
+
+    fn sleep(&mut self, _seconds: f64) {}
+
+    fn output_meter(&mut self) -> Option<Box<dyn FnMut() -> f64>> {
+        None
+    }
+}
+
+struct Output {
+    result: Result<(), CliError>,
+    out: String,
+    err: String,
+}
+
+fn run(args: &[String], env: &mut TestEnv) -> Output {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let result = main_with(
+        args,
+        env,
+        &mut Io {
+            out: &mut out,
+            err: &mut err,
+        },
+    );
+    Output {
+        result,
+        out: String::from_utf8(out).unwrap(),
+        err: String::from_utf8(err).unwrap(),
+    }
+}
+
+/// What the `g6` binary shows and returns: stdout, stderr (with the final `error: ...`) and the exit code.
+fn shown(o: Output) -> (String, String, i32) {
+    let mut err = o.err.into_bytes();
+    let code = g6_cli::finish(o.result, &mut err);
+    (o.out, String::from_utf8(err).unwrap(), code)
+}
+
+fn dry(args: &[String]) -> Vec<String> {
+    std::iter::once("--dry-run".to_string())
+        .chain(args.iter().cloned())
+        .collect()
+}
+
+/// The vectors store a report without its trailing zeros.
+fn stripped_hex(r: &HidReport) -> String {
+    let end = r.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+    hex(&r[..end])
+}
+
+/// Runs one recorded case; returns what didn't match.
+fn replay(case: &Value, tmp: &TempDir) -> Option<String> {
+    let args = strings(&case["argv"]);
+    let toggle = tmp.0.join("toggle");
+    // the vectors assume the toggle state says Speakers was set last
+    std::fs::write(&toggle, "Speakers").unwrap();
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: None,
+        toggle,
+    };
+    let o = run(&dry(&args), &mut env);
+    if let Err(e) = o.result {
+        return Some(format!("{args:?}: failed: {e}\n{}", o.err));
+    }
+    let log = rec.log.borrow();
+    let hid: Vec<String> = log.hid.iter().map(stripped_hex).collect();
+    let want_hid = strings(&case["hid"]);
+    if hid != want_hid {
+        return Some(format!("{args:?}: HID\n got  {hid:?}\n want {want_hid:?}"));
+    }
+    let usb: Vec<Vec<String>> = log
+        .usb
+        .iter()
+        .map(|u| {
+            vec![
+                format!("{:02x}", u.bm_request_type),
+                format!("{:02x}", u.b_request),
+                hex(&u.w_value),
+                hex(&u.w_index),
+                hex(&u.w_length),
+                hex(&u.data),
+            ]
+        })
+        .collect();
+    let keys = [
+        "bmRequestType",
+        "bRequest",
+        "wValue",
+        "wIndex",
+        "wLength",
+        "data",
+    ];
+    let want_usb: Vec<Vec<String>> = case["usb"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|u| {
+                    keys.iter()
+                        .map(|k| u[*k].as_str().unwrap().to_string())
+                        .collect()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if usb != want_usb {
+        return Some(format!("{args:?}: USB\n got  {usb:?}\n want {want_usb:?}"));
+    }
+    None
+}
+
+/// Every recorded command line, run through the parser and a recording transport, sends the recorded bytes.
+#[test]
+fn every_write_vector() {
+    let v = writes_vectors();
+    let cases = v["cases"].as_array().unwrap();
+    assert!(cases.len() > 200, "writes.json looks truncated");
+    let tmp = TempDir::new("writes");
+    let failures: Vec<String> = cases.iter().filter_map(|c| replay(c, &tmp)).collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {} cases differ:\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n")
+    );
+}
+
+/// Options that no case of writes.json uses, because they send nothing by themselves or change how a run behaves.
+/// (`--help` and `--version` are covered by their own tests; the `-channels` options by `channel_options`.)
+const NOT_IN_VECTORS: [&str; 14] = [
+    "--help",
+    "--version",
+    "--dry-run",
+    "--debug",
+    "--claim-and-release",
+    "--reload-audio-services",
+    "--reload-audio-services-no-sudo",
+    "--status",
+    "--json",
+    "--lighting-effect",
+    "--lighting-effect-period",
+    "--lighting-effect-duration",
+    "--profile-save",
+    "--profile-load",
+];
+
+/// Every flag of the command line is either exercised by a write vector or listed above (and then not in the
+/// vectors), so a new flag can't slip in untested and the list can't go stale.
+#[test]
+fn every_flag_is_covered() {
+    let v = writes_vectors();
+    let mut used = BTreeSet::new();
+    for case in v["cases"].as_array().unwrap() {
+        for a in strings(&case["argv"]) {
+            if a.starts_with("--") {
+                used.insert(a);
+            }
+        }
+    }
+    let mut cmd = args::command();
+    cmd.build();
+    let mut problems = Vec::new();
+    for arg in cmd.get_arguments() {
+        let flag = format!("--{}", arg.get_long().unwrap());
+        if flag.ends_with("-channels") {
+            continue;
+        }
+        let listed = NOT_IN_VECTORS.contains(&flag.as_str());
+        if used.contains(&flag) == listed {
+            problems.push(flag);
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "listed and used, or neither listed nor used, in the vectors: {problems:?}"
+    );
+}
+
+/// Spells out how one option is read: its value names, the number of values and its default.
+fn flag_line(arg: &clap::Arg) -> String {
+    let names: Vec<String> = arg
+        .get_value_names()
+        .filter(|_| arg.get_action().takes_values())
+        .map(|n| n.iter().map(|s| s.to_string()).collect())
+        .unwrap_or_default();
+    let values = match arg.get_num_args() {
+        Some(r) if arg.get_action().takes_values() => r.min_values().to_string(),
+        _ => "-".into(),
+    };
+    let default: Vec<String> = arg
+        .get_default_values()
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|d| d != "false")
+        .collect();
+    let choices: Vec<String> = arg
+        .get_possible_values()
+        .iter()
+        .map(|p| p.get_name().to_string())
+        .collect();
+    let mut line = format!(
+        "--{} | values {values} | names {} | default {}",
+        arg.get_long().unwrap(),
+        if names.is_empty() {
+            "-".into()
+        } else {
+            names.join(" ")
+        },
+        if default.is_empty() {
+            "-".into()
+        } else {
+            default.join(",")
+        },
+    );
+    if !choices.is_empty() {
+        line += &format!(" | choices {}", choices.join(","));
+    }
+    // whole-number options: which integers get through the parser
+    if names.len() == 1 && names[0].starts_with("{0") && arg.get_action().takes_values() {
+        let flag = format!("--{}", arg.get_long().unwrap());
+        let accepted: Vec<String> = (-1..=101)
+            .filter(|n| args::parse(&[flag.clone(), n.to_string()]).is_ok())
+            .map(|n| n.to_string())
+            .collect();
+        line += &format!(" | accepts {}", accepted.join(","));
+    }
+    line
+}
+
+/// Flag names, value names, value counts, defaults and accepted values: the scripting interface, frozen.
+#[test]
+fn flag_table() {
+    let mut cmd = args::command();
+    cmd.build();
+    let lines: Vec<String> = cmd.get_arguments().map(flag_line).collect();
+    snapshot("flags", &(lines.join("\n") + "\n"));
+}
+
+#[test]
+fn help_text() {
+    snapshot("help", &args::render_help());
+}
+
+#[test]
+fn version_text() {
+    let mut env = TestEnv::dry(PathBuf::new());
+    let o = run(&argv(&["--version"]), &mut env);
+    assert!(matches!(o.result, Err(CliError::Exit(0))));
+    assert_eq!(o.out, format!("g6 {}\n", g6_cli::VERSION));
+}
+
+/// What a dry run prints, for a spread of commands, with and without `--debug`.
+#[test]
+fn dry_run_output() {
+    let tmp = TempDir::new("dry");
+    let toggle = tmp.0.join("toggle");
+    let cases: [&[&str]; 8] = [
+        &["--set-output", "Speakers"],
+        &["--playback-direct-mode", "Enabled"],
+        &[
+            "--playback-volume",
+            "40",
+            "--playback-volume-channels",
+            "Left",
+        ],
+        &["--lighting-rgb", "10", "20", "30"],
+        &["--eq-band", "1k", "-2.5"],
+        &["--toggle-output"],
+        &["--sbx-bass", "Enabled", "--sbx-bass-value", "60"],
+        &["--claim-and-release", "--playback-mute", "Enabled"],
+    ];
+    let mut text = String::new();
+    for case in cases {
+        for debug in [false, true] {
+            let mut args = argv(case);
+            if debug {
+                args.push("--debug".into());
+            }
+            std::fs::write(&toggle, "Speakers").unwrap();
+            let mut env = TestEnv::dry(toggle.clone());
+            let (out, err, code) = shown(run(&dry(&args), &mut env));
+            text += &format!("$ g6 --dry-run {}\n", args.join(" "));
+            text += &out;
+            if !err.is_empty() {
+                text += &format!("[stderr]\n{err}");
+            }
+            text += &format!("[exit {code}]\n\n");
+        }
+    }
+    snapshot("dry_run", &text);
+}
+
+/// The device lookup of a dry run: a G6 found, none at all, or one without the HID interface.
+#[test]
+fn dry_run_device_lookup() {
+    let tmp = TempDir::new("detect");
+    let mut text = String::new();
+    for (name, lookup) in [
+        (
+            "found",
+            Lookup::Found(std::ffi::CString::new("/dev/hidraw3").unwrap()),
+        ),
+        ("none", Lookup::NoDevice),
+        ("no_interface", Lookup::NoInterface),
+    ] {
+        let mut env = TestEnv {
+            device: Device::DryRun(lookup),
+            status: None,
+            toggle: tmp.0.join("toggle"),
+        };
+        let (out, err, code) = shown(run(&argv(&["--dry-run", "--sbx", "Enabled"]), &mut env));
+        text += &format!("# {name}\n{out}[stderr]\n{err}[exit {code}]\n\n");
+    }
+    snapshot("dry_run_lookup", &text);
+}
+
+#[test]
+fn status_text_and_json() {
+    let tmp = TempDir::new("status");
+    let ex = live_exchanges();
+    let mut env = TestEnv {
+        device: Device::DryRun(Lookup::NoDevice),
+        status: Some(ex),
+        toggle: tmp.0.join("toggle"),
+    };
+    let text = run(&argv(&["--status"]), &mut env);
+    assert!(text.result.is_ok());
+    snapshot("status_text", &text.out);
+    let json = run(&argv(&["--status", "--json"]), &mut env);
+    assert!(json.result.is_ok());
+    snapshot("status_json", &json.out);
+    // the JSON is JSON
+    let parsed: Value = serde_json::from_str(&json.out).expect("--json prints JSON");
+    assert!(parsed.get("firmware").is_some());
+    assert!(parsed["mixer"].is_null());
+}
+
+#[test]
+fn status_with_a_mixer() {
+    use g6_cli::status_fmt::format_status_with_mixer;
+    use g6_osaudio::{EndpointVolume, Flow, TopologyControl, build_mixer};
+    let endpoints = [
+        EndpointVolume {
+            name: "Speakers".into(),
+            flow: Flow::Playback,
+            level_db: -10.0,
+            level_percent: 50,
+            muted: false,
+            is_default: true,
+        },
+        EndpointVolume {
+            name: "Microphone".into(),
+            flow: Flow::Recording,
+            level_db: -20.5,
+            level_percent: 30,
+            muted: true,
+            is_default: false,
+        },
+    ];
+    let controls = [TopologyControl {
+        name: "Line-in".into(),
+        level_db: vec![-6.0, -6.0],
+        muted: Some(false),
+        level_range: None,
+    }];
+    let mixer = build_mixer(&endpoints, &controls, None);
+    let status = status_from(&live_exchanges());
+    let mut text = String::new();
+    for as_json in [false, true] {
+        text += &format_status_with_mixer(&status, Some(&mixer), as_json);
+        text += "\n";
+    }
+    snapshot("status_mixer", &text);
+}
+
+#[test]
+fn toggle_output_follows_the_state_file() {
+    let tmp = TempDir::new("toggle");
+    let toggle = tmp.0.join("toggle");
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: None,
+        toggle: toggle.clone(),
+    };
+    let args = dry(&argv(&["--toggle-output"]));
+    let speakers = stripped_hex(&g6_proto::playback::toggle_to_speakers()[0]);
+    let headphones = stripped_hex(&g6_proto::playback::toggle_to_headphones()[0]);
+
+    // no state file yet: Speakers
+    let o = run(&args, &mut env);
+    assert!(o.result.is_ok());
+    assert!(o.out.contains("Speakers"), "{}", o.out);
+    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Speakers");
+    assert_eq!(stripped_hex(&rec.log.borrow().hid[0]), speakers);
+
+    // then the other one
+    rec.log.borrow_mut().hid.clear();
+    let o = run(&args, &mut env);
+    assert!(o.out.contains("Headphones"), "{}", o.out);
+    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Headphones");
+    assert_eq!(stripped_hex(&rec.log.borrow().hid[0]), headphones);
+}
+
+/// A clock that moves 1/30 s per sleep and says Ctrl+C was pressed after `interrupt_at` seconds.
+struct ClockEnv {
+    now: f64,
+    interrupt_at: f64,
+    watching: bool,
+}
+
+impl Env for ClockEnv {
+    fn open_device(
+        &mut self,
+        _dry_run: bool,
+        _debug: bool,
+        _out: &mut dyn Write,
+    ) -> Result<Box<dyn Transport>, CliError> {
+        panic!("no device here");
+    }
+    fn read_status(&mut self) -> Result<DeviceStatus, CliError> {
+        panic!("no status here");
+    }
+    fn toggle_state_path(&self) -> PathBuf {
+        panic!("no toggle here");
+    }
+    fn reload_audio_services(
+        &mut self,
+        _sudo: bool,
+        _dry_run: bool,
+        _out: &mut dyn Write,
+    ) -> Result<(), CliError> {
+        panic!("never reload audio services here");
+    }
+    fn monotonic(&mut self) -> f64 {
+        self.now
+    }
+    fn sleep(&mut self, seconds: f64) {
+        self.now += seconds;
+        // a regression that never stops the stream fails here instead of hanging the test run
+        assert!(self.now < 10.0, "the effect didn't stop on Ctrl+C");
+    }
+    fn output_meter(&mut self) -> Option<Box<dyn FnMut() -> f64>> {
+        None
+    }
+    fn watch_interrupt(&mut self) -> Result<(), CliError> {
+        self.watching = true;
+        Ok(())
+    }
+    fn interrupted(&mut self) -> bool {
+        self.watching && self.now >= self.interrupt_at
+    }
+}
+
+/// Ctrl+C in a lighting effect without a duration: the stream stops and the static colour is written. Runs on a
+/// recording transport and a fake clock.
+#[test]
+fn ctrl_c_stops_a_lighting_effect_and_restores_the_colour() {
+    use g6_cli::run::run_lighting_effect;
+    use g6_proto::effects::Effect;
+    use g6_proto::lighting::lighting_enable_set_rgb;
+    let rec = RecordingTransport::default();
+    let mut device = rec.clone();
+    let mut env = ClockEnv {
+        now: 0.0,
+        interrupt_at: 0.5,
+        watching: false,
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let frames = run_lighting_effect(
+        &mut device,
+        &mut env,
+        Effect::Pulsate,
+        Some([0, 255, 0]),
+        None,
+        None,
+        false,
+        true,
+        &mut Io {
+            out: &mut out,
+            err: &mut err,
+        },
+    )
+    .expect("Ctrl+C ends the run without an error");
+    assert!(env.watching);
+    assert!(
+        (14..=17).contains(&frames),
+        "{frames} frames in half a second"
+    );
+    assert!(String::from_utf8(err).unwrap().contains("Ctrl+C"));
+    let log = rec.log.borrow();
+    let restore = lighting_enable_set_rgb(0, 255, 0).unwrap();
+    // every frame is the same number of reports, then the static colour
+    let streamed = log.hid.len() - restore.len();
+    assert!(frames > 0 && streamed.is_multiple_of(frames as usize));
+    assert_eq!(&log.hid[streamed..], &restore[..]);
+}
+
+/// A dry-run lighting effect sends one period's worth of frames and then the static colour.
+#[test]
+fn dry_run_lighting_effect() {
+    let tmp = TempDir::new("effect");
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: None,
+        toggle: tmp.0.join("toggle"),
+    };
+    let o = run(
+        &dry(&argv(&[
+            "--lighting-effect",
+            "pulsate",
+            "--lighting-effect-period",
+            "1",
+        ])),
+        &mut env,
+    );
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert!(!rec.log.borrow().hid.is_empty());
+}
+
+#[test]
+fn profile_round_trip() {
+    let tmp = TempDir::new("profile");
+    let ex = live_exchanges();
+    let path = tmp.0.join("profile.json");
+    let path_s = path.to_string_lossy().into_owned();
+    let mut env = TestEnv {
+        device: Device::DryRun(Lookup::NoDevice),
+        status: Some(ex.clone()),
+        toggle: tmp.0.join("toggle"),
+    };
+    let o = run(&["--profile-save".into(), path_s.clone()], &mut env);
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert!(o.out.contains(&path_s), "{}", o.out);
+
+    let written = std::fs::read_to_string(&path).unwrap();
+    let profile = profile_from_status(&status_from(&ex));
+    assert_eq!(written, profile_file_text(&profile));
+    snapshot("profile_file", &written.replace("\r\n", "\n"));
+    let from_file = load_profile_argv(&path_s).unwrap();
+    assert_eq!(from_file, profile_to_argv(&profile).unwrap());
+    snapshot("profile_argv", &(from_file.join("\n") + "\n"));
+
+    // loading it writes what the same arguments on the command line write
+    let rec = RecordingTransport::default();
+    env.device = Device::Recording(rec.clone());
+    let via_profile = run(&dry(&["--profile-load".into(), path_s]), &mut env);
+    let loaded = std::mem::take(&mut *rec.log.borrow_mut());
+    let direct_run = run(&dry(&from_file), &mut env);
+    assert_eq!(
+        format!("{:?}", via_profile.result),
+        format!("{:?}", direct_run.result)
+    );
+    let direct = rec.log.borrow();
+    assert_eq!(loaded.hid, direct.hid);
+    assert_eq!(loaded.usb, direct.usb);
+}
+
+#[test]
+fn profile_errors() {
+    let tmp = TempDir::new("profile-errors");
+    let mut text = String::new();
+    for source in [
+        r#"{"g6_profile": 1, "settings": {"sbx": "Enabled", "eq-band": [["1k", -2.5]], "lighting-disable": true}}"#,
+        r#"[1, 2]"#,
+        r#"{"g6_profile": 2, "settings": {}}"#,
+        r#"{"g6_profile": 1, "settings": {"set-output": "Speakers", "reload-audio-services": true}}"#,
+        r#"{"g6_profile": 1, "settings": {"lighting-disable": "yes"}}"#,
+        r#"{"g6_profile": 1, "settings": {"eq-band": ["1k"]}}"#,
+        r#"{"g6_profile": 1, "settings": {"sbx": null}}"#,
+    ] {
+        let result = profile_to_argv(&loads(source).unwrap());
+        text += &format!("{source}\n  -> {result:?}\n");
+    }
+    let missing = tmp.0.join("missing.json");
+    let err = load_profile_argv(&missing.to_string_lossy()).unwrap_err();
+    assert!(err.to_string().contains("missing.json"), "{err}");
+    let bad = tmp.0.join("bad.json");
+    std::fs::write(&bad, "{\"g6_profile\": 1,}").unwrap();
+    let err = load_profile_argv(&bad.to_string_lossy()).unwrap_err();
+    assert!(err.to_string().contains("bad.json"), "{err}");
+    snapshot("profile_errors", &text);
+}
+
+#[test]
+fn flags_in_their_awkward_spellings() {
+    let p = |a: &[&str]| args::parse(&argv(a));
+    // abbreviations, the last value wins, --eq-band pairs collect
+    let c = p(&["--sbx-surround-v", "5", "--sbx-surround-value", "7"]).unwrap();
+    assert_eq!(c.sbx_surround_value, Some(7));
+    // a prefix of two flags is ambiguous
+    assert!(p(&["--playback-vol", "5"]).is_err(), "ambiguous");
+    // "--sbx" is a flag of its own even though longer flags start with it
+    assert_eq!(
+        p(&["--sbx", "Enabled"]).unwrap().sbx.as_deref(),
+        Some("Enabled")
+    );
+    let c = p(&["--eq-band", "1k", "-2.5", "--eq-band", "31", "3"]).unwrap();
+    assert_eq!(
+        c.to_request().eq_bands,
+        [("1k".into(), "-2.5".into()), ("31".into(), "3".into())]
+    );
+    assert_eq!(p(&["--eq-preamp", "-3"]).unwrap().eq_preamp, Some(-3.0));
+    assert_eq!(p(&["--eq-preamp=-3"]).unwrap().eq_preamp, Some(-3.0));
+    assert_eq!(
+        p(&["--lighting-rgb", "1", "2", "3"]).unwrap().lighting_rgb,
+        Some(vec![1, 2, 3])
+    );
+    assert_eq!(
+        p(&["--playback-volume", " 0050 "]).unwrap().playback_volume,
+        Some(50)
+    );
+    assert!(p(&["--playback-volume", "101"]).is_err());
+    assert!(p(&["--recording-mic-boost-db", "15"]).is_err());
+    assert!(p(&["--set-output", "speakers"]).is_err(), "case matters");
+
+    assert_eq!(
+        without_option(
+            &[
+                "--profile-load",
+                "a",
+                "--sbx",
+                "Enabled",
+                "--profile-load=b",
+                "--profile-l",
+                "c"
+            ]
+            .map(String::from),
+            "--profile-load"
+        ),
+        ["--sbx", "Enabled", "--profile-l", "c"]
+    );
+}
+
+/// Command lines that are refused, with what is printed and the exit code.
+#[test]
+fn refused_command_lines() {
+    let tmp = TempDir::new("refused");
+    let mut text = String::new();
+    for case in [
+        &[][..],
+        &["--toggle-output", "--set-output", "Speakers"],
+        &["--eq-preset", "nope"],
+        &["--bogus"],
+        &["--playback-volume", "x"],
+        &["--playback-volume", "101"],
+        &["--lighting-rgb", "1", "2"],
+        &[
+            "--lighting-effect",
+            "pulsate",
+            "--lighting-effect-period",
+            "-1",
+        ],
+        &["--lighting-effect", "music"],
+    ] {
+        let mut env = TestEnv::dry(tmp.0.join("toggle"));
+        let (out, err, code) = shown(run(&dry(&argv(case)), &mut env));
+        let out = if out.contains("Usage:") {
+            // the help text has its own snapshot
+            out.split("Usage:").next().unwrap().to_string() + "(help text)\n"
+        } else {
+            out
+        };
+        text += &format!(
+            "$ g6 --dry-run {}\n{out}[stderr]\n{err}[exit {code}]\n\n",
+            case.join(" ")
+        );
+    }
+    snapshot("refused", &text);
+}
+
+#[test]
+fn parse_errors_exit_with_2() {
+    for case in [
+        &["--bogus"][..],
+        &["--eq-preset", "nope"],
+        &["--sbx", "maybe"],
+    ] {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let result = parse_cli_args(
+            &dry(&argv(case)),
+            &mut Io {
+                out: &mut out,
+                err: &mut err,
+            },
+        );
+        assert!(
+            matches!(result, Err(CliError::Exit(2))),
+            "{case:?}: {result:?}"
+        );
+        assert!(out.is_empty());
+        assert!(!err.is_empty());
+    }
+}
+
+/// The channel options (Left, Right) next to the volume they qualify: each changes the bytes, and "Both" is what
+/// you get without them. The bytes themselves are frozen in the snapshot.
+#[test]
+fn channel_options() {
+    let tmp = TempDir::new("channels");
+    let mut cmd = args::command();
+    cmd.build();
+    let flags: Vec<String> = cmd
+        .get_arguments()
+        .filter_map(|a| a.get_long())
+        .filter(|l| l.ends_with("-channels"))
+        .map(|l| format!("--{l}"))
+        .collect();
+    assert_eq!(flags.len(), 10);
+    let bytes = |args: &[String]| -> String {
+        let rec = RecordingTransport::default();
+        let mut env = TestEnv {
+            device: Device::Recording(rec.clone()),
+            status: None,
+            toggle: tmp.0.join("toggle"),
+        };
+        let o = run(&dry(args), &mut env);
+        assert!(o.result.is_ok(), "{args:?}: {:?}", o.result);
+        let log = rec.log.borrow();
+        let mut lines: Vec<String> = log.hid.iter().map(stripped_hex).collect();
+        lines.extend(log.usb.iter().map(|u| {
+            format!(
+                "usb {:02x} {:02x} {} {} {} {}",
+                u.bm_request_type,
+                u.b_request,
+                hex(&u.w_value),
+                hex(&u.w_index),
+                hex(&u.w_length),
+                hex(&u.data)
+            )
+        }));
+        lines.join("\n")
+    };
+    let mut text = String::new();
+    for flag in flags {
+        let base = flag.strip_suffix("-channels").unwrap();
+        let plain = bytes(&argv(&[base, "40"]));
+        let both = bytes(&argv(&[base, "40", &flag, "Both"]));
+        let left = bytes(&argv(&[base, "40", &flag, "Left"]));
+        let right = bytes(&argv(&[base, "40", &flag, "Right"]));
+        assert_eq!(plain, both, "{flag}: Both is the default");
+        assert_ne!(left, both, "{flag}");
+        assert_ne!(right, both, "{flag}");
+        assert_ne!(left, right, "{flag}");
+        text += &format!("{flag}\n[both]\n{both}\n[left]\n{left}\n[right]\n{right}\n\n");
+    }
+    snapshot("channels", &text);
+}

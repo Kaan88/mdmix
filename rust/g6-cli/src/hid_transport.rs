@@ -1,14 +1,14 @@
-//! The real G6 over HID (`g6-device`), printing what Python's `G6Device` prints when it isn't a dry run.
+//! The real G6 over HID (`g6-device`), reporting each step on the way.
 //!
-//! USB Audio Control isn't ported yet (phase 4 of `doc/rust-port.md`), so USB writes and the claim fail with
+//! USB Audio Control isn't built yet (phase 4 of `doc/rust-port.md`), so USB writes and the claim fail with
 //! [`USB_NOT_BUILT`]. Nothing here builds command bytes: it sends the reports `g6-proto` built.
 
 use std::ffi::CString;
 use std::io::Write;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::CliError;
-use crate::transport::Transport;
+use crate::transport::{AVAILABILITY_CHECK_INTERVAL, Transport, plural};
 use g6_device::{DeviceError, Handle, Hid, Lookup, detect_error, py_bytes_repr};
 use g6_proto::packet::{HidReport, UsbRequest, hex};
 use g6_proto::status::DeviceStatus;
@@ -17,12 +17,9 @@ use g6_proto::status::DeviceStatus;
 pub const USB_NOT_BUILT: &str = "USB Audio Control (volumes, mutes, speaker layout) isn't built yet in the Rust \
                                  port; only HID settings can be written";
 
-/// Python's `UDEV_RULE`.
+/// The udev rule that lets a normal user open the G6.
 pub const UDEV_RULE: &str =
     r#"SUBSYSTEM=="usb", ATTRS{idVendor}=="041e", ATTRS{idProduct}=="3256", TAG+="uaccess""#;
-
-/// Python checks HID availability again only after this long.
-const AVAILABILITY_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 pub struct HidTransport {
     hid: Hid,
@@ -37,15 +34,11 @@ fn device_error(e: DeviceError) -> CliError {
     CliError::Msg(e.0)
 }
 
-/// Python's `_detect_device_hid`: the path of interface 4, printed as Python prints it.
+/// Finds the HID interface (number 4) of the G6 and reports its path.
 fn detect_hid(hid: &mut Hid, out: &mut dyn Write) -> Result<CString, CliError> {
     match hid.lookup().map_err(device_error)? {
         Lookup::Found(path) => {
-            writeln!(
-                out,
-                "Device with HID interface detected at path: {}",
-                py_bytes_repr(path.as_bytes())
-            )?;
+            writeln!(out, "G6 found, HID path {}", py_bytes_repr(path.as_bytes()))?;
             Ok(path)
         }
         Lookup::NoInterface => Err(CliError::msg(detect_error(true))),
@@ -54,7 +47,7 @@ fn detect_hid(hid: &mut Hid, out: &mut dyn Write) -> Result<CString, CliError> {
 }
 
 impl HidTransport {
-    /// Finds the G6 (the HID half of Python's `detect_device`).
+    /// Finds the G6.
     pub fn detect(debug: bool, out: &mut dyn Write) -> Result<Self, CliError> {
         let mut hid = Hid::new().map_err(device_error)?;
         let path = detect_hid(&mut hid, out)?;
@@ -68,7 +61,7 @@ impl HidTransport {
         })
     }
 
-    /// The path as Python prints it.
+    /// The device path as shown to the user.
     pub fn path_repr(&self) -> String {
         py_bytes_repr(self.path.as_bytes())
     }
@@ -78,18 +71,17 @@ impl HidTransport {
         self.hid.read_status(&self.path)
     }
 
-    /// Python's `__write_lines`: each report, then its responses. As in Python, only a debug run reads past the
-    /// first one.
+    /// Writes each report and reads the answer to it. Only a debug run reads more than one answer per report and
+    /// prints them.
     fn write_reports(
         h: &Handle,
         reports: &[HidReport],
         debug: bool,
         out: &mut dyn Write,
     ) -> Result<(), CliError> {
-        writeln!(out, "Sending HID data to G6 ...")?;
         for r in reports {
             if debug {
-                writeln!(out, "00{}", hex(r))?;
+                writeln!(out, "  > 00{}", hex(r))?;
             }
             h.write_report(r).map_err(device_error)?;
             loop {
@@ -98,30 +90,31 @@ impl HidTransport {
                     break;
                 }
                 let list: Vec<String> = response.iter().map(u8::to_string).collect();
-                writeln!(out, "Response: [{}]", list.join(", "))?;
+                writeln!(out, "  < [{}]", list.join(", "))?;
             }
         }
-        writeln!(out, "Sending HID data to G6: ok.")?;
+        writeln!(
+            out,
+            "sent {} HID {}",
+            reports.len(),
+            plural(reports.len(), "report", "reports")
+        )?;
         Ok(())
     }
 
     fn print_open_failure(p: &str, e: &CliError, out: &mut dyn Write) -> Result<(), CliError> {
+        writeln!(out, "could not open the G6 at {p}: {e}")?;
         writeln!(
             out,
-            "Unable to open a connection to the device by path: {p}"
+            "On Linux this usually means the current user may not access the device. A file in /etc/udev/rules.d/ \
+             with this line grants access:"
         )?;
-        writeln!(out, "{e}")?;
-        writeln!(out, "\nAre the udev rules set and used by the kernel?")?;
+        writeln!(out, "  {UDEV_RULE}")?;
         writeln!(
             out,
-            "Create a udev-rule file at `/etc/udev/rules.d/50-soundblaster-x-g6.rules` with the following content:"
+            "Reload the rules afterwards with `sudo udevadm control --reload-rules` and `sudo udevadm trigger`, \
+             then replug the G6 if it still fails."
         )?;
-        writeln!(out, "{UDEV_RULE}")?;
-        writeln!(
-            out,
-            "\nIf the file already exists, it might not be used by the kernel. Try to reload the configuration with:"
-        )?;
-        writeln!(out, "`sudo udevadm trigger`")?;
         Ok(())
     }
 }
@@ -138,10 +131,6 @@ impl HidTransport {
         if due {
             self.hid_checked_at = Some(Instant::now());
             let p = self.path_repr();
-            writeln!(
-                out,
-                "About to check availability of HID interface at path: {p} ..."
-            )?;
             match detect_hid(&mut self.hid, out) {
                 Ok(found) => {
                     self.hid_available = found == self.path;
@@ -150,16 +139,10 @@ impl HidTransport {
                     } else {
                         "unavailable"
                     };
-                    writeln!(
-                        out,
-                        "About to check availability of HID interface at path: {p}: {state}"
-                    )?;
+                    writeln!(out, "HID interface {p} is {state}")?;
                 }
                 Err(_) => {
-                    writeln!(
-                        err,
-                        "Failed to check availability of HID interface at path: {p}"
-                    )?;
+                    writeln!(err, "could not check the HID interface {p}")?;
                     self.hid_available = false;
                 }
             }
@@ -194,28 +177,25 @@ impl Transport for HidTransport {
             return Self::write_reports(h, reports, self.debug, out);
         }
         let p = self.path_repr();
-        writeln!(out, "Opening the device '{p}' ...")?;
         let debug = self.debug;
         let sent = (|| -> Result<(), CliError> {
             let h = self.hid.open(&self.path).map_err(device_error)?;
-            writeln!(out, "Opening the device '{p}': ok.")?;
             let [manufacturer, product, serial] =
-                h.strings().map(|s| s.unwrap_or_else(|| "None".into()));
-            writeln!(out, "Manufacturer: '{manufacturer}'")?;
-            writeln!(out, "Product: '{product}'")?;
-            writeln!(out, "Serial No: '{serial}'")?;
+                h.strings().map(|s| s.unwrap_or_else(|| "unknown".into()));
+            writeln!(
+                out,
+                "opened {p}: manufacturer {manufacturer}, product {product}, serial {serial}"
+            )?;
             let written = h
                 .set_nonblocking()
                 .map_err(device_error)
                 .and_then(|()| Self::write_reports(&h, reports, debug, out));
-            writeln!(out, "Closing the device ...")?;
             drop(h);
-            writeln!(out, "Closing the device: ok.")?;
             written
         })();
         match sent {
             Ok(()) => Ok(()),
-            // Python prints this and carries on: its IOError handler doesn't re-raise
+            // reported and then carried on with, so the exit code stays 0
             Err(e) => Self::print_open_failure(&p, &e, out),
         }
     }

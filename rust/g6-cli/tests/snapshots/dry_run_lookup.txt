@@ -1,0 +1,21 @@
+# found
+G6 found, HID path b'/dev/hidraw3'
+dry run: skipping the HID availability check (device b'/dev/hidraw3')
+dry run: would send 2 HID reports to device b'/dev/hidraw3'
+[stderr]
+[exit 0]
+
+# none
+dry run: no G6 found, carrying on without a device. Reason: no USB device 041e:3256 found; is the G6 plugged in, and may this user access it? (Linux needs a udev rule)
+dry run: skipping the HID availability check (device none)
+dry run: would send 2 HID reports to device none
+[stderr]
+[exit 0]
+
+# no_interface
+dry run: no G6 found, carrying on without a device. Reason: The SoundBlaster X G6 device could be found having vendor_id='0x41e' and product_id='0x3256'. But the required HID interface does not seem to be available. Something is wrong here, and thus, the program execution is terminated!
+dry run: skipping the HID availability check (device none)
+dry run: would send 2 HID reports to device none
+[stderr]
+[exit 0]
+

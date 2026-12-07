@@ -1,5 +1,5 @@
-//! The `g6` command line, a port of Python's `soundblaster-x-g6-cli`. The device sits behind [`transport::Transport`]
-//! and the rest of the system behind [`env::Env`], so the whole flow runs in tests without a G6.
+//! The `g6` command line. The device sits behind [`transport::Transport`] and the rest of the system behind
+//! [`env::Env`], so the whole flow runs in tests without a G6.
 
 #![forbid(unsafe_code)]
 
@@ -17,16 +17,15 @@ use std::fmt;
 use std::io::{self, Write};
 
 use g6_proto::packet::ProtoError;
-use g6_proto::pyfmt::py_str_repr;
 
 pub use args::VERSION;
 
 /// Why a run stopped early.
 #[derive(Debug)]
 pub enum CliError {
-    /// Exit with this code; what to say has been said (argparse's `--help`, usage errors).
+    /// Exit with this code; whatever there was to say has been said (`--help`, usage errors).
     Exit(i32),
-    /// Print `error: {message}` and exit with 1, as Python's `cli_entry` does for the errors it expects.
+    /// Print `error: {message}` and exit with 1.
     Msg(String),
 }
 
@@ -65,8 +64,8 @@ impl From<ProtoError> for CliError {
     }
 }
 
-/// What `main` does with how a run ended (Python's `cli_entry`): prints `error: ...` on `err` for the errors it
-/// expects, and returns the process exit code.
+/// What `main` does with how a run ended: prints `error: ...` on `err` for a message error, and returns the
+/// process exit code.
 pub fn finish(result: Result<(), CliError>, err: &mut dyn Write) -> i32 {
     match result {
         Ok(()) => 0,
@@ -79,22 +78,22 @@ pub fn finish(result: Result<(), CliError>, err: &mut dyn Write) -> i32 {
     }
 }
 
-/// How Python prints an `OSError` about `path` for the common cases; other errors keep Rust's wording.
+/// A file problem as one line: the path, then what went wrong.
 pub fn os_error_text(e: &io::Error, path: &str) -> String {
-    let (errno, what) = match e.kind() {
-        io::ErrorKind::NotFound => (2, "No such file or directory"),
-        io::ErrorKind::PermissionDenied => (13, "Permission denied"),
-        io::ErrorKind::IsADirectory => (21, "Is a directory"),
-        _ => return format!("{e}: {}", py_str_repr(path)),
+    let reason = match e.kind() {
+        io::ErrorKind::NotFound => "no such file or directory".to_string(),
+        io::ErrorKind::PermissionDenied => "permission denied".to_string(),
+        io::ErrorKind::IsADirectory => "is a directory".to_string(),
+        _ => e.to_string(),
     };
-    format!("[Errno {errno}] {what}: {}", py_str_repr(path))
+    format!("{path}: {reason}")
 }
 
 pub fn os_error(e: &io::Error, path: &str) -> CliError {
     CliError::Msg(os_error_text(e, path))
 }
 
-/// Where a run prints: Python's `sys.stdout` and `sys.stderr`.
+/// Where a run prints: standard output and standard error.
 pub struct Io<'a> {
     pub out: &'a mut dyn Write,
     pub err: &'a mut dyn Write,

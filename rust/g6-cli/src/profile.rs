@@ -1,5 +1,5 @@
-//! Settings profiles (Python: `g6_profile.py`): what the G6 reports, saved as a JSON map of CLI settings, and turned
-//! back into the same command-line arguments when loaded. Only the settings in [`PROFILE_FLAGS`] are accepted, so
+//! Settings profiles: what the G6 reports, saved as a JSON map of CLI settings, and turned back into the same
+//! command-line arguments when loaded. Only the settings in [`PROFILE_FLAGS`] are accepted, so
 //! a profile can't switch the output, reload drivers or start an effect.
 
 use std::path::Path;
@@ -174,7 +174,8 @@ pub fn profile_to_argv(profile: &PyVal) -> Result<Vec<String>, String> {
         }
         _ => {
             return Err(format!(
-                "not a G6 profile (expected {{\"g6_profile\": {PROFILE_VERSION}, \"settings\": {{...}}}})"
+                "this is not a G6 profile file (it must be an object with \"g6_profile\": {PROFILE_VERSION} and a \
+                 \"settings\" object)"
             ));
         }
     };
@@ -185,7 +186,10 @@ pub fn profile_to_argv(profile: &PyVal) -> Result<Vec<String>, String> {
         .collect();
     if !unknown.is_empty() {
         unknown.sort_unstable();
-        return Err(format!("not a profile setting: {}", unknown.join(", ")));
+        return Err(format!(
+            "settings that a profile cannot hold: {}",
+            unknown.join(", ")
+        ));
     }
     let mut argv = Vec::new();
     for flag in PROFILE_FLAGS {
@@ -196,12 +200,17 @@ pub fn profile_to_argv(profile: &PyVal) -> Result<Vec<String>, String> {
             match value {
                 PyVal::Bool(true) => argv.push(format!("--{flag}")),
                 PyVal::Bool(false) => {}
-                v => return Err(format!("{flag}: expected true or false, got {}", v.repr())),
+                v => {
+                    return Err(format!(
+                        "{flag}: expected true or false, found {}",
+                        v.repr()
+                    ));
+                }
             }
         } else if flag == "eq-band" {
             let PyVal::List(pairs) = value else {
                 return Err(format!(
-                    "eq-band: expected a list of [band, dB] pairs, got {}",
+                    "eq-band: expected a list of [band, dB] pairs, found {}",
                     value.repr()
                 ));
             };
@@ -210,7 +219,12 @@ pub fn profile_to_argv(profile: &PyVal) -> Result<Vec<String>, String> {
                     PyVal::List(p) if p.len() == 2 => {
                         argv.extend(["--eq-band".to_string(), p[0].py_str(), p[1].py_str()]);
                     }
-                    _ => return Err(format!("eq-band: expected [band, dB], got {}", pair.repr())),
+                    _ => {
+                        return Err(format!(
+                            "eq-band: expected [band, dB], found {}",
+                            pair.repr()
+                        ));
+                    }
                 }
             }
         } else {
@@ -218,15 +232,15 @@ pub fn profile_to_argv(profile: &PyVal) -> Result<Vec<String>, String> {
                 PyVal::Str(_) | PyVal::Int(_) | PyVal::Float(_) => {
                     argv.extend([format!("--{flag}"), value.py_str()]);
                 }
-                v => return Err(format!("{flag}: unsupported value {}", v.repr())),
+                v => return Err(format!("{flag}: cannot use the value {}", v.repr())),
             }
         }
     }
     Ok(argv)
 }
 
-/// The file text `json.dump(profile, f, indent=2)` plus a newline writes in text mode: `\r\n` line ends on
-/// Windows, as Python's text mode writes them there.
+/// The file text of a profile: JSON indented by two spaces and a final newline, with CRLF line ends on
+/// Windows.
 pub fn profile_file_text(profile: &PyVal) -> String {
     let text = dumps_indent2(profile) + "\n";
     if cfg!(windows) {
@@ -241,7 +255,7 @@ pub fn save_profile(path: &str, status: &DeviceStatus) -> Result<PyVal, CliError
     let profile = profile_from_status(status);
     if settings_len(&profile) == 0 {
         return Err(CliError::msg(
-            "the G6 reported no settings, nothing to save",
+            "the G6 reported no settings, so there is nothing to save",
         ));
     }
     std::fs::write(Path::new(path), profile_file_text(&profile)).map_err(|e| os_error(&e, path))?;
