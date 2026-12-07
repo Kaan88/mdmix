@@ -17,6 +17,14 @@
 #ifndef OutDir
   #define OutDir "..\dist"
 #endif
+; VersionInfoVersion takes only numbers: cut a pre-release or build suffix (0.2.0-alpha.1 -> 0.2.0).
+#define NumVer AppVersion
+#if Pos("-", NumVer) > 0
+  #define NumVer Copy(NumVer, 1, Pos("-", NumVer) - 1)
+#endif
+#if Pos("+", NumVer) > 0
+  #define NumVer Copy(NumVer, 1, Pos("+", NumVer) - 1)
+#endif
 #define AppName "mdmix"
 #define AppExe "g6-gui.exe"
 #define RunValue "mdmix G6"
@@ -34,7 +42,7 @@ AppPublisher=Kaan88
 AppPublisherURL=https://github.com/Kaan88/mdmix
 AppSupportURL=https://github.com/Kaan88/mdmix/issues
 AppUpdatesURL=https://github.com/Kaan88/mdmix/releases
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#NumVer}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
