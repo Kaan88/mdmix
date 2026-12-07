@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use g6_proto::effects::{Effect, LevelFollower, MUSIC_FLOOR_DB, effect_frame, level_to_brightness};
 use g6_proto::eq_presets;
-use g6_proto::model::SbxFeature;
+use g6_proto::model::SbxControl;
 use g6_proto::params::EQ_BAND_LABELS;
 use g6_proto::status::{DeviceStatus, collect_status};
 use g6_proto::wire::{pad_report, unhex};
@@ -136,7 +136,7 @@ fn eq_preset_lookup() {
 fn status_json(s: &DeviceStatus) -> Value {
     let sbx = s.sbx.map(|states| {
         let mut m = serde_json::Map::new();
-        for (e, st) in SbxFeature::ALL.iter().zip(states) {
+        for (e, st) in SbxControl::ALL.iter().zip(states) {
             m.insert(
                 e.key().into(),
                 json!({"enabled": st.enabled, "level": st.level}),

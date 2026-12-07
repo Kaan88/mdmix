@@ -7,7 +7,7 @@
 //! ([`Memory::to_text`]) lets it keep them between runs.
 
 use crate::commands;
-use crate::model::{ModeSwitch, Output, SbxFeature};
+use crate::model::{ModeSwitch, Output, SbxControl};
 use crate::numtext::{float_text, parse_float};
 use crate::params;
 use crate::status::DeviceStatus;
@@ -16,7 +16,7 @@ use crate::wire::{HidReport, ProtoError};
 /// One output's settings; `None` is a value that could not be read, and is not written back.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct OutputSettings {
-    /// In [`SbxFeature::ALL`] order.
+    /// In [`SbxControl::ALL`] order.
     pub sbx: [Option<bool>; 5],
     pub sbx_master: Option<bool>,
     pub eq: Option<bool>,
@@ -28,7 +28,7 @@ impl OutputSettings {
     /// The settings in a status read.
     pub fn from_status(s: &DeviceStatus) -> OutputSettings {
         OutputSettings {
-            sbx: SbxFeature::ALL.map(|f| s.sbx_effect(f).and_then(|e| e.enabled)),
+            sbx: SbxControl::ALL.map(|f| s.sbx_effect(f).and_then(|e| e.enabled)),
             sbx_master: s.sbx_enabled,
             eq: s.eq_enabled,
             eq_preamp_db: s.eq_preamp_db.filter(|db| in_range(*db)),
@@ -69,7 +69,7 @@ fn in_range(db: f64) -> bool {
 /// The gains go through the EQ writes' range check, so a value out of range is refused, never sent.
 pub fn restore(s: &OutputSettings) -> Result<Vec<HidReport>, ProtoError> {
     let mut out = Vec::new();
-    for f in SbxFeature::ALL {
+    for f in SbxControl::ALL {
         if let Some(on) = s.sbx[f.index()] {
             out.extend(commands::sbx_switch(f, on));
         }

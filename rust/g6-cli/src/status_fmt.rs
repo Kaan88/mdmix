@@ -5,7 +5,7 @@
 
 use crate::pyval::{PyVal, dumps_indent2};
 use g6_osaudio::{EndpointEntry, Mixer, format_mixer_rows};
-use g6_proto::model::{DacFilter, SbxFeature};
+use g6_proto::model::{DacFilter, SbxControl};
 use g6_proto::numtext::short_g;
 use g6_proto::params::EQ_BAND_LABELS;
 use g6_proto::status::DeviceStatus;
@@ -74,7 +74,7 @@ pub fn mixer_to_pyval(m: &Mixer) -> PyVal {
 pub fn status_to_pyval_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>) -> PyVal {
     let sbx = opt(st.sbx.as_ref(), |effects| {
         PyVal::Dict(
-            SbxFeature::ALL
+            SbxControl::ALL
                 .iter()
                 .zip(effects)
                 .map(|(e, state)| {
@@ -241,19 +241,19 @@ pub fn format_status_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>, as_jso
         ("scout mode", switch(st.scout_mode)),
     ];
     if let Some(effects) = &st.sbx {
-        for (effect, state) in SbxFeature::ALL.iter().zip(effects) {
+        for (effect, state) in SbxControl::ALL.iter().zip(effects) {
             let mut value = format!("{}, level {}", on_off(state.enabled), level(state.level));
-            if *effect == SbxFeature::SmartVolume
+            if *effect == SbxControl::SmartVolume
                 && let Some(mode) = st.smart_volume_mode.as_ref().filter(|m| !m.is_empty())
             {
                 value += &format!(", preset {mode}");
             }
             let label = match effect {
-                SbxFeature::Surround => "surround",
-                SbxFeature::Crystalizer => "crystalizer",
-                SbxFeature::Bass => "bass",
-                SbxFeature::SmartVolume => "smart volume",
-                SbxFeature::DialogPlus => "Dialog+",
+                SbxControl::Surround => "surround",
+                SbxControl::Crystalizer => "crystalizer",
+                SbxControl::Bass => "bass",
+                SbxControl::SmartVolume => "smart volume",
+                SbxControl::DialogPlus => "Dialog+",
             };
             sbx.push((label, Cell::Text(value)));
         }

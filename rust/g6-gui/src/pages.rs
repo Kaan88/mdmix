@@ -7,7 +7,7 @@
 use std::time::Instant;
 
 use g6_proto::effects::Effect;
-use g6_proto::model::SbxFeature;
+use g6_proto::model::SbxControl;
 use g6_proto::params::{EQ_BAND_LABELS, EQ_GAIN_MAX_DB, EQ_GAIN_MIN_DB};
 use g6_proto::status::DeviceStatus;
 use mdshared_ui::gfx::{Face, Painter, Rect, Rgb, mix};
@@ -145,21 +145,21 @@ pub fn cards(
 
 // ---- SBX ---------------------------------------------------------------------------------------
 
-pub(crate) const EFFECTS: [(SbxFeature, &str, &str); 5] = [
-    (SbxFeature::Surround, "Surround", "Widens the sound stage."),
+pub(crate) const EFFECTS: [(SbxControl, &str, &str); 5] = [
+    (SbxControl::Surround, "Surround", "Widens the sound stage."),
     (
-        SbxFeature::Crystalizer,
+        SbxControl::Crystalizer,
         "Crystalizer",
         "Brings back detail in compressed music.",
     ),
-    (SbxFeature::Bass, "Bass", "Adds weight to low notes."),
+    (SbxControl::Bass, "Bass", "Adds weight to low notes."),
     (
-        SbxFeature::SmartVolume,
+        SbxControl::SmartVolume,
         "Smart Volume",
         "Evens out loud and quiet parts.",
     ),
     (
-        SbxFeature::DialogPlus,
+        SbxControl::DialogPlus,
         "Dialog+",
         "Lifts voices over the background.",
     ),
@@ -194,7 +194,7 @@ fn sbx(m: &Model) -> Vec<Card<'static>> {
             )
             .item(),
         ];
-        if effect == SbxFeature::SmartVolume {
+        if effect == SbxControl::SmartVolume {
             let sel = facts::index_of(&facts::SMART_MODES, s.smart_volume_mode.as_deref());
             items.push(
                 row(

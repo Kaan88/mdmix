@@ -172,7 +172,7 @@ impl DecoderMode {
 
 /// The five SBX features. Each has an on/off parameter and a level parameter (0..1 for 0..100 %).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SbxFeature {
+pub enum SbxControl {
     Surround,
     Crystalizer,
     Bass,
@@ -180,49 +180,49 @@ pub enum SbxFeature {
     DialogPlus,
 }
 
-impl SbxFeature {
+impl SbxControl {
     /// The order the status lists them in (and the JSON keeps), which is also the order SBC re-sends their switches
     /// in after an output change.
-    pub const ALL: [SbxFeature; 5] = [
-        SbxFeature::Surround,
-        SbxFeature::Crystalizer,
-        SbxFeature::Bass,
-        SbxFeature::SmartVolume,
-        SbxFeature::DialogPlus,
+    pub const ALL: [SbxControl; 5] = [
+        SbxControl::Surround,
+        SbxControl::Crystalizer,
+        SbxControl::Bass,
+        SbxControl::SmartVolume,
+        SbxControl::DialogPlus,
     ];
 
     pub fn switch(self) -> Param {
         match self {
-            SbxFeature::Surround => params::SURROUND,
-            SbxFeature::Crystalizer => params::CRYSTALIZER,
-            SbxFeature::Bass => params::BASS,
-            SbxFeature::SmartVolume => params::SMART_VOLUME,
-            SbxFeature::DialogPlus => params::DIALOG_PLUS,
+            SbxControl::Surround => params::SURROUND,
+            SbxControl::Crystalizer => params::CRYSTALIZER,
+            SbxControl::Bass => params::BASS,
+            SbxControl::SmartVolume => params::SMART_VOLUME,
+            SbxControl::DialogPlus => params::DIALOG_PLUS,
         }
     }
 
     pub fn level(self) -> Param {
         match self {
-            SbxFeature::Surround => params::SURROUND_LEVEL,
-            SbxFeature::Crystalizer => params::CRYSTALIZER_LEVEL,
-            SbxFeature::Bass => params::BASS_LEVEL,
-            SbxFeature::SmartVolume => params::SMART_VOLUME_LEVEL,
-            SbxFeature::DialogPlus => params::DIALOG_PLUS_LEVEL,
+            SbxControl::Surround => params::SURROUND_LEVEL,
+            SbxControl::Crystalizer => params::CRYSTALIZER_LEVEL,
+            SbxControl::Bass => params::BASS_LEVEL,
+            SbxControl::SmartVolume => params::SMART_VOLUME_LEVEL,
+            SbxControl::DialogPlus => params::DIALOG_PLUS_LEVEL,
         }
     }
 
     /// The key in the status JSON.
     pub fn key(self) -> &'static str {
         match self {
-            SbxFeature::Surround => "surround",
-            SbxFeature::Crystalizer => "crystalizer",
-            SbxFeature::Bass => "bass",
-            SbxFeature::SmartVolume => "smart_volume",
-            SbxFeature::DialogPlus => "dialog_plus",
+            SbxControl::Surround => "surround",
+            SbxControl::Crystalizer => "crystalizer",
+            SbxControl::Bass => "bass",
+            SbxControl::SmartVolume => "smart_volume",
+            SbxControl::DialogPlus => "dialog_plus",
         }
     }
 
-    /// Position in [`SbxFeature::ALL`].
+    /// Position in [`SbxControl::ALL`].
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|f| *f == self).expect("listed")
     }

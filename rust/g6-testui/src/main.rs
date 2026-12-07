@@ -15,7 +15,7 @@ use g6_cli::hid_transport::{HidTransport, USB_NOT_BUILT};
 use g6_cli::status_fmt::format_status;
 use g6_cli::transport::Transport;
 use g6_proto::eq_presets;
-use g6_proto::model::{DacFilter, DecoderMode, Output, SbxFeature};
+use g6_proto::model::{DacFilter, DecoderMode, Output, SbxControl};
 use g6_proto::plan::{Host, Request, SbxSetting};
 use g6_proto::status::DeviceStatus;
 use g6_proto::wire::{Batch, ProtoError};
@@ -329,7 +329,7 @@ impl App {
             }
         });
         egui::Grid::new("sbx").num_columns(2).show(ui, |ui| {
-            for (i, effect) in SbxFeature::ALL.into_iter().enumerate() {
+            for (i, effect) in SbxControl::ALL.into_iter().enumerate() {
                 let state = st.sbx_effect(effect).unwrap_or_default();
                 let name = effect_label(effect);
                 let flag = effect_flag(effect);
@@ -504,24 +504,24 @@ fn enabled(on: bool) -> &'static str {
     if on { "Enabled" } else { "Disabled" }
 }
 
-fn effect_label(e: SbxFeature) -> &'static str {
+fn effect_label(e: SbxControl) -> &'static str {
     match e {
-        SbxFeature::Surround => "Surround",
-        SbxFeature::Crystalizer => "Crystalizer",
-        SbxFeature::Bass => "Bass",
-        SbxFeature::SmartVolume => "Smart Volume",
-        SbxFeature::DialogPlus => "Dialog+",
+        SbxControl::Surround => "Surround",
+        SbxControl::Crystalizer => "Crystalizer",
+        SbxControl::Bass => "Bass",
+        SbxControl::SmartVolume => "Smart Volume",
+        SbxControl::DialogPlus => "Dialog+",
     }
 }
 
 /// The CLI flag for the effect's switch; its level flag adds `-value`. Only shown in the log.
-fn effect_flag(e: SbxFeature) -> &'static str {
+fn effect_flag(e: SbxControl) -> &'static str {
     match e {
-        SbxFeature::Surround => "sbx-surround",
-        SbxFeature::Crystalizer => "sbx-crystalizer",
-        SbxFeature::Bass => "sbx-bass",
-        SbxFeature::SmartVolume => "sbx-smart-volume",
-        SbxFeature::DialogPlus => "sbx-dialog-plus",
+        SbxControl::Surround => "sbx-surround",
+        SbxControl::Crystalizer => "sbx-crystalizer",
+        SbxControl::Bass => "sbx-bass",
+        SbxControl::SmartVolume => "sbx-smart-volume",
+        SbxControl::DialogPlus => "sbx-dialog-plus",
     }
 }
 

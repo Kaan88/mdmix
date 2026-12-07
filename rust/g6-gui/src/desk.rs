@@ -990,7 +990,7 @@ mod tests {
         let before = rig
             .m
             .status
-            .sbx_effect(g6_proto::model::SbxFeature::Surround)
+            .sbx_effect(g6_proto::model::SbxControl::Surround)
             .unwrap()
             .level;
         let c = rig.act(Setting::EffectLevel(0), Val::Int(62), Phase::Click);

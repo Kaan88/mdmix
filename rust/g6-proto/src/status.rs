@@ -3,7 +3,7 @@
 
 use crate::commands::{MIC_BOOSTS, MODE_REGISTER_QUERY};
 use crate::model::{
-    DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxFeature, SmartVolumeMode,
+    DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxControl, SmartVolumeMode,
 };
 use crate::numtext::{float_text, round_decimals, round_even, short_g};
 use crate::params::{self, Param};
@@ -62,7 +62,7 @@ pub struct DeviceStatus {
     pub rgb_enabled: Option<bool>,
     pub ring_enabled: Option<bool>,
     pub mode_flags: Option<(u8, u8)>,
-    /// One entry per feature, in [`SbxFeature::ALL`] order.
+    /// One entry per feature, in [`SbxControl::ALL`] order.
     pub sbx: Option<[SbxState; 5]>,
     pub smart_volume_mode: Option<String>,
     pub eq_enabled: Option<bool>,
@@ -79,7 +79,7 @@ pub struct DeviceStatus {
 }
 
 impl DeviceStatus {
-    pub fn sbx_effect(&self, f: SbxFeature) -> Option<SbxState> {
+    pub fn sbx_effect(&self, f: SbxControl) -> Option<SbxState> {
         self.sbx.map(|s| s[f.index()])
     }
 }
@@ -250,7 +250,7 @@ pub fn collect_status(mut query: impl FnMut(&[u8]) -> Option<HidReport>) -> Devi
             .as_ref()
             .and_then(|r| parse_param(r, p))
     };
-    let sbx = SbxFeature::ALL.map(|f| {
+    let sbx = SbxControl::ALL.map(|f| {
         let enabled = switch(read(f.switch()));
         SbxState {
             enabled,

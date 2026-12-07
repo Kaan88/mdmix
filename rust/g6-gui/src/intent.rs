@@ -13,7 +13,7 @@ use g6_osaudio::Flow;
 use g6_proto::effects::Effect;
 use g6_proto::eq_presets;
 use g6_proto::model::{
-    DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxFeature, SmartVolumeMode,
+    DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxControl, SmartVolumeMode,
 };
 use g6_proto::params::{EQ_BAND_LABELS, EQ_GAIN_MAX_DB, EQ_GAIN_MIN_DB};
 use g6_proto::plan::Action;
@@ -24,7 +24,7 @@ use crate::model::{MONITORING, MixerView, Model, RECORDING};
 use crate::prefs::SavedEffect;
 use crate::worker::{Cmd, EffectRun};
 
-/// One device setting the window can write. Effects and bands are by index into `SbxFeature::ALL` and
+/// One device setting the window can write. Effects and bands are by index into `SbxControl::ALL` and
 /// `EQ_BAND_LABELS`; the mixer strips are by index into [`RECORDING`] and [`MONITORING`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Setting {
@@ -134,7 +134,7 @@ pub fn hex_of(rgb: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-/// The SBX effects' names, in `SbxFeature::ALL` order.
+/// The SBX effects' names, in `SbxControl::ALL` order.
 pub const EFFECT_NAMES: [&str; 5] = ["Surround", "Crystalizer", "Bass", "Smart Volume", "Dialog+"];
 #[cfg(test)]
 const EFFECT_FLAGS: [&str; 5] = [
@@ -200,8 +200,8 @@ fn strip_mut(list: &mut [crate::model::Strip], i: u8) -> &mut crate::model::Stri
         .expect("a strip index within its list")
 }
 
-fn effect(i: u8) -> SbxFeature {
-    SbxFeature::ALL[usize::from(i).min(4)]
+fn effect(i: u8) -> SbxControl {
+    SbxControl::ALL[usize::from(i).min(4)]
 }
 
 #[cfg(test)]
@@ -695,7 +695,7 @@ impl Setting {
                 // Normal also sets the Smart Volume level to 50 % (the write sends 96 05 = 0.5 after it)
                 if idx == 0 {
                     let mut all = s.sbx.unwrap_or_default();
-                    all[SbxFeature::SmartVolume.index()].level = Some(50);
+                    all[SbxControl::SmartVolume.index()].level = Some(50);
                     s.sbx = Some(all);
                 }
             }
@@ -1406,7 +1406,7 @@ mod tests {
     fn normal_and_spdif_direct_show_their_side_effects_at_once() {
         let mut m = Sample::Live.model();
         Setting::SmartMode.put(Val::Int(0), &mut m);
-        let sv = m.status.sbx_effect(SbxFeature::SmartVolume).unwrap();
+        let sv = m.status.sbx_effect(SbxControl::SmartVolume).unwrap();
         assert_eq!(sv.level, Some(50));
         m.status.direct_mode = Some(true);
         Setting::SpdifDirect.put(Val::On(true), &mut m);

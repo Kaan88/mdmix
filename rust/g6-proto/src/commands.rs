@@ -5,7 +5,7 @@
 
 use crate::curves;
 use crate::model::{
-    AudioUnit, Channels, DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxFeature,
+    AudioUnit, Channels, DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxControl,
     SmartVolumeMode,
 };
 use crate::params::{self, Param};
@@ -106,11 +106,11 @@ fn percent_of(p: Param, percent: i64, what: &str) -> Result<Vec<HidReport>, Prot
     Ok(pair(params::write(p, (percent as f64 / 100.0) as f32)))
 }
 
-pub fn sbx_switch(f: SbxFeature, on: bool) -> Vec<HidReport> {
+pub fn sbx_switch(f: SbxControl, on: bool) -> Vec<HidReport> {
     pair(params::write_switch(f.switch(), on))
 }
 
-pub fn sbx_level(f: SbxFeature, percent: i64) -> Result<Vec<HidReport>, ProtoError> {
+pub fn sbx_level(f: SbxControl, percent: i64) -> Result<Vec<HidReport>, ProtoError> {
     percent_of(f.level(), percent, "an SBX level")
 }
 

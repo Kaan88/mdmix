@@ -8,7 +8,7 @@ use crate::commands as cmd;
 use crate::eq_presets;
 use crate::memory::{self, OutputSettings};
 use crate::model::{
-    AudioUnit, Channels, DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxFeature,
+    AudioUnit, Channels, DacFilter, DecoderMode, MicEqPreset, ModeSwitch, Output, SbxControl,
     SmartVolumeMode,
 };
 use crate::numtext::{parse_float, quoted};
@@ -71,7 +71,7 @@ pub struct Request {
     pub mic_smart_volume: Option<bool>,
     pub mic_eq: Option<bool>,
     pub mic_eq_preset: Option<MicEqPreset>,
-    /// In [`SbxFeature::ALL`] order.
+    /// In [`SbxControl::ALL`] order.
     pub sbx_effects: [SbxSetting; 5],
     pub smart_volume_mode: Option<SmartVolumeMode>,
     pub sbx: Option<bool>,
@@ -120,8 +120,8 @@ pub enum Action {
     MicSmartVolume(bool),
     MicEq(bool),
     MicEqPreset(MicEqPreset),
-    SbxSwitch(SbxFeature, bool),
-    SbxLevel(SbxFeature, i64),
+    SbxSwitch(SbxControl, bool),
+    SbxLevel(SbxControl, i64),
     SmartVolumeMode(SmartVolumeMode),
     ModeSwitch(ModeSwitch, bool),
     Eq(bool),
@@ -212,10 +212,10 @@ impl Request {
         v.extend(self.mic_eq_preset.map(A::MicEqPreset));
 
         // SBX features, switch before level; Smart Volume's mode follows its level
-        for (f, s) in SbxFeature::ALL.into_iter().zip(self.sbx_effects) {
+        for (f, s) in SbxControl::ALL.into_iter().zip(self.sbx_effects) {
             v.extend(s.enabled.map(|x| A::SbxSwitch(f, x)));
             v.extend(s.level.map(|x| A::SbxLevel(f, x)));
-            if f == SbxFeature::SmartVolume {
+            if f == SbxControl::SmartVolume {
                 v.extend(self.smart_volume_mode.map(A::SmartVolumeMode));
             }
         }

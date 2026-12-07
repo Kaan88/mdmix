@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::pyval::{LoadError, PyVal, decode_text_file, dumps_indent2, loads};
 use crate::{CliError, os_error};
-use g6_proto::model::{DacFilter, MicEqPreset, SbxFeature};
+use g6_proto::model::{DacFilter, MicEqPreset, SbxControl};
 use g6_proto::params::EQ_BAND_LABELS;
 use g6_proto::status::DeviceStatus;
 
@@ -54,7 +54,7 @@ fn ed(v: bool) -> PyVal {
 }
 
 /// The CLI flag of an SBX effect ("sbx-smart-volume").
-fn sbx_flag(effect: SbxFeature) -> String {
+fn sbx_flag(effect: SbxControl) -> String {
     format!("sbx-{}", effect.key().replace('_', "-"))
 }
 
@@ -92,7 +92,7 @@ pub fn profile_from_status(st: &DeviceStatus) -> PyVal {
     put_bool(&mut put, "sbx", st.sbx_enabled);
     put_bool(&mut put, "scout-mode", st.scout_mode);
     if let Some(effects) = &st.sbx {
-        for (effect, state) in SbxFeature::ALL.into_iter().zip(effects) {
+        for (effect, state) in SbxControl::ALL.into_iter().zip(effects) {
             let flag = sbx_flag(effect);
             put_bool(&mut put, &flag, state.enabled);
             if let Some(level) = state.level {
