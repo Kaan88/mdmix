@@ -593,7 +593,7 @@ impl Setting {
         // being away or Core Audio failing), not that it has another value.
         if self.is_mixer() {
             m.mixer.as_ref()?;
-            return self.current(m).map(|c| c == v);
+            return self.current(m).map(|c| mixer_close(self, c, v, m));
         }
         if self == Setting::EqPreset {
             // Only a curve this read answered says which preset is there.
@@ -910,6 +910,28 @@ impl Setting {
 
 use Action as A;
 
+/// Whether the mixer reads back `have` for the asked `want`. Windows quantises: a volume of 37% can read 36%, and a
+/// monitoring level snaps to its dB step, so one percent (half a step, in tenths of dB) off still counts as taken.
+fn mixer_close(s: Setting, have: Val, want: Val, m: &Model) -> bool {
+    let (Val::Int(h), Val::Int(w)) = (have, want) else {
+        return have == want;
+    };
+    let tol = match s {
+        Setting::MonitoringLevel(i) => {
+            let step = m
+                .mixer
+                .as_ref()
+                .and_then(|mx| mx.monitoring.get(usize::from(i)))
+                .and_then(|st| st.db_range)
+                .map_or(0.0, |r| r.step_db);
+            // Tenths of dB; at least one tenth so rounding of the reading itself is allowed for.
+            ((step * 10.0 / 2.0).ceil() as i64).max(1)
+        }
+        _ => 1,
+    };
+    (h - w).abs() <= tol
+}
+
 /// The run the worker streams for `effect`: the effect's own period (the CLI's default), the window's colour where
 /// the effect takes one, and the colour to put back when the effect stops. The window itself builds runs from the
 /// colour it shows ([`effect_cmds_in`]); this is the model's own colour, for the tests.
@@ -981,6 +1003,8 @@ pub fn effect_cmds_in(m: &mut Model, colour: Option<[u8; 3]>, s: Setting, v: Val
                     return Vec::new();
                 }
                 m.effect = Some(effect);
+                // The effect lights the LED, so the Lighting switch shows On while it runs.
+                m.status.rgb_enabled = Some(true);
                 vec![Cmd::Effect(run_in(effect, colour, m.music_wheel))]
             }
         },
@@ -1302,6 +1326,30 @@ mod tests {
         assert_eq!(m.effect, None);
         assert!(effect_cmds(&mut m, Setting::Effect, Val::Int(0)).is_empty());
         assert_eq!(Setting::Effect.current(&m), Some(Val::Int(0)));
+    }
+
+    #[test]
+    fn starting_an_effect_with_the_light_off_shows_the_light_on() {
+        let mut m = Sample::Busy.model();
+        m.effect = None;
+        m.status.rgb_enabled = Some(false);
+        effect_cmds(&mut m, Setting::Effect, Val::Int(1));
+        assert_eq!(Setting::Lighting.current(&m), Some(Val::On(true)));
+    }
+
+    #[test]
+    fn a_mixer_write_is_confirmed_within_what_windows_quantises() {
+        let m = Sample::Busy.model();
+        let mut m = m;
+        m.mixer.as_mut().unwrap().master.volume = Some(36);
+        assert_eq!(Setting::MasterVolume.confirmed(Val::Int(37), &m), Some(true));
+        assert_eq!(Setting::MasterVolume.confirmed(Val::Int(40), &m), Some(false));
+        let s = Setting::MonitoringLevel(0);
+        let step = m.mixer.as_ref().unwrap().monitoring[0].db_range.unwrap().step_db;
+        let half = (step * 10.0 / 2.0).ceil() as i64;
+        m.mixer.as_mut().unwrap().monitoring[0].db = Some(-30.0);
+        assert_eq!(s.confirmed(Val::Int(-300 + half), &m), Some(true));
+        assert_eq!(s.confirmed(Val::Int(-300 + half + 5), &m), Some(false));
     }
 
     /// A static colour, or the light going off, ends a running effect before the desk's own write, and puts no colour
