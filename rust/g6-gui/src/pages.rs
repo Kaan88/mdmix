@@ -935,7 +935,7 @@ fn microphone(m: &Model) -> Vec<Card<'static>> {
                 toggle_row("Mic EQ", mic_eq, live(Setting::MicEq)).item(),
                 preset_row.item(),
                 Item::Note(format!(
-                    "Voice Clarity: {}. The G6 turns it on by itself while any of these effects is on.",
+                    "Voice Clarity, as the G6 reports it: {}. It has no switch of its own; in the SBC captures it went off with the last of these effects.",
                     match s.voice_clarity {
                         Some(true) => "on",
                         Some(false) => "off",
