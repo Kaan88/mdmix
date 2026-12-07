@@ -1,5 +1,5 @@
 {
- "note": "SoundBlaster Command's G6 SBX profiles (%ProgramData%/Creative/SBCommand/Product/G6/Profiles, BaseProfile left out), in list order (SBC's Order field, then name). Settings Type 0 = speakers, 1 = headphones. Levels in percent (SBC stores 0..1); smart_volume_mode 0 Normal, 1 Loud, 2 Night.",
+ "note": "SoundBlaster Command's G6 SBX profiles (Profiles/*.json, BaseProfile left out), in list order (SBC's Order field, then name). Settings Type 0 = speakers, 1 = headphones. Levels in percent (SBC stores 0..1); smart_volume_mode 0 Normal, 1 Loud, 2 Night. Written by tools/gen_sbc_tables.py.",
  "profiles": {
   "Gaming": {
    "speakers": {
