@@ -478,6 +478,11 @@ pub struct Cli {
           help = "Left/right balance of What U Hear in Windows (-100 left only, 0 centred, 100 right only); --status shows it.")]
     pub mixer_recording_what_u_hear_balance: Option<i64>,
 
+    #[arg(long, help_heading = WINDOWS, value_name = "{all|FL|FR|C|LFE|BL|BR|SL|SR}",
+          value_parser = ["all", "FL", "FR", "C", "LFE", "BL", "BR", "SL", "SR"], hide_possible_values = true,
+          help = "Play a short burst of noise through the G6 playback endpoint on one channel, or on each channel of the current Windows speaker setup in turn (all), about 1.3 s per channel, at the Windows volume. Played by this program (WASAPI shared mode); nothing is sent to the G6.")]
+    pub playback_speaker_test: Option<String>,
+
     // Saved settings
     #[arg(long, help_heading = PROFILES, value_name = "FILE",
           help = "Read the G6's settings and store them in FILE.")]
@@ -816,6 +821,7 @@ impl Cli {
                 "mixer_recording_what_u_hear_balance",
                 i(&self.mixer_recording_what_u_hear_balance),
             ),
+            ("playback_speaker_test", s(&self.playback_speaker_test)),
             ("profile_save", s(&self.profile_save)),
             ("profile_load", s(&self.profile_load)),
             ("eq_preset_output", s(&self.eq_preset_output)),

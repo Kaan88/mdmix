@@ -202,6 +202,36 @@ pub fn set_speaker_setup(setup: SpeakerSetup) -> Result<(), String> {
     }
 }
 
+/// The speaker test: noise, one channel at a time, through the G6 playback endpoint (WASAPI shared mode, the
+/// endpoint's own format and speaker setup). `channel` is a short name from [`crate::signal::SPEAKER_BITS`] ("FL",
+/// "SR", ...) or `None` for every channel of the setup; about 1.3 s per channel. `report` hears each step.
+pub fn speaker_test(channel: Option<&str>, report: &mut dyn FnMut(&str)) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        crate::win_stream::speaker_test(channel, report)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (channel, report);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
+/// The voice test (SBC's Voice Morph "Test"): records `seconds` from the G6's External Mic and plays it back on the
+/// G6 playback endpoint, front left and right. The G6 applies its microphone effects (Voice Morph among them) on
+/// the capture path, so the recording already carries them.
+pub fn voice_test(seconds: f64, report: &mut dyn FnMut(&str)) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        crate::win_stream::voice_test(seconds, report)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (seconds, report);
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
 /// The Windows settings `--status` shows, `None` where there is nothing to read.
 pub fn read_settings() -> Option<OsSettings> {
     #[cfg(windows)]

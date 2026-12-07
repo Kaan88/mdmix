@@ -66,6 +66,27 @@ pub fn apply_os_settings(cli: &Cli, env: &mut dyn Env, io: &mut Io) -> Result<()
             writeln!(io.out, "Windows: balance of {name} set to {b:+}")?;
         }
     }
+    if let Some(which) = &cli.playback_speaker_test {
+        let channel = (which != "all").then_some(which.as_str());
+        if cli.dry_run {
+            writeln!(
+                io.out,
+                "dry run: would play the speaker test ({which}) on the G6"
+            )?;
+        } else {
+            let out = &mut *io.out;
+            let mut failed = None;
+            let r = env.speaker_test(channel, &mut |step| {
+                if let Err(e) = writeln!(out, "speaker test: {step}") {
+                    failed.get_or_insert(e);
+                }
+            });
+            done(r)?;
+            if let Some(e) = failed {
+                return Err(e.into());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -108,6 +129,7 @@ impl Cli {
     /// Drops every Windows setting (for [`Cli::needs_device`]).
     pub fn clear_os_settings(&mut self) {
         self.set_default_endpoint = None;
+        self.playback_speaker_test = None;
         self.playback_balance = None;
         self.mixer_recording_line_in_balance = None;
         self.mixer_recording_external_mic_balance = None;

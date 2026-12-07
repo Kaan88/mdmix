@@ -5231,6 +5231,20 @@
     "20"
    ],
    "hid": []
+  },
+  {
+   "argv": [
+    "--playback-speaker-test",
+    "all"
+   ],
+   "hid": []
+  },
+  {
+   "argv": [
+    "--playback-speaker-test",
+    "FL"
+   ],
+   "hid": []
   }
  ]
 }

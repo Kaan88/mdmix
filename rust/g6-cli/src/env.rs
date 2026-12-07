@@ -59,6 +59,15 @@ pub trait Env {
         let _ = setup;
         Err(OS_NOT_AVAILABLE.into())
     }
+    /// `--playback-speaker-test`: noise on one channel (`None`: each in turn) of the G6 playback endpoint.
+    fn speaker_test(
+        &mut self,
+        channel: Option<&str>,
+        report: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        let _ = (channel, report);
+        Err(OS_NOT_AVAILABLE.into())
+    }
     /// Where `--toggle-output` remembers the last state.
     fn toggle_state_path(&self) -> PathBuf;
     /// Where the output switch keeps each output's SBX switches and EQ (shared with the window).
@@ -192,6 +201,14 @@ impl Env for SystemEnv {
 
     fn set_speaker_setup(&mut self, setup: SpeakerSetup) -> Result<(), String> {
         g6_osaudio::settings::set_speaker_setup(setup)
+    }
+
+    fn speaker_test(
+        &mut self,
+        channel: Option<&str>,
+        report: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        g6_osaudio::settings::speaker_test(channel, report)
     }
 
     fn toggle_state_path(&self) -> PathBuf {

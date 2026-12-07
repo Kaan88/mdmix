@@ -76,6 +76,15 @@ impl Env for FakeOs {
         self.calls.push(format!("speakers {}", setup.name()));
         self.result()
     }
+    fn speaker_test(
+        &mut self,
+        channel: Option<&str>,
+        report: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        self.calls.push(format!("speaker test {channel:?}"));
+        report("playing noise on front left (FL)");
+        self.result()
+    }
     fn toggle_state_path(&self) -> PathBuf {
         unreachable!()
     }
@@ -234,4 +243,27 @@ fn speaker_layout_sets_the_windows_speaker_setup() {
     env.fail = true;
     let (r, _) = run(&["--playback-speakers-to-stereo"], &mut env);
     assert!(r.is_err());
+}
+
+#[test]
+fn speaker_test_plays_through_windows() {
+    let mut env = FakeOs::default();
+    let (r, out) = run(&["--playback-speaker-test", "all"], &mut env);
+    assert!(r.is_ok());
+    assert_eq!(env.calls, ["speaker test None"]);
+    assert_eq!(
+        out,
+        "speaker test: playing noise on front left (FL)
+"
+    );
+    let (r, _) = run(&["--playback-speaker-test", "SR"], &mut env);
+    assert!(r.is_ok());
+    assert_eq!(env.calls[1], "speaker test Some(\"SR\")");
+    let (_, out) = run(&["--dry-run", "--playback-speaker-test", "C"], &mut env);
+    assert_eq!(
+        out,
+        "dry run: would play the speaker test (C) on the G6
+"
+    );
+    assert_eq!(env.calls.len(), 2);
 }
