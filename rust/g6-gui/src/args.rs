@@ -89,14 +89,17 @@ impl ShotArgs {
             s += "desk-";
         }
         if let Some(d) = self.dialog {
-            s += if d == 0 {
-                "dialog-appearance-"
-            } else {
-                "dialog-device-"
+            s += match d {
+                0 => "dialog-appearance-",
+                1 => "dialog-device-",
+                _ => "dialog-windows-",
             };
         }
         if self.picker {
             s += "picker-";
+        }
+        if let Some(g) = self.gear {
+            s += &format!("gear{g}-");
         }
         s += self.page.key();
         s += if self.dark { "-dark" } else { "-light" };
