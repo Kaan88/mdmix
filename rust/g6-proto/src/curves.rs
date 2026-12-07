@@ -5,7 +5,8 @@
 //! - Recording (units 03, 04, 05, 06): every tenth step. 70..100 % match the drags in `g6-sbc-mit-c` (units 04 and
 //!   06, which also give every step from 68 to 100 %); units 03 and 05 sent the same values as 04 at the points
 //!   `g6-sbc-mit-a` shows. 100 % is +9 dB on both captured units.
-//! - Monitoring (units 09, 0a, 0c): every tenth step on the playback taper, except the top, which is per unit:
+//! - Monitoring (units 09, 0a, 0c): every tenth step on the playback taper (no capture confirms the points below
+//!   the top; line in and S/PDIF in sent other values at -0.4 .. -3 dB), except the top, which is per unit:
 //!   +9 dB for the mic (0a) and +0.125 dB for line in (09), both seen in `g6-sbc-mit-a`. S/PDIF in (0c) was never
 //!   seen at 100 % and keeps 0 dB.
 
@@ -55,8 +56,14 @@ fn tenth(p: usize) -> Option<usize> {
     p.is_multiple_of(10).then_some(p / 10)
 }
 
-fn monitor_top(_unit: AudioUnit) -> u16 {
-    0x0000
+/// The top of a monitoring unit: +9 dB for the mic and +0.125 dB for line in, as SBC sends them at 100 %
+/// (`g6-sbc-mit-a`, "Mixer"); S/PDIF in was not seen at the top and keeps 0 dB.
+fn monitor_top(unit: AudioUnit) -> u16 {
+    match unit {
+        AudioUnit::MonitorMic => 0x0900,
+        AudioUnit::MonitorLineIn => 0x0020,
+        _ => 0x0000,
+    }
 }
 
 /// The percentages a unit's curve has.
@@ -86,6 +93,14 @@ mod tests {
         assert_eq!(steps(AudioUnit::Playback), 1);
         assert_eq!(raw(AudioUnit::Playback, 73), Some(0xfb4c));
         assert_eq!(raw(AudioUnit::Playback, 1), Some(0xc7bd));
+    }
+
+    #[test]
+    fn monitoring_tops_per_unit() {
+        assert_eq!(raw(AudioUnit::MonitorMic, 100), Some(0x0900));
+        assert_eq!(raw(AudioUnit::MonitorLineIn, 100), Some(0x0020));
+        assert_eq!(raw(AudioUnit::MonitorSpdifIn, 100), Some(0x0000));
+        assert_eq!(raw(AudioUnit::MonitorMic, 50), raw(AudioUnit::Playback, 50));
     }
 
     #[test]

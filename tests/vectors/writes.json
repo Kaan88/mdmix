@@ -546,7 +546,7 @@
      "wValue": "0102",
      "wIndex": "0009",
      "wLength": "0200",
-     "data": "0000"
+     "data": "2000"
     },
     {
      "bmRequestType": "21",
@@ -554,7 +554,7 @@
      "wValue": "0202",
      "wIndex": "0009",
      "wLength": "0200",
-     "data": "0000"
+     "data": "2000"
     }
    ]
   },
@@ -655,7 +655,7 @@
      "wValue": "0102",
      "wIndex": "000a",
      "wLength": "0200",
-     "data": "0000"
+     "data": "0009"
     },
     {
      "bmRequestType": "21",
@@ -663,7 +663,7 @@
      "wValue": "0202",
      "wIndex": "000a",
      "wLength": "0200",
-     "data": "0000"
+     "data": "0009"
     }
    ]
   },
@@ -1458,7 +1458,7 @@
      "wValue": "0102",
      "wIndex": "000a",
      "wLength": "0200",
-     "data": "0000"
+     "data": "0009"
     },
     {
      "bmRequestType": "21",
@@ -1466,7 +1466,7 @@
      "wValue": "0202",
      "wIndex": "000a",
      "wLength": "0200",
-     "data": "0000"
+     "data": "0009"
     }
    ]
   },
