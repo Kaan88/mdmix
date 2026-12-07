@@ -1,0 +1,125 @@
+$ g6 --dry-run --set-output Speakers
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: the G6 is not read, so the output's SBX switches and EQ are not put back after the switch
+dry run: would send 2 HID reports
+[exit 0]
+
+$ g6 --dry-run --set-output Speakers --debug
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: the G6 is not read, so the output's SBX switches and EQ are not put back after the switch
+dry run: would send 2 HID reports
+  hid 1: 005a2c0500020000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 2: 005a2c0101000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+[exit 0]
+
+$ g6 --dry-run --playback-direct-mode Enabled
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would send 2 HID reports
+[exit 0]
+
+$ g6 --dry-run --playback-direct-mode Enabled --debug
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would send 2 HID reports
+  hid 1: 005a390300050100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 2: 005a390101000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+[exit 0]
+
+$ g6 --dry-run --playback-volume 40 --playback-volume-channels Left
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would set the Windows volume of the G6 playback endpoint (left channel) to 40%
+[exit 0]
+
+$ g6 --dry-run --playback-volume 40 --playback-volume-channels Left --debug
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would set the Windows volume of the G6 playback endpoint (left channel) to 40%
+[exit 0]
+
+$ g6 --dry-run --lighting-rgb 10 20 30
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would send 9 HID reports
+[exit 0]
+
+$ g6 --dry-run --lighting-rgb 10 20 30 --debug
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would send 9 HID reports
+  hid 1: 005a3a0206010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 2: 005a3a0604000301000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 3: 005a3a090a00030101ff1e140a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 4: 005a3a0206010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 5: 005a3a0604000301000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 6: 005a3a090a00030101ff1e140a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 7: 005a3a0206010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 8: 005a3a0604000301000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 9: 005a3a090a00030101ff1e140a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+[exit 0]
+
+$ g6 --dry-run --eq-band 1k -2.5
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would send 2 HID reports
+[exit 0]
+
+$ g6 --dry-run --eq-band 1k -2.5 --debug
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would send 2 HID reports
+  hid 1: 005a1207019610000020c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 2: 005a110301961000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+[exit 0]
+
+$ g6 --dry-run --toggle-output
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+toggling the output: Speakers -> Headphones (the G6's output could not be read; going by the last toggle)
+dry run: the G6 is not read, so the output's SBX switches and EQ are not put back after the switch
+dry run: would send 2 HID reports
+[exit 0]
+
+$ g6 --dry-run --toggle-output --debug
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+toggling the output: Speakers -> Headphones (the G6's output could not be read; going by the last toggle)
+dry run: the G6 is not read, so the output's SBX switches and EQ are not put back after the switch
+dry run: would send 2 HID reports
+  hid 1: 005a2c0500040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 2: 005a2c0101000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+[exit 0]
+
+$ g6 --dry-run --sbx-bass Enabled --sbx-bass-value 60
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would send 2 HID reports
+dry run: would send 2 HID reports
+[exit 0]
+
+$ g6 --dry-run --sbx-bass Enabled --sbx-bass-value 60 --debug
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would send 2 HID reports
+  hid 1: 005a12070196180000803f000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 2: 005a110301961800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+dry run: would send 2 HID reports
+  hid 1: 005a12070196199a99193f000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  hid 2: 005a110301961900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+[exit 0]
+
+$ g6 --dry-run --playback-mute Enabled
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would set the Windows mute of the G6 playback endpoint on
+[exit 0]
+
+$ g6 --dry-run --playback-mute Enabled --debug
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would set the Windows mute of the G6 playback endpoint on
+[exit 0]
+

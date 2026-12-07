@@ -1,0 +1,205 @@
+Control a Sound BlasterX G6 from the command line
+
+Usage: g6 [OPTIONS]
+
+Options:
+  -h, --help  Print this help and exit.
+
+General:
+      --dry-run  Show what would be sent instead of sending it. --status and --profile-save still read from the G6.
+      --debug    Also print the raw bytes that are sent (and any replies).
+      --version  Print the version and exit.
+      --status   Read the G6's state (read-only) and print it. This happens before any change given in the same command.
+      --json     With --status: print JSON instead of text.
+
+Playback device settings:
+      --toggle-output                                                                                                                      Flip between Speakers and Headphones, away from the output the G6 reports now (when the G6 can't be read, away from the one the previous --toggle-output chose). Like --set-output, it writes back the SBX switches and EQ kept for that output.
+      --set-output <{Speakers|Headphones}>                                                                                                 Select the sound output. As SBC does, the SBX switches and EQ of the output left are kept (in the per-user data folder, shared with g6-gui) and those kept for the output selected are written back after the switch; a dry run reads nothing and writes nothing back.
+      --playback-direct-mode <{Enabled|Disabled}>                                                                                          Turn Direct mode on or off.
+      --playback-spdif-out-direct-mode <{Enabled|Disabled}>                                                                                Turn Direct mode for the S/PDIF output on or off.
+      --playback-filter <{FAST_ROLL_OFF_MINIMUM_PHASE|SLOW_ROLL_OFF_MINIMUM_PHASE|FAST_ROLL_OFF_LINEAR_PHASE|SLOW_ROLL_OFF_LINEAR_PHASE}>  Choose the DAC filter.
+      --playback-line-out-headphone-virtualization <{Enabled|Disabled}>                                                                    Let headphone virtualization also act on the line output.
+
+Playback volume and speaker layout:
+      --playback-mute <{Enabled|Disabled}>
+          Mute or unmute playback (Enabled = muted).
+      --playback-volume <{0..100}>
+          Playback volume in percent.
+      --playback-volume-channels <{Both|Left|Right}>
+          Channels that --playback-volume applies to (default: both).
+      --playback-speakers-to-stereo
+          Use stereo on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
+      --playback-speakers-to-5-1
+          Use 5.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
+      --playback-speakers-to-7-1
+          Use 7.1 on the speaker output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
+      --playback-headphones-to-stereo
+          Use stereo on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
+      --playback-headphones-to-5-1
+          Use 5.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
+      --playback-headphones-to-7-1
+          Use 7.1 on the headphone output. Sends nothing to the G6 (SBC only re-sends the current playback volume, which changes nothing); on Windows it sets the speaker setup of the G6 playback endpoint (Sound control panel, Configure). Windows keeps one setup for the endpoint, so the speaker and headphone options set the same one.
+
+Decoder:
+      --decoder-mode <{Normal|Full|Night}>  Choose the decoder mode.
+
+Lighting:
+      --lighting-disable
+          Switch the RGB lighting off.
+      --lighting-rgb <{0..255}> <{0..255}> <{0..255}>
+          Switch the RGB lighting on with this colour (three values, each 0 to 255).
+      --lighting-volume-ring <{Enabled,Disabled}>
+          Turn the light ring around the volume knob on or off.
+      --lighting-effect <{pulsate,cycle,music}>
+          Animate the RGB light from this computer; the G6 cannot store an effect. The command keeps running until Ctrl+C or --lighting-effect-duration and then leaves the plain colour set. pulsate fades --lighting-rgb (default red) in and out, cycle walks round the colour wheel, music follows the loudness of the G6's output (Windows only) in the --lighting-rgb colour, or in changing colours without one.
+      --lighting-effect-period <SECONDS>
+          Length of one round of the effect, in seconds. Defaults: pulsate 2, cycle 6, music colour change 12.
+      --lighting-effect-duration <SECONDS>
+          Stop the effect after this many seconds (default: keep going until Ctrl+C).
+      --lighting-profile <NAME>
+          Apply a lighting profile saved with --lighting-profile-save; lighting options given on the command line are applied after it.
+      --lighting-profile-save <NAME>
+          Save the lighting options of this command (--lighting-rgb or --lighting-disable, --lighting-effect, --lighting-effect-period, --lighting-volume-ring) as a named profile in the per-user data folder (shared with g6-gui), replacing one of the same name; they are applied as well. A dry run saves nothing.
+      --lighting-profile-delete <NAME>
+          Delete a saved lighting profile.
+      --lighting-profile-list
+          List the saved lighting profiles and colour swatches.
+
+Mixer:
+      --mixer-playback-mute <{Enabled|Disabled}>
+          Mute or unmute the mixer's playback channel (Enabled = muted).
+      --mixer-monitoring-line-in-mute <{Enabled|Disabled}>
+          Mute or unmute line-in monitoring (Enabled = muted).
+      --mixer-monitoring-line-in-volume <{0|10|20|..|100}>
+          Line-in monitoring volume in percent, in steps of 10.
+      --mixer-monitoring-line-in-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-monitoring-line-in-volume applies to (default: both).
+      --mixer-monitoring-external-mic-mute <{Enabled|Disabled}>
+          Mute or unmute external microphone monitoring (Enabled = muted).
+      --mixer-monitoring-external-mic-volume <{0|10|20|..|100}>
+          External microphone monitoring volume in percent, in steps of 10.
+      --mixer-monitoring-external-mic-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-monitoring-external-mic-volume applies to (default: both).
+      --mixer-monitoring-spdif-in-mute <{Enabled|Disabled}>
+          Mute or unmute S/PDIF-in monitoring (Enabled = muted).
+      --mixer-monitoring-spdif-in-volume <{0|10|20|..|100}>
+          S/PDIF-in monitoring volume in percent, in steps of 10.
+      --mixer-monitoring-spdif-in-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-monitoring-spdif-in-volume applies to (default: both).
+      --mixer-recording-line-in-mute <{Enabled|Disabled}>
+          Mute or unmute line-in recording (Enabled = muted).
+      --mixer-recording-line-in-volume <{0|10|20|..|100}>
+          Line-in recording volume in percent, in steps of 10.
+      --mixer-recording-line-in-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-recording-line-in-volume applies to (default: both).
+      --mixer-recording-external-mic-mute <{Enabled|Disabled}>
+          Mute or unmute external microphone recording (Enabled = muted).
+      --mixer-recording-external-mic-volume <{0|10|20|..|100}>
+          External microphone recording volume in percent, in steps of 10.
+      --mixer-recording-external-mic-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-recording-external-mic-volume applies to (default: both).
+      --mixer-recording-spdif-in-mute <{Enabled|Disabled}>
+          Mute or unmute S/PDIF-in recording (Enabled = muted).
+      --mixer-recording-spdif-in-volume <{0|10|20|..|100}>
+          S/PDIF-in recording volume in percent, in steps of 10.
+      --mixer-recording-spdif-in-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-recording-spdif-in-volume applies to (default: both).
+      --mixer-recording-what-u-hear-mute <{Enabled|Disabled}>
+          Mute or unmute recording of what you hear (Enabled = muted).
+      --mixer-recording-what-u-hear-volume <{0|10|20|..|100}>
+          What-you-hear recording volume in percent, in steps of 10.
+      --mixer-recording-what-u-hear-volume-channels <{Both|Left|Right}>
+          Channels that --mixer-recording-what-u-hear-volume applies to (default: both).
+
+Recording device settings:
+      --recording-mic-boost-db <{0|10|20|30}>                                                                                                             Microphone boost in dB.
+      --recording-voice-clarity <{Enabled|Disabled}>                                                                                                      Turn noise reduction on or off (SBC's Noise Reduction switch; the G6 shows Voice Clarity on while any microphone effect is on).
+      --recording-voice-clarity-noise-reduction <{0|20|40|..|100}>                                                                                        Noise reduction strength in percent, in steps of 20.
+      --recording-voice-clarity-aec <{Enabled|Disabled}>                                                                                                  Turn acoustic echo cancellation on or off.
+      --recording-voice-clarity-smart-volume <{Enabled|Disabled}>                                                                                         Turn the microphone smart volume on or off.
+      --recording-voice-clarity-mic-eq <{Enabled|Disabled}>                                                                                               Turn the microphone equalizer on or off.
+      --recording-voice-clarity-mic-eq-preset <{PRESET_1|PRESET_2|PRESET_3|PRESET_4|PRESET_5|PRESET_6|PRESET_7|PRESET_8|PRESET_9|PRESET_10|PRESET_DM_1}>  Choose the microphone equalizer preset.
+      --recording-voice-morph <{Enabled|Disabled}>                                                                                                        Turn Voice Morph on or off (a running Sound Blaster Command can turn it back on).
+      --recording-voice-morph-voice <VOICE>                                                                                                               Choose the Voice Morph voice, heard while Voice Morph is on. VOICE is one of NEUTRAL, MALE, FEMALE, KID, ELDERLY, DEEP_VOICE, FROM_UP_NORTH, UNSTABLE, EMO, ELF, DWARF, DEMON, INFILTRATOR, BRUTE, ORC, MARINE, CHIPMUNK, ROBOT.
+
+Recording volume:
+      --recording-mute <{Enabled|Disabled}>
+          Mute or unmute recording (Enabled = muted).
+      --recording-mic-recording-volume <{0|10|20|..|100}>
+          Microphone recording volume in percent, in steps of 10.
+      --recording-mic-recording-volume-channels <{Both|Left|Right}>
+          Channels that --recording-mic-recording-volume applies to (default: both).
+      --recording-mic-monitoring-mute <{Enabled|Disabled}>
+          Mute or unmute microphone monitoring (Enabled = muted).
+      --recording-mic-monitoring-volume <{0|10|20|..|100}>
+          Microphone monitoring volume in percent, in steps of 10.
+      --recording-mic-monitoring-volume-channels <{Both|Left|Right}>
+          Channels that --recording-mic-monitoring-volume applies to (default: both).
+
+SBX effects:
+      --sbx-surround <{Enabled|Disabled}>
+          Turn the Surround effect on or off.
+      --sbx-surround-value <{0..100}>
+          Strength of the Surround effect, 0 to 100.
+      --sbx-crystalizer <{Enabled|Disabled}>
+          Turn the Crystalizer effect on or off.
+      --sbx-crystalizer-value <{0..100}>
+          Strength of the Crystalizer effect, 0 to 100.
+      --sbx-bass <{Enabled|Disabled}>
+          Turn the Bass effect on or off.
+      --sbx-bass-value <{0..100}>
+          Strength of the Bass effect, 0 to 100.
+      --sbx-smart-volume <{Enabled|Disabled}>
+          Turn the Smart Volume effect on or off.
+      --sbx-smart-volume-value <{0..100}>
+          Level of the Smart Volume effect, 0 to 100.
+      --sbx-smart-volume-special-value <{Night|Loud}>
+          Use a Smart Volume preset instead of a level; takes precedence over --sbx-smart-volume-value.
+      --sbx-dialog-plus <{Enabled|Disabled}>
+          Turn the Dialog+ effect on or off.
+      --sbx-dialog-plus-value <{0..100}>
+          Strength of the Dialog+ effect, 0 to 100.
+      --sbx <{Enabled|Disabled}>
+          Main SBX switch. Cannot be on together with Scout mode.
+      --scout-mode <{Enabled|Disabled}>
+          Turn Scout mode on or off. Cannot be on together with SBX.
+      --sbx-profile <NAME>
+          Load one of SBC's SBX profiles: the five SBX effects' switches and levels, the Smart Volume mode, Scout Mode and the SBX switch, e.g. "Gaming" or "adventure and action". The other --sbx-* options in the same command are applied afterwards. The settings for the output currently in use are taken, as read from the G6. Profiles: Gaming, Music, Movie, AdventureAndAction, ApexLegend, ArenaOfValor, BattleRoyale, CallofDutySeries, CounterStrikeGlobalOffensive, Cyberpunk2077, DeathStranding, DoomEternal, Dota2, DrivingSimulation, EFT, Fortnite, FPS, GenshinImpact, LeagueOfLegends, MetalGearSolidVThePhantomPain, MOBA, Overwatch, PlayerUnknown, ProjectCars, Rainbow6Siege, RDR2, RealTimeStrategy, RocketLeague, RPG, Stadium, TheWitcher3WildHunt.
+      --sbx-profile-output <{Speakers,Headphones}>
+          Take the profile's settings for this output instead of the one in use.
+
+Equalizer:
+      --eq <{Enabled|Disabled}>
+          Turn the equalizer on or off.
+      --eq-preamp <DB>
+          Equalizer preamp gain in dB.
+      --eq-band <FREQ> <DB>
+          Set one band to a gain in dB, e.g. --eq-band 1k -2.5; may be repeated. FREQ is one of 31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k.
+      --eq-preset <NAME>
+          Load a named equalizer preset (preamp and all ten bands), e.g. "Rock" or "hip hop". --eq-preamp and --eq-band in the same command are applied afterwards. The curve for the output currently in use is taken, as read from the G6. Presets: Acoustic, Classical, Country, Dance, Flat, HipHop, Jazz, Pop, RnB, Rock, Vocal, Gaming, AdventureAndAction, ApexLegend, ArenaOfValor, BattleRoyale, CallofDutySeries, CounterStrikeGlobalOffensive, Cyberpunk2077, DeathStranding, DoomEternal, Dota2, DrivingSimulation, EFT, Fortnite, FPS, GenshinImpact, LeagueOfLegends, MetalGearSolidVThePhantomPain, MOBA, Overwatch, PlayerUnknown, ProjectCars, RealTimeStrategy, RDR2, RocketLeague, RPG, Stadium, TheWitcher3WildHunt, Rainbow6Siege, Music, Movie, FootstepEnhancer.
+      --eq-preset-output <{Speakers,Headphones}>
+          Take the preset's curve for this output instead of the one in use.
+
+Windows sound settings (Windows only):
+      --set-default-endpoint <ENDPOINT>
+          Make a G6 endpoint the Windows default device and/or default communication device of its direction (as the Sound control panel's "Set as Default" does). ENDPOINT is the endpoint's name without the device part: Speakers, External Mic, SPDIF In, What U Hear or Line In. --status shows the current ones.
+      --set-default-endpoint-role <{Device|Communication|Both}>
+          Which default --set-default-endpoint sets. [default: Both]
+      --playback-balance <{-100..100}>
+          Left/right balance of the G6 playback endpoint (the default one when it is a G6, else the first) in Windows (-100 left only, 0 centred, 100 right only); --status shows it.
+      --mixer-recording-line-in-balance <{-100..100}>
+          Left/right balance of Line In in Windows (-100 left only, 0 centred, 100 right only); --status shows it.
+      --mixer-recording-external-mic-balance <{-100..100}>
+          Left/right balance of External Mic in Windows (-100 left only, 0 centred, 100 right only); --status shows it.
+      --mixer-recording-spdif-in-balance <{-100..100}>
+          Left/right balance of SPDIF In in Windows (-100 left only, 0 centred, 100 right only); --status shows it.
+      --mixer-recording-what-u-hear-balance <{-100..100}>
+          Left/right balance of What U Hear in Windows (-100 left only, 0 centred, 100 right only); --status shows it.
+      --playback-speaker-test <{all|FL|FR|C|LFE|BL|BR|SL|SR}>
+          Play a short burst of noise through the G6 playback endpoint on one channel, or on each channel of the current Windows speaker setup in turn (all), about 1.3 s per channel, at the Windows volume. Played by this program (WASAPI shared mode); nothing is sent to the G6.
+      --recording-voice-morph-test
+          Hear your microphone as others do (SBC's Voice Morph "Test"): record 3 s from the G6's External Mic, then play it back through the G6. The G6 applies its microphone effects, Voice Morph among them, before the sound reaches the computer, so the playback carries them. Nothing is sent to the G6.
+
+Saved settings:
+      --profile-save <FILE>  Read the G6's settings and store them in FILE.
+      --profile-load <FILE>  Apply the settings stored in FILE; settings given on the command line are applied after them.

@@ -1,5 +1,5 @@
 {
- "note": "Read-only HID status transcript from a real G6 (queries in the order collect_status sends them; responses without trailing zeros, null = no answer) and what the Python parsers make of it. Feed the responses to the Rust parsers and compare.",
+ "note": "Read-only HID status transcript from a real G6 (queries in the order collect_status sends them; responses without trailing zeros, null = no answer) and what the parsers make of it. Edited by hand when the queries changed: the two never-answered 5a 02 0a queries were dropped and the light query became SBC's 5a 3a 01 07, whose answer has the same form (5a 3a 02 07, seen in g6-sbc-mit-a). The nine Voice Morph queries (95 0a, then 95 0b..12) were added after the transcript was taken and have no answer here.",
  "exchanges": [
   {
    "query": "5a070102",
@@ -8,10 +8,6 @@
   {
    "query": "5a2c0101",
    "response": "5a2c050102"
-  },
-  {
-   "query": "5a020a398100",
-   "response": null
   },
   {
    "query": "5a390101",
@@ -26,11 +22,7 @@
    "response": "5a6c030102"
   },
   {
-   "query": "5a020a3a00060100",
-   "response": null
-  },
-  {
-   "query": "5a3a020701",
+   "query": "5a3a0107",
    "response": "5a3a0207"
   },
   {
@@ -184,6 +176,42 @@
   {
    "query": "5a110301951b",
    "response": "5a11080100951b0000a040"
+  },
+  {
+   "query": "5a110301950a",
+   "response": null
+  },
+  {
+   "query": "5a110301950b",
+   "response": null
+  },
+  {
+   "query": "5a110301950c",
+   "response": null
+  },
+  {
+   "query": "5a110301950d",
+   "response": null
+  },
+  {
+   "query": "5a110301950e",
+   "response": null
+  },
+  {
+   "query": "5a110301950f",
+   "response": null
+  },
+  {
+   "query": "5a1103019510",
+   "response": null
+  },
+  {
+   "query": "5a1103019511",
+   "response": null
+  },
+  {
+   "query": "5a1103019512",
+   "response": null
   }
  ],
  "parsed": {
@@ -246,8 +274,10 @@
    "noise_reduction_level": 0,
    "acoustic_echo_cancellation": false,
    "smart_volume": false,
-   "mic_eq": false
+   "mic_eq": false,
+   "voice_morph": null
   },
-  "mic_eq_preset": "PRESET_1"
+  "mic_eq_preset": "PRESET_1",
+  "voice_morph_voice": null
  }
 }

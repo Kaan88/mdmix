@@ -1,0 +1,62 @@
+$ g6 --dry-run 
+nothing to do: give at least one option
+Control a Sound BlasterX G6 from the command line
+
+(help text)
+[stderr]
+error: nothing to do: give at least one option
+[exit 1]
+
+$ g6 --dry-run --toggle-output --set-output Speakers
+--toggle-output and --set-output cannot be used together
+Control a Sound BlasterX G6 from the command line
+
+(help text)
+[stderr]
+error: --toggle-output and --set-output cannot be used together
+[exit 1]
+
+$ g6 --dry-run --eq-preset nope
+[stderr]
+error: unknown EQ preset 'nope', expected one of Acoustic, Classical, Country, Dance, Flat, HipHop, Jazz, Pop, RnB, Rock, Vocal, Gaming, AdventureAndAction, ApexLegend, ArenaOfValor, BattleRoyale, CallofDutySeries, CounterStrikeGlobalOffensive, Cyberpunk2077, DeathStranding, DoomEternal, Dota2, DrivingSimulation, EFT, Fortnite, FPS, GenshinImpact, LeagueOfLegends, MetalGearSolidVThePhantomPain, MOBA, Overwatch, PlayerUnknown, ProjectCars, RealTimeStrategy, RDR2, RocketLeague, RPG, Stadium, TheWitcher3WildHunt, Rainbow6Siege, Music, Movie, FootstepEnhancer
+Run 'g6 --help' to list the options.
+[exit 2]
+
+$ g6 --dry-run --bogus
+[stderr]
+error: unrecognized arguments: --bogus
+Run 'g6 --help' to list the options.
+[exit 2]
+
+$ g6 --dry-run --playback-volume x
+[stderr]
+error: argument --playback-volume: invalid int value: 'x'
+Run 'g6 --help' to list the options.
+[exit 2]
+
+$ g6 --dry-run --playback-volume 101
+[stderr]
+error: argument --playback-volume: invalid choice: '101' (choose from '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '46', '47', '48', '49', '50', '51', '52', '53', '54', '55', '56', '57', '58', '59', '60', '61', '62', '63', '64', '65', '66', '67', '68', '69', '70', '71', '72', '73', '74', '75', '76', '77', '78', '79', '80', '81', '82', '83', '84', '85', '86', '87', '88', '89', '90', '91', '92', '93', '94', '95', '96', '97', '98', '99', '100')
+Run 'g6 --help' to list the options.
+[exit 2]
+
+$ g6 --dry-run --lighting-rgb 1 2
+[stderr]
+error: argument --lighting-rgb: expected 3 arguments
+Run 'g6 --help' to list the options.
+[exit 2]
+
+$ g6 --dry-run --lighting-effect pulsate --lighting-effect-period -1
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+[stderr]
+error: --lighting-effect-period must be greater than 0 (got -1.0)
+[exit 1]
+
+$ g6 --dry-run --lighting-effect music
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would send 9 HID reports
+[stderr]
+[exit 0]
+

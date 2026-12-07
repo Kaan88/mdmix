@@ -1,0 +1,37 @@
+[package]
+name = "g6-osaudio"
+version.workspace = true
+description = "The G6's volumes, mutes, formats and default devices in the computer's own sound settings: Windows Core Audio and macOS Core Audio."
+edition.workspace = true
+license = "MIT"
+publish = false
+rust-version.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# already in the workspace through `windows`; named here because its `interface` macro (IPolicyConfig) refers to it
+windows-core = { version = "=0.62.2", default-features = false }
+# the toolkit's single-instance hand-over (`single_mutex::received`), at the commit g6-gui pins
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7613c96608f83d49789684baf8a3e8a60936b0d6" }
+windows = { version = "=0.62.2", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Registry",
+    "Win32_System_LibraryLoader",
+    "Win32_Graphics_Gdi",
+] }
+
+# Core Audio (AudioObject properties) for the macOS backend, `mac.rs`. Approved by the owner on 2026-12-07; the
+# objc2 family is already in the lockfile through winit, arboard and fontique.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-audio = { version = "=0.3.2", default-features = false, features = ["std", "AudioHardware", "objc2-core-audio-types"] }
+objc2-core-audio-types = { version = "=0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFString"] }

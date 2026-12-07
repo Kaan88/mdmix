@@ -1,0 +1,21 @@
+# found
+G6 found, HID path /dev/hidraw3
+dry run: skipping the HID availability check
+dry run: would send 2 HID reports
+[stderr]
+[exit 0]
+
+# none
+dry run: no usable G6, carrying on without a device (no G6 (041e:3256) is listed; check that it is plugged in. On Linux a udev rule that lets this user open the device is needed as well)
+dry run: skipping the HID availability check
+dry run: would send 2 HID reports
+[stderr]
+[exit 0]
+
+# no_interface
+dry run: no usable G6, carrying on without a device (a G6 (041e:3256) is listed, but it has no HID interface number 4)
+dry run: skipping the HID availability check
+dry run: would send 2 HID reports
+[stderr]
+[exit 0]
+

@@ -1,0 +1,85 @@
+//! g6-gui: the Sound BlasterX G6 control panel, drawn with the toolkit's `mdshared-ui`.
+//!
+//! Steps G2 to G4 of `doc/gui-plan.md`: the window, the pages and the settings dialog, fed by a status read from the
+//! device, and the HID settings the `g6` CLI writes, written the same way (`intent`, `desk`, `worker`). `--shot`
+//! renders a page to a PNG with no window and no device.
+
+#![forbid(unsafe_code)]
+// A release build on Windows is a GUI program: no console window opens behind it. Its stdout and stderr go nowhere
+// unless redirected (`--shots` still writes its PNGs; from PowerShell use `Start-Process -Wait`, or a debug build, to
+// see the text). A panic or a startup failure is appended to `g6-gui.log` (see `log`).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod args;
+mod cache;
+mod chain;
+mod desk;
+mod dial;
+mod dialog;
+mod facts;
+mod frame;
+mod fx;
+mod icons;
+mod intent;
+mod kit;
+mod levels;
+mod log;
+mod model;
+mod os;
+mod pages;
+mod pick;
+mod prefs;
+mod sample;
+mod shot;
+mod worker;
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use args::Mode;
+
+/// Where shots go unless `--out` says: under `target/`, which git ignores.
+const SHOT_DIR: &str = "target/g6-gui-shots";
+
+fn main() -> ExitCode {
+    log::install_panic_hook();
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match args::parse(&argv) {
+        Err(e) => {
+            eprintln!("g6-gui: {e}\n\n{}", args::USAGE);
+            ExitCode::from(2)
+        }
+        Ok(Mode::Help) => {
+            print!("{}", args::USAGE);
+            ExitCode::SUCCESS
+        }
+        Ok(Mode::Run { page, tray }) => {
+            let code = app::run(page, tray);
+            if code != 0 {
+                log::append(&format!("the window ended with exit code {code}"));
+            }
+            ExitCode::from(u8::try_from(code).unwrap_or(1))
+        }
+        Ok(Mode::Shot(a)) => match shot::write(&a, Path::new(SHOT_DIR)) {
+            Ok(path) => {
+                println!("{}", path.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                log::report(&e.to_string());
+                ExitCode::FAILURE
+            }
+        },
+        Ok(Mode::Shots(dir)) => match shot::all(&dir) {
+            Ok(made) => {
+                println!("{} shots in {}", made.len(), dir.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                log::report(&e.to_string());
+                ExitCode::FAILURE
+            }
+        },
+    }
+}

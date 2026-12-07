@@ -1,0 +1,80 @@
+--playback-volume-channels
+[both]
+dry run: would set the Windows volume of the G6 playback endpoint to 40%
+[left]
+dry run: would set the Windows volume of the G6 playback endpoint (left channel) to 40%
+[right]
+dry run: would set the Windows volume of the G6 playback endpoint (right channel) to 40%
+
+--mixer-monitoring-line-in-volume-channels
+[both]
+dry run: would set the Windows monitoring level of Line In to -13.59375 dB (within the range Windows reports)
+[left]
+dry run: would set the Windows monitoring level of Line In (left channel) to -13.59375 dB (within the range Windows reports)
+[right]
+dry run: would set the Windows monitoring level of Line In (right channel) to -13.59375 dB (within the range Windows reports)
+
+--mixer-monitoring-external-mic-volume-channels
+[both]
+dry run: would set the Windows monitoring level of External Mic to -13.59375 dB (within the range Windows reports)
+[left]
+dry run: would set the Windows monitoring level of External Mic (left channel) to -13.59375 dB (within the range Windows reports)
+[right]
+dry run: would set the Windows monitoring level of External Mic (right channel) to -13.59375 dB (within the range Windows reports)
+
+--mixer-monitoring-spdif-in-volume-channels
+[both]
+dry run: would set the Windows monitoring level of SPDIF In to -13.59375 dB (within the range Windows reports)
+[left]
+dry run: would set the Windows monitoring level of SPDIF In (left channel) to -13.59375 dB (within the range Windows reports)
+[right]
+dry run: would set the Windows monitoring level of SPDIF In (right channel) to -13.59375 dB (within the range Windows reports)
+
+--mixer-recording-line-in-volume-channels
+[both]
+dry run: would set the Windows volume of Line In to 40%
+[left]
+dry run: would set the Windows volume of Line In (left channel) to 40%
+[right]
+dry run: would set the Windows volume of Line In (right channel) to 40%
+
+--mixer-recording-external-mic-volume-channels
+[both]
+dry run: would set the Windows volume of External Mic to 40%
+[left]
+dry run: would set the Windows volume of External Mic (left channel) to 40%
+[right]
+dry run: would set the Windows volume of External Mic (right channel) to 40%
+
+--mixer-recording-spdif-in-volume-channels
+[both]
+dry run: would set the Windows volume of SPDIF In to 40%
+[left]
+dry run: would set the Windows volume of SPDIF In (left channel) to 40%
+[right]
+dry run: would set the Windows volume of SPDIF In (right channel) to 40%
+
+--mixer-recording-what-u-hear-volume-channels
+[both]
+dry run: would set the Windows volume of What U Hear to 40%
+[left]
+dry run: would set the Windows volume of What U Hear (left channel) to 40%
+[right]
+dry run: would set the Windows volume of What U Hear (right channel) to 40%
+
+--recording-mic-recording-volume-channels
+[both]
+dry run: would set the Windows volume of External Mic to 40%
+[left]
+dry run: would set the Windows volume of External Mic (left channel) to 40%
+[right]
+dry run: would set the Windows volume of External Mic (right channel) to 40%
+
+--recording-mic-monitoring-volume-channels
+[both]
+dry run: would set the Windows monitoring level of External Mic to -13.59375 dB (within the range Windows reports)
+[left]
+dry run: would set the Windows monitoring level of External Mic (left channel) to -13.59375 dB (within the range Windows reports)
+[right]
+dry run: would set the Windows monitoring level of External Mic (right channel) to -13.59375 dB (within the range Windows reports)
+

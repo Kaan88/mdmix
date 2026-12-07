@@ -1,0 +1,80 @@
+//! The Settings dialog as the window drives it: opening it, what a change in it does to the app's own settings,
+//! and keeping its rows in step.
+
+use super::*;
+
+impl App {
+    /// The dialog's Device page shows the model, so it is rebuilt when the model changes.
+    pub(super) fn sync_dialog(&mut self) {
+        if let Some(f) = &mut self.dialog {
+            f.set_pages(dialog::pages(&self.prefs, &self.model));
+        }
+    }
+
+    pub(super) fn open_dialog(&mut self, page: usize) {
+        // A settings dialog is above the picker: the picker closes (as a cancel) rather than stay under it.
+        self.close_picker(false);
+        self.dialog = Some(dialog::form_at(&self.prefs, &self.model, page));
+        self.pressed = None;
+        self.fx.menu = None;
+    }
+
+    pub(super) fn dialog_outcome(&mut self, out: Outcome) {
+        match out {
+            Outcome::Changed { id, value } => self.apply_setting(id, &value),
+            Outcome::Action(id) if id == dialog::READ => self.ask_read(true),
+            // The closed form is kept while it fades out.
+            Outcome::Closed => self.fx.leaving = self.dialog.take(),
+            Outcome::None | Outcome::Unused | Outcome::Redraw | Outcome::Action(_) => {}
+        }
+        self.redraw();
+    }
+
+    /// An appearance setting changed, in the dialog or on the Settings page. App settings only: the G6 isn't
+    /// touched.
+    pub(super) fn apply_setting(&mut self, id: u32, value: &Value) {
+        let Value::Choice(i) = value else { return };
+        match id {
+            dialog::THEME => self.prefs.theme = Theme::from_index(*i),
+            dialog::BACKDROP => self.prefs.backdrop = Backdrop::from_index(*i),
+            dialog::CORNERS => self.prefs.corners = Corners::from_index(*i),
+            dialog::TRAY => {
+                self.prefs.tray = *i == 1;
+                if self.prefs.tray {
+                    self.start_tray();
+                } else {
+                    self.tray = None;
+                    self.publish_window();
+                }
+                // The tray options are out of use without the icon.
+                self.sync_dialog();
+            }
+            dialog::CLOSE_TRAY => self.prefs.close_to_tray = *i == 1,
+            dialog::MIN_TRAY => self.prefs.minimize_to_tray = *i == 1,
+            dialog::START_MIN => self.prefs.start_minimized = *i == 1,
+            dialog::AUTOSTART => {
+                if let Err(e) = set_autostart(*i == 1) {
+                    self.say(Toast::plain(e));
+                    return;
+                }
+                // What starts with Windows lives in the tray, so the icon goes on with it.
+                if *i == 1 && !self.prefs.tray {
+                    self.prefs.tray = true;
+                    self.start_tray();
+                    if let Some(f) = &mut self.dialog {
+                        f.set_value(dialog::TRAY, Value::Choice(1));
+                    }
+                }
+                self.sync_dialog();
+            }
+            _ => return,
+        }
+        if let Some(f) = &mut self.dialog {
+            f.set_value(id, value.clone());
+        }
+        self.prefs.save();
+        self.sync_style();
+        self.sync_frost();
+        self.redraw();
+    }
+}

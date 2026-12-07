@@ -1,0 +1,763 @@
+//! The write path on the UI side (step G3 of `doc/gui-plan.md`): intents in, worker commands out, read-backs
+//! reconciled. No window and no thread here, so the tests drive it with a fake device.
+//!
+//! - **Intent:** one user action is one [`Setting`] and a [`Val`]; it becomes the CLI's action for that flag.
+//! - **Pending:** what was asked for is shown until a read-back answers it ([`Desk::shown`]).
+//! - **Throttle:** a slider being dragged sends at most one write per [`THROTTLE`]; the value in between waits, a newer
+//!   one replaces it, and the release always sends the last value.
+//! - **Reconcile:** a read-back equal to the pending value clears it with a toast ("SBX Surround set to 62 %"). A
+//!   refused write, or a read-back with another value, drops the pending value, so the control springs back to what
+//!   the device has, with an error toast. A side effect on another setting (turning off the last SBX effect turns SBX
+//!   off) is just the read-back: nothing pending, nothing to reconcile.
+//! - **Settle:** a read-back that leaves the setting unanswered (the G6 settling after an output switch) keeps the
+//!   requested value pending and schedules reads at 1 s, 3 s and 7 s; at 8 s it stops and says once that the G6
+//!   hasn't confirmed it. No "was not set" toast comes from silence.
+//! - **Undo:** the last confirmed single setting, re-sent with the value from before as a new write.
+//! - **Away:** a turn whose status read fails drops every pending value; the model says the G6 is away.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use crate::intent::{Setting, Val};
+use crate::model::{Conn, Model};
+use crate::worker::{Cmd, ReadResult, Write, WriteOutcome};
+use g6_proto::status::DeviceStatus;
+
+/// The least time between two writes of a dragged slider (the mockup's figure; to tune on the device).
+pub const THROTTLE: Duration = Duration::from_millis(80);
+
+/// Where a value comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// A click: a switch, a segment, a dropdown's choice. Sent at once.
+    Click,
+    /// A slider moving under the pointer. Throttled.
+    Drag,
+    /// The slider let go: its last value is sent.
+    Release,
+}
+
+/// A value asked for and not yet read back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pending {
+    pub val: Val,
+    /// The device's value before the gesture started, for Undo.
+    pub before: Option<Val>,
+    /// It is Undo re-sending an old value.
+    pub undo: bool,
+    /// Another control took over from this slider while its gesture was open: its answer says nothing about Undo,
+    /// which keeps the step of the control that displaced it.
+    pub displaced: bool,
+}
+
+/// The slider in hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Held {
+    setting: Setting,
+    /// When the last write of the drag went to the worker, and its value.
+    sent: Option<(Instant, Val)>,
+    /// A value that came too soon after the last write: sent when its time comes.
+    waiting: Option<Val>,
+    /// The read-back of the newest value came while the slider was still held (and was left for the release).
+    read_back: bool,
+}
+
+/// What Undo would do: set `setting` back from `after` to `before`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Undo {
+    pub setting: Setting,
+    pub before: Val,
+    pub after: Val,
+}
+
+/// A pending value whose read-back left the setting unanswered: follow-up reads at growing gaps, then one toast.
+/// `start` is when the first read-back came back without an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Settle {
+    start: Instant,
+    reads: u8,
+}
+
+/// When each follow-up read is due, counted from `start`: the gaps grow (1 s, then 2 s, then 4 s).
+const SETTLE_AT: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+    Duration::from_secs(7),
+];
+/// When waiting longer stops being useful: the desk says once that the G6 hasn't confirmed the change.
+const SETTLE_GIVE_UP: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Default)]
+pub struct Desk {
+    pub pending: BTreeMap<Setting, Pending>,
+    held: Option<Held>,
+    /// A drag's waiting value whose slider was left for another control before its time came: sent by the next
+    /// `tick`, so the newest value of a slider is never lost.
+    flush: Option<(Setting, Val)>,
+    /// What the desk has to say that no call of the window caused (a flushed write that could not be built).
+    notice: Option<Toast>,
+    pub undo: Option<Undo>,
+    /// The pending values a read left unanswered, with their follow-up schedule.
+    settling: BTreeMap<Setting, Settle>,
+    /// A read left values out and the window shows them kept from before: a quiet read again at this time, so what
+    /// is on screen is soon the G6's own again.
+    refresh_at: Option<Instant>,
+    /// How many of those reads in a row have come back still leaving something out.
+    refreshes: u8,
+    /// A lighting effect is streaming: the quiet follow-up reads (`follow_up`) wait, since a status read stalls the
+    /// frames. A write's own read-back is not one of them and still goes.
+    hold: bool,
+    /// A read-back's output was doubted (`doubt_output`): a read of its own, at this time, to settle it. It waits
+    /// neither for a lighting effect nor for the quiet refreshes' count: the output switch must not stay wrong.
+    output_check: Option<Instant>,
+}
+
+/// How many quiet reads a status that leaves values out gets before the kept values are left as they are.
+const REFRESH_TRIES: u8 = 3;
+
+/// The toast after a write: what happened, worded for a person, and the setting it is about. A second toast about
+/// the same setting replaces the first in place; one about nothing (a read, a general refusal) stands on its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    pub text: String,
+    pub setting: Option<Setting>,
+}
+
+impl Toast {
+    /// A toast not about one setting.
+    pub fn plain(text: impl Into<String>) -> Toast {
+        Toast {
+            text: text.into(),
+            setting: None,
+        }
+    }
+
+    /// A toast about what was done to one setting.
+    pub fn about(setting: Setting, text: impl Into<String>) -> Toast {
+        Toast {
+            text: text.into(),
+            setting: Some(setting),
+        }
+    }
+}
+
+impl From<String> for Toast {
+    fn from(text: String) -> Toast {
+        Toast::plain(text)
+    }
+}
+
+impl From<&str> for Toast {
+    fn from(text: &str) -> Toast {
+        Toast::plain(text)
+    }
+}
+
+impl Desk {
+    /// The model as drawn: the device's values with the pending ones over them.
+    pub fn shown(&self, m: &Model) -> Model {
+        let mut out = m.clone();
+        for (s, p) in &self.pending {
+            s.put(p.val, &mut out);
+        }
+        out
+    }
+
+    /// The slider being dragged, if any.
+    pub fn dragging(&self) -> Option<Setting> {
+        self.held.map(|h| h.setting)
+    }
+
+    /// The window stopped a drag without a release (a colour picker closed under the marker it held): a value that
+    /// was waiting out the throttle is dropped, so it cannot go out after the fact and overwrite what went since.
+    pub fn abandon(&mut self, s: Setting) {
+        if self.held.is_some_and(|h| h.setting == s) {
+            self.held = None;
+        }
+        if self.flush.is_some_and(|(fs, _)| fs == s) {
+            self.flush = None;
+        }
+    }
+
+    /// A user action. Returns the command for the worker, if one is to go now, or the reason nothing can be sent.
+    pub fn intent(
+        &mut self,
+        m: &Model,
+        s: Setting,
+        v: Val,
+        phase: Phase,
+        now: Instant,
+    ) -> Result<Option<Cmd>, Toast> {
+        self.intent_as(m, s, v, phase, now, false)
+    }
+
+    fn intent_as(
+        &mut self,
+        m: &Model,
+        s: Setting,
+        v: Val,
+        phase: Phase,
+        now: Instant,
+        undo: bool,
+    ) -> Result<Option<Cmd>, Toast> {
+        if m.conn != Conn::Connected || !m.have_status {
+            self.held = None;
+            self.flush = None;
+            return Err(Toast::about(
+                s,
+                "The G6 is not connected, so nothing was changed.",
+            ));
+        }
+        // The target is built now, so a value that can't be written is said at once and never shown as pending.
+        s.target(v, &self.shown(m))
+            .map_err(|e| Toast::about(s, e))?;
+        if phase == Phase::Click && !self.pending.contains_key(&s) && s.current(m) == Some(v) {
+            return Ok(None);
+        }
+        // A press (or a release) that leaves the value where it is writes nothing: a dial or a slider taken where it
+        // stands and let go without a move sends nothing, and keeps the Undo there was. Once a drag has written, the
+        // release always goes.
+        let unmoved = !self.pending.contains_key(&s)
+            && s.current(m) == Some(v)
+            && !self
+                .held
+                .is_some_and(|h| h.setting == s && (h.sent.is_some() || h.waiting.is_some()));
+        if unmoved && matches!(phase, Phase::Drag | Phase::Release) {
+            self.held = (phase == Phase::Drag).then_some(Held {
+                setting: s,
+                sent: None,
+                waiting: None,
+                read_back: false,
+            });
+            return Ok(None);
+        }
+        let before = self
+            .pending
+            .get(&s)
+            .map_or_else(|| s.current(m), |p| p.before);
+        self.pending.insert(
+            s,
+            Pending {
+                val: v,
+                before,
+                undo,
+                displaced: false,
+            },
+        );
+        // A new value replaces whatever the last one was waiting for.
+        self.settling.remove(&s);
+        if self.flush.is_some_and(|(fs, _)| fs == s) {
+            self.flush = None;
+        }
+        // A drag of another setting is left behind (or a click ends it): what it still had waiting goes first.
+        if let Some(h) = self.held
+            && h.setting != s
+            && let Some(p) = self.pending.get_mut(&h.setting)
+        {
+            p.displaced = true;
+            if let Some(w) = h.waiting {
+                self.flush = Some((h.setting, w));
+            } else {
+                // Nothing waiting: its last write is on its way, and a follow-up read settles it if its own
+                // read-back is not taken (it was skipped while the slider was held).
+                self.settling.entry(h.setting).or_insert(Settle {
+                    start: now,
+                    reads: 0,
+                });
+            }
+        }
+        match phase {
+            Phase::Click => {
+                self.held = None;
+                self.send(m, s, v).map(Some)
+            }
+            Phase::Drag => {
+                let held = match self.held {
+                    Some(h) if h.setting == s => h,
+                    _ => Held {
+                        setting: s,
+                        sent: None,
+                        waiting: None,
+                        read_back: false,
+                    },
+                };
+                self.held = Some(Held {
+                    read_back: false,
+                    ..held
+                });
+                let due = held.sent.is_none_or(|(at, _)| now >= at + THROTTLE);
+                if due {
+                    self.sent_now(s, v, now);
+                    self.send(m, s, v).map(Some)
+                } else {
+                    if let Some(h) = &mut self.held {
+                        h.waiting = Some(v);
+                    }
+                    Ok(None)
+                }
+            }
+            Phase::Release => {
+                // The last value always goes, even when the drag sent it already: its read-back settles the control.
+                self.held = None;
+                self.send(m, s, v).map(Some)
+            }
+        }
+    }
+
+    fn sent_now(&mut self, s: Setting, v: Val, now: Instant) {
+        if let Some(h) = &mut self.held
+            && h.setting == s
+        {
+            h.sent = Some((now, v));
+            h.waiting = None;
+        }
+    }
+
+    fn send(&self, m: &Model, s: Setting, v: Val) -> Result<Cmd, Toast> {
+        let target = s
+            .target(v, &self.shown(m))
+            .map_err(|e| Toast::about(s, e))?;
+        Ok(Cmd::Write(Write {
+            setting: s,
+            val: v,
+            target,
+        }))
+    }
+
+    /// When the waiting value of a drag is due, for the window's timer.
+    pub fn due(&self) -> Option<Instant> {
+        if self.flush.is_some() {
+            return Some(Instant::now());
+        }
+        let h = self.held?;
+        h.waiting?;
+        Some(h.sent.map_or_else(Instant::now, |(at, _)| at + THROTTLE))
+    }
+
+    /// The waiting value of a drag, once its time has come.
+    pub fn tick(&mut self, m: &Model, now: Instant) -> Option<Cmd> {
+        if let Some((s, v)) = self.flush.take() {
+            if m.conn != Conn::Connected {
+                self.pending.remove(&s);
+                return None;
+            }
+            return match self.send(m, s, v) {
+                Ok(c) => Some(c),
+                Err(t) => {
+                    self.pending.remove(&s);
+                    self.notice = Some(t);
+                    None
+                }
+            };
+        }
+        let h = self.held?;
+        let v = h.waiting?;
+        if h.sent.is_some_and(|(at, _)| now < at + THROTTLE) {
+            return None;
+        }
+        self.sent_now(h.setting, v, now);
+        self.send(m, h.setting, v).ok()
+    }
+
+    /// A toast the desk left for the window (`tick` can only return a command).
+    pub fn take_notice(&mut self) -> Option<Toast> {
+        self.notice.take()
+    }
+
+    /// The gesture of a slider moved by keys ends (a key came up, or the keyboard left it). A value still waiting
+    /// goes now as the release; otherwise nothing is written again: the last write stands, and when its read-back
+    /// already came (it was left for this moment) it is settled here, else the worker's read-back or a follow-up read
+    /// settles it. A tap is one write, not two.
+    pub fn end_gesture(
+        &mut self,
+        m: &mut Model,
+        s: Setting,
+        now: Instant,
+    ) -> (Option<Cmd>, Option<Toast>) {
+        let Some(h) = self.held.filter(|h| h.setting == s) else {
+            return (None, None);
+        };
+        self.held = None;
+        if let Some(v) = h.waiting {
+            return match self.send(m, s, v) {
+                Ok(c) => (Some(c), None),
+                Err(t) => {
+                    self.pending.remove(&s);
+                    (None, Some(t))
+                }
+            };
+        }
+        let Some(p) = self.pending.get(&s).copied() else {
+            return (None, None);
+        };
+        if h.read_back {
+            let (mut good, mut bad) = (None, None);
+            self.answer(m, s, p, now, &mut good, &mut bad);
+            return (None, bad.or(good));
+        }
+        self.settling.entry(s).or_insert(Settle {
+            start: now,
+            reads: 0,
+        });
+        (None, None)
+    }
+
+    /// Ctrl+Z: the last confirmed setting goes back to the value it had, as a new write.
+    pub fn undo(&mut self, m: &Model, now: Instant) -> Result<Option<Cmd>, Toast> {
+        let Some(u) = self.undo.take() else {
+            return Err(Toast::plain("Nothing to undo."));
+        };
+        if u.setting.current(m) != Some(u.after) {
+            return Err(Toast::about(
+                u.setting,
+                format!(
+                    "{} has changed since, so there is nothing to undo.",
+                    u.setting.label()
+                ),
+            ));
+        }
+        self.intent_as(m, u.setting, u.before, Phase::Click, now, true)
+    }
+
+    /// A read-back right after a write of another setting (an SBX level, say) cannot move the output on its own: the
+    /// G6 can answer the output query wrongly while it settles, and the output switch then flickered. Such an answer
+    /// is taken as unanswered, so the output shown stays and a read of its own (`output_check`), which carries no write,
+    /// decides. A read the user asked for is always believed. True when the output was doubted.
+    fn doubt_output(&self, m: &Model, s: &mut DeviceStatus, writes: &[WriteOutcome]) -> bool {
+        let output_asked = self.pending.contains_key(&Setting::Output)
+            || writes.iter().any(|w| w.setting == Setting::Output);
+        // Only a HID write can leave the G6 settling; a Windows mixer write does not touch it.
+        let hid = writes.iter().any(|w| !w.setting.is_mixer());
+        if m.have_status
+            && hid
+            && !output_asked
+            && m.status.output.is_some()
+            && s.output.is_some()
+            && s.output != m.status.output
+        {
+            s.output = None;
+            return true;
+        }
+        false
+    }
+
+    /// A turn of the worker came back: the model takes the read, and each write is settled against it. Returns the
+    /// toast to show, if any (an error wins over a confirmation). A read-back that leaves a setting unanswered keeps
+    /// its requested value pending and schedules follow-up reads (`follow_up`); nothing is said until one answers.
+    pub fn reconcile(&mut self, m: &mut Model, r: ReadResult, now: Instant) -> Option<Toast> {
+        let why = r.status.as_ref().err().cloned();
+        let wrote = !r.writes.is_empty();
+        let about = r.writes.first().map(|w| w.setting);
+        let mut status = r.status;
+        if let Ok(s) = status.as_mut()
+            && !r.user
+            && self.doubt_output(m, s, &r.writes)
+        {
+            self.output_check = Some(now + SETTLE_AT[0]);
+        }
+        m.apply(status, r.mixer);
+        if let Some(why) = why {
+            // A Windows mixer write doesn't go through the G6's HID interface: one that Windows took was made, read
+            // or not, and is settled against the mixer read like any other.
+            let (mut good, mut bad) = (None, None);
+            for w in r.writes.iter().filter(|w| w.setting.is_mixer()) {
+                let Some(p) = self.pending.get(&w.setting).copied() else {
+                    continue;
+                };
+                if p.val != w.val {
+                    continue;
+                }
+                match &w.result {
+                    Err(e) => {
+                        bad = Some(Toast::about(
+                            w.setting,
+                            format!("{} was not changed: {e}", w.setting.label()),
+                        ));
+                    }
+                    Ok(()) => {
+                        let (g, b) = (good.take(), bad.take());
+                        self.answer(m, w.setting, p, now, &mut good, &mut bad);
+                        // Windows took it but its mixer wasn't read back: it was made all the same.
+                        if good.is_none() && bad.is_none() {
+                            good = Some(Toast::about(
+                                w.setting,
+                                confirmation(w.setting, p.val, p.undo, true),
+                            ));
+                            self.remember(w.setting, p, p.val);
+                        }
+                        good = good.or(g);
+                        bad = bad.or(b);
+                    }
+                }
+                self.pending.remove(&w.setting);
+            }
+            let hid_wrote = r.writes.iter().any(|w| !w.setting.is_mixer());
+            let had = self.pending.keys().any(|s| !s.is_mixer());
+            self.pending.clear();
+            self.held = None;
+            self.flush = None;
+            self.settling.clear();
+            return if hid_wrote || had {
+                let about = r
+                    .writes
+                    .iter()
+                    .find(|w| !w.setting.is_mixer())
+                    .map(|w| w.setting)
+                    .or(about);
+                Some(Toast {
+                    text: format!("The G6 is not connected, so the change was not made. {why}"),
+                    setting: about,
+                })
+            } else if wrote {
+                bad.or(good)
+            } else {
+                // A read the user asked for: its answer is the reason.
+                r.user.then(|| Toast::plain(why))
+            };
+        }
+        if !m.stale {
+            self.refresh_at = None;
+            self.refreshes = 0;
+        } else if self.refresh_at.is_none() && self.refreshes < REFRESH_TRIES {
+            self.refresh_at = Some(now + SETTLE_AT[0] * (1 << self.refreshes));
+        }
+        let mut good = None;
+        let mut bad = None;
+        for w in r.writes {
+            let Some(p) = self.pending.get(&w.setting).copied() else {
+                continue;
+            };
+            // A newer value was asked for since this one was sent: it is still on its way.
+            if p.val != w.val {
+                continue;
+            }
+            if let Err(e) = w.result {
+                let label = w.setting.label();
+                self.pending.remove(&w.setting);
+                self.settling.remove(&w.setting);
+                bad = Some(Toast::about(
+                    w.setting,
+                    format!("{label} was not changed: {e}"),
+                ));
+                continue;
+            }
+            if self.dragging() == Some(w.setting) {
+                // The drag goes on; its release settles it.
+                if let Some(h) = &mut self.held {
+                    h.read_back = true;
+                }
+                continue;
+            }
+            self.answer(m, w.setting, p, now, &mut good, &mut bad);
+        }
+        // A follow-up read carries no writes: it is here to answer the values still settling.
+        self.settle_unanswered(m, now, &mut good, &mut bad);
+        if r.user && bad.is_none() && good.is_none() {
+            good = Some(Toast::plain("Status read from the G6."));
+        }
+        bad.or(good)
+    }
+
+    /// One pending value against the model: confirmed, refused, or still unanswered. A readable setting the G6 did
+    /// not answer for stays pending and starts (or keeps) its follow-up schedule; no toast is made for that.
+    fn answer(
+        &mut self,
+        m: &mut Model,
+        s: Setting,
+        p: Pending,
+        now: Instant,
+        good: &mut Option<Toast>,
+        bad: &mut Option<Toast>,
+    ) {
+        match s.confirmed(p.val, m) {
+            Some(true) => {
+                self.pending.remove(&s);
+                self.settling.remove(&s);
+                // Back where it started (dragged away and back): nothing changed, so nothing to say or undo.
+                if p.before != Some(p.val) {
+                    *good = Some(Toast::about(s, confirmation(s, p.val, p.undo, false)));
+                    self.remember(s, p, p.val);
+                }
+            }
+            None if s.unreadable() => {
+                s.put(p.val, m);
+                self.pending.remove(&s);
+                self.settling.remove(&s);
+                *good = Some(Toast::about(s, confirmation(s, p.val, p.undo, true)));
+                self.remember(s, p, p.val);
+            }
+            None => {
+                self.settling.entry(s).or_insert(Settle {
+                    start: now,
+                    reads: 0,
+                });
+            }
+            Some(false) => {
+                let has = s
+                    .current(m)
+                    .map_or_else(|| "something else".into(), |c| s.text(c));
+                let who = if s.is_mixer() {
+                    "Windows has"
+                } else {
+                    "the G6 has"
+                };
+                self.pending.remove(&s);
+                self.settling.remove(&s);
+                *bad = Some(Toast::about(
+                    s,
+                    format!(
+                        "{} was not set to {}: {who} {has}.",
+                        s.label(),
+                        s.text(p.val)
+                    ),
+                ));
+            }
+        }
+    }
+
+    /// Re-checks every value still waiting for an answer against a read that just came in.
+    fn settle_unanswered(
+        &mut self,
+        m: &mut Model,
+        now: Instant,
+        good: &mut Option<Toast>,
+        bad: &mut Option<Toast>,
+    ) {
+        for s in self.settling.keys().copied().collect::<Vec<_>>() {
+            if self.dragging() == Some(s) {
+                continue;
+            }
+            let Some(p) = self.pending.get(&s).copied() else {
+                self.settling.remove(&s);
+                continue;
+            };
+            self.answer(m, s, p, now, good, bad);
+        }
+    }
+
+    /// When a follow-up read (or the give-up) is due, for the window's timer. `None` when nothing is settling, so an
+    /// idle window waits for an event.
+    pub fn settle_due(&self) -> Option<Instant> {
+        // Only the quiet refresh waits for an effect; the settle reads after the user's own writes and their
+        // give-up run on.
+        let mut due: Option<Instant> = self.refresh_at.filter(|_| !self.hold);
+        if let Some(at) = self.output_check {
+            due = Some(due.map_or(at, |d| d.min(at)));
+        }
+        for st in self.settling.values() {
+            if let Some(at) = SETTLE_AT.get(usize::from(st.reads)) {
+                let at = st.start + *at;
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
+            let at = st.start + SETTLE_GIVE_UP;
+            due = Some(due.map_or(at, |d| d.min(at)));
+        }
+        due
+    }
+
+    /// Whether the quiet refresh reads wait: true while a lighting effect runs. Going on, nothing is dropped, only
+    /// waited out; going off, a refresh that was waiting is read once, now (`Some(Read)`). The settle reads after the
+    /// user's own writes are not held at all.
+    pub fn hold_reads(&mut self, hold: bool) -> Option<Cmd> {
+        if self.hold == hold {
+            return None;
+        }
+        self.hold = hold;
+        if hold {
+            return None;
+        }
+        let refresh = self.refresh_at.take().is_some();
+        if refresh {
+            self.refreshes += 1;
+        }
+        refresh.then_some(Cmd::Read { user: false })
+    }
+
+    /// The follow-up read when one is due now: one read serves every setting that is waiting. `None` before its time.
+    pub fn follow_up(&mut self, now: Instant) -> Option<Cmd> {
+        let mut due = false;
+        if self.output_check.is_some_and(|at| now >= at) {
+            self.output_check = None;
+            due = true;
+        }
+        if !self.hold && self.refresh_at.is_some_and(|at| now >= at) {
+            self.refresh_at = None;
+            self.refreshes += 1;
+            due = true;
+        }
+        for st in self.settling.values_mut() {
+            if let Some(at) = SETTLE_AT.get(usize::from(st.reads))
+                && now >= st.start + *at
+            {
+                st.reads += 1;
+                due = true;
+            }
+        }
+        due.then_some(Cmd::Read { user: false })
+    }
+
+    /// The G6 stayed silent past the last follow-up: drop the pending value and say so once. What the device last
+    /// reported stays on screen; when it never reported one, the value that was asked for stands.
+    pub fn timed_out(&mut self, m: &mut Model, now: Instant) -> Option<Toast> {
+        let due: Vec<Setting> = self
+            .settling
+            .iter()
+            .filter(|(_, st)| now >= st.start + SETTLE_GIVE_UP)
+            .map(|(s, _)| *s)
+            .collect();
+        let mut toast = None;
+        for s in due {
+            self.settling.remove(&s);
+            let Some(p) = self.pending.remove(&s) else {
+                continue;
+            };
+            if s.current(m).is_none() {
+                s.put(p.val, m);
+            }
+            toast = Some(Toast::about(
+                s,
+                format!("{}: the G6 hasn't confirmed the change yet.", s.label()),
+            ));
+        }
+        toast
+    }
+
+    fn remember(&mut self, s: Setting, p: Pending, after: Val) {
+        if p.displaced {
+            return;
+        }
+        self.undo = match p.before {
+            Some(before) if s.undoable() && !p.undo && before != after => Some(Undo {
+                setting: s,
+                before,
+                after,
+            }),
+            // Undoing is not undone again; a setting without Undo leaves none behind.
+            _ => None,
+        };
+    }
+}
+
+/// "SBX Surround set to 62 %", "Direct mode turned on", with "Undone:" before an Undo and the Ctrl+Z hint after a
+/// change that can be undone. `unread`: the G6 didn't say what it has now.
+fn confirmation(s: Setting, v: Val, undo: bool, unread: bool) -> String {
+    let mut what = match v {
+        Val::On(true) => format!("{} turned on", s.label()),
+        Val::On(false) => format!("{} turned off", s.label()),
+        Val::Int(_) => format!("{} set to {}", s.label(), s.text(v)),
+    };
+    if unread {
+        what.push_str(" (not read back: the G6 doesn't report it)");
+    }
+    if undo {
+        format!("Undone: {what}.")
+    } else if s.undoable() {
+        format!("{what}. Ctrl+Z undoes it.")
+    } else {
+        format!("{what}.")
+    }
+}
+
+#[cfg(test)]
+#[path = "desk_tests.rs"]
+mod tests;

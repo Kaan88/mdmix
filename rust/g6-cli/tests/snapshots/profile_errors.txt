@@ -1,0 +1,14 @@
+{"g6_profile": 1, "settings": {"sbx": "Enabled", "eq-band": [["1k", -2.5]], "lighting-disable": true}}
+  -> Ok(["--sbx", "Enabled", "--eq-band", "1k", "-2.5", "--lighting-disable"])
+[1, 2]
+  -> Err("this is not a G6 profile file (it must be an object with \"g6_profile\": 1 and a \"settings\" object)")
+{"g6_profile": 2, "settings": {}}
+  -> Err("this is not a G6 profile file (it must be an object with \"g6_profile\": 1 and a \"settings\" object)")
+{"g6_profile": 1, "settings": {"set-output": "Speakers", "reload-audio-services": true}}
+  -> Err("settings that a profile cannot hold: reload-audio-services, set-output")
+{"g6_profile": 1, "settings": {"lighting-disable": "yes"}}
+  -> Err("lighting-disable: expected true or false, found 'yes'")
+{"g6_profile": 1, "settings": {"eq-band": ["1k"]}}
+  -> Err("eq-band: expected [band, dB], found '1k'")
+{"g6_profile": 1, "settings": {"sbx": null}}
+  -> Err("sbx: cannot use the value None")

@@ -1,12 +1,12 @@
 version: 2
 updates:
-  - package-ecosystem: pip
-    directory: /
+  - package-ecosystem: cargo
+    directory: /rust
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
     groups:
-      pip-minor-patch:
+      cargo-minor-patch:
         update-types:
           - "minor"
           - "patch"

@@ -14,7 +14,7 @@ AudioControl interface (needs the kernel driver detached on Linux).
 | Output speakers / headphones | ✅ | ✅ | HID | |
 | Direct mode | ✅ | ✅ | HID | flags byte A bit 0x20 |
 | SPDIF-out direct mode | ✅ | ✅ | HID | flags byte B bit 0x20 |
-| DAC filter | ✅ | ✅ | HID | confirmed Fast→Slow min. phase in g6-sbc-startup-a/b (reads `0x00` only while Direct mode is on) |
+| DAC filter | ✅ | ✅ | HID | confirmed Fast→Slow min. phase in g6-sbc-startup-a/b (a note that it reads `0x00` while Direct mode is on is unconfirmed: `status_live.json` contradicts it) |
 | Decoder mode (Normal/Full/Night) | ✅ | ✅ | HID | confirmed Normal→Night in g6-sbc-startup-a/b |
 | SBX Surround on/off + level | ✅ | ✅ | HID | `5a110301 96<id>` float32, ids = `AudioFeature` |
 | SBX Crystalizer on/off + level | ✅ | ✅ | HID | as above |
@@ -22,68 +22,48 @@ AudioControl interface (needs the kernel driver detached on Linux).
 | SBX Smart Volume on/off + level + Night/Loud | ✅ | ✅ | HID | mode = `9606` (0 Normal, 1 Loud, 2 Night) |
 | SBX Dialog+ on/off + level | ✅ | ✅ | HID | as above |
 | SBX master switch | ✅ | ✅ | HID | write `5a2605 07 01 00 <on>`; mode register `5a260308ffff` → bit 0x01 (g6-sbc-session-c). Excludes Scout Mode |
+| SBX profiles (Gaming, Music, Movie, ...) | ✅ | via the settings | HID | app-side: `--sbx-profile NAME` (`--sbx-profile-output`) writes the five effects' switches and levels, the Smart Volume mode, Scout Mode and the SBX switch from a built-in copy (`tools/gen_sbc_tables.py`) of SBC's profile files (`%ProgramData%/Creative/SBCommand/Product/G6/Profiles`, 31 profiles without `BaseProfile`, settings type 0 = speakers / 1 = headphones, assumed from the EQ presets' order). Not written: Bass `XOver` (always 80) and `SubWooferGain` (always false). The files hold no EQ; whether SBC also loads the same-named EQ preset is unconfirmed (capture to check) |
 | Mic boost 0/10/20/30 dB | ✅ | ✅ | HID | `5a3c0201` → `5a3c0401 00 02 <dB>` |
 | Voice clarity on/off, noise reduction, AEC, smart volume | ✅ | ✅ | HID | `95 04` NR (what `--recording-voice-clarity` writes), `95 05` NR level, `95 00` AEC, `95 2c` smart volume; Voice Clarity = mode bit 0x04, no own write (SBC turns it off with the last effect) |
 | Mic EQ on/off + presets | ✅ | ✅ | HID | `95 13` switch, `95 14–1b` gains matched to `MicrophoneEqualizerPreset` (PRESET_1/2 band `17` fixed: 2 dB, was ~0) |
 | RGB light on/off | ✅ | ✅ | HID | |
 | RGB static colour | ✅ | – | HID | SBC never reads the colour back either: its startup queries (`5a3a01…`, `5a3a02…`, `5a3a03…`) don't contain it, SBC keeps it host-side |
 | RGB effects pulsate, cycle | ✅ | – | HID | **host-side**, like SBC: `--lighting-effect {pulsate,cycle}` streams frames `5a3a020601`, `5a3a06040003010001`, `5a3a090a00030101 <brightness> <b> <g> <r>` (the byte `lighting_enable_set_rgb` fixed to `ff` is the brightness). Pulsate ramps brightness, cycle crossfades red→blue→green. Runs in the foreground at 30 frames/s (the HID handle stays open for the run: `HidInterface.held_open`). GUI: Lighting tab → Lighting Effects, kept running by the window |
-| RGB effect music reactive | ✅ | – | HID | host-side, own design (SBC sent no frames in the capture, nothing was playing): `--lighting-effect music`, peak level of the G6 playback endpoint (Core Audio `IAudioMeterInformation`, Windows only) on a −45…0 dB scale → brightness, instant attack, 0.25 s decay; the `--lighting-rgb` colour or a 12 s colour cycle. Linux: ❌ (no meter yet) |
+| RGB effect music reactive | ✅ | – | HID | host-side, own design (SBC streams zero-brightness frames at about 64 per second when nothing is playing: 2079 groups in 32.6 s before the Solo marker in g6-sbc-session-c): `--lighting-effect music`, peak level of the G6 playback endpoint (Core Audio `IAudioMeterInformation`, Windows only) on a −45…0 dB scale → brightness, instant attack, 0.25 s decay; the `--lighting-rgb` colour or a 12 s colour cycle. Linux: ❌ (no meter yet) |
 | RGB effect solo | ✅ | – | HID | = static colour (`--lighting-rgb`) |
+| Lighting profiles and colour swatches | ✅ | – | app-side | ours, like SBC's (which keeps them on the computer): `g6_device::lighting_store` keeps swatches and named profiles (RGB on/off + colour, effect, period, volume ring) in `lighting.txt` in the per-user data folder. CLI: `--lighting-profile NAME`, `--lighting-profile-save NAME` (saves the lighting options of the same command), `--lighting-profile-delete NAME`, `--lighting-profile-list`; swatches are library only (GUI). SBC's own `Profiles/Lighting/*.json` are only its four effect templates (Solo `#FFFF0000`, Pulsate `#FF0000FF` speed 30, Cycle speed 30, MusicReactive `#FFFF0000`; colour likely `#AARRGGBB`, speed unit unknown), so nothing is read from them |
 | Volume ring light (SBC: LED indicator) | ✅ | ✅ | HID | write `5a3903 00 0e <00 on / 01 off>` |
 | Playback volume L/R | ✅ | 🟡 | UAC | Windows: read through Core Audio (`g6_os_audio`), since libusb can't GET_CUR an interface the audio driver owns. Linux: `amixer -c <G6> scontents`, parser unit-tested only, the G6's ALSA control names are unconfirmed |
 | Playback mute | ✅ | 🟡 | UAC | as above |
 | Mic recording volume / mute | ✅ | 🟡 | UAC | as above (recording endpoints) |
 | Mic monitoring volume / mute | ✅ | 🟡 | UAC | as above (playback-path topology parts: Microphone = External Mic) |
 | Mixer monitoring / recording sources | ✅ | 🟡 | UAC | as above; Auxiliary = Line In; SPDIF In's level part is named "External Input Recording Mute" by the driver (unconfirmed) |
-| Speaker layout (stereo / 5.1 / 7.1) | ✅ | 🟡 | UAC | Windows: the speaker setup of the playback endpoint (`PKEY_AudioEndpoint_PhysicalSpeakers` channel mask, `0x3` = Stereo); a driver setting, not a device register. Linux: ❌ |
+| Speaker layout (stereo / 5.1 / 7.1) | ✅ | ✅ | Windows | nothing goes to the G6 (SBC sends nothing either). Windows: the speaker layout options set the G6 playback endpoint's speaker setup as the Configure speakers dialog does, through `IPolicyConfig`: `SetDeviceFormat` with the device and mix formats changed to 2 / 6 / 8 channels and the mask, then (only once that is taken) `SetPropertyValue(PKEY_AudioEndpoint_PhysicalSpeakers, 0x3 / 0x60F / 0x63F)`; a non-extensible format is refused before anything is written. Every step is judged by reading the endpoint back, not by the return code: on the owner's G6 `SetDeviceFormat` returned 0x80070490 (Element not found) yet stored the 6-channel format, so a format that reads back with the new mask counts as taken whatever the call said. A refused mask write is fine when the key already holds the mask or the endpoint has no such key; otherwise the old format is put back, and the message says which setup Windows has afterwards. One setup per endpoint, so the speaker and headphone options set the same one. Read back as the mixer's speaker layout: the channel mask of the device format (`PKEY_AudioEngine_DeviceFormat`, what the Configure speakers dialog shows), else `PhysicalSpeakers`. Read-back fix untested on a real G6. Linux: ❌ |
+| Set as default device / default communication device | ✅ | ✅ | Windows | not a G6 setting: `--set-default-endpoint ENDPOINT` (`--set-default-endpoint-role Device/Communication/Both`) calls the undocumented `IPolicyConfig::SetDefaultEndpoint` (roles `eConsole`+`eMultimedia` / `eCommunications`), as the Sound control panel does; `--status` reads `GetDefaultAudioEndpoint` for both roles (`windows.defaults` in the JSON). Untested on a real G6. Linux: ❌ |
+| Mixer balance (left/right) | ✅ | ✅ | Windows | Windows' own channel volumes, not a G6 setting: `--playback-balance` and `--mixer-recording-{line-in,external-mic,spdif-in,what-u-hear}-balance` (-100..100) set channels 0 and 1 with `IAudioEndpointVolume::SetChannelVolumeLevelScalar` (the louder side keeps the louder current level; other channels untouched); `--status` reads `GetChannelVolumeLevelScalar` (`windows.balance`). Untested on a real G6. Linux: ❌ |
+| Speaker test | ✅ | – | Windows | host-side, nothing to the G6: `--playback-speaker-test {all,FL,FR,C,LFE,BL,BR,SL,SR}` plays 1 s of low-passed noise (+0.3 s gap) per channel of the G6 playback endpoint's shared-mode format (`IAudioClient` shared mode, polling `IAudioRenderClient`, the mix format's channel mask = current speaker setup), about -10 dBFS before the Windows volume. Untested on a real G6. Linux: ❌ |
+| Voice Morph Test | ✅ | – | Windows | host-side like SBC's Test button (mit-d ~71.5 s: capture and render streams at 48 kHz, no G6 write): `--recording-voice-morph-test` records 3 s from External Mic (WASAPI shared mode, `IAudioCaptureClient`), mixes to mono, resamples to the render rate if needed and plays it on front L/R of the G6 playback endpoint. Untested on a real G6. Linux: ❌ |
 | Speaker type (desktop / bookshelf) | – | – | – | app-side only: no write at all between the Bookshelf and Desktop clicks in g6-sbc-session-c (the next write is the Line Out checkbox), and SBC stores it in none of its files. It's a label in SBC's speaker dialog, nothing reaches the G6 |
 | Headphone virtualization to Line Out | ✅ | ✅ | HID | `5a3903 00 0a <01/00>` (Direct-mode family); readback = flags byte B bit 0x04 (snapshot diff: `5a39050120400004` off, `…20440004` on) |
 | Graphic equalizer on/off, preamp, 10 bands | ✅ | ✅ | HID | `5a1207 0196 <09 / 0a / 0b–14> <float32>` + commit, confirmed in g6-sbc-session-c |
-| EQ presets | ✅ | via the bands | HID | app-side: `--eq-preset NAME` writes preamp + 10 bands from SBC's own preset files (`%ProgramData%/Creative/SBCommand/Product/G6/Presets/EQ`, 43 presets, separate speaker/headphone curves; Rock and Hip Hop match g6-sbc-session-c). The G6 stores no preset name |
+| EQ presets | ✅ | via the bands | HID | app-side: `--eq-preset NAME` writes preamp + 10 bands from a built-in copy of SBC's own preset files (`%ProgramData%/Creative/SBCommand/Product/G6/Presets/EQ`, regenerated with `tools/gen_sbc_tables.py`; nothing is read at run time, so it works without SBC installed; 43 presets, separate speaker/headphone curves; Rock and Hip Hop match g6-sbc-session-c). The G6 stores no preset name |
 | Scout Mode | ✅ | ✅ | HID | write `5a2605 07 02 00 <on>`; mode register bit 0x02 |
 | Headphone gain / impedance | – | – | – | hardware switch only; SBC's headphone dialog has no gain setting |
 | Profiles (save / load) | ✅ | – | HID | ours, not SBC's file format: `--profile-save FILE` stores the HID settings above as CLI flags in JSON, `--profile-load FILE` applies them (only known setting flags accepted). Not included: output, RGB colour (no readback), volumes, speaker layout. GUI: System tab → Profiles |
 | Firmware version | – | ✅ | HID | |
 | Firmware update | ✗ | – | – | **out of scope**: this is the one place you can brick the card |
 
-## Tools
+## Tools and procedures
 
-`g6-probe` (or `python -m g6_cli.g6_probe` with `src` on `PYTHONPATH`) works on Wireshark/USBPcap `.pcapng` files
-directly. tshark is not needed.
+The Python `g6-probe` (pcap reader, read-only query snapshot and diff), `g6_status.py` and `g6_spec/` were removed from
+the tree on 2026-12-07; they are in the git history, with the step-by-step procedures this section used to hold. A Rust
+replacement for reading captures is not written (open it as a task when the next readback or command is needed).
 
-```shell
-g6-probe events  capture.pcapng [--hid-only]     # timeline: HID ->/<-, UAC SET_CUR/GET_CUR, writes flagged
-g6-probe queries capture.pcapng -o queries.txt   # distinct host->device HID payloads, writes commented out
-g6-probe snapshot -q queries.txt -o a.json -l "surround 40"   # replay reads on the G6, save responses
-g6-probe diff a.json b.json                      # changed bytes + float32 guesses
-```
-
-**Safety:** `snapshot` only sends lines from your query file (default: the known status queries), and refuses
-anything matching a known write prefix (`g6_capture.KNOWN_WRITE_PREFIXES`). Never add guessed command bytes to a
-query file. Only use payloads SBC itself sent.
-
-## Procedure for new readback
-
-1. **Capture SBC starting up.** Close SBC, start a USBPcap capture on the G6's root hub, start SBC, wait until the
-   UI is populated, then stop the capture. While starting, SBC reads (almost) the whole device state.
-2. `g6-probe queries startup.pcapng -o doc/queries-startup.txt`, then **review the file**: keep the `5a XX 01 01 …`
-   style lines (the read/commit form) and delete anything unclear.
-3. With SBC closed, `g6-probe snapshot -q doc/queries-startup.txt -o s0.json -l baseline`.
-4. Change **one** setting (with SBC or `g6`), close SBC again, snapshot `s1.json`, then `g6-probe diff s0.json s1.json`.
-   The changed offset is where that setting lives. Repeat with 2–3 values to confirm the encoding (most values are
-   little-endian float32 0..1, or small codes).
-5. Add the query and parser to `g6_status.py`, with the captured response bytes as a test in
-   `tests/g6_cli/status_test.py`.
-
-## Procedure for a new command
-
-1. Capture SBC while changing **one** control slowly through a few values (one capture per control, named like the
-   existing `payloads/raw/` files).
-2. `g6-probe events capture.pcapng`: the `[WRITE]`-flagged or new `HID ->` lines and `UAC SET_CUR` lines are the
-   command. The device's `5a020a…` reply is an ACK.
-3. Add a builder in `g6_spec/`, then an `G6Api` method, a CLI flag, a row in `gui/controls.py`, and tests. If the new
-   command has a data prefix, add it to `KNOWN_WRITE_PREFIXES`.
+The method, briefly: capture Sound Blaster Command with USBPcap (`tools/capture_g6.ps1`, markers with
+`tools/mark.ps1`), change **one** control at a time, and find the bytes that change (little-endian float32 0..1 or small
+codes). For readback the query and parser go in `g6-proto::status` with the captured response bytes as a test; for a
+command, a builder in `g6-proto`, a flag in `g6-cli`, a control in `g6-gui` and a case in `tests/vectors/writes.json`.
+Only send payloads Sound Blaster Command itself sent; never guessed bytes.
 
 ## When to disassemble instead
 

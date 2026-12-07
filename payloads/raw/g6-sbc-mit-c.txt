@@ -1,0 +1,70 @@
+g6-sbc-mit-c: SBC recording sliders dragged to the top and back, decoded
+=========================================================================
+
+Source: payloads/raw/g6-sbc-mit-c.pcap (USBPcap3, device 12 = the G6 only), recorded 2026-12-07 12:32:54 .. 12:34:15
+local time (capture log). No marker file. Decoded with the throwaway script used for mit-a and mit-b; this text is the
+record.
+
+What was done in Sound Blaster Command: Mixer -> Recording -> External Mic slider dragged slowly from 68 % up to the
+top and back down to 68 %; then What U Hear the same way.
+
+What is on the wire
+- Only audio-class control transfers, no HID report at all: 256 SET_CUR requests, bmRequestType 21, bRequest 01,
+  wLength 2, to the AudioControl interface (interface 0).
+  - wIndex 0400 (unit 04, recording External Mic): 64 requests, 1796636014.432 .. 1796636029.140.
+  - wIndex 0600 (unit 06, recording What U Hear): 64 requests, 1796636031.240 .. 1796636044.271.
+- Every step is a pair: wValue 0201 (volume, left channel) then wValue 0202 (volume, right channel) with the same
+  value, 11 to 17 ms apart. No mute request, no GET_CUR.
+- The value is a signed 16-bit little-endian number in 1/256 dB, as on the other units.
+
+Maximum per unit
+- Unit 04: top value 00 09 = 0x0900 = +9.000 dB.
+- Unit 06: top value 00 09 = 0x0900 = +9.000 dB.
+- Both start and end at f6 ff = 0xfff6 = -0.039 dB, the value capture a shows for 68 % on units 03, 04, 05 and 06.
+
+The curve (one value per percent; the drag passed every step, up and down, and both units sent the same values)
+   %   wire   raw     dB
+   68   f6 ff  0xfff6   -0.039
+   69   2c 00  0x002c   +0.172
+   70   64 00  0x0064   +0.391
+   71   9d 00  0x009d   +0.613
+   72   d6 00  0x00d6   +0.836
+   73   10 01  0x0110   +1.062
+   74   4b 01  0x014b   +1.293
+   75   87 01  0x0187   +1.527
+   76   c4 01  0x01c4   +1.766
+   77   02 02  0x0202   +2.008
+   78   41 02  0x0241   +2.254
+   79   81 02  0x0281   +2.504
+   80   c2 02  0x02c2   +2.758
+   81   04 03  0x0304   +3.016
+   82   47 03  0x0347   +3.277
+   83   8b 03  0x038b   +3.543
+   84   d1 03  0x03d1   +3.816
+   85   18 04  0x0418   +4.094
+   86   60 04  0x0460   +4.375
+   87   aa 04  0x04aa   +4.664
+   88   f5 04  0x04f5   +4.957
+   89   41 05  0x0541   +5.254
+   90   8f 05  0x058f   +5.559
+   91   df 05  0x05df   +5.871
+   92   30 06  0x0630   +6.188
+   93   83 06  0x0683   +6.512
+   94   d8 06  0x06d8   +6.844
+   95   2e 07  0x072e   +7.180
+   96   87 07  0x0787   +7.527
+   97   e2 07  0x07e2   +7.883
+   98   3f 08  0x083f   +8.246
+   99   9e 08  0x089e   +8.617
+  100   00 09  0x0900   +9.000
+
+Checks against what mdmix had
+- 70, 80, 90 and 100 % here (0x0064, 0x02c2, 0x058f, 0x0900) are the recording table mdmix already uses, byte for
+  byte; 100 % = +9 dB is confirmed for units 04 and 06. Units 03 and 05 were not dragged to the top; capture a shows
+  them sending the same values as unit 04 at every point it has (-0.258, -0.477, -0.695 and -0.039 dB), so they are
+  taken to share the curve.
+- The steps grow towards the top (0x38 at the bottom of this range, 0x62 at the top), so the curve is not linear in
+  dB; it is not the playback taper either (playback is 0x0000 at 100 % and -5.758 dB at 68 %). mdmix keeps it as a
+  table.
+- Below 68 % nothing new: mdmix's 0..60 % points stay as they were (not confirmed by this capture).
+

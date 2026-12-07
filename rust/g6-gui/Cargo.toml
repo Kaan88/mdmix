@@ -1,0 +1,35 @@
+[package]
+name = "g6-gui"
+version.workspace = true
+description = "mdmix, the Sound BlasterX G6 control panel for Windows, macOS and Linux, drawn with mdshared-ui."
+edition.workspace = true
+license = "MIT"
+publish = false
+rust-version.workspace = true
+
+[[bin]]
+name = "g6-gui"
+path = "src/main.rs"
+
+[dependencies]
+g6-proto = { path = "../g6-proto" }
+g6-device = { path = "../g6-device" }
+g6-osaudio = { path = "../g6-osaudio" }
+serde_json = { workspace = true }
+# The toolkit (markdown-shared-rs), pinned to one commit like mdview and mdedit pin it. For work on both
+# sides at once, a local [patch] goes in `.cargo/config.local.toml`, which git ignores.
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7613c96608f83d49789684baf8a3e8a60936b0d6" }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7613c96608f83d49789684baf8a3e8a60936b0d6" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7613c96608f83d49789684baf8a3e8a60936b0d6" }
+
+[target.'cfg(windows)'.dependencies]
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
+softbuffer = { version = "=0.4.8", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
+softbuffer = { version = "=0.4.8", default-features = false }
