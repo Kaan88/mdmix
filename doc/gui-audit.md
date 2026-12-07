@@ -1,6 +1,6 @@
 # g6-gui on the toolkit: audit and redesign (2026-12-07)
 
-`rust/g6-gui` is built on `markdown-shared-rs` (`mdshared-ui`, `mdshared-app`, `mdshared-text`), pinned at `7613c96`.
+`rust/g6-gui` is built on `markdown-shared-rs` (`mdshared-ui`, `mdshared-app`, `mdshared-text`), pinned at `1d01634` (was `7613c96` when this audit was written).
 This is an audit of where it drew or computed by hand what the toolkit at that pin already has, what was done about
 it on branch `f/gui-toolkit`, and what the toolkit lacks. Line numbers under "was" are on `f/g0-proto` at `61e1f68`.
 
