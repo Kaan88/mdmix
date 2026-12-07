@@ -44,7 +44,7 @@ use crate::dialog;
 use crate::frame::{FrameIn, FrameOut, draw_frame, popup_area};
 use crate::fx::{Fx, TOAST_FOR};
 use crate::intent::{self, Nudge, Setting, Val};
-use crate::kit::{Focus, Hit, Hits};
+use crate::kit::{Focus, Hit, Hits, Job};
 use crate::levels::{self, LevelsHandle, MeterEvent, Meters};
 use crate::model::{Conn, Model, Page};
 use crate::pick::{self, ColourPick, Press};
@@ -104,6 +104,8 @@ pub enum UserEvent {
     Motion,
     /// The live playback meter's thread: it opened the endpoint's meter, a reading, or no meter at all.
     Levels(MeterEvent),
+    /// A test sound's thread is done: what to say.
+    Job(String),
 }
 
 const WHEEL_LINE: f32 = 48.0;
@@ -124,6 +126,7 @@ pub fn run(page: Option<Page>) -> i32 {
         let _ = motion.send_event(UserEvent::Motion);
     });
     let meter_proxy = proxy.clone();
+    let job_proxy = proxy.clone();
     // The meter thread's playback peak, read by the worker for the Music lighting effect.
     let peak = Peak::default();
     let worker = Worker::start(peak.clone(), move |r| {
@@ -137,6 +140,13 @@ pub fn run(page: Option<Page>) -> i32 {
         prefs.page = p;
     }
     let mut app = App::new(prefs, worker, levels, cache::load());
+    app.jobs = Some(job_proxy);
+    if let Some(path) = g6_device::lighting_store::lighting_store_path() {
+        match g6_device::lighting_store::LightingStore::load(&path) {
+            Ok(s) => app.model.saved = s,
+            Err(e) => crate::log::report(&format!("the saved lighting could not be read: {e}")),
+        }
+    }
     // The first read starts at once, before the window exists: the window opens while it runs.
     app.ask_read(false);
     if let Err(e) = event_loop.run_app(&mut app) {
@@ -210,6 +220,10 @@ struct App {
     /// What `store_cache` would have written.
     #[cfg(test)]
     cached_out: Option<Cached>,
+    /// Where a test sound's thread says it is done (`None` in the tests: no sound is ever played there).
+    jobs: Option<winit::event_loop::EventLoopProxy<UserEvent>>,
+    /// A test sound is playing: another waits for it.
+    sounding: bool,
 }
 
 impl App {
@@ -257,6 +271,8 @@ impl App {
             clock: SystemClock,
             deadline: None,
             drawn_once: false,
+            jobs: None,
+            sounding: false,
         }
     }
 
@@ -357,6 +373,129 @@ impl App {
 
     /// A user action on a device control: the desk decides what goes to the worker, except the lighting effects,
     /// which this window streams itself.
+    /// A [`Hit::Run`]: a test sound on its own thread (its end comes back as [`UserEvent::Job`]), or a change to
+    /// the saved lighting, written at once.
+    fn run_job(&mut self, job: Job) {
+        use g6_device::lighting_store::LightingProfile;
+        match job {
+            Job::SpeakerTest(_) | Job::VoiceTest => {
+                if self.sounding {
+                    self.say(Toast::plain("A test sound is still playing."));
+                    return;
+                }
+                let Some(proxy) = self.jobs.clone() else {
+                    return;
+                };
+                self.sounding = true;
+                let task = move || -> String {
+                    let mut steps = Vec::new();
+                    let r = match job {
+                        Job::SpeakerTest(k) => {
+                            let channel = g6_osaudio::signal::SPEAKER_BITS
+                                .get(usize::from(k))
+                                .map(|(_, short, _)| *short);
+                            g6_osaudio::settings::speaker_test(channel, &mut |s| {
+                                steps.push(s.to_string())
+                            })
+                        }
+                        _ => g6_osaudio::settings::voice_test(3.0, &mut |s| {
+                            steps.push(s.to_string())
+                        }),
+                    };
+                    match r {
+                        Ok(()) if matches!(job, Job::VoiceTest) => {
+                            "Voice test done: that was your microphone as others hear it.".into()
+                        }
+                        Ok(()) => "Speaker test done.".into(),
+                        Err(e) => e,
+                    }
+                };
+                let spawned = std::thread::Builder::new()
+                    .name("g6-test-sound".into())
+                    .spawn(move || {
+                        let _ = proxy.send_event(UserEvent::Job(task()));
+                    });
+                if spawned.is_err() {
+                    self.sounding = false;
+                    self.say(Toast::plain("The test sound could not start."));
+                } else if matches!(job, Job::VoiceTest) {
+                    self.say(Toast::plain(
+                        "Recording 3 s from the External Mic, then playing it back…",
+                    ));
+                } else {
+                    self.say(Toast::plain("Playing the speaker test…"));
+                }
+            }
+            Job::SaveSwatch | Job::RemoveSwatch => {
+                let Some(c) = self.model.colour else {
+                    self.say(Toast::plain("Pick a colour first."));
+                    return;
+                };
+                if job == Job::SaveSwatch {
+                    self.model.saved.add_swatch(c);
+                } else {
+                    self.model.saved.remove_swatch(c);
+                }
+                self.save_lighting();
+            }
+            Job::SaveLighting => {
+                let m = &self.model;
+                let n = (1..)
+                    .map(|i| format!("Profile {i}"))
+                    .find(|name| m.saved.profile(name).is_none())
+                    .unwrap_or_default();
+                let p = LightingProfile {
+                    name: n.clone(),
+                    on: m.status.rgb_enabled,
+                    rgb: m.colour,
+                    effect: m.effect.map(|e| e.name().to_string()),
+                    period: m.effect.and(m.effect_period),
+                    ring: m.status.ring_enabled,
+                };
+                if self.model.saved.save_profile(p).is_ok() {
+                    self.save_lighting();
+                    self.say(Toast::plain(format!("Saved the lighting as {n}.")));
+                }
+            }
+            Job::DeleteLighting(i) => {
+                if let Some(name) = self
+                    .model
+                    .saved
+                    .profiles
+                    .get(usize::from(i))
+                    .map(|p| p.name.clone())
+                {
+                    self.model.saved.delete_profile(&name);
+                    self.save_lighting();
+                    self.say(Toast::plain(format!("Deleted {name}.")));
+                }
+            }
+            Job::ApplyLighting(i) => {
+                let Some(p) = self.model.saved.profiles.get(usize::from(i)).cloned() else {
+                    return;
+                };
+                for (s, v) in intent::lighting_profile_intents(&p) {
+                    self.intent(s, v, Phase::Click);
+                }
+            }
+        }
+    }
+
+    /// Writes the saved lighting to the per-user data folder.
+    fn save_lighting(&mut self) {
+        #[cfg(test)]
+        let path: Option<std::path::PathBuf> = None;
+        #[cfg(not(test))]
+        let path = g6_device::lighting_store::lighting_store_path();
+        if let Some(path) = path
+            && let Err(e) = self.model.saved.save(&path)
+        {
+            self.say(Toast::plain(format!(
+                "The saved lighting could not be written: {e}"
+            )));
+        }
+    }
+
     fn intent(&mut self, s: Setting, v: Val, phase: Phase) {
         // An effect is not one write: the worker streams its frames, and choosing one starts or stops that stream.
         if matches!(
@@ -1144,6 +1283,7 @@ impl App {
             | Hit::Drag
             | Hit::Inert(_)
             | Hit::Blocked => {}
+            Hit::Run(job) => self.run_job(job),
         }
         self.redraw();
         false
@@ -1603,6 +1743,11 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Read(r) => self.read_done(*r),
+            UserEvent::Job(text) => {
+                self.sounding = false;
+                self.say(Toast::plain(text));
+                self.redraw();
+            }
             UserEvent::Motion => {
                 self.sync_motion();
                 self.redraw();
@@ -1876,6 +2021,37 @@ mod tests {
         app.page = Page::Playback;
         app.fx = Fx::still();
         (app, rx)
+    }
+
+    /// The saved lighting changes in the model (the tests write no file); applying a profile writes its colour and
+    /// ring, and a test sound in the tests (no proxy) starts nothing.
+    #[test]
+    fn saved_lighting_jobs_change_the_store_and_apply_writes_the_light() {
+        let (mut app, rx) = test_app();
+        app.model = crate::sample::Sample::Busy.model();
+        app.model.colour = Some([1, 2, 3]);
+        app.model.effect = None;
+        app.run_job(Job::SaveSwatch);
+        app.run_job(Job::SaveSwatch);
+        assert_eq!(app.model.saved.swatches, [[1, 2, 3]]);
+        app.run_job(Job::SaveLighting);
+        assert_eq!(app.model.saved.profiles[0].name, "Profile 1");
+        assert_eq!(app.model.saved.profiles[0].rgb, Some([1, 2, 3]));
+        app.run_job(Job::RemoveSwatch);
+        assert!(app.model.saved.swatches.is_empty());
+        app.model.colour = Some([9, 9, 9]);
+        while rx.try_recv().is_ok() {}
+        app.run_job(Job::ApplyLighting(0));
+        let sent: Vec<Cmd> = rx.try_iter().collect();
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, Cmd::Write(w) if format!("{w:?}").contains("Colour"))),
+            "{sent:?}"
+        );
+        app.run_job(Job::DeleteLighting(0));
+        assert!(app.model.saved.profiles.is_empty());
+        app.run_job(Job::VoiceTest);
+        assert!(!app.sounding);
     }
 
     /// One frame at 1100 x 720, so the hits (and the dialog's layout) are there to press.

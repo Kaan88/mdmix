@@ -78,7 +78,7 @@ The pages follow SBC's grouping (from the owner's SBC screenshots), in this app'
   "Preset N - <SBC's name>", and a read-only line with the Voice Clarity state); Other Input (SPDIF In, What U Hear,
   Line In recording volume and mute: the same Windows controls as the Mixer's strips); Voice Morph (its switch in
   the card header, as SBC, and a Voice dropdown with SBC's 18 voices, inert with "Needs Voice Morph." while the switch
-  is off; values that are none of the voices show as "Custom"). No Test button.
+  is off; values that are none of the voices show as "Custom"), and a Test button (`Job::VoiceTest`: 3 s from the External Mic played back through the G6, on its own thread; Windows).
 - Mixer: Playback, Monitoring (Line In, External Mic, SPDIF In), Recording (External Mic, SPDIF In, What U Hear,
   Line In); the plain "Mic" endpoint, which SBC doesn't list, last in each.
 - Balance and Set Default (Windows): each endpoint (the playback master, External Mic, Line In, SPDIF In, What U
@@ -87,7 +87,8 @@ The pages follow SBC's grouping (from the owner's SBC screenshots), in this app'
   a switch that is on is inert, since Windows has no "not default"). They sit under the endpoint's own rows on
   Playback and Recording, and all together in the Mixer's "Balance and default devices" card (in place of a gear on
   each strip).
-- Lighting: unchanged (master switch in the header, colour, effects as a segmented control).
+- Lighting: master switch in the header, colour, quick picks, the saved colours with Save colour / Remove colour, effects as a segmented control, and a Lighting profiles card (saved as "Profile N", each with Apply and Delete; `g6_device::lighting_store`, shared with the CLI's `--lighting-profile`).
+- Playback also has a Speaker test card: the speakers of Windows' setup round the listener, a click plays noise on one (`Job::SpeakerTest`, WASAPI on its own thread), and Test all speakers.
 - Footer: there is no footer bar; the sidebar is the global area (output switch, playback volume and mute, speaker
   setup). A mic volume there is not added yet.
 

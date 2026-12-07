@@ -1865,6 +1865,54 @@ mod tests {
         }
     }
 
+    /// The speaker test has a button per speaker of Windows' setup (5.1 in the busy sample) and one for all; the
+    /// Recording page has Voice Morph's Test; the Lighting page saves swatches and profiles and applies saved ones.
+    #[test]
+    fn the_test_sounds_and_saved_lighting_have_their_buttons() {
+        use crate::kit::{ALL_SPEAKERS, Job};
+        let runs = |m: &Model, page: Page| -> Vec<Job> {
+            frame_of(m, page)
+                .hits
+                .iter()
+                .filter_map(|(h, _)| match h {
+                    Hit::Run(j) => Some(j),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut m = Sample::Busy.model();
+        let play = runs(&m, Page::Playback);
+        let speakers: Vec<&str> = play
+            .iter()
+            .filter_map(|j| match j {
+                Job::SpeakerTest(k) if *k != ALL_SPEAKERS => {
+                    Some(g6_osaudio::signal::SPEAKER_BITS[usize::from(*k)].1)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(speakers, ["FL", "FR", "C", "LFE", "SL", "SR"]);
+        assert!(play.contains(&Job::SpeakerTest(ALL_SPEAKERS)));
+        assert!(runs(&m, Page::Microphone).contains(&Job::VoiceTest));
+        m.saved
+            .save_profile(g6_device::lighting_store::LightingProfile {
+                name: "A".into(),
+                rgb: Some([1, 2, 3]),
+                ..Default::default()
+            })
+            .unwrap();
+        let light = runs(&m, Page::Lighting);
+        for j in [
+            Job::SaveSwatch,
+            Job::RemoveSwatch,
+            Job::SaveLighting,
+            Job::ApplyLighting(0),
+            Job::DeleteLighting(0),
+        ] {
+            assert!(light.contains(&j), "{j:?}");
+        }
+    }
+
     #[test]
     fn the_mixer_strips_write_windows_and_the_lower_row_writes_hid() {
         let m = Sample::Busy.model();

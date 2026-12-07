@@ -281,6 +281,9 @@ pub struct Model {
     pub effect_period: Option<f64>,
     /// Music's colour: true cycles the wheel, false keeps this window's colour.
     pub music_wheel: bool,
+    /// The swatches and lighting profiles kept in the per-user data folder (`g6_device::lighting_store`), loaded
+    /// when the window opens and saved on each change. Not the G6's: nothing of it is read from the device.
+    pub saved: g6_device::lighting_store::LightingStore,
 }
 
 impl Model {
@@ -302,6 +305,7 @@ impl Model {
             effect: None,
             effect_period: None,
             music_wheel: true,
+            saved: Default::default(),
         }
     }
 
@@ -320,6 +324,7 @@ impl Model {
             effect: None,
             effect_period: None,
             music_wheel: true,
+            saved: Default::default(),
         }
     }
 
@@ -336,6 +341,7 @@ impl Model {
             effect: None,
             effect_period: None,
             music_wheel: true,
+            saved: Default::default(),
         }
     }
 

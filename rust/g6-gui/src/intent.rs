@@ -1341,6 +1341,30 @@ fn mixer_close(s: Setting, have: Val, want: Val, m: &Model) -> bool {
     (h - w).abs() <= tol
 }
 
+/// The writes that apply a saved lighting profile, in order: the light (off, or on in its colour), the effect and
+/// the volume ring. An effect's own period isn't one of the window's choices, so it is left as the effect's.
+pub fn lighting_profile_intents(
+    p: &g6_device::lighting_store::LightingProfile,
+) -> Vec<(Setting, Val)> {
+    let mut v = Vec::new();
+    match (p.on, p.rgb) {
+        (Some(false), _) => {
+            v.push((Setting::Effect, Val::Int(0)));
+            v.push((Setting::Lighting, Val::On(false)));
+        }
+        (_, Some(rgb)) => v.push((Setting::Colour, rgb_val(rgb))),
+        _ => {}
+    }
+    if p.on != Some(false) {
+        let effect = p.effect.as_deref().and_then(|e| Effect::from_name(e).ok());
+        v.push((Setting::Effect, Val::Int(effect_index(effect) as i64)));
+    }
+    if let Some(ring) = p.ring {
+        v.push((Setting::VolumeRing, Val::On(ring)));
+    }
+    v
+}
+
 /// The run the worker streams for `effect`: the effect's own period (the CLI's default), the window's colour where
 /// the effect takes one, and the colour to put back when the effect stops. The window itself builds runs from the
 /// colour it shows ([`effect_cmds_in`]); this is the model's own colour, for the tests.

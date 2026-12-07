@@ -17,8 +17,8 @@ use crate::dial;
 use crate::facts::{self, DASH};
 use crate::intent::{self, SWATCHES, Setting, Val};
 use crate::kit::{
-    self, Bind, Card, Ctl, Draw, Env, Hit, Item, Part, Tone, Why, dd, dimmed, live_seg, row, seg,
-    seg_sm, value,
+    self, Bind, Card, Ctl, Draw, Env, Hit, Item, Job, Part, Tone, Why, dd, dimmed, live_seg, row,
+    seg, seg_sm, value,
 };
 use crate::levels::{Meters, NO_METER};
 use crate::model::{Conn, MONITORING, MixerView, Model, Page, RECORDING, Strip};
@@ -908,7 +908,120 @@ fn playback(m: &Model) -> Vec<Card<'static>> {
         )
         .span(),
         Card::new("Decoder", decoder).span(),
+        speakers_card(m),
     ]
+}
+
+/// The speakers of Windows' speaker setup round the listener, as SBC draws them: a click plays noise on that one
+/// speaker (Windows), the button below on each in turn.
+fn speakers_card(m: &Model) -> Card<'static> {
+    let mask = m
+        .mixer
+        .as_ref()
+        .and_then(MixerView::layout_index)
+        .map(|i| [0x3u32, 0x60F, 0x63F][i]);
+    let speakers: Vec<(u8, &'static str, &'static str)> = mask
+        .map(|mask| {
+            g6_osaudio::signal::channels_of_mask(mask)
+                .into_iter()
+                .filter_map(|(_, short, long)| {
+                    g6_osaudio::signal::SPEAKER_BITS
+                        .iter()
+                        .position(|(_, s, _)| *s == short)
+                        .map(|k| (k as u8, short, long))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let can = cfg!(windows) && !speakers.is_empty();
+    let note = if !cfg!(windows) {
+        "The speaker test plays through Windows: not available on this system."
+    } else if speakers.is_empty() {
+        "Windows' speaker setup isn't known, so there are no speakers to test."
+    } else {
+        "Click a speaker to hear noise from it alone, or test each in turn. Played by this window through Windows; nothing is sent to the G6."
+    };
+    let mut items = vec![Item::Note(note.into())];
+    if can {
+        items.push(Item::Inline(vec![(
+            String::new(),
+            Ctl::Button {
+                label: "Test all speakers".into(),
+                hit: Hit::Run(Job::SpeakerTest(kit::ALL_SPEAKERS)),
+            },
+        )]));
+    }
+    Card::new("Speaker test", vec![])
+        .then(Part::Draw(Draw {
+            h: 220.0,
+            f: Box::new(move |p, env, r| speaker_diagram(p, env, r, &speakers, can)),
+        }))
+        .then(Part::Items(items))
+        .span()
+}
+
+/// Where a speaker stands round the listener, in degrees clockwise from straight ahead.
+fn speaker_angle(short: &str) -> f32 {
+    match short {
+        "FL" => -30.0,
+        "FR" => 30.0,
+        "C" => 0.0,
+        "LFE" => 15.0,
+        "SL" => -90.0,
+        "SR" => 90.0,
+        "BL" => -145.0,
+        "BR" => 145.0,
+        _ => 180.0,
+    }
+}
+
+fn speaker_diagram(
+    p: &mut Painter,
+    env: &mut Env,
+    r: Rect,
+    speakers: &[(u8, &'static str, &'static str)],
+    can: bool,
+) {
+    let pal = env.pal;
+    let c = (r.cx(), r.y + r.h / 2.0);
+    let rad = (r.h / 2.0 - 26.0).max(20.0);
+    // the circle the speakers stand on, and the listener in the middle
+    p.rbox(
+        Rect::new(c.0 - rad, c.1 - rad, rad * 2.0, rad * 2.0),
+        rad,
+        mix(pal.text, pal.popup, 0.85),
+    );
+    p.rbox(
+        Rect::new(
+            c.0 - rad + 2.0,
+            c.1 - rad + 2.0,
+            rad * 2.0 - 4.0,
+            rad * 2.0 - 4.0,
+        ),
+        rad - 2.0,
+        pal.popup,
+    );
+    p.rbox(Rect::new(c.0 - 9.0, c.1 - 9.0, 18.0, 18.0), 9.0, pal.muted);
+    for (k, short, long) in speakers {
+        // the subwoofer sits a little inside the circle, beside the centre
+        let (a, d) = if *short == "LFE" {
+            (speaker_angle(short), rad * 0.55)
+        } else {
+            (speaker_angle(short), rad)
+        };
+        let t = a.to_radians();
+        let (x, y) = (c.0 + d * t.sin(), c.1 - d * t.cos());
+        let b = Rect::new(x - 22.0, y - 13.0, 44.0, 26.0);
+        if can {
+            env.button(p, &pal, b, short, Hit::Run(Job::SpeakerTest(*k)));
+            env.hits.add(Hit::Run(Job::SpeakerTest(*k)), b);
+            env.hits.add_tip(b, long);
+        } else {
+            p.rbox(b, 6.0, mix(pal.text, pal.popup, 0.85));
+            let w = p.measure(Face::Ui, 12.0, short);
+            p.text(Face::Ui, 12.0, x - w / 2.0, y, short, pal.muted, 44.0);
+        }
+    }
 }
 
 // ---- Mixer -------------------------------------------------------------------------------------
@@ -1323,6 +1436,14 @@ fn voice_morph(m: &Model) -> Card<'static> {
         "Voice Morph",
         vec![
             voice.item(),
+            Item::Inline(vec![(
+                String::new(),
+                Ctl::Button {
+                    label: "Test".into(),
+                    hit: Hit::Run(Job::VoiceTest),
+                },
+            )]),
+            Item::Note("Test records 3 s from the External Mic and plays it back here, with the G6's effects on it (Windows).".into()),
             Item::Note("A running Sound Blaster Command can turn Voice Morph back on.".into()),
         ],
     )
@@ -1385,7 +1506,36 @@ fn lighting(m: &Model) -> Vec<Card<'static>> {
                 )
                 .help("Sets the colour at once, without the picker.")
                 .item(),
-            ],
+            ]
+            .into_iter()
+            .chain((!m.saved.swatches.is_empty()).then(|| {
+                row(
+                    "Saved colours",
+                    Ctl::Swatches {
+                        colours: m.saved.swatches.clone(),
+                        bind: live(Setting::Colour),
+                    },
+                )
+                .help("Your own swatches, kept on this computer.")
+                .item()
+            }))
+            .chain([Item::Inline(vec![
+                (
+                    String::new(),
+                    Ctl::Button {
+                        label: "Save colour".into(),
+                        hit: Hit::Run(Job::SaveSwatch),
+                    },
+                ),
+                (
+                    String::new(),
+                    Ctl::Button {
+                        label: "Remove colour".into(),
+                        hit: Hit::Run(Job::RemoveSwatch),
+                    },
+                ),
+            ])])
+            .collect(),
         )
         .head(on, head_bind)
         .then(Part::Draw(Draw {
@@ -1420,7 +1570,63 @@ fn lighting(m: &Model) -> Vec<Card<'static>> {
                 Item::Note("Host-side effects: they run while this window is open and stop when it closes or a colour (or Off) is chosen; nothing is read back. A running one starts again when the window next opens and finds the G6, until a colour or Off is chosen. While one runs the window skips its quiet re-reads. Music follows the playback level (Windows).".into()),
             ],
         ),
+        lighting_profiles(m),
     ]
+}
+
+/// The lighting profiles kept on this computer (`g6_device::lighting_store`): each applied or deleted with a click,
+/// and the lighting shown saved as a new one.
+fn lighting_profiles(m: &Model) -> Card<'static> {
+    let mut items: Vec<Item> = m
+        .saved
+        .profiles
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let mut what = Vec::new();
+            match (p.on, p.rgb) {
+                (Some(false), _) => what.push("light off".to_string()),
+                (_, Some(c)) => what.push(intent::hex_of(c)),
+                _ => {}
+            }
+            if let Some(e) = &p.effect {
+                what.push(e.clone());
+            }
+            if let Some(r) = p.ring {
+                what.push(format!("ring {}", if r { "on" } else { "off" }));
+            }
+            Item::Inline(vec![
+                (
+                    format!("{} ({})", p.name, what.join(", ")),
+                    Ctl::Button {
+                        label: "Apply".into(),
+                        hit: Hit::Run(Job::ApplyLighting(i as u8)),
+                    },
+                ),
+                (
+                    String::new(),
+                    Ctl::Button {
+                        label: "Delete".into(),
+                        hit: Hit::Run(Job::DeleteLighting(i as u8)),
+                    },
+                ),
+            ])
+        })
+        .collect();
+    if items.is_empty() {
+        items.push(Item::Note("No lighting profile saved yet.".into()));
+    }
+    items.push(Item::Inline(vec![(
+        String::new(),
+        Ctl::Button {
+            label: "Save current lighting".into(),
+            hit: Hit::Run(Job::SaveLighting),
+        },
+    )]));
+    items.push(Item::Note(
+        "Kept on this computer (shared with the g6 command's --lighting-profile), as SBC keeps its own; the G6 stores none.".into(),
+    ));
+    Card::new("Lighting profiles", items).span()
 }
 
 fn light_ring(p: &mut Painter, env: &mut Env, r: Rect, on: Option<bool>, colour: Option<[u8; 3]>) {

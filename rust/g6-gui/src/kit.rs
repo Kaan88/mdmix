@@ -49,7 +49,33 @@ pub enum Hit {
     Inert(Why),
     /// The open colour picker covers this: what is under it can't be hit until it closes.
     Blocked,
+    /// A one-off job the window runs: a test sound, or a change to its saved lighting.
+    Run(Job),
 }
+
+/// What a [`Hit::Run`] does. None of it is a G6 setting: the tests play sound through Windows, the saved lighting
+/// lives in the per-user data folder (`g6_device::lighting_store`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Job {
+    /// Noise on one speaker (an index into `g6_osaudio::signal::SPEAKER_BITS`) of the G6 playback endpoint, or on
+    /// each in turn (`ALL_SPEAKERS`).
+    SpeakerTest(u8),
+    /// SBC's Voice Morph "Test": record the External Mic, then play it back.
+    VoiceTest,
+    /// Keep the colour shown as a swatch.
+    SaveSwatch,
+    /// Drop the colour shown from the saved swatches.
+    RemoveSwatch,
+    /// Keep the lighting shown as a new lighting profile.
+    SaveLighting,
+    /// Apply saved lighting profile `n`.
+    ApplyLighting(u8),
+    /// Delete saved lighting profile `n`.
+    DeleteLighting(u8),
+}
+
+/// [`Job::SpeakerTest`] on every speaker of the setup.
+pub const ALL_SPEAKERS: u8 = u8::MAX;
 
 /// Why a control doesn't write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
