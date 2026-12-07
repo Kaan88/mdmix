@@ -294,7 +294,17 @@ fn draw_title(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         (2, WinButton::Min, Hit::Min),
     ] {
         let b = chrome::win_button_rect(r.right(), n);
-        caption_button(p, env, &pal, kind, b, hit, input.maximized);
+        chrome::draw_win_button_animated(
+            p,
+            &pal,
+            env.anim,
+            ("caption", hit),
+            kind,
+            b,
+            input.maximized,
+            env.is_hover(hit),
+            env.is_pressed(hit),
+        );
         env.hits.add(hit, b);
     }
     // The settings button, left of them.
@@ -310,45 +320,6 @@ fn fill_fade(p: &mut Painter, r: Rect, radius: f32, c: mdshared_ui::gfx::Rgb, al
     } else if alpha > 0.0 {
         p.rbox_a(r, radius, c, alpha);
     }
-}
-
-/// One of the window's caption buttons, as `chrome::draw_win_button` draws it but with the hover fading in and out
-/// (83 ms). The close button's red and its white glyph fade together.
-fn caption_button(
-    p: &mut Painter,
-    env: &mut Env,
-    pal: &mdshared_ui::theme::Palette,
-    kind: WinButton,
-    b: Rect,
-    hit: Hit,
-    maximized: bool,
-) {
-    let g = match kind {
-        WinButton::Close => glyph::WIN_CLOSE,
-        WinButton::Max if maximized => glyph::WIN_RESTORE,
-        WinButton::Max => glyph::WIN_MAX,
-        WinButton::Min => glyph::WIN_MIN,
-    };
-    let hot = env.fade(("hover", hit), env.is_hover(hit));
-    let pressed = env.is_pressed(hit) && env.is_hover(hit);
-    let mut ink = pal.text;
-    if hot > 0.0 {
-        let fill = match kind {
-            WinButton::Close if pressed => mix(pal.danger, [0, 0, 0], 0.15),
-            WinButton::Close => pal.danger,
-            _ if pressed => pal.press,
-            _ => pal.hover,
-        };
-        if hot >= 1.0 {
-            p.fill(b, fill);
-        } else {
-            p.fill_a(b, fill, hot);
-        }
-        if kind == WinButton::Close {
-            ink = mix(pal.text, [255, 255, 255], hot);
-        }
-    }
-    p.icon(g, 10.0, b.cx(), b.cy(), ink);
 }
 
 // ---- sidebar -----------------------------------------------------------------------------------
