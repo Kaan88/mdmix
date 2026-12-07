@@ -4,7 +4,9 @@
 //! the lookup takes the first entry on interface 4. A report goes out as the report id `0x00` and the 64 bytes.
 //! Nothing here builds command bytes: callers pass what `g6-proto` built.
 //!
-//! USB Audio Control (volumes, mutes, speaker layout) isn't here yet: phase 4 of `doc/rust-port.md`.
+//! A status query reads until the answer to it arrives ([`g6_proto::status::answers`]), skipping reports the G6 sends
+//! on its own. Volumes, mutes and the speaker setup are not written to the G6 here: the window and the CLI set them
+//! through Windows (`g6-osaudio`). USB Audio Control requests (the CLI's volume and mute options) are not built.
 
 #![forbid(unsafe_code)]
 
