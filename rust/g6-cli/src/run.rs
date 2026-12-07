@@ -143,11 +143,14 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
             settings_len(&profile)
         )?;
     }
-    if let Some(full) = crate::lighting_profiles::expand_profile(&cli, argv, env)? {
+    // a lighting profile becomes its options, and a saved-settings profile below is loaded ahead of those
+    let mut argv: Vec<String> = argv.to_vec();
+    if let Some(full) = crate::lighting_profiles::expand_profile(&cli, &argv, env)? {
         cli = parse_cli_args(&full, io)?;
+        argv = full;
     }
     if let Some(path) = &cli.profile_load {
-        let rest = without_option(&without_option(argv, "--profile-load"), "--profile-save");
+        let rest = without_option(&without_option(&argv, "--profile-load"), "--profile-save");
         let mut full = load_profile_argv(path)?;
         full.extend(rest);
         cli = parse_cli_args(&full, io)?;
