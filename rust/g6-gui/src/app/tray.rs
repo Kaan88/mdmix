@@ -3,7 +3,23 @@
 
 use super::*;
 
+/// How long a hidden start waits for Explorer to take the icon before it shows the window.
+const TRAY_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// At the end of the grace period: a window still hidden by `--tray` shows when the icon isn't in the tray, so it
+/// can't be left with nothing to bring it back.
+pub(super) fn grace_shows(start_hidden: bool, icon_shown: bool) -> bool {
+    start_hidden && !icon_shown
+}
+
 impl App {
+    /// Whether the icon is in the notification area now: the window may only hide into it then.
+    pub(super) fn icon_shown(&self) -> bool {
+        self.tray
+            .as_ref()
+            .is_some_and(g6_osaudio::desktop::Tray::icon_shown)
+    }
+
     /// Puts the icon in the notification area (once). Its clicks come back as [`UserEvent::Tray`].
     pub(super) fn start_tray(&mut self) {
         if self.tray.is_some() {
@@ -16,6 +32,15 @@ impl App {
             let _ = proxy.send_event(UserEvent::Tray(e));
         });
         self.publish_window();
+        if self.tray.is_some() && self.start_hidden {
+            let proxy = self.jobs.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(TRAY_GRACE);
+                if let Some(p) = proxy {
+                    let _ = p.send_event(UserEvent::TrayGrace);
+                }
+            });
+        }
         if self.tray.is_none() {
             crate::log::report("the notification-area icon could not be made");
             // Nothing to bring a hidden window back with: show it.
@@ -53,7 +78,7 @@ impl App {
 
     /// Closing: with the icon on, the window only hides; otherwise the app ends.
     pub(super) fn close_or_hide(&mut self, event_loop: &ActiveEventLoop) {
-        if self.prefs.close_hides(self.tray.is_some()) {
+        if self.prefs.close_hides(self.icon_shown()) {
             self.prefs.save();
             if let Some(w) = &self.window {
                 w.set_visible(false);
@@ -83,6 +108,20 @@ impl App {
             T::Open => self.show_window(),
             T::Output(i) => self.intent(Setting::Output, Val::Int(i64::from(i)), Phase::Click),
             T::Quit => self.quit(event_loop),
+            // the window may hide into it from now on; nothing to do until then
+            T::IconShown => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod grace_tests {
+    use super::grace_shows;
+
+    #[test]
+    fn a_hidden_start_without_the_icon_shows_the_window() {
+        assert!(grace_shows(true, false));
+        assert!(!grace_shows(true, true));
+        assert!(!grace_shows(false, false));
     }
 }

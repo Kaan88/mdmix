@@ -13,6 +13,8 @@ pub enum TrayEvent {
     Open,
     /// The menu's Quit.
     Quit,
+    /// The icon is in the notification area now (Explorer took it, at the start or later).
+    IconShown,
 }
 
 /// The tray icon. Dropping it removes the icon and ends its thread.
@@ -30,9 +32,15 @@ impl Tray {
 
     /// Whether the icon is in the notification area now: false while Explorer won't take it yet (right after
     /// sign-in, say). The icon is retried every few seconds and when Explorer (re)starts.
-    #[cfg(windows)]
     pub fn icon_shown(&self) -> bool {
-        self.inner.icon_shown()
+        #[cfg(windows)]
+        {
+            self.inner.icon_shown()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
     }
 
     /// Puts an icon in the notification area: `ico` is an .ico file's bytes (its first image is used), `tip` the

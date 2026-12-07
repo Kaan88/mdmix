@@ -124,11 +124,14 @@ fn add_icon(hwnd: HWND) {
             }
         })
     });
-    SHOWN.with(|s| {
-        if let Some(s) = s.borrow().as_ref() {
-            s.store(added, Ordering::SeqCst);
-        }
+    let was = SHOWN.with(|s| {
+        s.borrow()
+            .as_ref()
+            .is_some_and(|s| s.swap(added, Ordering::SeqCst))
     });
+    if added && !was {
+        emit(TrayEvent::IconShown);
+    }
     // SAFETY: a timer of our own window, on its thread; setting it again just resets it.
     unsafe {
         if added {

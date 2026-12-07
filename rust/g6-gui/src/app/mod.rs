@@ -155,8 +155,10 @@ pub enum UserEvent {
     Levels(MeterEvent),
     /// A test sound's thread is done: what to say.
     Job(String),
-    /// A click on the notification-area icon or its menu.
+    /// A click on the notification-area icon or its menu, or the icon entering the notification area.
     Tray(g6_osaudio::desktop::TrayEvent),
+    /// The grace period of a hidden start is over: without the icon in the tray yet, the window shows.
+    TrayGrace,
 }
 
 const WHEEL_LINE: f32 = 48.0;
@@ -773,6 +775,14 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             UserEvent::Read(r) => self.read_done(*r),
             UserEvent::Tray(e) => self.tray_event(event_loop, e),
+            UserEvent::TrayGrace => {
+                if tray::grace_shows(self.start_hidden, self.icon_shown()) {
+                    crate::log::report(
+                        "the notification-area icon is not shown yet; showing the window",
+                    );
+                    self.show_window();
+                }
+            }
             UserEvent::Job(text) => {
                 self.sounding = false;
                 self.say(Toast::plain(text));
@@ -805,7 +815,7 @@ impl ApplicationHandler<UserEvent> for App {
                     let was = self.minimized;
                     self.minimized = w.is_minimized() == Some(true);
                     // Minimize to tray: the window leaves the taskbar; the icon brings it back.
-                    if self.minimized && !was && self.prefs.minimize_hides(self.tray.is_some()) {
+                    if self.minimized && !was && self.prefs.minimize_hides(self.icon_shown()) {
                         self.prefs.save();
                         w.set_visible(false);
                     }
