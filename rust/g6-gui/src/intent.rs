@@ -1322,6 +1322,7 @@ mod tests {
         let cases = writes();
         let cases = cases["cases"].as_array().unwrap();
         let mut matched = 0;
+        let mut missing = std::collections::BTreeSet::new();
         for out in [0, 1] {
             Setting::Output.put(Val::Int(out), &mut m);
             for s in Setting::all() {
@@ -1337,6 +1338,11 @@ mod tests {
                             .map(|a| a.as_str().unwrap())
                             .eq(args.iter().map(String::as_str))
                     }) else {
+                        // a slider's values are sampled in writes.json, not listed in full; every switch and
+                        // choice must have its case
+                        if s.range_in(&m).is_none() {
+                            missing.insert(args.join(" "));
+                        }
                         continue;
                     };
                     let want: Vec<String> = case["hid"]
@@ -1352,6 +1358,12 @@ mod tests {
         }
         // Every HID case but --toggle-output and the combined Scout Mode case.
         assert!(matched >= 155, "{matched} cases matched");
+        // Switches and choices the window writes that writes.json has no case for, each with its reason:
+        // - Smart Volume Normal: the CLI's choices are frozen at {Night|Loud} (tests/snapshots/flags.txt), so there is
+        //   no command line for it; its bytes are pinned by g6_proto::commands' smart_volume_modes_as_captured.
+        let expected: std::collections::BTreeSet<String> =
+            ["--sbx-smart-volume-special-value Normal".to_string()].into();
+        assert_eq!(missing, expected);
     }
 
     #[test]
