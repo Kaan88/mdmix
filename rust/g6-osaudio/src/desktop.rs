@@ -53,15 +53,44 @@ impl Drop for Tray {
 /// The name of the "Start with Windows" entry.
 pub const AUTOSTART_NAME: &str = "mdmix G6";
 
-/// Whether the "Start with Windows" entry is there.
-pub fn autostart_enabled() -> bool {
+/// The "Start with Windows" entry, as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Autostart {
+    Off,
+    /// It starts this program.
+    Ours,
+    /// It starts another program (an older copy, moved or deleted): the command it runs.
+    Stale(String),
+}
+
+/// What the "Start with Windows" entry starts, compared with `exe` (this program).
+pub fn autostart_state(exe: &std::path::Path) -> Autostart {
     #[cfg(windows)]
     {
-        crate::win_desktop::autostart_value().is_some()
+        classify_autostart(crate::win_desktop::autostart_value(), exe)
     }
     #[cfg(not(windows))]
     {
-        false
+        let _ = exe;
+        Autostart::Off
+    }
+}
+
+/// [`autostart_state`] for the entry's value: ours when its program (quoted, as [`autostart_command`] writes it) is
+/// `exe`, compared without regard to case or slash direction.
+pub fn classify_autostart(value: Option<String>, exe: &std::path::Path) -> Autostart {
+    let Some(v) = value else {
+        return Autostart::Off;
+    };
+    let program = match v.strip_prefix('"').and_then(|r| r.split_once('"')) {
+        Some((p, _)) => p.to_string(),
+        None => v.split_whitespace().next().unwrap_or_default().to_string(),
+    };
+    let norm = |s: &str| s.replace('\\', "/").to_lowercase();
+    if norm(&program) == norm(&exe.to_string_lossy()) {
+        Autostart::Ours
+    } else {
+        Autostart::Stale(v)
     }
 }
 
@@ -119,6 +148,20 @@ mod tests {
             autostart_command(p, "--tray"),
             "\"C:/Program Files/mdmix/g6-gui.exe\" --tray"
         );
+    }
+
+    #[test]
+    fn an_entry_for_another_program_is_stale() {
+        let exe = std::path::Path::new("C:\\Apps\\g6-gui.exe");
+        assert_eq!(classify_autostart(None, exe), Autostart::Off);
+        assert_eq!(
+            classify_autostart(Some("\"c:/apps/G6-GUI.exe\" --tray".into()), exe),
+            Autostart::Ours
+        );
+        assert!(matches!(
+            classify_autostart(Some("\"D:/old/g6-gui.exe\" --tray".into()), exe),
+            Autostart::Stale(_)
+        ));
     }
 
     #[test]

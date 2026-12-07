@@ -75,17 +75,25 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
             Item::new(Row::action(READ, "Status", "Read again")),
         ],
     );
+    use g6_osaudio::desktop::Autostart;
+    let autostart = std::env::current_exe()
+        .map(|exe| g6_osaudio::desktop::autostart_state(&exe))
+        .unwrap_or(Autostart::Off);
+    let autostart_help = match &autostart {
+        Autostart::Stale(cmd) => format!(
+            "Windows starts another copy when you sign in ({cmd}). Turn this on to start this one instead."
+        ),
+        _ => {
+            "Starts the app in the notification area when you sign in (it turns the icon there on)."
+                .to_string()
+        }
+    };
     let windows = Page::new(
         "Windows",
         vec![
             Item::new(
-                Row::choice(
-                    AUTOSTART,
-                    "Start with Windows",
-                    &OFF_ON,
-                    usize::from(g6_osaudio::desktop::autostart_enabled()),
-                )
-                .help("Starts the app in the notification area when you sign in (it turns the icon there on)."),
+                Row::choice(AUTOSTART, "Start with Windows", &OFF_ON, usize::from(autostart == Autostart::Ours))
+                    .help(&autostart_help),
             ),
             Item::new(
                 Row::choice(TRAY, "Icon in the notification area", &OFF_ON, usize::from(prefs.tray))

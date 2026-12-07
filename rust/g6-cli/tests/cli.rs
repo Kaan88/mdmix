@@ -156,6 +156,11 @@ impl Env for TestEnv {
         self.toggle.clone()
     }
 
+    /// Next to the toggle file: never the real per-user lighting store.
+    fn lighting_store_path(&self) -> Option<PathBuf> {
+        Some(self.toggle.with_file_name("lighting.txt"))
+    }
+
     /// Next to the toggle file, in the test's own temp folder.
     fn output_memory_path(&self) -> Option<PathBuf> {
         Some(self.toggle.with_file_name("output-memory.txt"))

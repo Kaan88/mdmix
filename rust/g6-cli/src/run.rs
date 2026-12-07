@@ -358,6 +358,12 @@ pub fn apply_requested_changes(
 
     let applied = (|| -> Result<(), CliError> {
         for action in cli.to_request().actions() {
+            if cli.dry_run && matches!(action, g6_proto::plan::Action::SbxProfile(_, None)) {
+                writeln!(
+                    io.out,
+                    "dry run: the G6 is not read, so the profile's Headphones settings are shown (--sbx-profile-output picks)"
+                )?;
+            }
             let (batches, pending) = {
                 let mut host = CliHost {
                     out: &mut *io.out,
