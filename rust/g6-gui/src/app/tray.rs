@@ -78,12 +78,29 @@ impl App {
 
     /// Closing: with the icon on, the window only hides; otherwise the app ends.
     pub(super) fn close_or_hide(&mut self, event_loop: &ActiveEventLoop) {
-        if self.prefs.close_hides(self.icon_shown()) {
+        // A flag that missed Explorer taking the icon late is asked again before closing quits.
+        let shown = self.icon_shown()
+            || (self.prefs.close_to_tray
+                && self
+                    .tray
+                    .as_ref()
+                    .is_some_and(g6_osaudio::desktop::Tray::recheck));
+        if self.prefs.close_hides(shown) {
             self.prefs.save();
             if let Some(w) = &self.window {
                 w.set_visible(false);
             }
         } else {
+            if self.prefs.close_to_tray && self.prefs.tray {
+                crate::log::append(&format!(
+                    "closing quits: the notification-area icon is not shown (icon thread {})",
+                    if self.tray.is_some() {
+                        "running"
+                    } else {
+                        "not running"
+                    }
+                ));
+            }
             self.quit(event_loop);
         }
     }
@@ -108,8 +125,11 @@ impl App {
             T::Open => self.show_window(),
             T::Output(i) => self.intent(Setting::Output, Val::Int(i64::from(i)), Phase::Click),
             T::Quit => self.quit(event_loop),
-            // the window may hide into it from now on; nothing to do until then
-            T::IconShown => {}
+            // the window may hide into it from now on
+            T::IconShown => crate::log::append("the notification-area icon is shown"),
+            T::IconRefused { add, modify } => crate::log::append(&format!(
+                "Explorer refused the notification-area icon (NIM_ADD error {add}, NIM_MODIFY error {modify}); retrying"
+            )),
         }
     }
 }

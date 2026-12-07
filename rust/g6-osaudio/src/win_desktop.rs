@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteValueW,
@@ -35,6 +35,8 @@ use crate::desktop::{AUTOSTART_NAME, TrayEvent, icon_image_for};
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const TRAY_MESSAGE: u32 = WM_APP + 1;
+/// Sent by [`TrayThread::recheck`]: try the icon again now (unless it is shown) and answer whether it is shown.
+const RECHECK_MESSAGE: u32 = WM_APP + 2;
 const MENU_SPEAKERS: usize = 1;
 const MENU_HEADPHONES: usize = 2;
 const MENU_OPEN: usize = 3;
@@ -102,6 +104,8 @@ thread_local! {
     static ICON: RefCell<Option<NOTIFYICONDATAW>> = const { RefCell::new(None) };
     /// Whether the icon is in the notification area now; shared with [`TrayThread::icon_shown`].
     static SHOWN: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    /// A refusal was said already (once per run of failures, not every retry).
+    static REFUSAL_SAID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The message Explorer broadcasts when the taskbar is made again (0 until registered).
@@ -114,16 +118,33 @@ const RETRY_MS: u32 = 2000;
 /// Adds the icon once (or, when it is there already, updates it). When Explorer won't take it (right after sign-in it may not be ready yet), the retry timer
 /// tries again every [`RETRY_MS`], and "TaskbarCreated" tries at once; the window and its thread stay either way.
 fn add_icon(hwnd: HWND) {
+    let mut errors = (0, 0);
     let added = ICON.with(|i| {
         i.borrow().as_ref().is_some_and(|nid| {
             // SAFETY: a fully filled NOTIFYICONDATAW for our own window. An icon of ours that is already there
             // (NIM_ADD refuses a second one) takes NIM_MODIFY and counts as shown.
             unsafe {
-                Shell_NotifyIconW(NIM_ADD, nid).as_bool()
-                    || Shell_NotifyIconW(NIM_MODIFY, nid).as_bool()
+                if Shell_NotifyIconW(NIM_ADD, nid).as_bool() {
+                    return true;
+                }
+                errors.0 = GetLastError().0;
+                if Shell_NotifyIconW(NIM_MODIFY, nid).as_bool() {
+                    return true;
+                }
+                errors.1 = GetLastError().0;
+                false
             }
         })
     });
+    if !added && !REFUSAL_SAID.replace(true) {
+        emit(TrayEvent::IconRefused {
+            add: errors.0,
+            modify: errors.1,
+        });
+    }
+    if added {
+        REFUSAL_SAID.set(false);
+    }
     let was = SHOWN.with(|s| {
         s.borrow()
             .as_ref()
@@ -209,6 +230,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 add_icon(hwnd);
             }
             LRESULT(0)
+        }
+        RECHECK_MESSAGE => {
+            if !icon_shown() {
+                add_icon(hwnd);
+            }
+            LRESULT(isize::from(icon_shown()))
         }
         TRAY_MESSAGE => {
             match lparam.0 as u32 {
@@ -408,6 +435,21 @@ impl TrayThread {
     /// every few seconds and when Explorer (re)starts.
     pub fn icon_shown(&self) -> bool {
         self.shown.load(Ordering::SeqCst)
+    }
+
+    /// Tries the icon again at once (unless it is shown) and says whether it is shown now. Blocks until the
+    /// icon's thread has answered.
+    pub fn recheck(&self) -> bool {
+        // SAFETY: a message to the icon's window, handled on its own thread; a window that is gone answers 0.
+        let r = unsafe {
+            SendMessageW(
+                HWND(self.hwnd as *mut std::ffi::c_void),
+                RECHECK_MESSAGE,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            )
+        };
+        r.0 != 0 || self.icon_shown()
     }
 
     pub fn stop(&mut self) {

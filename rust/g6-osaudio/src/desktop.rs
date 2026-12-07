@@ -15,6 +15,9 @@ pub enum TrayEvent {
     Quit,
     /// The icon is in the notification area now (Explorer took it, at the start or later).
     IconShown,
+    /// Explorer refused the icon: `add` and `modify` are `GetLastError` after `NIM_ADD` and `NIM_MODIFY`. Said once
+    /// per run of failures (the icon is tried again every few seconds).
+    IconRefused { add: u32, modify: u32 },
 }
 
 /// The tray icon. Dropping it removes the icon and ends its thread.
@@ -36,6 +39,18 @@ impl Tray {
         #[cfg(windows)]
         {
             self.inner.icon_shown()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Tries the icon again now when it isn't shown, and says whether it is shown (see [`Tray::icon_shown`]).
+    pub fn recheck(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.recheck()
         }
         #[cfg(not(windows))]
         {
