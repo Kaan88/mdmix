@@ -60,8 +60,11 @@ fn monitor_top(_unit: AudioUnit) -> u16 {
 }
 
 /// The percentages a unit's curve has.
-pub fn steps(_unit: AudioUnit) -> i64 {
-    10
+pub fn steps(unit: AudioUnit) -> i64 {
+    match unit {
+        AudioUnit::Playback => 1,
+        _ => 10,
+    }
 }
 
 #[cfg(test)]
@@ -75,6 +78,14 @@ mod tests {
         assert_eq!(raw(AudioUnit::Playback, 100), Some(0x0000));
         assert_eq!(raw(AudioUnit::Playback, 101), None);
         assert!(PLAYBACK.windows(2).all(|w| (w[0] as i16) < (w[1] as i16)));
+    }
+
+    #[test]
+    fn playback_takes_every_percent() {
+        // g6-sbc-mit-b, block 2: 73 % is 4c fb
+        assert_eq!(steps(AudioUnit::Playback), 1);
+        assert_eq!(raw(AudioUnit::Playback, 73), Some(0xfb4c));
+        assert_eq!(raw(AudioUnit::Playback, 1), Some(0xc7bd));
     }
 
     #[test]

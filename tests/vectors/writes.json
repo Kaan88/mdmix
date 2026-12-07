@@ -142,6 +142,31 @@
   {
    "argv": [
     "--playback-volume",
+    "73"
+   ],
+   "hid": [],
+   "usb": [
+    {
+     "bmRequestType": "21",
+     "bRequest": "01",
+     "wValue": "0102",
+     "wIndex": "0001",
+     "wLength": "0200",
+     "data": "4cfb"
+    },
+    {
+     "bmRequestType": "21",
+     "bRequest": "01",
+     "wValue": "0202",
+     "wIndex": "0001",
+     "wLength": "0200",
+     "data": "4cfb"
+    }
+   ]
+  },
+  {
+   "argv": [
+    "--playback-volume",
     "50",
     "--playback-volume-channels",
     "Left"
