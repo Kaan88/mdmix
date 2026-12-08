@@ -872,14 +872,40 @@ fn a_preset_without_an_output_is_refused_when_the_output_cannot_be_read() {
 
 #[test]
 fn a_refused_value_leaves_the_profile_file_alone() {
+    // each of these is refused only by the preflight, which now runs before the profile file is written
     let tmp = TempDir::new("profile-refused");
     let path = tmp.0.join("x.json");
     let path_s = path.to_string_lossy().into_owned();
-    for (old, bad) in [
-        (None, ["--eq-band", "1k", "99"]),
-        (Some("kept"), ["--eq-band", "1k", "99"]),
-        (None, ["--eq-preset", "NoSuchPreset", "--eq-preset-output"]),
-    ] {
+    let cases: [(&[&str], bool); 3] = [
+        // the G6 can't say its output
+        (&["--eq-preset", "Rock"], true),
+        (
+            &[
+                "--lighting-rgb",
+                "0",
+                "0",
+                "255",
+                "--lighting-profile-delete",
+                "Nope",
+            ],
+            false,
+        ),
+        (
+            &[
+                "--lighting-rgb",
+                "0",
+                "0",
+                "255",
+                "--lighting-profile-save",
+                " Blue",
+            ],
+            false,
+        ),
+    ];
+    for (old, (args, output_unknown)) in [None, Some("kept")]
+        .into_iter()
+        .flat_map(|old| cases.iter().map(move |c| (old, c)))
+    {
         let _ = std::fs::remove_file(&path);
         if let Some(text) = old {
             std::fs::write(&path, text).unwrap();
@@ -890,20 +916,20 @@ fn a_refused_value_leaves_the_profile_file_alone() {
             status: Some(live_exchanges()),
             toggle: tmp.0.join("toggle"),
         };
-        let mut args = vec!["--profile-save".to_string(), path_s.clone()];
-        args.extend(bad.iter().map(|s| s.to_string()));
-        if bad[0] == "--eq-preset" {
-            args.push("Speakers".into());
-        }
-        let o = run(&args, &mut env);
-        assert!(o.result.is_err(), "{args:?}: {}", o.out);
+        let mut full = vec!["--profile-save".to_string(), path_s.clone()];
+        full.extend(args.iter().map(|s| s.to_string()));
+        OUTPUT_READ_FAILS.with(|n| n.set(if *output_unknown { 100 } else { 0 }));
+        let o = run(&full, &mut env);
+        OUTPUT_READ_FAILS.with(|n| n.set(0));
+        assert!(o.result.is_err(), "{full:?}: {}", o.out);
         assert_eq!(
             std::fs::read_to_string(&path).ok().as_deref(),
             old,
-            "{args:?}"
+            "{full:?}"
         );
-        assert!(rec.log.borrow().hid.is_empty(), "{args:?}");
+        assert!(rec.log.borrow().hid.is_empty(), "{full:?}");
         assert!(!o.out.contains("wrote"), "{}", o.out);
+        assert!(!tmp.0.join("lighting.txt").exists());
     }
 }
 
