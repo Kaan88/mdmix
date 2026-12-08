@@ -394,10 +394,16 @@ pub fn apply_requested_changes(
     if !device.is_hid_available_to(io.out, io.err)? {
         return Err(CliError::msg("the G6's HID interface is not available"));
     }
-    // every volume and mute is mapped to its Windows write first, so a bad value stops the run before any write
+    // every volume and mute is mapped to its Windows write, and every other action's values are checked, first, so
+    // a bad value stops the run before any write
     let actions = cli.to_request().actions();
     for action in &actions {
-        crate::os_volume::os_volume_of(action).map_err(CliError::Msg)?;
+        if crate::os_volume::os_volume_of(action)
+            .map_err(CliError::Msg)?
+            .is_none()
+        {
+            action.check()?;
+        }
     }
 
     for action in actions {

@@ -1529,6 +1529,26 @@ fn a_bad_volume_stops_the_run_before_any_write() {
 }
 
 #[test]
+fn a_bad_eq_band_stops_the_run_before_the_volume_is_set() {
+    let tmp = TempDir::new("eq-band-bad");
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: None,
+        toggle: tmp.0.join("toggle"),
+    };
+    for band in [["1k", "nope"], ["3k", "1"]] {
+        let (_, err, code) = shown(run(
+            &argv(&["--playback-volume", "80", "--eq-band", band[0], band[1]]),
+            &mut env,
+        ));
+        assert_ne!(code, 0, "{err}");
+        assert!(rec.log.borrow().hid.is_empty());
+        assert!(OS_WRITES.with(|w| w.borrow().is_empty()), "{band:?}");
+    }
+}
+
+#[test]
 fn a_memory_that_cannot_be_saved_warns_and_still_switches() {
     use g6_proto::commands::select_output;
     use g6_proto::model::Output;

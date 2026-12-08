@@ -322,6 +322,23 @@ impl Action {
         )
     }
 
+    /// Checks the action's own values (band labels, gains, levels, colours, preset names) without asking or sending
+    /// anything, so a command line can be refused before its first write. What only the G6 can tell (the output in
+    /// use, Direct mode) is not checked here.
+    pub fn check(&self) -> Result<(), ProtoError> {
+        /// Answers every question without reading anything.
+        struct Offline;
+        impl Host for Offline {
+            fn toggle_target(&mut self) -> Result<Output, ProtoError> {
+                Ok(Output::Speakers)
+            }
+            fn current_output(&mut self) -> Output {
+                Output::Headphones
+            }
+        }
+        self.batches(&mut Offline).map(|_| ())
+    }
+
     /// The batches this action sends, in order.
     pub fn batches(&self, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoError> {
         use Action as A;
@@ -469,6 +486,20 @@ mod tests {
                 .unwrap_or(false);
             assert_eq!(a.is_usb(), usb, "{a:?}");
         }
+    }
+
+    #[test]
+    fn check_refuses_bad_values_without_a_host() {
+        assert!(Action::EqBand("1k".into(), "nope".into()).check().is_err());
+        assert!(Action::EqBand("3k".into(), "1".into()).check().is_err());
+        assert!(Action::EqBand("1k".into(), "-2.5".into()).check().is_ok());
+        assert!(
+            Action::EqPreset("NoSuchPreset".into(), None)
+                .check()
+                .is_err()
+        );
+        assert!(Action::ToggleOutput.check().is_ok());
+        assert!(Action::SpdifOutDirectMode(true).check().is_ok());
     }
 
     #[test]
