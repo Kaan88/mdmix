@@ -1101,8 +1101,8 @@ fn a_window_hidden_in_the_tray_polls_no_level_unless_music_runs() {
     assert!(app.on_screen());
 }
 
-/// The macOS one-copy lock: a second claim on the same folder is refused while the first is held, and taken once it
-/// is let go.
+/// The macOS and Linux one-copy lock: a second claim on the same folder is refused while the first is held, and
+/// taken once it is let go.
 #[test]
 fn the_instance_lock_admits_one_copy_at_a_time() {
     let dir = std::env::temp_dir().join(format!("g6-gui-lock-test-{}", std::process::id()));

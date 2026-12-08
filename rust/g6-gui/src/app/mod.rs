@@ -212,6 +212,10 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     let Some(_instance_lock) = claim_single_instance_macos() else {
         return 0;
     };
+    #[cfg(target_os = "linux")]
+    let Some(_instance_lock) = claim_single_instance_linux() else {
+        return 0;
+    };
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {
@@ -792,9 +796,34 @@ fn claim_single_instance_macos() -> Option<Option<std::fs::File>> {
     }
 }
 
-/// The lock file of [`claim_single_instance_macos`] in `dir`, locked. `Err` when another process holds it;
-/// `Ok(Err(why))` when it could not be made or locked for another reason.
-#[cfg(any(target_os = "macos", test))]
+/// Linux: one running copy per user, by the same lock file as on macOS (`instance.lock` in the data folder,
+/// `$XDG_DATA_HOME/g6-gui`, held with `flock` while the copy runs). A second start says so on stderr and in the log
+/// and ends; there is no hand-over yet, so the first copy's window is not brought forward (a hidden one stays in
+/// the tray, or out of sight where there is no tray). A lock that can't be taken for another reason lets the start
+/// run without one, and says so in the log.
+#[cfg(target_os = "linux")]
+fn claim_single_instance_linux() -> Option<Option<std::fs::File>> {
+    let Some(dir) = g6_device::data_dir() else {
+        crate::log::report("instance lock unavailable: no data folder");
+        return Some(None);
+    };
+    match instance_lock(&dir) {
+        Ok(Ok(lock)) => Some(Some(lock)),
+        Ok(Err(why)) => {
+            crate::log::report(&format!("instance lock unavailable: {why}"));
+            Some(None)
+        }
+        Err(()) => {
+            let msg = "already running: another copy holds the instance lock; this start ends";
+            crate::log::report(msg);
+            None
+        }
+    }
+}
+
+/// The lock file of [`claim_single_instance_macos`] (and the Linux one) in `dir`, locked. `Err` when another process
+/// holds it; `Ok(Err(why))` when it could not be made or locked for another reason.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn instance_lock(dir: &std::path::Path) -> Result<Result<std::fs::File, String>, ()> {
     if let Err(e) = std::fs::create_dir_all(dir) {
         return Ok(Err(format!("{}: {e}", dir.display())));
