@@ -438,9 +438,8 @@ pub(crate) fn set_default_endpoint_of(
             ));
         }
     }
-    if hal.default_device(flow) != Some(dev)
-        && let Err(e) = hal.set_default_device(flow, dev)
-    {
+    let set_tried = hal.default_device(flow) != Some(dev);
+    if set_tried && let Err(e) = hal.set_default_device(flow, dev) {
         wrote = Err(e);
     }
     let after = hal.default_device(flow);
@@ -465,8 +464,13 @@ pub(crate) fn set_default_endpoint_of(
             },
             None => String::new(),
         };
+        let head = if set_tried {
+            "macOS accepted the G6 as"
+        } else {
+            "The G6 was already"
+        };
         return Err(format!(
-            "macOS accepted the G6 as the default {}, but the default could not be read back.{what}",
+            "{head} the default {}, but the default could not be read back.{what}",
             flow_text(flow)
         ));
     }
