@@ -193,6 +193,20 @@ fn saved_lighting_errors_abort_the_change_and_never_claim_success() {
     STORE_FAIL.with(|f| *f.borrow_mut() = StoreFail::default());
 }
 
+/// A profile is saved from what the page shows: a colour still waiting for its read-back is the one saved.
+#[test]
+fn a_profile_is_saved_from_the_shown_lighting() {
+    let (mut app, rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    app.model.colour = Some([1, 2, 3]);
+    app.model.effect = None;
+    app.intent(Setting::Colour, intent::rgb_val([10, 20, 30]), Phase::Click);
+    assert!(matches!(rx.try_recv(), Ok(Cmd::Write(_))));
+    assert_eq!(app.model.colour, Some([1, 2, 3]), "no read-back yet");
+    app.run_job(Job::SaveLighting);
+    assert_eq!(app.model.saved.profiles[0].rgb, Some([10, 20, 30]));
+}
+
 #[test]
 fn a_speaker_test_press_while_it_plays_stops_it() {
     use std::sync::atomic::Ordering;

@@ -167,10 +167,11 @@ impl App {
                     self.say(Toast::plain(t));
                     return;
                 }
-                let m = &self.model;
+                // The lighting as the page shows it, a write still waiting for its read-back included.
+                let m = self.desk.shown(&self.model);
                 let n = (1..)
                     .map(|i| format!("Profile {i}"))
-                    .find(|name| m.saved.profile(name).is_none())
+                    .find(|name| self.model.saved.profile(name).is_none())
                     .unwrap_or_default();
                 let p = LightingProfile {
                     name: n.clone(),
