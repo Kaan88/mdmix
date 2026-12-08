@@ -27,7 +27,7 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
-use windows::Win32::System::Variant::VT_UI4;
+use windows::Win32::System::Variant::{VARENUM, VT_EMPTY, VT_UI4};
 use windows::core::BOOL;
 
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
@@ -360,7 +360,7 @@ impl SpeakerEndpoint for PolicyEndpoint {
     fn physical_speakers(&mut self) -> std::result::Result<Option<u32>, String> {
         let mut value = PROPVARIANT::default();
         // SAFETY: `id` outlives the call; `value` is ours and its drop clears whatever Windows put in it.
-        unsafe {
+        let got = unsafe {
             self.policy.GetPropertyValue(
                 self.pid(),
                 BOOL(0),
@@ -368,20 +368,51 @@ impl SpeakerEndpoint for PolicyEndpoint {
                 &mut value,
             )
         }
-        .ok()
-        .map_err(|e| e.to_string())?;
-        // A failed call is an `Err` above; a call that worked but found no key gives VT_EMPTY, which is `None`.
-        Ok(ui4(&value))
+        .ok();
+        match got {
+            // A key Windows reports as not found is a missing key, as VT_EMPTY is.
+            Err(e) if not_found(e.code().0) => Ok(None),
+            Err(e) => Err(e.to_string()),
+            Ok(()) => ui4(&value),
+        }
     }
 }
 
-/// The value of a VT_UI4 variant; anything else (VT_EMPTY for a missing key among them) is `None`, as in
-/// `win.rs`'s `property`. `u32::try_from` would read VT_EMPTY as 0.
-fn ui4(value: &PROPVARIANT) -> Option<u32> {
-    // SAFETY: the tag is read first, and the u32 member only when the tag says it holds one.
+/// HRESULTs a property read gives for a key the store does not hold.
+fn not_found(hr: i32) -> bool {
+    const NOT_FOUND: [u32; 3] = [
+        0x8007_0490, // HRESULT_FROM_WIN32(ERROR_NOT_FOUND), also E_NOTFOUND
+        0x8007_0002, // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
+        0x8002_802B, // TYPE_E_ELEMENTNOTFOUND
+    ];
+    NOT_FOUND.contains(&(hr as u32))
+}
+
+/// A variant's value as the speaker key holds it: VT_EMPTY (no key) is `None`, VT_UI4 its value, any other type an
+/// error. `u32::try_from` would read VT_EMPTY as 0.
+fn ui4_of(vt: VARENUM, value: u32) -> std::result::Result<Option<u32>, String> {
+    if vt == VT_EMPTY {
+        Ok(None)
+    } else if vt == VT_UI4 {
+        Ok(Some(value))
+    } else {
+        Err(format!(
+            "Windows holds the speaker key as variant type {}, not a number.",
+            vt.0
+        ))
+    }
+}
+
+fn ui4(value: &PROPVARIANT) -> std::result::Result<Option<u32>, String> {
+    // SAFETY: the tag is read first, and the u32 member is passed on only when the tag says it holds one.
     unsafe {
         let inner = &value.Anonymous.Anonymous;
-        (inner.vt == VT_UI4).then(|| inner.Anonymous.ulVal)
+        let v = if inner.vt == VT_UI4 {
+            inner.Anonymous.ulVal
+        } else {
+            0
+        };
+        ui4_of(inner.vt, v)
     }
 }
 
@@ -409,11 +440,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_not_found_key_is_a_missing_one_and_other_types_are_errors() {
+        assert!(not_found(0x8007_0490u32 as i32));
+        assert!(not_found(0x8002_802Bu32 as i32));
+        assert!(!not_found(0x8000_4005u32 as i32)); // E_FAIL
+        assert_eq!(ui4_of(VT_EMPTY, 0), Ok(None));
+        assert_eq!(ui4_of(VT_UI4, 0x3f), Ok(Some(0x3f)));
+        assert!(ui4_of(windows::Win32::System::Variant::VT_LPWSTR, 0).is_err());
+    }
+
+    #[test]
     fn only_a_ui4_variant_is_a_mask() {
-        assert_eq!(ui4(&PROPVARIANT::default()), None);
-        assert_eq!(ui4(&PROPVARIANT::from(0x60Fu32)), Some(0x60F));
-        assert_eq!(ui4(&PROPVARIANT::from(0u32)), Some(0));
-        assert_eq!(ui4(&PROPVARIANT::from(3i32)), None);
-        assert_eq!(ui4(&PROPVARIANT::from("3")), None);
+        assert_eq!(ui4(&PROPVARIANT::default()), Ok(None));
+        assert_eq!(ui4(&PROPVARIANT::from(0x60Fu32)), Ok(Some(0x60F)));
+        assert_eq!(ui4(&PROPVARIANT::from(0u32)), Ok(Some(0)));
+        assert!(ui4(&PROPVARIANT::from(3i32)).is_err());
+        assert!(ui4(&PROPVARIANT::from("3")).is_err());
     }
 }
