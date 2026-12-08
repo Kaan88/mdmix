@@ -13,12 +13,14 @@ Linux yet: the writes are tested with fakes only.
 | Volumes and mutes (playback, each input's recording level) and monitoring (Line In, External Mic, SPDIF In) | Through the G6's ALSA mixer controls with `amixer` (see below). `--status` reads them from a real G6. The writes are tested with fakes only |
 | The clock source that follows Direct mode | Done, tested with fakes only (see below) |
 | Default device, Audio Quality, balance, speaker setup, test sounds, the music-reactive light | Not yet. They say "mdmix does not change this sound setting on Linux yet." In `g6 --help` their heading reads "Default device and balance (Windows, macOS) and test sounds (Windows): not on Linux yet". The checks before the first write cover the values, not the platform, so G6 settings given earlier on the same command line are sent first. Give these options on their own. The music effect is the exception: on every system but Windows it is refused before any write |
-| The window (`g6-gui`) | Built, not run on Linux. It shows the G6's settings, and the volumes, mutes and monitoring (`Os::LINUX`: ALSA, monitoring on). No endpoint gear (format, balance, defaults), no meter. Settings has a Linux page (start at sign-in, the tray options) |
+| The window (`g6-gui`) | Run on KDE Plasma Wayland (launched, nothing that writes clicked). It shows the G6's settings, and the volumes, mutes and monitoring (`Os::LINUX`: ALSA, monitoring on). No endpoint gear (format, balance, defaults), no meter. Settings has a Desktop page (start at sign-in, the tray options) |
 | Single instance | A lock file, as on macOS (`instance.lock` in `~/.local/share/g6-gui`). A second start ends with a line in the log; it does not bring the first window forward |
-| Start at sign-in | Settings, Linux page, "Start at sign-in": an XDG autostart entry (`~/.config/autostart/mdmix-g6-gui.desktop`, running `g6-gui --tray`), written and read by `g6_osaudio::desktop`. A program path with a double quote or a line break is refused with a message; the entry's program is compared with this one exactly. Tested on the entry's text only; the file write and a real sign-in are untried |
-| Tray icon | **Untried on a Linux panel.** The window makes no tray icon on Linux yet: `g6_osaudio::desktop::Tray` is Windows only, and the toolkit's StatusNotifierItem tray is not wired in. The tray options are shown, but without an icon they keep the window shown: a `--tray` start (start at sign-in with "Start in the tray") opens the window, closing quits, minimising stays on the taskbar (`App::without_icon`, tested). The same fallback covers a panel with no StatusNotifierItem host once the icon is wired |
+| Start at sign-in | Settings, Desktop page, "Start at sign-in": an XDG autostart entry (`~/.config/autostart/mdmix-g6-gui.desktop`, running `g6-gui --tray`; from the AppImage, the AppImage, not its mount), written and read by `g6_osaudio::desktop`. A program path with a double quote or a line break is refused with a message; the entry's program is compared with this one exactly. Tested on the entry's text only; the file write and a real sign-in are untried |
+| Tray icon | The toolkit's StatusNotifierItem (`mdshared_ui::tray`, as the macOS menu-bar item), with the Windows icon's menu (Speakers, Headphones, Open, Quit). Seen on KDE Plasma 6.8 Wayland: the item registers (title mdmix); with "Close to tray" on, closing lets the window go and the process stays; the item's Activate makes the window again (winit can't hide a Wayland window, so hiding lets it go and showing makes it again). Without a StatusNotifierItem host there is no icon and the window never hides (`App::without_icon`). "Minimize to tray" can't work on Wayland: winit reports no minimized state there |
 | Window shadow and rounded corners | The toolkit's `shadow::Shadow` on its client-drawn margin (mdshared-ui `client-margin`, Linux only), with the owner's patched winit and softbuffer as `[patch.crates-io]` in `rust/Cargo.toml` (see "Window shadow" below). Seen on this desktop: see "Window shadow" |
-| Packages | The release has a tar.gz with `g6`, `g6-gui` and the udev rule (`tools/release-linux.sh`). No AppImage yet |
+| Taskbar icon | The window is identified as `g6-gui` (Wayland app id, X11 `WM_CLASS`) with its 256 px icon for X11. KDE and GNOME find a Wayland window's icon through the launcher entry named as its app id, so at start `g6-gui` writes `~/.local/share/applications/g6-gui.desktop` and `icons/hicolor/256x256/apps/g6-gui.png` (by the toolkit's `desktop_entry` rules: a marker line makes it ours, the user's own entry is never touched, a package's in `$XDG_DATA_DIRS` wins, written only when missing or different, each file renamed into place). `g6-gui --remove-launcher` removes it. KWin reports the window's desktop file as `g6-gui` |
+| Window backdrop | Shown on Linux only where the compositor offers KWin's blur (`org_kde_kwin_blur_manager`, which the toolkit's `blur` speaks); then the pixels carry alpha while the chrome is frosted. KWin 6.8 (this machine) offers `ext_background_effect_manager_v1` instead, so the setting is hidden there and the chrome stays flat. Speaking the new protocol is the toolkit's to add |
+| Packages | An AppImage (`tools/release-appimage.sh`, built as mdview's: Docker image on Ubuntu 20.04, appimagetool, a pinned runtime) with `g6-gui`, `g6` (through a link named `g6`, or `--cli` first), the launcher entry and icon, and the udev rule with `INSTALL-udev.txt`. A tar.gz (`tools/release-linux.sh`) with `g6`, `g6-gui`, the udev rule, and the launcher entry and icon |
 
 ## Build and test
 
@@ -244,8 +246,27 @@ route (square corners chosen), GNOME, sway, a real X11 session.
 2. **Writes on a real G6:** each volume, mute, monitoring level and the clock source, once, with sound playing.
 3. **The window's shadow:** tried by a person on GNOME, sway, a real X11 session, a fractional scale, with a drag
    and a resize from the outer band, maximise, tile and fullscreen (only launched here, nothing clicked).
-4. **The desktop:** wire the toolkit's StatusNotifierItem tray in and try it on a real panel (KDE, GNOME with the
-   AppIndicator extension), and a panel without a host (the window must stay reachable); start at sign-in tried at
-   a real sign-in; a hand-over to the running copy (the lock only stops a second one); an AppImage.
+4. **The desktop:** the tray's menu and a click by a person (seen here only through D-Bus: the item registers,
+   its Activate shows the window); GNOME with the AppIndicator extension, and a panel without a host; "Minimize to
+   tray" on Wayland (winit reports no minimized state); start at sign-in tried at a real sign-in; a hand-over to the
+   running copy (the lock only stops a second one); the window backdrop on KWin 6.8 (`ext_background_effect_v1`,
+   the toolkit's to add).
+
+## AppImage
+
+`tools/release-appimage.sh` builds `dist/mdmix-<version>-linux-x86_64.AppImage` the way mdview builds its own
+(`packaging/linux/build-appimage.sh` there): the binaries in `packaging/linux/Dockerfile` (Ubuntu 20.04, glibc 2.31,
+plus libudev) from the repository mounted read-only, the glibc they need checked (2.31 at most), an AppDir packed by
+`appimagetool` with the same pinned, hash-checked runtime (`type2-runtime` 20251108). Caches under
+`~/.cache/md-build/mdmix`. Inside: `usr/lib/mdmix/{g6-gui,g6}`, `AppRun` (a small script: `g6-gui`, or `g6` when
+started through a link named `g6` or with `--cli` first), `g6-gui.desktop`, the icon and `.DirIcon`, and
+`usr/share/mdmix/` with the udev rule and `INSTALL-udev.txt` (also written next to the AppImage: an AppImage can't
+install a udev rule).
+
+At its first start `g6-gui` writes the launcher entry for the user with `Exec=` the AppImage itself (`$APPIMAGE`, not
+its mount), and rewrites it when the AppImage moves or its version changes; start at sign-in runs the AppImage too.
+`--remove-launcher` removes the entry and icon. Built and run here (2026-12-09, KDE Plasma 6.8 Wayland): 5.6 MB;
+`--cli --status` read the G6; the entry was written to `~/.local/share/applications/g6-gui.desktop` with the
+AppImage's path; the taskbar showed mdmix's icon for the window and the tray its icon.
 5. **Two G6s:** the ALSA card and the HID device are each the first one found; nothing matches them. The clock
    source refuses to follow with two G6s rather than guess.

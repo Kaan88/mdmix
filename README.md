@@ -7,7 +7,7 @@ account, runs no background service and sends no telemetry. It comes with a `g6`
 
 > **Status: in development. The latest release is 0.6.0.** Windows is the main target. On macOS the window and the
 > `g6` command line set the G6 and the Mac's sound settings, with a menu-bar icon; start at login is still to do. On
-> Linux the `g6` command line sets the G6's own settings; the system mixer comes later. The fixes on `main` since
+> Linux the window and `g6` set the G6 and the ALSA volumes and mutes, with a tray icon and start at sign-in (on this branch; see doc/linux.md). The fixes on `main` since
 > 0.6.0 are listed in [doc/releases/unreleased.md](doc/releases/unreleased.md) and have not been tried on a real G6.
 > mdmix is unofficial and is not affiliated with, endorsed by or supported by Creative Technology Ltd.
 
@@ -46,15 +46,15 @@ computer's sound settings depend on the system:
 
 | | Windows 10 and 11 | macOS 13 and later | Linux |
 |---|---|---|---|
-| G6 settings (SBX, EQ, Direct mode, DAC filter, mic, lighting, profiles) | yes | yes | `g6` command line; the window is built but not tried yet |
-| Volumes and mutes | every endpoint and input | playback, and the selected input | later |
-| Monitoring levels (Line In, mic, SPDIF In to the output) | yes | no (macOS doesn't show them) | later |
+| G6 settings (SBX, EQ, Direct mode, DAC filter, mic, lighting, profiles) | yes | yes | yes |
+| Volumes and mutes | every endpoint and input | playback, and the selected input | playback and every input (ALSA) |
+| Monitoring levels (Line In, mic, SPDIF In to the output) | yes | no (macOS doesn't show them) | yes (ALSA) |
 | Audio Quality, balance, default device | yes | yes | later |
 | Default communication device | yes | no (macOS has none) | later |
 | Speaker setup (stereo, 5.1, 7.1) and speaker test | yes | no (the G6 is a stereo device on macOS) | later |
 | Live level meter and the music-reactive light | yes | no | later |
-| Tray or menu-bar icon | yes | yes | to do |
-| Start at sign-in | yes | to do | to do |
+| Tray or menu-bar icon | yes | yes | yes, where the desktop has a StatusNotifierItem host (KDE; GNOME with AppIndicator) |
+| Start at sign-in | yes | to do | yes |
 
 The window shows only the controls that work on the system it runs on, so nothing in it is greyed out because of the
 system.
@@ -63,7 +63,7 @@ Tested on G6 firmware **2.1.250903.1324**. Firmware updates are out of scope; us
 
 ## Get it
 
-Releases, with a Windows installer and zip, a macOS DMG and a Linux tar.gz, are on the
+Releases, with a Windows installer and zip, a macOS DMG, and a Linux AppImage and tar.gz, are on the
 [releases page](https://github.com/Kaan88/mdmix/releases). Or build it from source with Rust 1.99 or later (`rustup`
 from [rustup.rs](https://rustup.rs)); the code is in [`rust/`](rust/).
 
@@ -89,8 +89,13 @@ cargo run --release -p g6-cli -- --status
 
 The release DMG isn't signed or notarized, so macOS blocks it at first; the release notes say how to open it.
 
-**Linux**: give your user access to the G6 with a udev rule and build the command line. See
-[doc/linux.md](doc/linux.md).
+**Linux**: the AppImage (`tools/release-appimage.sh` builds it) is one file: make it executable and start it.
+On its first start it adds mdmix to your launcher (`~/.local/share/applications/g6-gui.desktop` and its icon, running
+the AppImage where it is; moved or updated, it writes it again); `mdmix-<version>-linux-x86_64.AppImage
+--remove-launcher` takes it away. `ln -s` the AppImage to a file named `g6` on your PATH for the command line (or start
+it with `--cli` first). Your user needs a udev rule to open the G6, once: the AppImage can't install it, so follow
+`INSTALL-udev.txt` next to it (the rule is `50-soundblaster-x-g6.rules`). The tar.gz (`tools/release-linux.sh`) has the
+two programs, the rule, and the launcher entry and icon. See [doc/linux.md](doc/linux.md).
 
 ## The `g6` command line
 
