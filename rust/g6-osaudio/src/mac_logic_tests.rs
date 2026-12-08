@@ -42,6 +42,11 @@ struct Fake {
     main: Option<f32>,
     /// The selected source can't be read until a source is written.
     source_unread: bool,
+    /// The default device can't be read once a default was set.
+    default_unread: bool,
+    defaults_set: usize,
+    /// The default device reads as None after this many reads.
+    default_reads_left: Option<usize>,
     writes: usize,
 }
 
@@ -99,6 +104,9 @@ impl Fake {
             source_once: false,
             default_moves_source: None,
             source_unread: false,
+            default_unread: false,
+            defaults_set: 0,
+            default_reads_left: None,
             uncontrolled: Vec::new(),
             main: None,
             writes: 0,
@@ -140,6 +148,15 @@ impl Hal for Fake {
             .map(|(_, n)| n.to_string())
     }
     fn default_device(&mut self, flow: Flow) -> Option<DeviceId> {
+        if let Some(n) = &mut self.default_reads_left {
+            if *n == 0 {
+                return None;
+            }
+            *n -= 1;
+        }
+        if self.default_unread && self.defaults_set > 0 {
+            return None;
+        }
         Some(self.default[idx(flow)])
     }
     fn set_default_device(&mut self, flow: Flow, dev: DeviceId) -> Result<(), String> {
@@ -148,6 +165,7 @@ impl Hal for Fake {
             return Err(e.into());
         }
         if self.write()? {
+            self.defaults_set += 1;
             self.default[idx(flow)] = dev;
             if let Some(s) = self.default_moves_source {
                 self.source = s;
@@ -430,6 +448,44 @@ fn the_default_device_and_the_input_it_records_from() {
         e,
         "macOS did not make the G6's What U Hear the default input (the value did not change)."
     );
+}
+
+#[test]
+fn an_unreadable_default_after_a_successful_set_keeps_the_new_source() {
+    let mut f = Fake::new();
+    f.default_unread = true;
+    let e = set_default_endpoint(&mut f, "What U Hear", DefaultRole::Device).unwrap_err();
+    assert_eq!(
+        e,
+        "macOS accepted the G6 as the default input, but the default could not be read back. The G6's selected input is What U Hear."
+    );
+    assert_eq!((f.default, f.source), ([MAC, G6], 4));
+}
+
+#[test]
+fn an_unreadable_default_rechecks_the_selected_input() {
+    let mut f = Fake::new();
+    f.default_unread = true;
+    f.default_moves_source = Some(2);
+    let e = set_default_endpoint(&mut f, "What U Hear", DefaultRole::Device).unwrap_err();
+    assert_eq!(
+        e,
+        "macOS accepted the G6 as the default input, but the default could not be read back. The G6's selected input is now External Mic, not What U Hear."
+    );
+    assert_eq!(f.source, 2);
+}
+
+#[test]
+fn an_already_default_g6_whose_default_cannot_be_reread_is_not_said_to_be_set() {
+    let mut f = Fake::new();
+    f.default = [MAC, G6];
+    f.default_reads_left = Some(1);
+    let e = set_default_endpoint(&mut f, "What U Hear", DefaultRole::Device).unwrap_err();
+    assert_eq!(
+        e,
+        "The G6 was already the default input, but the default could not be read back. The G6's selected input is What U Hear."
+    );
+    assert_eq!(f.defaults_set, 0);
 }
 
 #[test]

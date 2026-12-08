@@ -438,12 +438,43 @@ pub(crate) fn set_default_endpoint_of(
             ));
         }
     }
-    if hal.default_device(flow) != Some(dev)
-        && let Err(e) = hal.set_default_device(flow, dev)
-    {
+    let set_tried = hal.default_device(flow) != Some(dev);
+    if set_tried && let Err(e) = hal.set_default_device(flow, dev) {
         wrote = Err(e);
     }
-    let is_default = hal.default_device(flow) == Some(dev);
+    let after = hal.default_device(flow);
+    if after.is_none() && wrote.is_ok() {
+        // The set was accepted but the default could not be read back: it may well have taken (or the
+        // default may have changed since), so the selected input is kept rather than rolled back blind.
+        let what = match &want_source {
+            Some((id, name)) => match hal.data_source(dev, flow) {
+                Some(now) if now == *id => format!(" The G6's selected input is {name}."),
+                Some(now) => {
+                    let other = hal
+                        .data_sources(dev, flow)
+                        .into_iter()
+                        .find(|(i, _)| *i == now)
+                        .map_or_else(
+                            || "another input".to_string(),
+                            |(_, n)| source_key(&n).to_string(),
+                        );
+                    format!(" The G6's selected input is now {other}, not {name}.")
+                }
+                None => " The G6's selected input could not be read.".to_string(),
+            },
+            None => String::new(),
+        };
+        let head = if set_tried {
+            "macOS accepted the G6 as"
+        } else {
+            "The G6 was already"
+        };
+        return Err(format!(
+            "{head} the default {}, but the default could not be read back.{what}",
+            flow_text(flow)
+        ));
+    }
+    let is_default = after == Some(dev);
     let source_ok = want_source
         .as_ref()
         .is_none_or(|(id, _)| hal.data_source(dev, flow) == Some(*id));
