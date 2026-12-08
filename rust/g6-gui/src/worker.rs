@@ -742,6 +742,7 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
 
 /// Serves a turn part by part ([`Queue::split`]). Once an output switch fails, the later parts' writes, meant for the
 /// output it was to enter, are refused unsent; once the window starts closing, no further part is served.
+#[cfg(test)]
 pub fn serve_parts(dev: &mut dyn Device, q: Queue, deliver: &mut dyn FnMut(ReadResult)) {
     serve_parts_seen(dev, q, &mut None, deliver);
 }
