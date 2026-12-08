@@ -262,7 +262,8 @@ pub fn profile_file_text(profile: &PyVal) -> String {
     }
 }
 
-/// Write the profile of `status` to `path`; returns it.
+/// Write the profile of `status` to `path`; returns it. The file is replaced whole, so a save that fails leaves the
+/// old profile as it was.
 pub fn save_profile(path: &str, status: &DeviceStatus) -> Result<PyVal, CliError> {
     let profile = profile_from_status(status);
     if settings_len(&profile) == 0 {
@@ -270,7 +271,8 @@ pub fn save_profile(path: &str, status: &DeviceStatus) -> Result<PyVal, CliError
             "the G6 reported no settings, so there is nothing to save",
         ));
     }
-    std::fs::write(Path::new(path), profile_file_text(&profile)).map_err(|e| os_error(&e, path))?;
+    g6_device::write_atomic(Path::new(path), &profile_file_text(&profile))
+        .map_err(CliError::Msg)?;
     Ok(profile)
 }
 

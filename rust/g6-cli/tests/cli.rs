@@ -934,6 +934,52 @@ fn dry_run_lighting_effect() {
 }
 
 #[test]
+fn a_profile_save_replaces_the_file_whole() {
+    let tmp = TempDir::new("profile-atomic");
+    let path = tmp.0.join("profile.json");
+    let path_s = path.to_string_lossy().into_owned();
+    std::fs::write(&path, "old").unwrap();
+    let mut env = TestEnv {
+        device: Device::DryRun(Lookup::NoDevice),
+        status: Some(live_exchanges()),
+        toggle: tmp.0.join("toggle"),
+    };
+    let o = run(&["--profile-save".into(), path_s], &mut env);
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("g6_profile")
+    );
+    let names = |dir: &std::path::Path| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    assert_eq!(names(&tmp.0), ["profile.json"]);
+    // a save that fails (the target is a folder) leaves what was there and no temporary file behind
+    let blocked = tmp.0.join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("keep"), "kept").unwrap();
+    let o = run(
+        &[
+            "--profile-save".into(),
+            blocked.to_string_lossy().into_owned(),
+        ],
+        &mut env,
+    );
+    assert!(o.result.is_err());
+    assert_eq!(
+        std::fs::read_to_string(blocked.join("keep")).unwrap(),
+        "kept"
+    );
+    let mut left = names(&tmp.0);
+    left.sort();
+    assert_eq!(left, ["blocked", "profile.json"]);
+}
+
+#[test]
 fn profile_round_trip() {
     let tmp = TempDir::new("profile");
     let ex = live_exchanges();
