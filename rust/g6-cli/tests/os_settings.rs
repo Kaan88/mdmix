@@ -404,6 +404,62 @@ fn lighting_profiles_save_apply_list_delete() {
 }
 
 #[test]
+fn a_lighting_profile_name_is_checked_before_any_write() {
+    let dir = std::env::temp_dir().join(format!("g6-cli-lighting-pre-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let rec = RecordingTransport::default();
+    let mut env = FakeOs {
+        device: Some(rec.clone()),
+        lighting: Some(dir.join("lighting.txt")),
+        ..FakeOs::default()
+    };
+    for args in [
+        &[
+            "--lighting-rgb",
+            "0",
+            "0",
+            "255",
+            "--set-default-endpoint",
+            "Speakers",
+            "--lighting-profile-delete",
+            "Nope",
+        ][..],
+        &[
+            "--lighting-rgb",
+            "0",
+            "0",
+            "255",
+            "--set-default-endpoint",
+            "Speakers",
+            "--lighting-profile-save",
+            " Blue",
+        ][..],
+    ] {
+        let (r, out) = run(args, &mut env);
+        assert!(r.is_err(), "{args:?}: {out}");
+        assert!(rec.log.borrow().hid.is_empty(), "{args:?}");
+        assert!(env.calls.is_empty(), "{args:?}: {:?}", env.calls);
+        assert!(!dir.join("lighting.txt").exists());
+    }
+    // a profile saved by the same command line can be deleted by it
+    let (r, out) = run(
+        &[
+            "--lighting-rgb",
+            "0",
+            "0",
+            "255",
+            "--lighting-profile-save",
+            "Blue",
+            "--lighting-profile-delete",
+            "blue",
+        ],
+        &mut env,
+    );
+    assert!(r.is_ok(), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn lighting_disable_drops_the_profile_s_effect() {
     let dir = std::env::temp_dir().join(format!("g6-cli-lighting-fx-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

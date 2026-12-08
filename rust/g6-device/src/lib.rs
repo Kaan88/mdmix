@@ -249,7 +249,21 @@ impl Hid {
 
     /// Every status query; one that fails counts as no answer.
     pub fn read_status(&self, path: &CStr) -> DeviceStatus {
-        collect_status(|p| self.ask(path, p))
+        self.read_status_checked(path).0
+    }
+
+    /// [`Hid::read_status`] that also gives the first error a query met (an open or read that failed), so a caller
+    /// can tell a status with gaps from one the G6 answered whole.
+    pub fn read_status_checked(&self, path: &CStr) -> (DeviceStatus, Option<DeviceError>) {
+        let mut first: Option<DeviceError> = None;
+        let status = collect_status(|p| match self.query(path, p, |r| answers(p, r)) {
+            Ok(r) => r,
+            Err(e) => {
+                first.get_or_insert(e);
+                None
+            }
+        });
+        (status, first)
     }
 
     /// [`Hid::read_status`] that stops asking once `abort` says so: each remaining query counts as no answer and

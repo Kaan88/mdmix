@@ -180,6 +180,11 @@ impl Env for TestEnv {
         }
     }
 
+    fn read_status_checked(&mut self) -> Result<(DeviceStatus, Option<String>), CliError> {
+        let status = self.read_status()?;
+        Ok((status, STATUS_READ_ERROR.with(|e| e.borrow().clone())))
+    }
+
     /// Recorded, never made.
     fn os_volume(&mut self, write: &g6_cli::os_volume::OsVolume) -> Result<(), String> {
         if OS_FAIL.with(|f| f.get()) {
@@ -191,6 +196,12 @@ impl Env for TestEnv {
 
     /// No transcript: the G6 can't be read (a dry run without one).
     fn read_output(&mut self) -> Result<Option<g6_proto::model::Output>, CliError> {
+        if G6_UNPLUGGED.with(|u| u.get()) {
+            return Err(CliError::msg(g6_device::STATUS_NOT_FOUND));
+        }
+        if OUTPUT_READ_FAILS.with(|n| n.replace(n.get().saturating_sub(1))) > 0 {
+            return Err(CliError::msg("the read timed out"));
+        }
         match &self.status {
             Some(ex) => Ok(status_from(ex)
                 .output
@@ -249,6 +260,13 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     /// Whether those writes fail.
     static OS_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the output read finds no G6, as an unplugged one gives.
+    static G6_UNPLUGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many output reads fail before they answer, as a G6 that times out once does.
+    static OUTPUT_READ_FAILS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The error a status read meets part way, as a G6 unplugged mid-read gives.
+    static STATUS_READ_ERROR: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 struct Output {
@@ -704,6 +722,34 @@ fn status_text_and_json() {
 }
 
 #[test]
+fn status_read_failing_part_way_is_shown_and_fails() {
+    let tmp = TempDir::new("status-partial");
+    let mut env = TestEnv {
+        device: Device::DryRun(Lookup::NoDevice),
+        status: Some(live_exchanges()),
+        toggle: tmp.0.join("toggle"),
+    };
+    STATUS_READ_ERROR.with(|e| *e.borrow_mut() = Some("device disconnected".into()));
+    let o = run(&argv(&["--status"]), &mut env);
+    STATUS_READ_ERROR.with(|e| *e.borrow_mut() = None);
+    // the status that was read is still shown
+    assert!(
+        o.out.contains("Firmware") || o.out.contains("firmware"),
+        "{}",
+        o.out
+    );
+    assert!(
+        o.err.contains("warning: the status is incomplete"),
+        "{}",
+        o.err
+    );
+    assert!(o.err.contains("device disconnected"), "{}", o.err);
+    let (_, err, code) = shown(o);
+    assert_ne!(code, 0);
+    assert!(err.contains(g6_cli::run::STATUS_INCOMPLETE), "{err}");
+}
+
+#[test]
 fn status_with_a_mixer() {
     use g6_cli::status_fmt::format_status_with_mixer;
     use g6_osaudio::{EndpointVolume, Flow, TopologyControl, build_mixer};
@@ -822,6 +868,184 @@ fn a_preset_without_an_output_is_refused_when_the_output_cannot_be_read() {
         Vec::new(),
     );
     assert!(!sent.is_empty());
+}
+
+#[test]
+fn a_refused_value_leaves_the_profile_file_alone() {
+    // each of these is refused only by the preflight, which now runs before the profile file is written
+    let tmp = TempDir::new("profile-refused");
+    let path = tmp.0.join("x.json");
+    let path_s = path.to_string_lossy().into_owned();
+    let cases: [(&[&str], bool); 3] = [
+        // the G6 can't say its output
+        (&["--eq-preset", "Rock"], true),
+        (
+            &[
+                "--lighting-rgb",
+                "0",
+                "0",
+                "255",
+                "--lighting-profile-delete",
+                "Nope",
+            ],
+            false,
+        ),
+        (
+            &[
+                "--lighting-rgb",
+                "0",
+                "0",
+                "255",
+                "--lighting-profile-save",
+                " Blue",
+            ],
+            false,
+        ),
+    ];
+    for (old, (args, output_unknown)) in [None, Some("kept")]
+        .into_iter()
+        .flat_map(|old| cases.iter().map(move |c| (old, c)))
+    {
+        let _ = std::fs::remove_file(&path);
+        if let Some(text) = old {
+            std::fs::write(&path, text).unwrap();
+        }
+        let rec = RecordingTransport::default();
+        let mut env = TestEnv {
+            device: Device::Recording(rec.clone()),
+            status: Some(live_exchanges()),
+            toggle: tmp.0.join("toggle"),
+        };
+        let mut full = vec!["--profile-save".to_string(), path_s.clone()];
+        full.extend(args.iter().map(|s| s.to_string()));
+        OUTPUT_READ_FAILS.with(|n| n.set(if *output_unknown { 100 } else { 0 }));
+        let o = run(&full, &mut env);
+        OUTPUT_READ_FAILS.with(|n| n.set(0));
+        assert!(o.result.is_err(), "{full:?}: {}", o.out);
+        assert_eq!(
+            std::fs::read_to_string(&path).ok().as_deref(),
+            old,
+            "{full:?}"
+        );
+        assert!(rec.log.borrow().hid.is_empty(), "{full:?}");
+        assert!(!o.out.contains("wrote"), "{}", o.out);
+        assert!(!tmp.0.join("lighting.txt").exists());
+    }
+}
+
+#[test]
+fn a_preset_after_a_toggle_goes_to_the_toggle_s_target() {
+    use g6_proto::commands::select_output;
+    use g6_proto::model::Output as Out;
+    let tmp = TempDir::new("toggle-preset");
+    let toggle = tmp.0.join("toggle");
+    // the G6 can't say its output, the state file says the last toggle went to Headphones: Speakers, and the preset
+    // is written for Speakers instead of being refused after the switch went out
+    std::fs::write(&toggle, "Headphones").unwrap();
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: Some(Vec::new()),
+        toggle: toggle.clone(),
+    };
+    let o = run(&argv(&["--toggle-output", "--eq-preset", "Rock"]), &mut env);
+    assert!(o.result.is_ok(), "{:?} {}", o.result, o.out);
+    let hid = rec.log.borrow().hid.clone();
+    assert_eq!(
+        stripped_hex(&hid[0]),
+        stripped_hex(&select_output(Out::Speakers)[0])
+    );
+    assert!(hid.len() > 1, "the preset went too");
+    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Speakers");
+
+    // a state file that can't be read stops the run before the switch
+    std::fs::remove_file(&toggle).unwrap();
+    std::fs::create_dir(&toggle).unwrap();
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: Some(Vec::new()),
+        toggle: toggle.clone(),
+    };
+    let o = run(&argv(&["--toggle-output", "--eq-preset", "Rock"]), &mut env);
+    assert!(o.result.is_err());
+    assert!(rec.log.borrow().hid.is_empty());
+}
+
+#[test]
+fn a_toggle_goes_where_the_preflight_pinned_the_preset() {
+    use g6_proto::commands::select_output;
+    use g6_proto::model::Output as Out;
+    let tmp = TempDir::new("toggle-once");
+    let toggle = tmp.0.join("toggle");
+    // the preflight's read times out, so the state file (last toggle: Speakers) picks Headphones; the G6 answers
+    // Headphones afterwards, but the switch still goes to Headphones, where the preset was pinned, with one read
+    std::fs::write(&toggle, "Speakers").unwrap();
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: Some(live_on(0x04)),
+        toggle: toggle.clone(),
+    };
+    OUTPUT_READ_FAILS.with(|n| n.set(1));
+    let o = run(&argv(&["--toggle-output", "--eq-preset", "Rock"]), &mut env);
+    OUTPUT_READ_FAILS.with(|n| n.set(0));
+    assert!(o.result.is_ok(), "{:?} {}", o.result, o.out);
+    assert!(o.out.contains("going by the last toggle"), "{}", o.out);
+    assert_eq!(
+        stripped_hex(&rec.log.borrow().hid[0]),
+        stripped_hex(&select_output(Out::Headphones)[0])
+    );
+    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Headphones");
+}
+
+#[test]
+fn a_bare_toggle_reads_no_state_file_before_the_g6_is_opened() {
+    use g6_proto::commands::select_output;
+    use g6_proto::model::Output as Out;
+    let tmp = TempDir::new("toggle-bare");
+    // a state file that can't be read doesn't matter when the G6 says its output
+    std::fs::create_dir(tmp.0.join("toggle")).unwrap();
+    let (sent, _) = real_run(&["--toggle-output"], &tmp, live_on(0x04));
+    assert_eq!(
+        stripped_hex(&sent[0]),
+        stripped_hex(&select_output(Out::Speakers)[0])
+    );
+}
+
+#[test]
+fn a_preset_without_a_g6_says_there_is_none() {
+    let tmp = TempDir::new("preset-unplugged");
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: Some(live_exchanges()),
+        toggle: tmp.0.join("toggle"),
+    };
+    G6_UNPLUGGED.with(|u| u.set(true));
+    let (_, err, code) = shown(run(&argv(&["--eq-preset", "Rock"]), &mut env));
+    G6_UNPLUGGED.with(|u| u.set(false));
+    assert_eq!(code, 1);
+    assert!(err.contains(g6_device::STATUS_NOT_FOUND), "{err}");
+    assert!(!err.contains("--eq-preset-output"), "{err}");
+    assert!(rec.log.borrow().hid.is_empty());
+}
+
+#[test]
+fn the_profile_being_saved_is_one_file_however_it_is_spelled() {
+    use g6_cli::run::same_file;
+    let tmp = TempDir::new("same-file");
+    let dir = tmp.0.to_string_lossy().into_owned();
+    let a = format!("{dir}/p.json");
+    let b = format!("{dir}/./p.json");
+    // before it exists and after
+    assert!(same_file(&a, &b));
+    std::fs::write(&a, "x").unwrap();
+    assert!(same_file(&a, &b));
+    assert!(!same_file(&a, &format!("{dir}/q.json")));
+    if cfg!(windows) {
+        assert!(same_file(&a, &a.to_uppercase()));
+    }
 }
 
 /// A clock that moves 1/30 s per sleep and says Ctrl+C was pressed after `interrupt_at` seconds.

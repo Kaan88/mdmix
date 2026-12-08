@@ -269,15 +269,26 @@ pub fn profile_file_text(profile: &PyVal) -> String {
 /// Write the profile of `status` to `path`; returns it. The file is replaced whole, so a save that fails leaves the
 /// old profile as it was. The folder must exist.
 pub fn save_profile(path: &str, status: &DeviceStatus) -> Result<PyVal, CliError> {
+    let profile = profile_to_save(status)?;
+    write_profile(path, &profile)?;
+    Ok(profile)
+}
+
+/// The profile of `status`, refused when the G6 reported no settings. Nothing is written.
+pub fn profile_to_save(status: &DeviceStatus) -> Result<PyVal, CliError> {
     let profile = profile_from_status(status);
     if settings_len(&profile) == 0 {
         return Err(CliError::msg(
             "the G6 reported no settings, so there is nothing to save",
         ));
     }
-    g6_device::replace_file(Path::new(path), &profile_file_text(&profile))
-        .map_err(|e| os_error(&e, path))?;
     Ok(profile)
+}
+
+/// Writes `profile` to `path`, replacing the file whole.
+pub fn write_profile(path: &str, profile: &PyVal) -> Result<(), CliError> {
+    g6_device::replace_file(Path::new(path), &profile_file_text(profile))
+        .map_err(|e| os_error(&e, path))
 }
 
 /// The CLI arguments of the profile in `path`.
