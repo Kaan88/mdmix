@@ -330,8 +330,8 @@ pub(crate) fn apply_speaker_setup<E: SpeakerEndpoint>(
     })
 }
 
-/// What a sound setting this system's backend does not change says. The CLI says it too, and takes it as "not
-/// here" rather than as a failure.
+/// What a sound setting this system's backend does not change says. The CLI passes it on as an error, except for the
+/// speaker layout options (`g6-cli/src/os_settings.rs`), which take it as "not here" and go on.
 pub const NOT_AVAILABLE: &str = if cfg!(windows) {
     "Windows' sound settings are not available here."
 } else if cfg!(target_os = "macos") {
