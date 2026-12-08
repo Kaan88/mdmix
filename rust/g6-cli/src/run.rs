@@ -487,6 +487,8 @@ impl Host for CliHost<'_> {
             Ok(None) => Err(ProtoError(
                 "the G6 did not say which output it uses; give the output with --eq-preset-output or --sbx-profile-output".into(),
             )),
+            // no G6 at all: say that, not how to name the output
+            Err(e) if e.to_string() == g6_device::STATUS_NOT_FOUND => Err(ProtoError(e.to_string())),
             Err(e) => Err(ProtoError(format!(
                 "the G6's output could not be read ({e}); give the output with --eq-preset-output or --sbx-profile-output"
             ))),

@@ -196,6 +196,9 @@ impl Env for TestEnv {
 
     /// No transcript: the G6 can't be read (a dry run without one).
     fn read_output(&mut self) -> Result<Option<g6_proto::model::Output>, CliError> {
+        if G6_UNPLUGGED.with(|u| u.get()) {
+            return Err(CliError::msg(g6_device::STATUS_NOT_FOUND));
+        }
         if OUTPUT_READ_FAILS.with(|n| n.replace(n.get().saturating_sub(1))) > 0 {
             return Err(CliError::msg("the read timed out"));
         }
@@ -257,6 +260,8 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     /// Whether those writes fail.
     static OS_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the output read finds no G6, as an unplugged one gives.
+    static G6_UNPLUGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How many output reads fail before they answer, as a G6 that times out once does.
     static OUTPUT_READ_FAILS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// The error a status read meets part way, as a G6 unplugged mid-read gives.
@@ -980,6 +985,24 @@ fn a_bare_toggle_reads_no_state_file_before_the_g6_is_opened() {
         stripped_hex(&sent[0]),
         stripped_hex(&select_output(Out::Speakers)[0])
     );
+}
+
+#[test]
+fn a_preset_without_a_g6_says_there_is_none() {
+    let tmp = TempDir::new("preset-unplugged");
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: Some(live_exchanges()),
+        toggle: tmp.0.join("toggle"),
+    };
+    G6_UNPLUGGED.with(|u| u.set(true));
+    let (_, err, code) = shown(run(&argv(&["--eq-preset", "Rock"]), &mut env));
+    G6_UNPLUGGED.with(|u| u.set(false));
+    assert_eq!(code, 1);
+    assert!(err.contains(g6_device::STATUS_NOT_FOUND), "{err}");
+    assert!(!err.contains("--eq-preset-output"), "{err}");
+    assert!(rec.log.borrow().hid.is_empty());
 }
 
 /// A clock that moves 1/30 s per sleep and says Ctrl+C was pressed after `interrupt_at` seconds.
