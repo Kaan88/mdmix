@@ -53,6 +53,62 @@ function Get-ThirdPartyLicenses {
         }
         return $null
     }
+    # Crates that build bundled code (a native C library, a vendored crate) whose notices live below the crate root:
+    # crate name -> folders (relative to the crate root) whose licence files are added to the crate's text. A crate
+    # with licence files in a folder listed neither here nor in $notLinked stops the build. A listed folder covers
+    # its subfolders. Keep both in step with NATIVE and NOT_LINKED in tools/third_party_licenses.py.
+    $native = @{
+        "hidapi" = @("etc/hidapi")                 # the HIDAPI C library it compiles
+        "tracing-core" = @("src/spin")             # a vendored copy of the spin crate
+        "wayland-protocols" = @("protocols")       # the protocol XML its code is generated from
+        "wayland-protocols-plasma" = @("plasma-wayland-protocols")  # the KDE protocol XML its code is generated from
+    }
+    # Folders with licence files for content that is not built into the binaries (petgraph's logo images).
+    $notLinked = @{ "petgraph" = @("assets/images") }
+    $skipDirs = ".git", "target", "tests", "benches", "examples"
+    # Below the crate root a licence document counts (LICENSE-bsd.txt, COPYING.LIB), not a source file (copying.rs),
+    # and every file in a REUSE-style LICENSES folder counts.
+    $nestedLicence = '^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)([-_][^.]*)?(\.[A-Za-z0-9]+)?$'
+    $sourceExt = ".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".py", ".js", ".ts", ".go", ".java", ".swift"
+    function Get-NestedLicenceFiles($d) {
+        $all = (Split-Path -Leaf $d) -ceq "LICENSES"
+        @(Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue |
+            Where-Object { $all -or ($_.Name -match $nestedLicence -and $_.Extension -notin $sourceExt) } | Sort-Object Name)
+    }
+    function Get-NativeLicenceText($p) {
+        $dir = Split-Path -Parent $p.manifest_path
+        $texts = @()
+        foreach ($rel in @($native[$p.name])) {
+            if (-not $rel) { continue }
+            $root = [IO.Path]::GetFullPath((Join-Path $dir $rel))
+            $files = @(Get-NestedLicenceFiles $root)
+            foreach ($s in Get-ChildItem -LiteralPath $root -Directory -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName) {
+                if (-not ($s.FullName.Substring($root.Length) -split '[\\/]' | Where-Object { $_ -in $skipDirs })) { $files += Get-NestedLicenceFiles $s.FullName }
+            }
+            if (-not $files) { throw "$($p.name) $($p.version): no licence file in $rel (its bundled code)" }
+            foreach ($f in $files) {
+                $name = $rel + "/" + ($f.FullName.Substring($root.Length).TrimStart('\', '/') -replace '\\', '/')
+                $texts += "--- $name (bundled code) ---`n" + (Get-Content -LiteralPath $f.FullName -Raw)
+            }
+        }
+        if ($texts) { $texts -join "`n" } else { $null }
+    }
+    function Test-NativeCovered($p) {
+        $dir = [IO.Path]::GetFullPath((Split-Path -Parent $p.manifest_path))
+        $listed = @(@($native[$p.name]) + @($notLinked[$p.name]) | Where-Object { $_ } |
+            ForEach-Object { [IO.Path]::GetFullPath((Join-Path $dir $_)).TrimEnd('\', '/') })
+        $todo = New-Object System.Collections.Stack
+        foreach ($s in Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue) { if ($s.Name -notin $skipDirs) { $todo.Push($s.FullName) } }
+        while ($todo.Count) {
+            $d = $todo.Pop()
+            if ($listed | Where-Object { $d -eq $_ -or $d.StartsWith($_ + [IO.Path]::DirectorySeparatorChar) }) { continue }
+            if (Get-NestedLicenceFiles $d) {
+                $rel = $d.Substring($dir.Length).TrimStart('\', '/') -replace '\\', '/'
+                throw "$($p.name) $($p.version): licence files in $rel are not covered; add the folder to `$native (or `$notLinked) in tools/common.ps1 and tools/third_party_licenses.py"
+            }
+            foreach ($s in Get-ChildItem -LiteralPath $d -Directory -ErrorAction SilentlyContinue) { if ($s.Name -notin $skipDirs) { $todo.Push($s.FullName) } }
+        }
+    }
     $list = New-Object System.Text.StringBuilder
     $byText = @{}
     $noText = @()
@@ -62,7 +118,8 @@ function Get-ThirdPartyLicenses {
         if (-not $lic) { $lic = "(none declared)" }
         $repo = if ($p.repository) { $p.repository } elseif ($p.source -like "git+*") { ($p.source -replace '^git\+', '' -replace '[?#].*$', '') } else { "(no repository given)" }
         [void]$list.AppendLine("$($p.name) $($p.version)`n  license:    $lic`n  repository: $repo`n")
-        $text = Find-LicenceText $p
+        Test-NativeCovered $p
+        $text = (@(Find-LicenceText $p) + @(Get-NativeLicenceText $p) | Where-Object { $_ }) -join "`n"
         if ($text) {
             $key = $text.Trim()
             if (-not $byText.ContainsKey($key)) { $byText[$key] = New-Object System.Collections.ArrayList }
