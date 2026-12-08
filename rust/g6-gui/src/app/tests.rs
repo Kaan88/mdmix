@@ -986,3 +986,43 @@ fn a_dropdown_chooses_only_for_a_press_that_began_on_its_list() {
     assert!(app.fx.menu.is_some());
     assert!(rx.try_recv().is_err() && app.desk.pending.is_empty());
 }
+
+// ---- the colour picker's writes ----
+
+/// The app with a Pulsate running and remembered, and the colour picker open on the colour shown.
+fn picker_over_an_effect() -> (App, Receiver<Cmd>) {
+    let (mut app, rx) = test_app();
+    app.page = Page::Lighting;
+    app.model.colour = Some([12, 34, 56]);
+    app.model.status.rgb_enabled = Some(true);
+    app.model.effect = Some(Effect::Pulsate);
+    app.prefs.effect = Some(remembered());
+    let original = Setting::Colour.current(&app.desk.shown(&app.model));
+    app.fx.pick = Some(pick::ColourPick::open(
+        Rect::new(40.0, 80.0, 120.0, 28.0),
+        [12, 34, 56],
+        original,
+    ));
+    while rx.try_recv().is_ok() {}
+    (app, rx)
+}
+
+/// A colour picked stops the running effect before its write and the prefs forget the effect, as the Colour row's
+/// own choice does; the picker still records what it sent.
+#[test]
+fn a_picked_colour_stops_the_running_effect_and_forgets_it() {
+    let (mut app, rx) = picker_over_an_effect();
+    let v = intent::rgb_val([200, 10, 10]);
+    app.write_colour(v, Phase::Drag);
+    let sent: Vec<Cmd> = rx.try_iter().collect();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Cmd::StopEffect { restore: false }, Cmd::Write(w)] if w.setting == Setting::Colour && w.val == v
+        ),
+        "{sent:?}"
+    );
+    assert_eq!(app.model.effect, None);
+    assert_eq!(app.prefs.effect, None);
+    assert_eq!(app.fx.pick.as_ref().and_then(|pk| pk.sent), Some(v));
+}

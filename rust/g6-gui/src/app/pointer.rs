@@ -134,20 +134,13 @@ impl App {
     }
 
     /// Sends a colour through the desk, as a click at once, throttled while the pointer holds a marker, and with the
-    /// last value always on release.
+    /// last value always on release. It goes as the Colour row's own change ([`App::intent_sent`]): a running effect
+    /// stops first, and the prefs forget it, so it can't paint over the colour picked.
     pub(super) fn write_colour(&mut self, v: Val, phase: Phase) {
-        match self
-            .desk
-            .intent(&self.model, Setting::Colour, v, phase, Instant::now())
+        if self.intent_sent(Setting::Colour, v, phase)
+            && let Some(pk) = &mut self.fx.pick
         {
-            Ok(Some(cmd)) => {
-                self.send(cmd);
-                if let Some(pk) = &mut self.fx.pick {
-                    pk.sent = Some(v);
-                }
-            }
-            Ok(None) => {}
-            Err(t) => self.say(t),
+            pk.sent = Some(v);
         }
     }
 

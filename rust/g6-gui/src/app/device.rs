@@ -266,14 +266,22 @@ impl App {
     }
 
     pub(super) fn intent(&mut self, s: Setting, v: Val, phase: Phase) {
+        self.intent_sent(s, v, phase);
+    }
+
+    /// [`App::intent`], true when the desk's write of `v` went to the worker now (not throttled, not refused). The
+    /// colour picker goes through here, so a picked colour stops a running effect and ends the remembered one as the
+    /// Colour row's would.
+    pub(super) fn intent_sent(&mut self, s: Setting, v: Val, phase: Phase) -> bool {
         // An effect is not one write: the worker streams its frames, and choosing one starts or stops that stream.
         if matches!(
             s,
             Setting::Effect | Setting::EffectPeriod | Setting::MusicWheel
         ) {
             self.send_effect(s, v);
-            return;
+            return false;
         }
+        let mut wrote = false;
         match self.desk.intent(&self.model, s, v, phase, Instant::now()) {
             Ok(cmd) => {
                 // A static colour, or the light going off, stops a running effect before the desk writes. A click on
@@ -294,12 +302,14 @@ impl App {
                 }
                 if let Some(cmd) = cmd {
                     self.send(cmd);
+                    wrote = true;
                 }
                 self.sync_meter();
             }
             Err(t) => self.say(t),
         }
         self.redraw();
+        wrote
     }
 
     /// The effect commands a change of `s` to `v` asks for, a new run taking the colour the window shows (a pick
