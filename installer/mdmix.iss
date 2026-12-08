@@ -231,7 +231,19 @@ end;
 // removed. The record sits in the same root as the Path it describes, so a per-user and an all-users install
 // keep separate records. Versions up to 0.5.0 added PATH without a record: with no record at all (the value is
 // missing, not ''), an entry that equals the install folder is taken as theirs, but only on an upgrade (a
-// previous install exists) or on uninstall; a fresh install never removes an entry it did not add.
+// previous install exists) or on uninstall, and only if that install had the "addtopath" task selected (Inno's
+// "Inno Setup: Selected Tasks" in the uninstall key); a fresh install never removes an entry it did not add.
+var LegacyPathTask: Boolean;   // read at ssInstall, before Setup rewrites the uninstall key
+
+function PrevHadPathTask: Boolean;
+var Tasks: String;
+begin
+  Result := RegQueryStringValue(PathRoot,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{E6987463-1EB4-4632-8AD3-F59A4EEA153F}_is1',
+    'Inno Setup: Selected Tasks', Tasks)
+    and (Pos(',addtopath,', ',' + Lowercase(Tasks) + ',') > 0);
+end;
+
 function PathRecord(var Dir: String): Boolean;
 begin
   Result := RegQueryStringValue(PathRoot, '{#OwnKey}', '{#OwnValue}', Dir);
@@ -259,7 +271,7 @@ end;
 procedure UpdatePath(const Dir: String);
 var Ours: Boolean;
 begin
-  Ours := PathIsOurs(Dir, WizardForm.PrevAppDir <> '');
+  Ours := PathIsOurs(Dir, (WizardForm.PrevAppDir <> '') and LegacyPathTask);
   if WizardIsTaskSelected('addtopath') then begin
     if AddToPath(Dir) then SetPathRecord(Dir)
     else if Ours then SetPathRecord(Dir)   // already there from an earlier install of ours: still ours
@@ -272,6 +284,7 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then LegacyPathTask := PrevHadPathTask;
   if CurStep = ssPostInstall then begin
     // A folder with ';' in its name cannot be a PATH entry.
     if Pos(';', ExpandConstant('{app}')) > 0 then
@@ -285,7 +298,7 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var Data: String;
 begin
   if CurUninstallStep = usUninstall then begin
-    if PathIsOurs(ExpandConstant('{app}'), True) then RemoveFromPath(ExpandConstant('{app}'));
+    if PathIsOurs(ExpandConstant('{app}'), PrevHadPathTask) then RemoveFromPath(ExpandConstant('{app}'));
     DropPathRecord;
     RemoveOurRunValue;
   end;
