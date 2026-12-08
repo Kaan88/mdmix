@@ -135,6 +135,10 @@ impl Alsa for System {
         run("amixer", &["-c", &card.to_string(), "contents"])
     }
 
+    fn cget(&mut self, card: u32, id: &str) -> Result<String, String> {
+        run("amixer", &["-c", &card.to_string(), "cget", id])
+    }
+
     fn cset(&mut self, card: u32, id: &str, value: &str) -> Result<(), String> {
         run(
             "amixer",
@@ -144,9 +148,34 @@ impl Alsa for System {
     }
 }
 
+/// How long the sound server's defaults are taken as known: they change rarely, and asking costs four `pactl`
+/// runs, so a mixer read right after a volume change does not ask again.
+const DEFAULTS_KEPT: Duration = Duration::from_secs(10);
+
+/// When the defaults were asked, for which card, and the answer.
+type KeptDefaults = (Instant, u32, (bool, bool));
+
+/// The last answer of [`defaults_on`].
+static DEFAULTS: std::sync::Mutex<Option<KeptDefaults>> = std::sync::Mutex::new(None);
+
 /// Whether the sound server's default output and input are on ALSA card `card`: (playback, recording). Unknown
-/// (no `pactl`, no server, or one that doesn't answer within [`PACTL_LIMIT`]) reads as not default.
+/// (no `pactl`, no server, or one that doesn't answer within [`PACTL_LIMIT`]) reads as not default. An answer is
+/// kept for [`DEFAULTS_KEPT`].
 pub(crate) fn defaults_on(card: u32) -> (bool, bool) {
+    let mut kept = DEFAULTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, c, d)) = *kept
+        && c == card
+        && at.elapsed() < DEFAULTS_KEPT
+    {
+        return d;
+    }
+    let d = ask_defaults(card);
+    *kept = Some((Instant::now(), card, d));
+    d
+}
+
+/// [`defaults_on`], asked of the sound server now.
+fn ask_defaults(card: u32) -> (bool, bool) {
     let pactl = |args: &[&str]| run_within("pactl", args, PACTL_LIMIT);
     let on = |get: &str, list: &str| {
         let Ok(name) = pactl(&[get]) else {

@@ -234,7 +234,7 @@ pub(crate) fn follow_with(alsa: &mut dyn Alsa, direct: bool) -> Result<Option<u3
     let cmd = command(card, item);
     let wrote = alsa.cset(card, &id(), item);
     let after = alsa
-        .contents(card)
+        .cget(card, &id())
         .and_then(|t| clock_of(card, &parse_contents(&t)).map(|(c, _)| c));
     match (wrote, after) {
         (_, Ok(a)) if a.item == item => Ok(Some(card)),

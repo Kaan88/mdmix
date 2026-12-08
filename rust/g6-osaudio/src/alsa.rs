@@ -36,6 +36,8 @@ pub(crate) trait Alsa {
     /// `amixer -c <card> cset <id> <value>`: `id` as amixer takes it ('numid=14',
     /// 'iface=MIXER,name=Speaker Clock Source'), `value` as amixer takes it ('60,60', 'on', 'Stereo Direct').
     fn cset(&mut self, card: u32, id: &str, value: &str) -> Result<(), String>;
+    /// `amixer -c <card> cget <id>`: one control, in the form `contents` lists it.
+    fn cget(&mut self, card: u32, id: &str) -> Result<String, String>;
 }
 
 /// The kind of a control.
@@ -467,9 +469,9 @@ fn write_values(
     (wrote, read_back(alsa, card, ctl))
 }
 
-/// The control as the card has it now, or why it can't be read.
+/// The control as the card has it now (that control only, `cget`), or why it can't be read.
 fn read_back(alsa: &mut dyn Alsa, card: u32, ctl: &Control) -> Result<Control, String> {
-    parse_contents(&alsa.contents(card)?)
+    parse_contents(&alsa.cget(card, &ctl.id())?)
         .into_iter()
         .find(|c| c.name == ctl.name)
         .ok_or_else(|| format!("'{}' is no longer listed", ctl.name))

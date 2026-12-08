@@ -15,6 +15,8 @@ pub(crate) struct Fake {
     pub ignore: bool,
     /// After a `cset`, `contents` fails.
     pub unreadable_after_write: bool,
+    /// How many `cget` (one control) reads there were.
+    pub cgets: usize,
 }
 
 impl Fake {
@@ -30,6 +32,7 @@ impl Fake {
             fail: None,
             ignore: false,
             unreadable_after_write: false,
+            cgets: 0,
         }
     }
 
@@ -55,6 +58,32 @@ impl Alsa for Fake {
         } else {
             Err(format!("amixer: Cannot find the card {card}"))
         }
+    }
+
+    fn cget(&mut self, card: u32, id: &str) -> Result<String, String> {
+        self.cgets += 1;
+        let text = self.contents(card)?;
+        let target = |line: &str| match id.strip_prefix("numid=") {
+            Some(n) => line.starts_with(&format!("numid={n},")),
+            None => id
+                .strip_prefix("iface=MIXER,name=")
+                .is_some_and(|name| line.contains(&format!("name='{name}'"))),
+        };
+        let mut out = String::new();
+        let mut here = false;
+        for line in text.lines() {
+            if line.starts_with("numid=") {
+                here = target(line);
+            }
+            if here {
+                out += line;
+                out += "\n";
+            }
+        }
+        if out.is_empty() {
+            return Err("amixer: Cannot find the given element from control hw:3".into());
+        }
+        Ok(out)
     }
 
     fn cset(&mut self, card: u32, id: &str, value: &str) -> Result<(), String> {
@@ -289,6 +318,8 @@ fn a_volume_write_keeps_the_balance_and_reads_back() {
     f.cset(3, "numid=14", "116,120").unwrap();
     f.writes.clear();
     set_endpoint_volume(&mut f, Flow::Playback, None, 100).unwrap();
+    // read back as that one control
+    assert_eq!(f.cgets, 1);
     assert_eq!(f.writes, [(3, "numid=14".into(), "124,128".into())]);
     assert_eq!(f.control("Speaker Playback Volume").values, [124, 128]);
     set_endpoint_volume(&mut f, Flow::Recording, Some("spdif in"), 0).unwrap();
