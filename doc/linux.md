@@ -1,17 +1,22 @@
 # Linux
 
-The starting point for Linux work: what works, how to build and test, how to let your user open the G6, and what is
-still to do. mdmix is tested on Windows and macOS. On Linux, CI builds and tests it, but nobody has tried it with a G6
-yet.
+What works on Linux, how to build and test, how to let your user open the G6, and what is still to do. mdmix is
+tested on Windows and macOS. On Linux, CI builds and tests it. On 2026-12-08 `g6 --status` (HID and the ALSA mixer) and
+`--dry-run` were run against a real G6 (firmware 2.1.250903.1324, CachyOS, PipeWire 1.6). No write has been tried on
+Linux yet: the writes are tested with fakes only.
 
 ## What works
 
 | | Status |
 |---|---|
-| The G6's own settings over HID (SBX, EQ and presets, output, Direct mode, DAC filter, decoder, mic processing, lighting colour and the pulsate and cycle effects, profiles, `--status`) | The `g6` command line, as on Windows and macOS. Not yet run against a G6 on Linux |
-| Volumes, mutes, monitoring, default device, Audio Quality, balance, the music-reactive light | Not yet. `g6` refuses these options on Linux with an error (its wording still names Windows). The checks before the first write cover the values, not the platform, so G6 settings given earlier on the same command line are sent first. Give these options on their own. The music effect is the exception: on every system but Windows it is refused before any write |
-| The window (`g6-gui`) | Built by CI, not run. It shows the G6's settings and none of the computer's sound settings until the Linux backend below exists |
-| Tray icon, start at sign-in, single instance | Not yet. The toolkit's tray has a Linux backend that is untested on a real panel. The single-instance guard exists on Windows (a mutex) and macOS (a lock file) only |
+| The G6's own settings over HID (SBX, EQ and presets, output, Direct mode, DAC filter, decoder, mic processing, lighting colour and the pulsate and cycle effects, profiles, `--status`) | The `g6` command line, as on Windows and macOS. `--status` read a real G6 on Linux; no write tried yet |
+| Volumes and mutes (playback, each input's recording level) and monitoring (Line In, External Mic, SPDIF In) | Through the G6's ALSA mixer controls with `amixer` (see below). `--status` reads them from a real G6. The writes are tested with fakes only |
+| The clock source that follows Direct mode | Done, tested with fakes only (see below) |
+| Default device, Audio Quality, balance, speaker setup, test sounds, the music-reactive light | Not yet. They say "mdmix does not change this sound setting on Linux yet." The checks before the first write cover the values, not the platform, so G6 settings given earlier on the same command line are sent first. Give these options on their own. The music effect is the exception: on every system but Windows it is refused before any write |
+| The window (`g6-gui`) | Built, not run on Linux. It shows the G6's settings, and the volumes, mutes and monitoring (`Os::LINUX`: ALSA, monitoring on). No endpoint gear (format, balance, defaults), no meter |
+| Single instance | A lock file, as on macOS (`instance.lock` in `~/.local/share/g6-gui`). A second start ends with a line in the log; it does not bring the first window forward |
+| Start at sign-in | An XDG autostart entry (`~/.config/autostart/mdmix-g6-gui.desktop`), written and read by `g6_osaudio::desktop`. The window does not offer it yet: its desktop page (`Os::LINUX.desktop_page`, `autostart`) stays off until the tray is tried on a real panel |
+| Tray icon | The toolkit's tray has a Linux backend (StatusNotifierItem) that is untested on a real panel |
 | Packages | The release has a tar.gz with `g6`, `g6-gui` and the udev rule (`tools/release-linux.sh`). No AppImage yet |
 
 ## Build and test
@@ -65,11 +70,15 @@ Verified:
 
 - CI builds and tests the workspace on Ubuntu, with clippy and `-D warnings`, up to 0.6.0.
 - The 0.6.0 tar.gz was built on Ubuntu 22.04.
+- 2026-12-08, on CachyOS with a G6 (firmware 2.1.250903.1324) and PipeWire 1.6.12: the workspace builds and its checks
+  pass; `g6 --status` reads the G6 over hidraw, its ALSA mixer and the clock source; `--dry-run` prints the volume,
+  mute, monitoring and clock source steps. The percentages match `amixer -M`.
 
 Not verified:
 
-- Nothing has been run against a real G6 on Linux: not `--status`, not a write, not the window.
-- The udev rule has not been tried on a real machine.
+- No write on Linux: not a G6 setting, not a volume or mute, not the clock source. They are tested with fakes only.
+- The window has not been run on Linux.
+- The udev rule has not been tried on a fresh machine (this one could already open the G6).
 - Nothing since 0.6.0 has been run on a real G6 on any system. Those fixes are tested with fakes only.
 - The commits since 0.6.0 are not pushed, so CI has not run on them on any system.
 
@@ -84,27 +93,75 @@ command that writes to the G6 needs `--dry-run` unless the owner asked for that 
 - **Nothing since 0.6.0 run on a real G6** (see above).
 - **Design items deferred:** #25 keyboard access, #26 the greyed-out device info in Settings, #27 the Mixer at the
   smallest window (760 x 600).
-- The computer's sound settings on Linux (the plan below).
+- The rest of the computer's sound settings on Linux (the plan below): default device, format, balance.
+- **Linux writes untried.** Volumes, mutes, monitoring and the clock source: tested with fakes only. First try, with
+  sound playing: `g6 --playback-direct-mode Enabled`, then `g6 --status` (see "The clock source" below).
 
-## Plan: the computer's sound settings
+## The computer's sound settings on Linux
 
-On Linux the kernel's `snd-usb-audio` driver already turns the G6's USB Audio Control into ALSA mixer controls (the
-playback volume and mute, the inputs' capture volumes and switches, likely the monitoring parts; to be confirmed on a
-G6). So the volumes and mutes can be read and written through ALSA, with the driver loaded and sound playing, the way
-`alsamixer` does. The Python version instead detached the driver and talked USB Audio Control directly, which cut the
-computer's sound each time. That approach was dropped and won't come back.
+The kernel's `snd-usb-audio` driver turns the G6's USB Audio Control into ALSA mixer controls, so the volumes and
+mutes are read and written through ALSA with the driver loaded and sound playing, the way `alsamixer` does. (The
+Python version detached the driver and talked USB Audio Control directly, which cut the sound each time. That is gone
+for good.) The backend runs `amixer` (alsa-utils) and reads `/proc/asound`; it links nothing new, so no new crate was
+needed.
 
-To do, as a backend in `g6-osaudio` next to Windows' and macOS's:
+- **The card:** the one whose `/proc/asound/cardN/usbid` is `041e:3256`. With two G6s the first is used and a warning
+  is logged once (`warn_many_g6`), as on Windows and macOS. The HID side picks its own first G6 and nothing ties the
+  two to the same unit.
+- **The controls** of a real G6, recorded in `rust/g6-osaudio/fixtures/g6-amixer-contents.txt` (`amixer -c 3
+  contents`, read only):
 
-1. Find the G6's ALSA card (by its USB id or name) and list its mixer controls. Record their names and ranges from a
-   real G6 into a test fixture (read only: `amixer -c <card> contents`).
-2. Read and write volumes and mutes through the ALSA mixer API. That needs the `alsa` crate (and libasound), a new
-   dependency the owner has to approve. The alternative is calling `amixer`, which needs nothing new.
-3. The default device and the format belong to the sound server (PipeWire or PulseAudio), not to ALSA: through
-   `wpctl`/`pactl`, or left out at first.
-4. Turn the matching switches on in the window's capability table (`g6-gui/src/os.rs`, `Os::LINUX`). The pages
-   follow it.
-5. Two G6s: the Windows and macOS backends use one G6 and warn once (`warn_many_g6`). The HID side picks its own first
-   G6, and nothing ties the two to the same unit. A Linux backend has the same limit unless it matches them.
-6. The desktop: the toolkit's tray (StatusNotifierItem) tried on a real panel; start at sign-in through an XDG
-   autostart entry; a single instance (a lock file, as on macOS); an AppImage.
+  | Control | Range | Used as |
+  |---|---|---|
+  | `Speaker Playback Volume`, `Speaker Playback Switch` | 0..128, -64..0 dB (0.5 dB steps), 2 channels | Playback master, called 'Speakers' as on Windows |
+  | `<input> Capture Volume`, `<input> Capture Switch` for Line In, External Mic, S/PDIF In, What U Hear | 0..57, -48..+9 dB (1 dB steps) | One recording entry per input ('S/PDIF In' is called 'SPDIF In') |
+  | `PCM Capture Source` | Line In, External Mic, S/PDIF In, What U Hear | Which input is recorded: the "default" input when the sound server's default source is the G6 |
+  | `<input> Playback Volume`, `<input> Playback Switch` for Line In, External Mic, S/PDIF In | 0..146, -64..+9 dB (0.5 dB steps) | Monitoring, with its dB range |
+  | `Speaker Clock Source` | DSP Clock, Stereo Direct | Follows Direct mode (below) |
+  | `Input Gain Control` (0..3), `PCM Volume`, `<input> Volume` (0..0), channel maps | | Not used |
+
+- **Percent** is ALSA's mapped volume, what `alsamixer` and `amixer -M` show: `10^(dB/60)`, scaled so 0 % is the
+  lowest step and 100 % the highest (linear in steps for a range of 24 dB or less). It is not Windows' scale: the same
+  percentage is not the same level on both systems. A two-channel volume keeps its balance (each channel keeps its
+  distance in steps below the louder one).
+- **Writes** go by `numid` (`amixer -c <card> cset numid=N ...`), and each is read back. A write that does not read
+  back as asked is an error naming what ALSA holds.
+- **The default flag** asks the sound server: `pactl get-default-sink` / `get-default-source`, then the `alsa.card`
+  of that node in `pactl list sinks` / `sources`. Without `pactl` or a server nothing is default. PipeWire
+  watches the hardware mixer, so its own volume follows a write.
+
+### The clock source that follows Direct mode
+
+The G6's card has the enumerated control `Speaker Clock Source` ('DSP Clock', 'Stereo Direct'). Turning Direct mode
+on over HID leaves it on 'DSP Clock', and then ALSA refuses 352.8 kHz and higher sample rates. So on Linux:
+
+- When `g6` or the window turns Direct mode on, the control is set to 'Stereo Direct' after the HID write; when
+  Direct mode goes off (also when S/PDIF-out Direct turns it off), back to 'DSP Clock'. The write is by control
+  name and item name, never by index: `amixer -c <card> cset iface=MIXER,name='Speaker Clock Source' '<item>'`.
+  It is read back. A clock source that is already right is left alone.
+- A missing control or a failed write (a busy device, say) is an error that says Direct mode was set but the clock
+  source was not, with `amixer`'s message. In `g6` it stops the run; in the window it is that write's error.
+- `--dry-run` prints the `amixer` command it would run (it reads the clock source, which writes nothing).
+- `g6 --status` shows `clock source (ALSA)` after Direct mode (`clock_source` in `--json`), with a note when it does
+  not match Direct mode.
+- **A mismatch at startup is not fixed by itself.** Direct mode set before this change, by SoundBlaster Command on
+  another computer, or with the G6 replugged, can leave the two out of step: Direct mode on with 'DSP Clock' (high
+  rates refused), or off with 'Stereo Direct'. mdmix only acts when it sends a Direct mode change. `g6 --status`
+  shows such a mismatch; the window does not flag it yet. To fix it, send Direct mode again
+  (`g6 --playback-direct-mode Enabled` or `Disabled`).
+- Not known: whether S/PDIF-out Direct mode needs a clock source of its own. It is left alone.
+
+Try it (the owner, with sound playing): `g6 --dry-run --playback-direct-mode Enabled` shows the step, then
+`g6 --playback-direct-mode Enabled && g6 --status`, and play a 352.8 or 384 kHz file.
+
+## Plan: what is left
+
+1. **Default device and format** belong to the sound server (PipeWire or PulseAudio), not to ALSA: through
+   `pactl set-default-sink` / `set-default-source` (and the `PCM Capture Source` for an input), and the format
+   through PipeWire's settings or left out. Then `Os::LINUX.endpoint_settings` can come on (the gear also holds the
+   balance, which ALSA can do: the two channels of a volume).
+2. **Writes on a real G6:** each volume, mute, monitoring level and the clock source, once, with sound playing.
+3. **The desktop:** the toolkit's tray (StatusNotifierItem) tried on a real panel; then `Os::LINUX.desktop_page` and
+   `autostart` on (the autostart entry is written already); a hand-over to the running copy (the lock only stops a
+   second one); an AppImage.
+4. **Two G6s:** the ALSA card and the HID device are each the first one found; nothing matches them.
