@@ -414,6 +414,39 @@ fn send(device: &mut dyn Transport, batch: &Batch, out: &mut dyn Write) -> Resul
     }
 }
 
+/// Gives every EQ preset and SBX profile without an output the output it will be written for, so a G6 that can't
+/// say which output it uses stops the run before the first write. After `--set-output` that is the output selected;
+/// after `--toggle-output` the target is only known once the toggle is applied, so those are left to be read then.
+fn pin_preset_outputs(actions: &mut [Action], env: &mut dyn Env) -> Result<(), CliError> {
+    let mut output: Option<Output> = None;
+    for action in actions.iter_mut() {
+        match action {
+            Action::ToggleOutput => return Ok(()),
+            Action::SetOutput(o) => output = Some(*o),
+            Action::EqPreset(_, slot @ None) | Action::SbxProfile(_, slot @ None) => {
+                let o = match output {
+                    Some(o) => o,
+                    None => {
+                        let mut host = CliHost {
+                            out: &mut std::io::sink(),
+                            env: &mut *env,
+                            dry_run: false,
+                            pending: None,
+                            toggled: None,
+                        };
+                        let o = host.known_output()?;
+                        output = Some(o);
+                        o
+                    }
+                };
+                *slot = Some(o);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Every requested change in order.
 pub fn apply_requested_changes(
     device: &mut dyn Transport,
@@ -426,7 +459,7 @@ pub fn apply_requested_changes(
     }
     // every volume and mute is mapped to its Windows write, and every other action's values are checked, first, so
     // a bad value stops the run before any write
-    let actions = cli.to_request().actions();
+    let mut actions = cli.to_request().actions();
     for action in &actions {
         if crate::os_volume::os_volume_of(action)
             .map_err(CliError::Msg)?
@@ -434,6 +467,9 @@ pub fn apply_requested_changes(
         {
             action.check()?;
         }
+    }
+    if !cli.dry_run {
+        pin_preset_outputs(&mut actions, env)?;
     }
 
     for action in actions {

@@ -1645,6 +1645,52 @@ fn a_bad_eq_band_stops_the_run_before_the_volume_is_set() {
 }
 
 #[test]
+fn a_preset_whose_output_is_unknown_stops_the_run_before_the_volume_is_set() {
+    let tmp = TempDir::new("preset-output-unknown");
+    let rec = RecordingTransport::default();
+    // the G6 can't be read: the output for a preset without one is unknown
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: None,
+        toggle: tmp.0.join("toggle"),
+    };
+    for preset in [&["--eq-preset", "Flat"][..], &["--sbx-profile", "GAMING"]] {
+        let mut args = vec!["--playback-volume", "80", "--eq", "Enabled"];
+        args.extend(preset);
+        let (_, err, code) = shown(run(&argv(&args), &mut env));
+        assert_ne!(code, 0, "{err}");
+        assert!(err.contains("--eq-preset-output"), "{err}");
+        assert!(rec.log.borrow().hid.is_empty(), "{preset:?}");
+        assert!(OS_WRITES.with(|w| w.borrow().is_empty()), "{preset:?}");
+    }
+    // after --set-output the preset is for the output selected, not the one the G6 reports (Headphones)
+    env.status = Some(live_on(0x04));
+    let mut sent = Vec::new();
+    for args in [
+        &[
+            "--set-output",
+            "Speakers",
+            "--eq-preset",
+            "AdventureAndAction",
+        ][..],
+        &[
+            "--set-output",
+            "Speakers",
+            "--eq-preset",
+            "AdventureAndAction",
+            "--eq-preset-output",
+            "Speakers",
+        ],
+    ] {
+        let before = rec.log.borrow().hid.len();
+        let (_, err, code) = shown(run(&argv(args), &mut env));
+        assert_eq!(code, 0, "{err}");
+        sent.push(rec.log.borrow().hid[before..].to_vec());
+    }
+    assert_eq!(sent[0], sent[1]);
+}
+
+#[test]
 fn a_memory_that_cannot_be_saved_warns_and_still_switches() {
     use g6_proto::commands::select_output;
     use g6_proto::model::Output;
