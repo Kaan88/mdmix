@@ -1129,11 +1129,18 @@ struct Lagging {
     /// The window starts closing at this read.
     close_at: Option<usize>,
     reads: usize,
+    /// The switch's send fails (its report may have gone out all the same).
+    fail_switch: bool,
+    /// After the first read, every read finds the G6 silent.
+    silent_after: bool,
 }
 
 impl Device for Lagging {
     fn send(&mut self, w: &Write, _r: &[HidReport]) -> Result<(), String> {
         if let Target::Hid(Action::SetOutput(o)) = &w.target {
+            if self.fail_switch {
+                return Err("the write failed".into());
+            }
             self.target = *o;
             self.since = 0;
         }
@@ -1146,6 +1153,9 @@ impl Device for Lagging {
     fn read(&mut self) -> Result<DeviceStatus, String> {
         self.reads += 1;
         self.since += 1;
+        if self.silent_after && self.reads > 1 {
+            return Err(NO_ANSWER.into());
+        }
         if self.since > self.lag {
             self.shown = self.target;
         }
@@ -1181,6 +1191,8 @@ fn lagging(lag: usize) -> Lagging {
         commits: Vec::new(),
         close_at: None,
         reads: 0,
+        fail_switch: false,
+        silent_after: false,
     }
 }
 
@@ -1234,4 +1246,12 @@ fn a_window_closing_during_the_re_reads_leaves_the_switch_unsure() {
     assert_eq!(dev.reads, 2);
     assert_eq!(dev.sent, [Setting::Output]);
     assert_eq!(got.len(), 1);
+}
+
+#[test]
+fn a_switch_whose_send_failed_keeps_its_memory_unsure() {
+    let mut dev = lagging(0);
+    dev.fail_switch = true;
+    serve_parts(&mut dev, switch_then_eq(), &mut |_| {});
+    assert_eq!(dev.commits, ["unsure"]);
 }

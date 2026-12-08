@@ -383,10 +383,11 @@ fn serve_checked(
                         if result.is_ok() {
                             switched = Some(*to);
                         } else {
-                            // Its memory is dropped now; one that went out is committed once the read-back agrees.
+                            // A send that failed may still have got its switch report out: the memory is kept, with
+                            // no last target. One that went out is committed once the read-back agrees.
                             switched = None;
                             switch_failed = true;
-                            dev.switch_sent(false);
+                            dev.switch_unsure();
                         }
                     }
                     result
