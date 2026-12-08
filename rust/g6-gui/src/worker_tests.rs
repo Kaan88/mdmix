@@ -798,3 +798,129 @@ fn an_unplug_and_a_replug_are_noticed_without_a_write() {
     thread.join().unwrap();
     assert_eq!(writes.load(Ordering::SeqCst), 0, "the check writes nothing");
 }
+
+fn output_write(to: Output) -> Cmd {
+    Cmd::Write(Write {
+        setting: Setting::Output,
+        val: Val::Int(i64::from(to == Output::Headphones)),
+        target: Target::Hid(Action::SetOutput(to)),
+    })
+}
+
+fn settings(q: &Queue) -> Vec<Setting> {
+    q.writes.iter().map(|w| w.setting).collect()
+}
+
+#[test]
+fn no_write_is_merged_across_an_output_switch() {
+    // Headphones, an EQ edit, then Speakers: the EQ stays between the two switches.
+    let mut q = Queue::default();
+    q.add(output_write(Output::Headphones));
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(output_write(Output::Speakers));
+    assert_eq!(settings(&q), [Setting::Output, Setting::Eq, Setting::Output]);
+    // a write before a switch is not replaced by one after it
+    let mut q = Queue::default();
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(output_write(Output::Headphones));
+    q.add(w(Setting::Eq, Val::On(false)));
+    assert_eq!(settings(&q), [Setting::Eq, Setting::Output, Setting::Eq]);
+    assert_eq!(q.writes[0].val, Val::On(true));
+    // after the last switch writes still merge, and back-to-back switches are one
+    q.add(w(Setting::Eq, Val::On(true)));
+    assert_eq!(settings(&q), [Setting::Eq, Setting::Output, Setting::Eq]);
+    let mut q = Queue::default();
+    q.add(output_write(Output::Headphones));
+    q.add(output_write(Output::Speakers));
+    assert_eq!(settings(&q), [Setting::Output]);
+    assert_eq!(
+        q.writes[0].target,
+        Target::Hid(Action::SetOutput(Output::Speakers))
+    );
+}
+
+#[test]
+fn a_turn_is_split_after_each_output_switch() {
+    let mut q = Queue::default();
+    q.add(output_write(Output::Headphones));
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(output_write(Output::Speakers));
+    q.add(w(Setting::Sbx, Val::On(true)));
+    q.add(Cmd::Read { user: true });
+    let parts = q.split();
+    let got: Vec<Vec<Setting>> = parts.iter().map(settings).collect();
+    assert_eq!(
+        got,
+        [
+            vec![Setting::Output],
+            vec![Setting::Eq, Setting::Output],
+            vec![Setting::Sbx]
+        ]
+    );
+    assert!(parts[2].read && parts[2].user);
+    assert!(!parts[0].user && !parts[1].user);
+    // a turn ending on a switch has no empty part after it
+    let mut q = Queue::default();
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(output_write(Output::Speakers));
+    assert_eq!(q.split().len(), 1);
+}
+
+/// A G6 that keeps the output and the EQ it is sent, and records the EQ each switch left behind (the per-output
+/// memory's view).
+struct Outputs {
+    output: Output,
+    eq: bool,
+    kept: Vec<(Output, bool)>,
+}
+
+impl Device for Outputs {
+    fn send(&mut self, w: &Write, _r: &[HidReport]) -> Result<(), String> {
+        match &w.target {
+            Target::Hid(Action::SetOutput(o)) => self.output = *o,
+            Target::Hid(_) => self.eq = w.val == Val::On(true),
+            Target::Os(_) => {}
+        }
+        Ok(())
+    }
+    fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<DeviceStatus, String> {
+        let mut s = sample::live_status();
+        s.output = Some(self.output.name().into());
+        Ok(s)
+    }
+    fn mixer(&mut self) -> Option<MixerView> {
+        None
+    }
+    fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_frames(&mut self) {}
+    fn output_memory(&mut self, _before: &DeviceStatus, _target: Output) -> Option<OutputSettings> {
+        self.kept.push((self.output, self.eq));
+        None
+    }
+}
+
+#[test]
+fn an_eq_edit_between_two_switches_is_kept_for_the_output_it_was_made_on() {
+    let mut dev = Outputs {
+        output: Output::Speakers,
+        eq: false,
+        kept: Vec::new(),
+    };
+    let mut q = Queue::default();
+    q.add(output_write(Output::Headphones));
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(output_write(Output::Speakers));
+    let results: Vec<ReadResult> = q.split().iter().map(|p| serve(&mut dev, p)).collect();
+    assert_eq!(results.len(), 2);
+    // the second switch left Headphones with the EQ on, not Speakers
+    assert_eq!(
+        dev.kept,
+        [(Output::Speakers, false), (Output::Headphones, true)]
+    );
+    assert_eq!(dev.output, Output::Speakers);
+}

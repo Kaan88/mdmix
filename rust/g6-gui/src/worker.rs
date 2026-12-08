@@ -142,12 +142,60 @@ impl Queue {
                 self.user |= user;
             }
             Cmd::Write(w) => {
-                self.writes.retain(|x| x.setting != w.setting);
+                // An output switch is a barrier: a write queued before it went to the output it leaves, one after it
+                // to the output it enters, so nothing is merged across it (the per-output memory keeps what was set
+                // on each). Only writes after the last switch merge; a switch replaces another only when it is last.
+                let from = self
+                    .writes
+                    .iter()
+                    .rposition(|x| x.setting == Setting::Output)
+                    .map_or(0, |i| i + 1);
+                if w.setting == Setting::Output {
+                    if from == self.writes.len() && from > 0 {
+                        self.writes.pop();
+                    }
+                } else if let Some(i) = self.writes[from..]
+                    .iter()
+                    .position(|x| x.setting == w.setting)
+                {
+                    self.writes.remove(from + i);
+                }
                 self.writes.push(w);
             }
             Cmd::Effect(run) => self.effect = Some(EffectChange::Start(run)),
             Cmd::StopEffect { restore } => self.effect = Some(EffectChange::Stop { restore }),
         }
+    }
+}
+
+impl Queue {
+    /// The turn split after each output switch, so every switch gets a read-back (and the G6 a moment to settle)
+    /// before the writes meant for the output it enters. The read asked for goes with the last part.
+    pub fn split(self) -> Vec<Queue> {
+        let mut parts = Vec::new();
+        let mut cur = Vec::new();
+        for w in self.writes {
+            let switch = w.setting == Setting::Output;
+            cur.push(w);
+            if switch {
+                parts.push(Queue {
+                    writes: std::mem::take(&mut cur),
+                    ..Queue::default()
+                });
+            }
+        }
+        if !cur.is_empty() || self.read || parts.is_empty() {
+            parts.push(Queue {
+                writes: cur,
+                ..Queue::default()
+            });
+        }
+        if let Some(last) = parts.last_mut() {
+            last.read = self.read;
+            last.user = self.user;
+            last.effect = self.effect;
+        }
+        parts
     }
 }
 
@@ -560,7 +608,9 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
                 if q.writes.is_empty() && !q.read {
                     continue;
                 }
-                hand(deliver, &mut there, serve(dev, &q));
+                for part in q.split() {
+                    hand(deliver, &mut there, serve(dev, &part));
+                }
                 // The first read lists the formats in use alone; their probe follows, in a read of its own.
                 if dev.formats_put_off() {
                     let mut again = Queue::default();
