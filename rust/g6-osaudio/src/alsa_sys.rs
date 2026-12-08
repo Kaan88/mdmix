@@ -3,12 +3,50 @@
 //! `pipewire-pulse`). Nothing here is linked against libasound: a missing tool is an error message, not a build
 //! dependency.
 
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::alsa::{Alsa, card_of_node};
 
 /// The real system.
 pub(crate) struct System;
+
+/// How long a `pactl` call may take: a sound server that hangs must not hold up a read of the mixer.
+const PACTL_LIMIT: Duration = Duration::from_secs(3);
+
+/// Why `program` could not be started.
+fn start_error(program: &str, e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => format!(
+            "`{program}` was not found ({})",
+            if program == "amixer" {
+                "install alsa-utils"
+            } else {
+                "install the sound server's tools"
+            }
+        ),
+        _ => format!("`{program}` could not be started: {e}"),
+    }
+}
+
+/// Stdout of a finished `program`, or why it failed (its stderr, else its status).
+fn outcome(
+    program: &str,
+    status: ExitStatus,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<String, String> {
+    if !status.success() {
+        let err = String::from_utf8_lossy(stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("`{program}` failed ({status})")
+        } else {
+            err
+        });
+    }
+    Ok(String::from_utf8_lossy(stdout).into_owned())
+}
 
 /// Runs `program` with `args` in the C locale; its stdout, or why it failed.
 fn run(program: &str, args: &[&str]) -> Result<String, String> {
@@ -16,26 +54,67 @@ fn run(program: &str, args: &[&str]) -> Result<String, String> {
         .args(args)
         .env("LC_ALL", "C")
         .output()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => format!(
-                "`{program}` was not found ({})",
-                if program == "amixer" {
-                    "install alsa-utils"
-                } else {
-                    "install the sound server's tools"
-                }
-            ),
-            _ => format!("`{program}` could not be started: {e}"),
-        })?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            format!("`{program}` failed ({})", out.status)
-        } else {
-            err
-        });
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        .map_err(|e| start_error(program, &e))?;
+    outcome(program, out.status, &out.stdout, &out.stderr)
+}
+
+/// [`run`], given at most `limit`: past it the child is killed and reaped, and the run is an error.
+fn run_within(program: &str, args: &[&str], limit: Duration) -> Result<String, String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| start_error(program, &e))?;
+    // Read on threads, so a full pipe can't stall the child into the time limit.
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "`{program}` gave no answer within {} s",
+                    limit.as_secs_f64()
+                ));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("`{program}` could not be waited for: {e}"));
+            }
+        }
+    };
+    let (out, err) = (
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default(),
+    );
+    outcome(program, status, &out, &err)
 }
 
 impl Alsa for System {
@@ -66,13 +145,14 @@ impl Alsa for System {
 }
 
 /// Whether the sound server's default output and input are on ALSA card `card`: (playback, recording). Unknown
-/// (no `pactl`, no server) reads as not default.
+/// (no `pactl`, no server, or one that doesn't answer within [`PACTL_LIMIT`]) reads as not default.
 pub(crate) fn defaults_on(card: u32) -> (bool, bool) {
+    let pactl = |args: &[&str]| run_within("pactl", args, PACTL_LIMIT);
     let on = |get: &str, list: &str| {
-        let Ok(name) = run("pactl", &[get]) else {
+        let Ok(name) = pactl(&[get]) else {
             return false;
         };
-        let Ok(text) = run("pactl", &["list", list]) else {
+        let Ok(text) = pactl(&["list", list]) else {
             return false;
         };
         card_of_node(&text, name.trim()) == Some(card)
@@ -81,4 +161,47 @@ pub(crate) fn defaults_on(card: u32) -> (bool, bool) {
         on("get-default-sink", "sinks"),
         on("get-default-source", "sources"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // `sh`, `printf` and `sleep` stand in for a pactl that answers, fails or hangs.
+    #[test]
+    fn a_call_that_hangs_is_killed_at_its_limit() {
+        let t = Instant::now();
+        let e = run_within("sleep", &["10"], Duration::from_millis(200)).unwrap_err();
+        assert!(e.contains("gave no answer within 0.2 s"), "{e}");
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_call_that_answers_gives_its_output_or_its_error() {
+        let ok = run_within("sh", &["-c", "printf 'Name: x\\n'"], Duration::from_secs(5));
+        assert_eq!(ok.as_deref(), Ok("Name: x\n"));
+        let e = run_within(
+            "sh",
+            &["-c", "echo nope >&2; exit 3"],
+            Duration::from_secs(5),
+        );
+        assert_eq!(e, Err("nope".to_string()));
+        let e = run_within("no-such-program-mdmix", &[], Duration::from_secs(1)).unwrap_err();
+        assert!(e.contains("was not found"), "{e}");
+    }
+
+    #[test]
+    fn a_long_answer_does_not_fill_the_pipe_into_the_limit() {
+        // about 200 kB, more than a pipe holds
+        let out = run_within(
+            "sh",
+            &[
+                "-c",
+                "i=0; while [ $i -lt 20000 ]; do echo 0123456789; i=$((i+1)); done",
+            ],
+            Duration::from_secs(20),
+        )
+        .unwrap();
+        assert_eq!(out.len(), 220_000);
+    }
 }
