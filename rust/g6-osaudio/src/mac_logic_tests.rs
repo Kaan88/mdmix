@@ -28,6 +28,8 @@ struct Fake {
     fail: Option<&'static str>,
     /// A channel element whose volume writes change nothing.
     stuck: Option<u32>,
+    /// A channel element whose volume can't be read once anything was written.
+    blind_after_write: Option<u32>,
     writes: usize,
 }
 
@@ -80,6 +82,7 @@ impl Fake {
             deaf: false,
             fail: None,
             stuck: None,
+            blind_after_write: None,
             writes: 0,
         }
     }
@@ -136,6 +139,9 @@ impl Hal for Fake {
     }
     fn volume(&mut self, dev: DeviceId, flow: Flow, element: u32) -> Option<f32> {
         // The G6 has channel volumes only, no main one.
+        if self.writes > 0 && self.blind_after_write == Some(element) {
+            return None;
+        }
         let el = usize::try_from(element).ok()?.checked_sub(1)?;
         (dev == G6)
             .then(|| self.side(flow).volume.get(el).copied())
@@ -394,6 +400,32 @@ fn a_channel_left_behind_fails_the_volume() {
         "macOS did not take 50% for the G6's output (the value did not change); it is 50%."
     );
     assert_eq!(f.out.volume, vec![0.5, 0.5]);
+}
+
+#[test]
+fn a_channel_that_can_not_be_read_back_fails_the_volume() {
+    // Left takes the write, Right can't be read afterwards: only Left reading back is not success.
+    let mut f = Fake::new();
+    f.blind_after_write = Some(2);
+    let e = set_endpoint_volume(&mut f, Flow::Playback, None, 50).unwrap_err();
+    assert!(
+        e.starts_with("macOS did not take 50% for the G6's output"),
+        "{e}"
+    );
+    assert!(e.ends_with("it is unreadable."), "{e}");
+}
+
+#[test]
+fn a_partly_readable_device_has_no_levels() {
+    let mut f = Fake::new();
+    f.blind_after_write = Some(2);
+    f.writes = 1;
+    assert_eq!(levels(&mut f, G6, Flow::Playback), Vec::new());
+    let e = set_endpoint_volume(&mut f, Flow::Playback, None, 50).unwrap_err();
+    assert_eq!(e, "macOS shows no volume for the G6's output.");
+    assert_eq!(f.writes, 1, "nothing is written");
+    f.blind_after_write = None;
+    assert_eq!(levels(&mut f, G6, Flow::Playback), vec![(1, 1.0), (2, 1.0)]);
 }
 
 #[test]

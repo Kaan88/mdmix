@@ -141,14 +141,19 @@ fn endpoint_device(
     }
 }
 
-/// The channel volumes (elements 1..), or the main volume alone when the channels have none; with the elements read.
+/// The channel volumes (elements 1..=n), or the main volume alone when no channel has one; with the elements read.
+/// Empty (unreadable) when only some channels read: a prefix of the channels would let a write that moved one
+/// channel read back as done.
 fn levels(hal: &mut dyn Hal, dev: DeviceId, flow: Flow) -> Vec<(u32, f32)> {
     let n = hal.channels(dev, flow);
-    let per: Vec<(u32, f32)> = (1..=n)
-        .map_while(|el| hal.volume(dev, flow, el).map(|v| (el, v)))
+    let per: Vec<Option<(u32, f32)>> = (1..=n)
+        .map(|el| hal.volume(dev, flow, el).map(|v| (el, v)))
         .collect();
-    if !per.is_empty() {
-        return per;
+    if !per.is_empty() && per.iter().all(Option::is_some) {
+        return per.into_iter().flatten().collect();
+    }
+    if per.iter().any(Option::is_some) {
+        return Vec::new();
     }
     hal.volume(dev, flow, 0)
         .map(|v| vec![(0, v)])
@@ -258,12 +263,14 @@ pub(crate) fn set_endpoint_volume(
         .collect();
     let (wrote, after) = write_levels(hal, dev, flow, &want);
     let percent = percent.clamp(0, 100);
-    // Every channel must read back as written, so a channel left behind (and the balance it changes) is an error.
-    let each = want.iter().all(|&(el, v)| {
-        let got = after.iter().find(|(e, _)| *e == el).map(|(_, g)| *g);
-        let pct = |x: f32| percent_of_scalar(f64::from(x));
-        got.is_some_and(|g| pct(v).is_some_and(|p| near(pct(g), p)))
-    });
+    // Every channel must read back as written, so a channel left behind (and the balance it changes) is an error;
+    // so is a read-back that does not cover every channel written.
+    let each = after.len() == want.len()
+        && want.iter().all(|&(el, v)| {
+            let got = after.iter().find(|(e, _)| *e == el).map(|(_, g)| *g);
+            let pct = |x: f32| percent_of_scalar(f64::from(x));
+            got.is_some_and(|g| pct(v).is_some_and(|p| near(pct(g), p)))
+        });
     if each {
         return Ok(());
     }
