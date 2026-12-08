@@ -2157,6 +2157,11 @@ fn an_unconfirmed_eq_edit_is_not_judged_against_the_output_switched_to() {
     rig.click(Setting::Output, Val::Int(1));
     let toast = rig.toast.clone().unwrap_or_default();
     assert!(!toast.contains("was not set"), "{toast}");
+    // the drop is said over the switch's own confirmation
+    assert!(
+        toast.contains("couldn't be confirmed before the output switch"),
+        "{toast}"
+    );
     assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
     assert!(rig.desk.settling.is_empty());
     assert_ne!(rig.desk.undo.map(|u| u.setting), Some(Setting::Eq));

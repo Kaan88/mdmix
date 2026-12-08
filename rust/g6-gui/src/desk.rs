@@ -484,10 +484,11 @@ impl Desk {
         }
         let shown = Self::shown_on(&r);
         let dropped = self.drop_other_output(shown);
-        let t = self.reconcile_rest(m, r, now);
+        let (bad, good) = self.reconcile_rest(m, r, now);
         // A switch this turn failed (or the G6 contradicted) is no longer pending: what was waiting for it goes now.
         let dropped = self.drop_other_output(shown).or(dropped);
-        t.or(dropped)
+        // The drop is said over a confirmation (the switch's own, say), an error over both.
+        bad.or(dropped).or(good)
     }
 
     /// Drops, unjudged, every value kept per output that was sent on another output than the G6 shows, unless a
@@ -525,7 +526,13 @@ impl Desk {
         dropped
     }
 
-    fn reconcile_rest(&mut self, m: &mut Model, r: ReadResult, now: Instant) -> Option<Toast> {
+    /// The rest of [`Desk::reconcile`]: the error toast and the confirmation, apart.
+    fn reconcile_rest(
+        &mut self,
+        m: &mut Model,
+        r: ReadResult,
+        now: Instant,
+    ) -> (Option<Toast>, Option<Toast>) {
         let why = r.status.as_ref().err().cloned();
         let wrote = !r.writes.is_empty();
         let about = r.writes.first().map(|w| w.setting);
@@ -615,7 +622,7 @@ impl Desk {
                         reads: 0,
                     });
                 }
-                return bad.or(good);
+                return (bad, good);
             }
             let had = self
                 .pending
@@ -635,15 +642,16 @@ impl Desk {
             }
             return if failed.is_some() || had {
                 let about = failed.or(about);
-                Some(Toast {
+                let t = Toast {
                     text: format!("The G6 is not connected, so the change was not made. {why}"),
                     setting: about,
-                })
+                };
+                (Some(t), None)
             } else if wrote {
-                bad.or(good)
+                (bad, good)
             } else {
                 // A read the user asked for: its answer is the reason.
-                r.user.then(|| Toast::plain(why))
+                (r.user.then(|| Toast::plain(why)), None)
             };
         }
         if !m.stale {
@@ -695,7 +703,7 @@ impl Desk {
         if r.user && bad.is_none() && good.is_none() {
             good = Some(Toast::plain("Status read from the G6."));
         }
-        bad.or(good)
+        (bad, good)
     }
 
     /// One pending value against the model: confirmed, refused, or still unanswered. A readable setting the G6 did
