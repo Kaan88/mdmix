@@ -29,9 +29,9 @@ mdmix, changes since 0.6.0 (not released yet). Mostly fixes. Rename this file to
 - **macOS:** only one copy runs at a time. A second start ends; started from mdmix.app, it first brings the running one back. If the lock can't be taken, the log says why.
 - **Linux** (see `doc/linux.md`; writes tested with fakes only):
   - Volumes, mutes and monitoring through the G6's ALSA mixer controls (`amixer`), in `g6` and the window. Percent is ALSA's mapped volume (as `alsamixer` shows it).
-  - Turning Direct mode on sets the ALSA control 'Speaker Clock Source' to 'Stereo Direct', so 352.8 kHz and higher rates play; off sets 'DSP Clock'. If it can't, the error says Direct mode was set but the clock source was not. `--status` shows the clock source and a mismatch; `--dry-run` prints the `amixer` step.
+  - Turning Direct mode on sets the ALSA control 'Speaker Clock Source' to 'Stereo Direct', so 352.8 kHz and higher rates play; off sets 'DSP Clock'. If it can't, the error says Direct mode was set but the clock source was not, and which options were not sent. `--status` shows the clock source and a mismatch; `--dry-run` prints the `amixer` step.
   - Only one copy of the window runs at a time (a lock file, as on macOS).
-  - Start at sign-in can be written as an XDG autostart entry; the window does not offer it yet.
+  - Settings has a Linux page: "Start at sign-in" (an XDG autostart entry) and the tray options. There is no tray icon on Linux yet, so those keep the window shown: a hidden start opens it, closing quits.
   - Messages for settings Linux does not change name Linux, not Windows.
 - **Windows installer:** it removes only a PATH entry it added itself. For an install of 0.6.0 or earlier, it takes over the old folder's entry only if that install had the PATH option selected. Limit: such an entry that you added yourself can still be taken as the installer's and removed later.
 - **Under the hood:**

@@ -12,11 +12,11 @@ Linux yet: the writes are tested with fakes only.
 | The G6's own settings over HID (SBX, EQ and presets, output, Direct mode, DAC filter, decoder, mic processing, lighting colour and the pulsate and cycle effects, profiles, `--status`) | The `g6` command line, as on Windows and macOS. `--status` read a real G6 on Linux; no write tried yet |
 | Volumes and mutes (playback, each input's recording level) and monitoring (Line In, External Mic, SPDIF In) | Through the G6's ALSA mixer controls with `amixer` (see below). `--status` reads them from a real G6. The writes are tested with fakes only |
 | The clock source that follows Direct mode | Done, tested with fakes only (see below) |
-| Default device, Audio Quality, balance, speaker setup, test sounds, the music-reactive light | Not yet. They say "mdmix does not change this sound setting on Linux yet." The checks before the first write cover the values, not the platform, so G6 settings given earlier on the same command line are sent first. Give these options on their own. The music effect is the exception: on every system but Windows it is refused before any write |
-| The window (`g6-gui`) | Built, not run on Linux. It shows the G6's settings, and the volumes, mutes and monitoring (`Os::LINUX`: ALSA, monitoring on). No endpoint gear (format, balance, defaults), no meter |
+| Default device, Audio Quality, balance, speaker setup, test sounds, the music-reactive light | Not yet. They say "mdmix does not change this sound setting on Linux yet." In `g6 --help` their heading reads "Default device and balance (Windows, macOS) and test sounds (Windows): not on Linux yet". The checks before the first write cover the values, not the platform, so G6 settings given earlier on the same command line are sent first. Give these options on their own. The music effect is the exception: on every system but Windows it is refused before any write |
+| The window (`g6-gui`) | Built, not run on Linux. It shows the G6's settings, and the volumes, mutes and monitoring (`Os::LINUX`: ALSA, monitoring on). No endpoint gear (format, balance, defaults), no meter. Settings has a Linux page (start at sign-in, the tray options) |
 | Single instance | A lock file, as on macOS (`instance.lock` in `~/.local/share/g6-gui`). A second start ends with a line in the log; it does not bring the first window forward |
-| Start at sign-in | An XDG autostart entry (`~/.config/autostart/mdmix-g6-gui.desktop`), written and read by `g6_osaudio::desktop`. The window does not offer it yet: its desktop page (`Os::LINUX.desktop_page`, `autostart`) stays off until the tray is tried on a real panel |
-| Tray icon | The toolkit's tray has a Linux backend (StatusNotifierItem) that is untested on a real panel |
+| Start at sign-in | Settings, Linux page, "Start at sign-in": an XDG autostart entry (`~/.config/autostart/mdmix-g6-gui.desktop`, running `g6-gui --tray`), written and read by `g6_osaudio::desktop`. Tested on the entry's text only; the file write and a real sign-in are untried |
+| Tray icon | **Untried on a Linux panel.** The window makes no tray icon on Linux yet: `g6_osaudio::desktop::Tray` is Windows only, and the toolkit's StatusNotifierItem tray is not wired in. The tray options are shown, but without an icon they keep the window shown: a `--tray` start (start at sign-in with "Start in the tray") opens the window, closing quits, minimising stays on the taskbar (`App::without_icon`, tested). The same fallback covers a panel with no StatusNotifierItem host once the icon is wired |
 | Packages | The release has a tar.gz with `g6`, `g6-gui` and the udev rule (`tools/release-linux.sh`). No AppImage yet |
 
 ## Build and test
@@ -140,7 +140,8 @@ on over HID leaves it on 'DSP Clock', and then ALSA refuses 352.8 kHz and higher
   name and item name, never by index: `amixer -c <card> cset iface=MIXER,name='Speaker Clock Source' '<item>'`.
   It is read back. A clock source that is already right is left alone.
 - A missing control or a failed write (a busy device, say) is an error that says Direct mode was set but the clock
-  source was not, with `amixer`'s message. In `g6` it stops the run; in the window it is that write's error.
+  source was not, with `amixer`'s message. In `g6` it stops the run, as any failed write does, and the error ends
+  with the options that were not sent ("Not sent: --eq, --sbx-surround."). In the window it is that write's error.
 - `--dry-run` prints the `amixer` command it would run (it reads the clock source, which writes nothing).
 - `g6 --status` shows `clock source (ALSA)` after Direct mode (`clock_source` in `--json`), with a note when it does
   not match Direct mode.
@@ -161,7 +162,7 @@ Try it (the owner, with sound playing): `g6 --dry-run --playback-direct-mode Ena
    through PipeWire's settings or left out. Then `Os::LINUX.endpoint_settings` can come on (the gear also holds the
    balance, which ALSA can do: the two channels of a volume).
 2. **Writes on a real G6:** each volume, mute, monitoring level and the clock source, once, with sound playing.
-3. **The desktop:** the toolkit's tray (StatusNotifierItem) tried on a real panel; then `Os::LINUX.desktop_page` and
-   `autostart` on (the autostart entry is written already); a hand-over to the running copy (the lock only stops a
-   second one); an AppImage.
+3. **The desktop:** wire the toolkit's StatusNotifierItem tray in and try it on a real panel (KDE, GNOME with the
+   AppIndicator extension), and a panel without a host (the window must stay reachable); start at sign-in tried at
+   a real sign-in; a hand-over to the running copy (the lock only stops a second one); an AppImage.
 4. **Two G6s:** the ALSA card and the HID device are each the first one found; nothing matches them.
