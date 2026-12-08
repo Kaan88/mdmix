@@ -364,6 +364,31 @@ impl Desk {
         self.send(m, h.setting, v).ok()
     }
 
+    /// Before an output switch: a value kept per output that still waits (a drag's throttled value, by pointer or by
+    /// keys, or one left to flush) goes now, ahead of the switch, so it lands on the output it was set on.
+    pub fn before_switch(&mut self, m: &Model, now: Instant) -> Option<Cmd> {
+        if let Some((s, v)) = self.flush.filter(|(s, _)| per_output(*s)) {
+            self.flush = None;
+            return self.send_or_drop(m, s, v);
+        }
+        let h = self.held.filter(|h| per_output(h.setting))?;
+        let v = h.waiting?;
+        self.sent_now(h.setting, v, now);
+        self.send_or_drop(m, h.setting, v)
+    }
+
+    /// The write of `v`, or, when it can't be built, its pending value dropped and the reason left as a notice.
+    fn send_or_drop(&mut self, m: &Model, s: Setting, v: Val) -> Option<Cmd> {
+        match self.send(m, s, v) {
+            Ok(c) => Some(c),
+            Err(t) => {
+                self.pending.remove(&s);
+                self.notice = Some(t);
+                None
+            }
+        }
+    }
+
     /// A toast the desk left for the window (`tick` can only return a command).
     pub fn take_notice(&mut self) -> Option<Toast> {
         self.notice.take()

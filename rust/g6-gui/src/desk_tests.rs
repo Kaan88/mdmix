@@ -2236,3 +2236,37 @@ fn the_eq_preset_and_sbx_profile_are_kept_per_output() {
     }
     assert_eq!(d.sent_on(&m, Setting::MicBoost), None);
 }
+
+#[test]
+fn a_waiting_eq_drag_value_goes_before_an_output_switch() {
+    let mut rig = Rig::new();
+    rig.dev.status.output = Some("Speakers".into());
+    rig.m.status.output = Some("Speakers".into());
+    let s = Setting::EqBand(3);
+    let mut cmds: Vec<Cmd> = rig.act(s, Val::Int(10), Phase::Drag).into_iter().collect();
+    assert!(rig.act(s, Val::Int(20), Phase::Drag).is_none());
+    // the switch is clicked while 20 still waits for the throttle: it goes first
+    let first = rig.desk.before_switch(&rig.m, rig.t);
+    assert!(matches!(
+        first,
+        Some(Cmd::Write(Write {
+            val: Val::Int(20),
+            ..
+        }))
+    ));
+    cmds.extend(first);
+    cmds.extend(rig.act(Setting::Output, Val::Int(1), Phase::Click));
+    // nothing is left to flush after the switch
+    assert!(
+        rig.desk
+            .tick(&rig.m, rig.t + Duration::from_secs(1))
+            .is_none()
+    );
+    rig.run(cmds);
+    let at = |x: Setting| rig.dev.writes.iter().rposition(|(w, _)| *w == x);
+    assert!(at(s) < at(Setting::Output), "{:?}", rig.dev.writes);
+    assert_eq!(rig.dev.writes[at(s).unwrap()].1, Val::Int(20));
+    let toast = rig.toast.clone().unwrap_or_default();
+    assert!(!toast.contains("couldn't be confirmed"), "{toast}");
+    assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
+}

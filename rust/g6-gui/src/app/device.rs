@@ -304,6 +304,13 @@ impl App {
             return false;
         }
         let mut wrote = false;
+        // A slider value kept per output that still waits goes before the switch, on the output it was set on.
+        if s == Setting::Output
+            && let Some(cmd) = self.desk.before_switch(&self.model, Instant::now())
+        {
+            self.send(cmd);
+            wrote = true;
+        }
         match self.desk.intent(&self.model, s, v, phase, Instant::now()) {
             Ok(cmd) => {
                 // A static colour, or the light going off, stops a running effect before the desk writes. A click on
