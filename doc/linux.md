@@ -171,7 +171,7 @@ on over HID leaves it on 'DSP Clock', and then ALSA refuses 352.8 kHz and higher
   name and item name, never by index: `amixer -c <card> cset iface=MIXER,name='Speaker Clock Source' '<item>'`.
   It is read back. A clock source that is already right is left alone.
 - The clock follows only when it is sure (fail closed, `clock::guard`): one G6 (the count over HID is one, several
-  or unknown; several and unknown both refuse, as do two G6 cards in ALSA), and that G6 reads back the Direct mode
+  or unknown; several, unknown and none all refuse, as do two G6 cards in ALSA), and that G6 reads back the Direct mode
   that was sent. Right after a change the G6 answers the old value, or nothing, for a moment, so it is asked up to
   10 times, 100 ms apart, until it reads what was sent (41d8700 asked once, and on the owner's G6 turning Direct mode
   on left the clock on 'DSP Clock'). Still the opposite: it did not take it. Still no answer: "Direct mode on was

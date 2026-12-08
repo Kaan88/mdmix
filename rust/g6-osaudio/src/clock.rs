@@ -156,17 +156,18 @@ pub fn guard(
     current: Option<&str>,
 ) -> Result<(), ClockError> {
     match hid_g6s {
-        None => {
+        Some(1) => {}
+        // none found over HID (gone since the write): nothing to follow either
+        None | Some(0) => {
             return Err(ClockError::not_set(
                 "the connected G6s could not be counted, so the clock source was left alone",
             ));
         }
-        Some(n) if n > 1 => {
+        Some(n) => {
             return Err(ClockError::not_set(format!(
                 "{n} G6s are connected and mdmix can't tell which one's clock source goes with the one it set, so the clock source was left alone"
             )));
         }
-        Some(_) => {}
     }
     if direct_now.is_none() {
         return Err(ClockError::unconfirmed(
@@ -401,6 +402,8 @@ mod tests {
         let e = guard(true, None, Some(true), Some(DSP)).unwrap_err();
         assert!(e.why.contains("could not be counted"), "{e:?}");
         assert_eq!(e.unconfirmed, None);
+        let e = guard(true, Some(0), Some(true), Some(DSP)).unwrap_err();
+        assert!(e.why.contains("could not be counted"), "{e:?}");
         // the opposite: it did not take
         let e = guard(true, Some(1), Some(false), Some(DSP)).unwrap_err();
         assert_eq!(
