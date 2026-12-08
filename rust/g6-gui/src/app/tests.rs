@@ -882,3 +882,26 @@ fn a_dropdown_chooses_only_for_a_press_that_began_on_its_list() {
     assert!(app.fx.menu.is_some());
     assert!(rx.try_recv().is_err() && app.desk.pending.is_empty());
 }
+
+/// Hidden into the tray, a window is not on screen and the meter stops polling, unless the Music effect follows the
+/// level; shown again, it is back on screen.
+#[test]
+fn a_window_hidden_in_the_tray_polls_no_level_unless_music_runs() {
+    let (mut app, _rx) = test_app();
+    app.page = Page::Mixer;
+    app.drawn_once = true;
+    assert!(app.on_screen());
+    app.hide_window();
+    assert!(!app.on_screen());
+    assert!(!app.meter_seen());
+    assert!(!app.levels.running());
+    // Music follows the level wherever the window is, hidden too
+    app.model.effect = Some(Effect::Music);
+    app.sync_meter();
+    assert!(app.levels.running());
+    app.model.effect = None;
+    app.sync_meter();
+    assert!(!app.levels.running());
+    app.show_window();
+    assert!(app.on_screen());
+}

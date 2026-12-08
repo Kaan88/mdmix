@@ -337,6 +337,8 @@ struct App {
     /// The window's state as the meter decides on it: a minimised or occluded window polls no level.
     minimized: bool,
     occluded: bool,
+    /// Hidden into the tray or menu bar (closed or minimised to it): a window nobody can see polls no level either.
+    hidden: bool,
     /// Motion: the animator and what is kept while it leaves (the toasts' texts, the tooltip's last anchor, the closed
     /// dialog, an open dropdown).
     fx: Fx,
@@ -419,6 +421,7 @@ impl App {
             levels,
             meters: Meters::none(),
             minimized: false,
+            hidden: false,
             occluded: false,
             fx: Fx::new(),
             clock: SystemClock,
@@ -506,16 +509,17 @@ impl App {
 
     /// Whether the meter's readings are on screen: the Mixer page of a window there for a person to see.
     fn meter_seen(&self) -> bool {
-        self.page == Page::Mixer
-            && self.window.is_some()
-            && self.drawn_once
-            && !self.minimized
-            && !self.occluded
+        self.page == Page::Mixer && self.window.is_some() && self.on_screen()
+    }
+
+    /// Whether a window there would be on screen: drawn, and neither minimised, covered nor hidden in the tray.
+    fn on_screen(&self) -> bool {
+        self.drawn_once && !self.minimized && !self.occluded && !self.hidden && !self.start_hidden
     }
 
     /// Starts or stops the live playback meter: it runs on the Mixer page of a window that is there for a person to
     /// see, and for as long as the Music effect runs (it follows the level on any page). Called on a page switch, a
-    /// minimise/restore, an occlusion, when the effect changes, and after each frame while the window first appears;
+    /// minimise/restore, an occlusion, a hide into the tray and a show from it, when the effect changes, and after each frame while the window first appears;
     /// it sends nothing when the answer hasn't changed.
     fn sync_meter(&mut self) {
         // The quiet re-reads wait while an effect streams, and the one they skipped goes when it stops.

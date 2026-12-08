@@ -197,6 +197,12 @@ impl LevelsHandle {
         }
     }
 
+    /// Whether the polling is wanted now.
+    #[cfg(test)]
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
     /// Starts or stops the polling. A request the thread is already on is not sent again, so a page drawn at 60 Hz
     /// doesn't fill its channel.
     pub fn set_wanted(&mut self, want: bool) {
