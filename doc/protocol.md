@@ -119,8 +119,8 @@ Parameters in group `01 96`. Each effect has a switch and a level, both F32, set
 
 A switch is 1.0 or 0.0. A level is the percentage divided by 100 as F32 (0..100 in steps of 1). Smart Volume also has
 a mode parameter `06`: Normal 0.0, Loud 1.0, Night 2.0 (`g6-sbc-mit-b`). After Normal SBC also writes the level
-`05` = 0.5; mdmix does the same (the CLI offers only Loud and Night, its choices being frozen; the GUI offers all
-three). Parameter `17` held 80.0 in every capture and is the bass crossover frequency in Hz; mdmix
+`05` = 0.5; mdmix does the same. The GUI offers all three; the CLI's `--sbx-smart-volume-special-value` takes Night
+and Loud and also accepts Normal, which a profile saves when the level is known too. Parameter `17` held 80.0 in every capture and is the bass crossover frequency in Hz; mdmix
 never writes any other value.
 
 SBX master switch and Scout Mode share a mode register: write `5a 2605 07 <which> 00 <on>` (`which` `01` = SBX,

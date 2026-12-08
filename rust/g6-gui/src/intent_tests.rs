@@ -105,12 +105,8 @@ fn the_reports_are_the_ones_the_cli_sends() {
     }
     // Every HID case but --toggle-output and the combined Scout Mode case.
     assert!(matched >= 155, "{matched} cases matched");
-    // Switches and choices the window writes that writes.json has no case for, each with its reason:
-    // - Smart Volume Normal: the CLI's choices are frozen at {Night|Loud} (tests/snapshots/flags.txt), so there is
-    //   no command line for it; its bytes are pinned by g6_proto::commands' smart_volume_modes_as_captured.
-    let expected: std::collections::BTreeSet<String> =
-        ["--sbx-smart-volume-special-value Normal".to_string()].into();
-    assert_eq!(missing, expected);
+    // Every switch and choice the window writes has a case in writes.json.
+    assert!(missing.is_empty(), "{missing:?}");
 }
 
 #[test]
