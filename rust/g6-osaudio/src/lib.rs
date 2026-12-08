@@ -171,6 +171,24 @@ fn numbered_copy(name: &str) -> bool {
 /// first with a name Windows did not number ('2- ...'), else the first. Within it the first of each short name is
 /// kept. The flag says whether anything was dropped, i.e. more than one G6 seems to be connected.
 pub fn one_g6<T>(items: Vec<(String, Option<String>, T)>) -> (Vec<(String, T)>, bool) {
+    // One known container: endpoints whose container could not be read are taken to be of it (one G6 with a failed
+    // read is not two G6s). Containers split the list only when two or more different ones are seen.
+    let mut known: Vec<&String> = Vec::new();
+    for c in items.iter().filter_map(|(_, c, _)| c.as_ref()) {
+        if !known.contains(&c) {
+            known.push(c);
+        }
+    }
+    let items = match known.as_slice() {
+        [only] => {
+            let only = (*only).clone();
+            items
+                .into_iter()
+                .map(|(n, c, t)| (n, Some(c.unwrap_or_else(|| only.clone())), t))
+                .collect()
+        }
+        _ => items,
+    };
     let mut containers: Vec<Option<String>> = Vec::new();
     for (_, c, _) in &items {
         if !containers.contains(c) {
@@ -1183,6 +1201,17 @@ mod tests {
         ]);
         assert!(!many);
         assert_eq!(kept.len(), 2);
+        // one G6 with an unreadable container on some endpoints: one device, no warning
+        let (kept, many) = one_g6(vec![
+            ("Speakers (Sound BlasterX G6)".to_string(), None, 1),
+            ("Line In (Sound BlasterX G6)".to_string(), b.clone(), 2),
+            ("External Mic (Sound BlasterX G6)".to_string(), None, 3),
+        ]);
+        assert!(!many);
+        assert_eq!(
+            kept.iter().map(|(_, i)| *i).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
         assert!(numbered_copy("Speakers (12- Sound BlasterX G6)"));
         assert!(!numbered_copy("Speakers (Sound BlasterX G6)"));
     }
