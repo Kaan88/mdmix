@@ -168,19 +168,27 @@ fn numbered_copy(name: &str) -> bool {
 
 /// The endpoints of one physical G6, from `items` (name, container id, item) of every direction. Endpoints are
 /// grouped by container (the physical device; `None`, unreadable, is a group of its own); the group picked is the
-/// first with a name Windows did not number ('2- ...'), else the first. Within it the first of each short name is
-/// kept. The flag says whether anything was dropped, i.e. more than one G6 seems to be connected.
-pub fn one_g6<T>(items: Vec<(String, Option<String>, T)>) -> (Vec<(String, T)>, bool) {
-    // One known container: endpoints whose container could not be read are taken to be of it (one G6 with a failed
-    // read is not two G6s). Containers split the list only when two or more different ones are seen.
+/// first with a name Windows did not number ('2- ...'), else the first. Within it the first of each short name of
+/// each direction (`flow_of`) is kept. The flag says whether anything was dropped, i.e. more than one G6 seems to
+/// be connected.
+pub fn one_g6<T, K: PartialEq>(
+    items: Vec<(String, Option<String>, T)>,
+    flow_of: impl Fn(&T) -> K,
+) -> (Vec<(String, T)>, bool) {
+    // Endpoints whose container could not be read are taken to be of the one known container only when nothing
+    // hints at a second unit: exactly one distinct container was read AND no name is numbered ('2- ...'). Windows
+    // numbers a name only when another device already has it, so a numbered name means a second G6 may be present
+    // whose endpoints could be among the unreadable ones; folding them in could then merge two units. Otherwise
+    // one G6 with a failed read is not two G6s.
     let mut known: Vec<&String> = Vec::new();
     for c in items.iter().filter_map(|(_, c, _)| c.as_ref()) {
         if !known.contains(&c) {
             known.push(c);
         }
     }
+    let any_numbered = items.iter().any(|(n, _, _)| numbered_copy(n));
     let items = match known.as_slice() {
-        [only] => {
+        [only] if !any_numbered => {
             let only = (*only).clone();
             items
                 .into_iter()
@@ -208,17 +216,25 @@ pub fn one_g6<T>(items: Vec<(String, Option<String>, T)>) -> (Vec<(String, T)>, 
         .filter(|(_, c, _)| Some(c) == chosen.as_ref())
         .map(|(n, _, t)| (n, t))
         .collect();
-    let (kept, dup) = first_of_each_name(mine);
+    let (kept, dup) = first_of_each_name(mine, flow_of);
     dropped |= dup;
     (kept, dropped)
 }
 
-/// The first item of each short name, in order, and whether any were dropped.
-fn first_of_each_name<T>(items: Vec<(String, T)>) -> (Vec<(String, T)>, bool) {
+/// The first item of each (direction, short name), in order, and whether any were dropped. Keyed per direction so
+/// an endpoint of one direction never hides one of the other that happens to share its name.
+fn first_of_each_name<T, K: PartialEq>(
+    items: Vec<(String, T)>,
+    flow_of: impl Fn(&T) -> K,
+) -> (Vec<(String, T)>, bool) {
     let mut out: Vec<(String, T)> = Vec::new();
     let mut dropped = false;
     for (name, item) in items {
-        if out.iter().any(|(n, _)| short_name(n) == short_name(&name)) {
+        let flow = flow_of(&item);
+        if out
+            .iter()
+            .any(|(n, i)| flow_of(i) == flow && short_name(n) == short_name(&name))
+        {
             dropped = true;
         } else {
             out.push((name, item));
@@ -1183,34 +1199,79 @@ mod tests {
                 "B",
             ),
         ];
-        let (kept, many) = one_g6(items);
+        let (kept, many) = one_g6(items, |_| ());
         assert!(many);
         assert!(kept.iter().all(|(_, d)| *d == kept[0].1), "{kept:?}");
         let names: Vec<&str> = kept.iter().map(|(n, _)| short_name(n)).collect();
         assert_eq!(names, vec!["Speakers", "Line In", "External Mic"]);
         // every container numbered: the first is taken
-        let (kept, _) = one_g6(vec![
-            ("Speakers (3- Sound BlasterX G6)".to_string(), a.clone(), 1),
-            ("Speakers (2- Sound BlasterX G6)".to_string(), b.clone(), 2),
-        ]);
+        let (kept, _) = one_g6(
+            vec![
+                ("Speakers (3- Sound BlasterX G6)".to_string(), a.clone(), 1),
+                ("Speakers (2- Sound BlasterX G6)".to_string(), b.clone(), 2),
+            ],
+            |_| (),
+        );
         assert_eq!(kept.iter().map(|(_, i)| *i).collect::<Vec<_>>(), vec![1]);
         // one G6: nothing dropped
-        let (kept, many) = one_g6(vec![
-            ("Speakers (Sound BlasterX G6)".to_string(), a.clone(), 1),
-            ("Line In (Sound BlasterX G6)".to_string(), a, 2),
-        ]);
+        let (kept, many) = one_g6(
+            vec![
+                ("Speakers (Sound BlasterX G6)".to_string(), a.clone(), 1),
+                ("Line In (Sound BlasterX G6)".to_string(), a, 2),
+            ],
+            |_| (),
+        );
         assert!(!many);
         assert_eq!(kept.len(), 2);
         // one G6 with an unreadable container on some endpoints: one device, no warning
-        let (kept, many) = one_g6(vec![
-            ("Speakers (Sound BlasterX G6)".to_string(), None, 1),
-            ("Line In (Sound BlasterX G6)".to_string(), b.clone(), 2),
-            ("External Mic (Sound BlasterX G6)".to_string(), None, 3),
-        ]);
+        let (kept, many) = one_g6(
+            vec![
+                ("Speakers (Sound BlasterX G6)".to_string(), None, 1),
+                ("Line In (Sound BlasterX G6)".to_string(), b.clone(), 2),
+                ("External Mic (Sound BlasterX G6)".to_string(), None, 3),
+            ],
+            |_| (),
+        );
         assert!(!many);
         assert_eq!(
             kept.iter().map(|(_, i)| *i).collect::<Vec<_>>(),
             vec![1, 2, 3]
+        );
+        // a numbered name hints at a second unit: unreadable containers are not folded into the one read
+        let (kept, many) = one_g6(
+            vec![
+                ("Speakers (Sound BlasterX G6)".to_string(), None, 1),
+                ("Speakers (2- Sound BlasterX G6)".to_string(), b.clone(), 2),
+            ],
+            |_| (),
+        );
+        assert!(many);
+        assert_eq!(kept.iter().map(|(_, i)| *i).collect::<Vec<_>>(), vec![1]);
+        // the same short name in both directions: both kept (deduplicated per direction only)
+        let (kept, many) = one_g6(
+            vec![
+                (
+                    "Line In (Sound BlasterX G6)".to_string(),
+                    b.clone(),
+                    ("out", 1),
+                ),
+                (
+                    "Line In (Sound BlasterX G6)".to_string(),
+                    b.clone(),
+                    ("in", 2),
+                ),
+                (
+                    "Line In (Sound BlasterX G6)".to_string(),
+                    b.clone(),
+                    ("in", 3),
+                ),
+            ],
+            |(f, _)| *f,
+        );
+        assert!(many);
+        assert_eq!(
+            kept.iter().map(|(_, (_, i))| *i).collect::<Vec<_>>(),
+            vec![1, 2]
         );
         assert!(numbered_copy("Speakers (12- Sound BlasterX G6)"));
         assert!(!numbered_copy("Speakers (Sound BlasterX G6)"));
