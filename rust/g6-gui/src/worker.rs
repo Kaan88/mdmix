@@ -169,13 +169,20 @@ impl Queue {
 }
 
 impl Queue {
-    /// The turn split after each output switch, so every switch gets a read-back (and the G6 a moment to settle)
+    /// The turn split around each output switch: a switch goes in a part of its own, so the writes before it are
+    /// read back on the output they were made on, and the switch gets its read-back (and the G6 a moment to settle)
     /// before the writes meant for the output it enters. The read asked for goes with the last part.
     pub fn split(self) -> Vec<Queue> {
         let mut parts = Vec::new();
         let mut cur = Vec::new();
         for w in self.writes {
             let switch = w.setting == Setting::Output;
+            if switch && !cur.is_empty() {
+                parts.push(Queue {
+                    writes: std::mem::take(&mut cur),
+                    ..Queue::default()
+                });
+            }
             cur.push(w);
             if switch {
                 parts.push(Queue {

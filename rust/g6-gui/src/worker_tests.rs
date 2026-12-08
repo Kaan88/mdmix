@@ -856,17 +856,18 @@ fn a_turn_is_split_after_each_output_switch() {
         got,
         [
             vec![Setting::Output],
-            vec![Setting::Eq, Setting::Output],
+            vec![Setting::Eq],
+            vec![Setting::Output],
             vec![Setting::Sbx]
         ]
     );
-    assert!(parts[2].read && parts[2].user);
-    assert!(!parts[0].user && !parts[1].user);
+    assert!(parts[3].read && parts[3].user);
+    assert!(parts[..3].iter().all(|p| !p.user && !p.read));
     // a turn ending on a switch has no empty part after it
     let mut q = Queue::default();
     q.add(w(Setting::Eq, Val::On(true)));
     q.add(output_write(Output::Speakers));
-    assert_eq!(q.split().len(), 1);
+    assert_eq!(q.split().len(), 2);
 }
 
 /// A G6 that keeps the output and the EQ it is sent, and records the EQ each switch left behind (the per-output
@@ -919,7 +920,7 @@ fn an_eq_edit_between_two_switches_is_kept_for_the_output_it_was_made_on() {
     q.add(w(Setting::Eq, Val::On(true)));
     q.add(output_write(Output::Speakers));
     let results: Vec<ReadResult> = q.split().iter().map(|p| serve(&mut dev, p)).collect();
-    assert_eq!(results.len(), 2);
+    assert_eq!(results.len(), 3);
     // the second switch left Headphones with the EQ on, not Speakers
     assert_eq!(
         dev.kept,
