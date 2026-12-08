@@ -229,13 +229,13 @@ end;
 // PATH ownership. Setup records in PathRoot\{#OwnKey}, value {#OwnValue}, the folder it appended to PATH
 // itself, or '' when the PATH entry (if any) is not its own: an entry the user or another program made is never
 // removed. The record sits in the same root as the Path it describes, so a per-user and an all-users install
-// keep separate records. Versions up to 0.5.0 added PATH without a record: with no record at all (the value is
+// keep separate records. Versions up to 0.6.0 added PATH without a record: with no record at all (the value is
 // missing, not ''), an entry that equals the install folder is taken as theirs, but only on an upgrade (a
 // previous install exists) or on uninstall, and only if that install had the "addtopath" task selected (Inno's
 // "Inno Setup: Selected Tasks" in the uninstall key); a fresh install never removes an entry it did not add.
 // The legacy rule applies only to the previous install folder (PrevAppDir). On an upgrade into another folder,
 // that folder's entry is removed and the new folder counts as ours only if AddToPath appends it now.
-// Accepted limit: 0.5.0's AddToPath skipped a folder already in PATH, so a selected "addtopath" task does not
+// Accepted limit: AddToPath in versions up to 0.6.0 skipped a folder already in PATH, so a selected "addtopath" task does not
 // prove that Setup added the entry; with no record, a user's own entry for that folder can be taken as ours
 // and later removed. This cannot be told apart without a record, so the heuristic is kept.
 var LegacyPathTask: Boolean;   // read at ssInstall, before Setup rewrites the uninstall key
@@ -282,7 +282,7 @@ begin
     if (Rec <> '') and (CompareText(Rec, Dir) <> 0) then RemoveFromPath(Rec);
     Ours := (Rec <> '') and (CompareText(Rec, Dir) = 0);
   end else begin
-    // No record (0.5.0 or earlier): the legacy rule covers the previous install folder only.
+    // No record (0.6.0 or earlier): the legacy rule covers the previous install folder only.
     Prev := RemoveBackslash(WizardForm.PrevAppDir);
     if (Prev <> '') and LegacyPathTask then begin
       if CompareText(Prev, Dir) = 0 then Ours := True
