@@ -1005,6 +1005,23 @@ fn a_preset_without_a_g6_says_there_is_none() {
     assert!(rec.log.borrow().hid.is_empty());
 }
 
+#[test]
+fn the_profile_being_saved_is_one_file_however_it_is_spelled() {
+    use g6_cli::run::same_file;
+    let tmp = TempDir::new("same-file");
+    let dir = tmp.0.to_string_lossy().into_owned();
+    let a = format!("{dir}/p.json");
+    let b = format!("{dir}/./p.json");
+    // before it exists and after
+    assert!(same_file(&a, &b));
+    std::fs::write(&a, "x").unwrap();
+    assert!(same_file(&a, &b));
+    assert!(!same_file(&a, &format!("{dir}/q.json")));
+    if cfg!(windows) {
+        assert!(same_file(&a, &a.to_uppercase()));
+    }
+}
+
 /// A clock that moves 1/30 s per sleep and says Ctrl+C was pressed after `interrupt_at` seconds.
 struct ClockEnv {
     now: f64,

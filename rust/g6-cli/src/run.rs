@@ -159,7 +159,7 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
         let rest = without_option(&without_option(&argv, "--profile-load"), "--profile-save");
         // loading the file being saved loads what is about to be written to it
         let mut full = match &saved {
-            Some((save_path, profile)) if save_path == path => {
+            Some((save_path, profile)) if same_file(save_path, path) => {
                 profile_to_argv(profile).map_err(CliError::Msg)?
             }
             _ => load_profile_argv(path)?,
@@ -282,6 +282,23 @@ fn apply_changes(
         )?;
     }
     Ok(())
+}
+
+/// Whether two paths name the same file: both resolved when they exist, otherwise made absolute; case is ignored on
+/// Windows.
+pub fn same_file(a: &str, b: &str) -> bool {
+    let resolve = |p: &str| {
+        let p = std::path::Path::new(p);
+        std::fs::canonicalize(p)
+            .or_else(|_| std::path::absolute(p))
+            .unwrap_or_else(|_| p.to_path_buf())
+    };
+    let (a, b) = (resolve(a), resolve(b));
+    if cfg!(windows) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
 }
 
 /// Checks everything that can be refused before the first write (the profile file, the G6, Windows, the lighting
