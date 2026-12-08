@@ -74,7 +74,11 @@ fn snapshot(name: &str, actual: &str) {
                 } else {
                     l.replace(
                         "Windows sound settings (Windows only)",
-                        "macOS sound settings",
+                        if OS_NAME == "Linux" {
+                            "Windows and macOS sound settings (not on Linux yet)"
+                        } else {
+                            "macOS sound settings"
+                        },
                     )
                 }
             })
@@ -1960,7 +1964,7 @@ fn a_speaker_layout_says_it_sends_nothing() {
             && out.contains(if cfg!(target_os = "macos") {
                 g6_cli::os_settings::MAC_NO_SPEAKER_SETUP
             } else {
-                "Windows' sound settings are not available here."
+                g6_cli::env::OS_NOT_AVAILABLE
             }),
         "{out}"
     );

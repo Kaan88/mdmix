@@ -1,7 +1,7 @@
 [package]
 name = "g6-osaudio"
 version.workspace = true
-description = "The G6's volumes, mutes, formats and default devices in the computer's own sound settings: Windows Core Audio and macOS Core Audio."
+description = "The G6's volumes, mutes, formats and default devices in the computer's own sound settings: Windows Core Audio, macOS Core Audio and Linux ALSA (through amixer)."
 edition.workspace = true
 license = "MIT"
 publish = false

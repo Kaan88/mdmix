@@ -5,8 +5,9 @@
 //! `IDeviceTopology`, `PKEY_AudioEndpoint_PhysicalSpeakers`, `IAudioMeterInformation`); the writes set an endpoint's
 //! Windows volume and mute (`IAudioEndpointVolume::SetMasterVolumeLevelScalar` / `SetMute`) or a topology part's
 //! (`IAudioMute::SetMute`, `IAudioVolumeLevel::SetLevelUniform`), with a null event context so nothing is told a
-//! person moved it. Every other platform gets `None` / an error ("not available"); the Linux `amixer` reader is a
-//! later step.
+//! person moved it. On macOS they go through Core Audio's `AudioObject` properties (`mac.rs`). On Linux they go
+//! through the G6's ALSA mixer controls with `amixer` (`alsa.rs`, `alsa_sys.rs`); the sound server is asked only
+//! which device is its default. Every other platform gets `None` / an error ("not available").
 //!
 //! The mapping and formatting code is pure and tested; only the `win*.rs` modules talk to COM, and they are the only
 //! places in the workspace with `unsafe`. Each public read initialises COM (MTA) on the calling thread and uses its interface
@@ -17,6 +18,10 @@
 
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "linux", test))]
+mod alsa;
+#[cfg(target_os = "linux")]
+mod alsa_sys;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod mac;
@@ -35,11 +40,16 @@ mod win_settings;
 #[allow(unsafe_code)]
 mod win_stream;
 
-/// The system the OS audio settings belong to, as messages name it: "Windows", or "macOS" there.
-pub const OS_NAME: &str = if cfg!(target_os = "macos") {
-    "macOS"
-} else {
+/// The system the OS audio settings belong to, as messages name it: "Windows", "macOS" or "Linux"; "this system"
+/// elsewhere.
+pub const OS_NAME: &str = if cfg!(windows) {
     "Windows"
+} else if cfg!(target_os = "macos") {
+    "macOS"
+} else if cfg!(target_os = "linux") {
+    "Linux"
+} else {
+    "this system"
 };
 
 pub mod desktop;
@@ -478,15 +488,23 @@ pub fn read_mixer() -> Option<Mixer> {
     {
         mac_logic::read_mixer(&mut mac::CoreAudio)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        alsa::read_mixer(&mut alsa_sys::System, alsa_sys::defaults_on)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         None
     }
 }
 
-/// What a write says when this platform has no Core Audio.
-#[cfg(not(any(windows, target_os = "macos")))]
-const NOT_AVAILABLE: &str = "Windows' mixer can't be changed on this platform.";
+/// What a write says when this platform has no backend.
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+const NOT_AVAILABLE: &str = "This system's sound settings can't be changed by mdmix.";
+
+/// What a format write says on Linux.
+#[cfg(target_os = "linux")]
+const NO_FORMAT: &str = "On Linux the format belongs to the sound server (PipeWire or PulseAudio); mdmix does not set it yet.";
 
 /// What a monitoring write says on macOS.
 #[cfg(target_os = "macos")]
@@ -505,7 +523,11 @@ pub fn set_endpoint_volume(flow: Flow, endpoint: Option<&str>, percent: i64) -> 
     {
         mac_logic::set_endpoint_volume(&mut mac::CoreAudio, flow, endpoint, percent)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        alsa::set_endpoint_volume(&mut alsa_sys::System, flow, endpoint, percent)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (flow, endpoint, percent);
         Err(NOT_AVAILABLE.into())
@@ -534,7 +556,11 @@ pub fn set_endpoint_channel_volume(
             percent,
         )
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        alsa::set_endpoint_channel_volume(&mut alsa_sys::System, flow, endpoint, channel, percent)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (flow, endpoint, channel, percent);
         Err(NOT_AVAILABLE.into())
@@ -551,7 +577,11 @@ pub fn set_endpoint_mute(flow: Flow, endpoint: Option<&str>, muted: bool) -> Res
     {
         mac_logic::set_endpoint_mute(&mut mac::CoreAudio, flow, endpoint, muted)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        alsa::set_endpoint_mute(&mut alsa_sys::System, flow, endpoint, muted)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (flow, endpoint, muted);
         Err(NOT_AVAILABLE.into())
@@ -570,7 +600,11 @@ pub fn set_monitoring_mute(strip: &str, muted: bool) -> Result<(), String> {
         let _ = (strip, muted);
         Err(NO_MONITORING.into())
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        alsa::set_monitoring_mute(&mut alsa_sys::System, strip, muted)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (strip, muted);
         Err(NOT_AVAILABLE.into())
@@ -588,7 +622,11 @@ pub fn set_monitoring_channel_level(strip: &str, channel: u32, db: f64) -> Resul
         let _ = (strip, channel, db);
         Err(NO_MONITORING.into())
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        alsa::set_monitoring_level(&mut alsa_sys::System, strip, Some(channel), db)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (strip, channel, db);
         Err(NOT_AVAILABLE.into())
@@ -607,7 +645,11 @@ pub fn set_monitoring_level(strip: &str, db: f64) -> Result<(), String> {
         let _ = (strip, db);
         Err(NO_MONITORING.into())
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        alsa::set_monitoring_level(&mut alsa_sys::System, strip, None, db)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (strip, db);
         Err(NOT_AVAILABLE.into())
@@ -1041,7 +1083,12 @@ pub fn set_device_format(
     {
         mac_logic::set_device_format(&mut mac::CoreAudio, flow, endpoint, format)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (flow, endpoint, format);
+        Err(NO_FORMAT.into())
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (flow, endpoint, format);
         Err(NOT_AVAILABLE.into())
@@ -1677,8 +1724,8 @@ mod tests {
         assert_eq!(two_channel_peaks(&[0.25, 0.5, 1.0]), Some([0.25, 0.5]));
     }
 
-    // Only where there is no backend: on Windows and macOS these would reach the real system.
-    #[cfg(not(any(windows, target_os = "macos")))]
+    // Only where there is no backend: on Windows, macOS and Linux these would reach the real system.
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     #[test]
     fn not_available_off_windows() {
         assert!(read_mixer().is_none());
@@ -1691,5 +1738,17 @@ mod tests {
         assert!(
             set_device_format(Flow::Playback, None, DeviceFormat::pcm(2, 16, 16, 48_000)).is_err()
         );
+    }
+
+    // Linux: what needs no G6, no amixer and no sound server; the format is the sound server's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_names_itself_and_leaves_the_format_alone() {
+        assert_eq!(OS_NAME, "Linux");
+        assert!(open_output_meter().is_none());
+        assert!(read_formats(Flow::Playback, None, &mut FormatCache::default(), true).is_none());
+        let e = set_device_format(Flow::Playback, None, DeviceFormat::pcm(2, 16, 16, 48_000))
+            .unwrap_err();
+        assert!(e.contains("sound server"), "{e}");
     }
 }
