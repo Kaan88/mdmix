@@ -448,7 +448,21 @@ pub(crate) fn set_default_endpoint_of(
         // The set was accepted but the default could not be read back: it may well have taken (or the
         // default may have changed since), so the selected input is kept rather than rolled back blind.
         let what = match &want_source {
-            Some((_, name)) => format!(" The G6's selected input was left as {name}."),
+            Some((id, name)) => match hal.data_source(dev, flow) {
+                Some(now) if now == *id => format!(" The G6's selected input is {name}."),
+                Some(now) => {
+                    let other = hal
+                        .data_sources(dev, flow)
+                        .into_iter()
+                        .find(|(i, _)| *i == now)
+                        .map_or_else(
+                            || "another input".to_string(),
+                            |(_, n)| source_key(&n).to_string(),
+                        );
+                    format!(" The G6's selected input is now {other}, not {name}.")
+                }
+                None => " The G6's selected input could not be read.".to_string(),
+            },
             None => String::new(),
         };
         return Err(format!(

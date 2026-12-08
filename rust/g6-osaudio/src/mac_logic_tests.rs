@@ -448,9 +448,22 @@ fn an_unreadable_default_after_a_successful_set_keeps_the_new_source() {
     let e = set_default_endpoint(&mut f, "What U Hear", DefaultRole::Device).unwrap_err();
     assert_eq!(
         e,
-        "macOS accepted the G6 as the default input, but the default could not be read back. The G6's selected input was left as What U Hear."
+        "macOS accepted the G6 as the default input, but the default could not be read back. The G6's selected input is What U Hear."
     );
     assert_eq!((f.default, f.source), ([MAC, G6], 4));
+}
+
+#[test]
+fn an_unreadable_default_rechecks_the_selected_input() {
+    let mut f = Fake::new();
+    f.default_unread = true;
+    f.default_moves_source = Some(2);
+    let e = set_default_endpoint(&mut f, "What U Hear", DefaultRole::Device).unwrap_err();
+    assert_eq!(
+        e,
+        "macOS accepted the G6 as the default input, but the default could not be read back. The G6's selected input is now External Mic, not What U Hear."
+    );
+    assert_eq!(f.source, 2);
 }
 
 #[test]
