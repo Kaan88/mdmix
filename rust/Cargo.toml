@@ -18,6 +18,16 @@ ctrlc = { version = "=3.5.3", default-features = false }
 hidapi = "=2.6.7"
 eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 
+# The window's Linux shadow and rounded corners on the client-drawn margin (mdshared-ui feature `client-margin`, g6-gui
+# on Linux) need two forks, as the toolkit's docs/LINUX.md says ("Why a patched winit", "Enabling it in an app"): winit
+# with `set_content_margin` (Wayland window geometry; nothing changes unless it is called) and softbuffer with
+# `set_premultiplied_alpha` (ARGB buffers on Wayland; a no-op elsewhere). The same revisions mdview and mdedit pin.
+# Both keep their crate versions (0.30.13, 0.4.8). Reverting this and the feature goes back to stock crates and KWin's
+# route.
+[patch.crates-io]
+winit = { git = "https://github.com/Kaan88/winit", rev = "89ace86e65387b44cec55730e5691e894b451722" }
+softbuffer = { git = "https://github.com/Kaan88/softbuffer", rev = "dd18fec9d08e2f466c42d4c2cece62aa0ee1eba9" }
+
 [profile.release]
 opt-level = 3
 lto = "fat"

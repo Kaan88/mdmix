@@ -15,6 +15,7 @@ path = "src/main.rs"
 # The Linux shadow on the toolkit's client-drawn margin: calls the patched softbuffer's `set_premultiplied_alpha`, so it
 # goes with the `[patch.crates-io]` of the workspace root and mdshared-ui's `client-margin` (Linux). Off: stock crates,
 # KWin's route only.
+default = ["client-margin"]
 client-margin = []
 
 [dependencies]
@@ -33,6 +34,8 @@ winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] 
 softbuffer = { version = "=0.4.8", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Linux only: the shadow's client-drawn margin and rounded corners (needs the [patch.crates-io] of the workspace root).
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9", features = ["client-margin"] }
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
 
