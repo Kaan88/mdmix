@@ -968,6 +968,20 @@ fn a_toggle_goes_where_the_preflight_pinned_the_preset() {
     assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Headphones");
 }
 
+#[test]
+fn a_bare_toggle_reads_no_state_file_before_the_g6_is_opened() {
+    use g6_proto::commands::select_output;
+    use g6_proto::model::Output as Out;
+    let tmp = TempDir::new("toggle-bare");
+    // a state file that can't be read doesn't matter when the G6 says its output
+    std::fs::create_dir(tmp.0.join("toggle")).unwrap();
+    let (sent, _) = real_run(&["--toggle-output"], &tmp, live_on(0x04));
+    assert_eq!(
+        stripped_hex(&sent[0]),
+        stripped_hex(&select_output(Out::Speakers)[0])
+    );
+}
+
 /// A clock that moves 1/30 s per sleep and says Ctrl+C was pressed after `interrupt_at` seconds.
 struct ClockEnv {
     now: f64,
