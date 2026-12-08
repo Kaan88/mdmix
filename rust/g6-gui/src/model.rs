@@ -362,7 +362,7 @@ impl Model {
     }
 
     /// A read finished. A failed read keeps the last status on screen and says the G6 is away.
-    /// The mixer is replaced with the status, so a read where Windows gave none shows "—" again.
+    /// The mixer is replaced with every read, failed or not, so a read where Windows gave none shows "—" again.
     pub fn apply(&mut self, read: Result<DeviceStatus, String>, mixer: Option<MixerView>) {
         match read {
             Ok(mut status) => {
@@ -378,7 +378,11 @@ impl Model {
                 self.conn = Conn::Connected;
                 self.mixer = mixer;
             }
-            Err(why) => self.conn = Conn::Away(why),
+            Err(why) => {
+                self.conn = Conn::Away(why);
+                // Windows' mixer is read on its own: a G6 read that failed doesn't make it stale.
+                self.mixer = mixer;
+            }
         }
     }
 
@@ -551,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_replaces_the_mixer_and_a_failure_keeps_it() {
+    fn a_read_replaces_the_mixer_even_when_the_g6_read_failed() {
         let mut m = Model::starting();
         let v = MixerView::default();
         let s = DeviceStatus {
@@ -559,9 +563,11 @@ mod tests {
             ..DeviceStatus::default()
         };
         m.apply(Ok(s.clone()), Some(v.clone()));
-        assert_eq!(m.mixer, Some(v));
+        assert_eq!(m.mixer, Some(v.clone()));
         m.apply(Err("gone".into()), None);
-        assert!(m.mixer.is_some());
+        assert!(m.mixer.is_none());
+        m.apply(Err("gone".into()), Some(v.clone()));
+        assert_eq!(m.mixer, Some(v));
         m.apply(Ok(s), None);
         assert!(m.mixer.is_none());
     }

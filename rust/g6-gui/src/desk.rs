@@ -491,19 +491,76 @@ impl Desk {
                 }
                 self.pending.remove(&w.setting);
             }
-            let hid_wrote = r.writes.iter().any(|w| !w.setting.is_mixer());
-            let had = self.pending.keys().any(|s| !s.is_mixer());
+            // A HID write the G6 took was sent: only its read-back failed (the G6 can answer nothing while it settles
+            // after an output switch). It stays pending and settles through the follow-up reads, or says it could
+            // not be confirmed; it is never reported as not made.
+            let mut sent = BTreeMap::new();
+            for w in r.writes.iter().filter(|w| !w.setting.is_mixer()) {
+                let Some(p) = self.pending.get(&w.setting).copied() else {
+                    continue;
+                };
+                if p.val != w.val || w.result.is_err() {
+                    continue;
+                }
+                if w.setting.unreadable() {
+                    w.setting.put(p.val, m);
+                    good = Some(Toast::about(
+                        w.setting,
+                        confirmation(w.setting, p.val, p.undo, true),
+                    ));
+                    self.remember(w.setting, p, p.val);
+                    self.pending.remove(&w.setting);
+                } else {
+                    sent.insert(w.setting, p);
+                }
+            }
+            // Values sent in an earlier turn and still settling were sent too, unless this turn's write of it failed.
+            for s in self.settling.keys() {
+                let refused = r
+                    .writes
+                    .iter()
+                    .any(|w| w.setting == *s && w.result.is_err());
+                if let Some(p) = self.pending.get(s)
+                    && !refused
+                {
+                    sent.entry(*s).or_insert(*p);
+                }
+            }
+            let failed = r
+                .writes
+                .iter()
+                .find(|w| !w.setting.is_mixer() && w.result.is_err())
+                .map(|w| w.setting);
+            let hid_sent = failed.is_none() && r.writes.iter().any(|w| !w.setting.is_mixer());
+            if hid_sent {
+                // Every HID write of this turn went out. The values still waiting are another turn's (a turn is split
+                // after an output switch), so they wait for that turn's answer.
+                for s in sent.into_keys() {
+                    self.settling.entry(s).or_insert(Settle {
+                        start: now,
+                        reads: 0,
+                    });
+                }
+                return bad.or(good);
+            }
+            let had = self
+                .pending
+                .keys()
+                .any(|s| !s.is_mixer() && !sent.contains_key(s));
+            let settling = std::mem::take(&mut self.settling);
             self.pending.clear();
             self.held = None;
             self.flush = None;
-            self.settling.clear();
-            return if hid_wrote || had {
-                let about = r
-                    .writes
-                    .iter()
-                    .find(|w| !w.setting.is_mixer())
-                    .map(|w| w.setting)
-                    .or(about);
+            for (s, p) in sent {
+                self.pending.insert(s, p);
+                let st = settling.get(&s).copied().unwrap_or(Settle {
+                    start: now,
+                    reads: 0,
+                });
+                self.settling.insert(s, st);
+            }
+            return if failed.is_some() || had {
+                let about = failed.or(about);
                 Some(Toast {
                     text: format!("The G6 is not connected, so the change was not made. {why}"),
                     setting: about,

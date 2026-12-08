@@ -925,6 +925,56 @@ fn an_eq_edit_between_two_switches_is_kept_for_the_output_it_was_made_on() {
     assert_eq!(dev.output, Output::Speakers);
 }
 
+/// A G6 that answers nothing for its first reads after a write, as one settling after an output switch can.
+struct Silent {
+    failing: usize,
+    reads: usize,
+}
+
+impl Device for Silent {
+    fn send(&mut self, _w: &Write, _r: &[HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<DeviceStatus, String> {
+        self.reads += 1;
+        if self.reads <= self.failing {
+            status_of(DeviceStatus::default())
+        } else {
+            Ok(sample::live_status())
+        }
+    }
+    fn mixer(&mut self) -> Option<MixerView> {
+        None
+    }
+    fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_frames(&mut self) {}
+}
+
+#[test]
+fn a_read_back_that_failed_after_a_write_is_read_again() {
+    let mut dev = Silent {
+        failing: 2,
+        reads: 0,
+    };
+    let r = serve(&mut dev, &switch_to_headphones());
+    assert_eq!(dev.reads, 3);
+    assert!(r.status.is_ok());
+    // a read alone is not retried
+    let mut dev = Silent {
+        failing: 1,
+        reads: 0,
+    };
+    let mut q = Queue::default();
+    q.add(Cmd::Read { user: false });
+    assert!(serve(&mut dev, &q).status.is_err());
+    assert_eq!(dev.reads, 1);
+}
+
 /// A G6 that stays listed while its reads fail at first, and whose lighting frames fail.
 struct Listed {
     failing: Arc<std::sync::atomic::AtomicUsize>,

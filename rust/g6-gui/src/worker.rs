@@ -341,7 +341,8 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
     // read-back without the output is read again, a little later, a few times.
     if !writes.is_empty() {
         for _ in 0..SETTLE_TRIES {
-            if !matches!(&status, Ok(s) if s.output.is_none()) {
+            // A read that failed outright is read again too: right after a switch the G6 can answer nothing at all.
+            if matches!(&status, Ok(s) if s.output.is_some()) {
                 break;
             }
             thread::sleep(SETTLE_GAP);
