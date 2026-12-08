@@ -175,21 +175,26 @@ pub(crate) fn defaults_on(card: u32) -> (bool, bool) {
 }
 
 /// [`defaults_on`], asked of the sound server now.
+/// A server that fails or doesn't answer once is not asked again in the same lookup, so a hung one costs one
+/// [`PACTL_LIMIT`], not four.
 fn ask_defaults(card: u32) -> (bool, bool) {
-    let pactl = |args: &[&str]| run_within("pactl", args, PACTL_LIMIT);
-    let on = |get: &str, list: &str| {
-        let Ok(name) = pactl(&[get]) else {
-            return false;
-        };
-        let Ok(text) = pactl(&["list", list]) else {
-            return false;
-        };
-        card_of_node(&text, name.trim()) == Some(card)
+    ask_defaults_with(card, |args| run_within("pactl", args, PACTL_LIMIT))
+}
+
+/// [`ask_defaults`] with `pactl` given (the tests' fake).
+fn ask_defaults_with(
+    card: u32,
+    mut pactl: impl FnMut(&[&str]) -> Result<String, String>,
+) -> (bool, bool) {
+    let mut on = |get: &str, list: &str| -> Result<bool, String> {
+        let name = pactl(&[get])?;
+        let text = pactl(&["list", list])?;
+        Ok(card_of_node(&text, name.trim()) == Some(card))
     };
-    (
-        on("get-default-sink", "sinks"),
-        on("get-default-source", "sources"),
-    )
+    let Ok(sink) = on("get-default-sink", "sinks") else {
+        return (false, false);
+    };
+    (sink, on("get-default-source", "sources").unwrap_or(false))
 }
 
 #[cfg(test)]
@@ -203,6 +208,30 @@ mod tests {
         let e = run_within("sleep", &["10"], Duration::from_millis(200)).unwrap_err();
         assert!(e.contains("gave no answer within 0.2 s"), "{e}");
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    /// A server that doesn't answer the first ask is not asked again in the same lookup.
+    #[test]
+    fn a_hung_server_is_asked_once() {
+        let mut asked = Vec::new();
+        let d = ask_defaults_with(3, |args| {
+            asked.push(args.join(" "));
+            Err("`pactl` gave no answer within 3 s".into())
+        });
+        assert_eq!(d, (false, false));
+        assert_eq!(asked, ["get-default-sink"]);
+        // one that answers: both looked up
+        let mut asked = 0;
+        let d = ask_defaults_with(3, |args| {
+            asked += 1;
+            Ok(match args {
+                ["get-default-sink"] => "s".into(),
+                ["get-default-source"] => "i".into(),
+                _ => "Sink #1\n\tName: s\n\talsa.card = \"3\"\nSource #2\n\tName: i\n\talsa.card = \"4\"\n".into(),
+            })
+        });
+        assert_eq!(d, (true, false));
+        assert_eq!(asked, 4);
     }
 
     #[test]
