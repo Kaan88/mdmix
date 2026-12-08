@@ -874,13 +874,22 @@ pub fn follow_clock(
         }
         return Ok(());
     }
-    // More than one G6, or one that reads the opposite Direct mode: the clock source is left alone.
+    // More than one G6, or one that still reads the opposite Direct mode after settling: the clock source is
+    // left alone. A G6 right after the write can answer the old value for a moment, so it is asked again a few
+    // times; an unanswered ask goes ahead.
     let checked = match now {
-        Ok(_) => clock::guard(
-            direct,
-            env.hid_g6_count(),
-            env.read_direct_mode().ok().flatten(),
-        ),
+        Ok(_) => {
+            let g6s = env.hid_g6_count();
+            let mut reads = env.read_direct_mode().ok().flatten();
+            for _ in 1..clock::POLL_TRIES {
+                if reads != Some(!direct) {
+                    break;
+                }
+                env.sleep(clock::POLL_GAP.as_secs_f64());
+                reads = env.read_direct_mode().ok().flatten();
+            }
+            clock::guard(direct, g6s, reads)
+        }
         Err(e) => Err(clock::ClockError::not_set(e)),
     };
     match checked.and_then(|()| env.follow_clock_source(direct)) {

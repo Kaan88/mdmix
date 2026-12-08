@@ -91,8 +91,12 @@ struct FakeClock {
     fail: Option<String>,
     follows: Vec<bool>,
     direct: Option<bool>,
-    /// What the one-query Direct mode read answers after the write (`None`: no answer).
+    /// What the one-query Direct mode read answers after the write (`None`: no answer), once
+    /// `direct_reads` (answered first, in order) has run out.
     direct_now: Option<bool>,
+    direct_reads: Vec<Option<bool>>,
+    /// How many times it was asked.
+    asked: usize,
     /// How many G6s HID lists (`None`: not told).
     g6s: Option<usize>,
     device: RecordingTransport,
@@ -106,6 +110,8 @@ impl FakeClock {
             follows: Vec::new(),
             direct: Some(false),
             direct_now: None,
+            direct_reads: Vec::new(),
+            asked: 0,
             g6s: Some(1),
             device: RecordingTransport::default(),
         }
@@ -134,7 +140,12 @@ impl Env for FakeClock {
             .map(|r| r.map(|item| ClockSource { card: 3, item }))
     }
     fn read_direct_mode(&mut self) -> Result<Option<bool>, CliError> {
-        Ok(self.direct_now)
+        self.asked += 1;
+        if self.direct_reads.is_empty() {
+            Ok(self.direct_now)
+        } else {
+            Ok(self.direct_reads.remove(0))
+        }
     }
     fn hid_g6_count(&mut self) -> Option<usize> {
         self.g6s
@@ -270,6 +281,7 @@ fn two_g6s_or_a_direct_mode_that_did_not_take_leave_the_clock_alone() {
     assert!(env.follows.is_empty());
     // the HID change itself went ahead
     assert_eq!(env.device.log.borrow().hid, commands::direct_mode(true));
+    // still the old value after every ask: left alone
     let mut env = FakeClock::on("DSP Clock");
     env.direct_now = Some(false);
     let e = message(run(&["--playback-direct-mode", "Enabled"], &mut env).0);
@@ -278,6 +290,7 @@ fn two_g6s_or_a_direct_mode_that_did_not_take_leave_the_clock_alone() {
         "{e}"
     );
     assert!(env.follows.is_empty());
+    assert_eq!(env.asked, g6_osaudio::clock::POLL_TRIES);
     // a read that agrees goes ahead
     let mut env = FakeClock::on("DSP Clock");
     env.direct_now = Some(true);
@@ -287,6 +300,36 @@ fn two_g6s_or_a_direct_mode_that_did_not_take_leave_the_clock_alone() {
             .is_ok()
     );
     assert_eq!(env.follows, [true]);
+}
+
+/// The owner's bug: right after turning Direct mode on, the G6 still answered "off" for a moment, and the clock was
+/// left on DSP Clock. It is asked again until it settles.
+#[test]
+fn a_g6_still_settling_is_asked_again_before_the_clock_follows() {
+    let mut env = FakeClock::on("DSP Clock");
+    env.direct_reads = vec![Some(false), Some(false), Some(true)];
+    let (r, out) = run(&["--playback-direct-mode", "Enabled"], &mut env);
+    assert!(r.is_ok(), "{out}");
+    assert_eq!(env.asked, 3);
+    assert_eq!(env.follows, [true]);
+    assert_eq!(env.item, Some(Ok("Stereo Direct".into())));
+}
+
+/// Direct mode already on with DSP Clock (the owner's G6 now): sending Direct mode on again repairs the clock.
+#[test]
+fn direct_mode_on_again_repairs_a_clock_left_on_dsp() {
+    let mut env = FakeClock::on("DSP Clock");
+    env.direct = Some(true);
+    env.direct_now = Some(true);
+    let (_, out) = run(&["--status"], &mut env);
+    assert!(
+        out.contains("`g6 --playback-direct-mode Enabled` sets it"),
+        "{out}"
+    );
+    let (r, out) = run(&["--playback-direct-mode", "Enabled"], &mut env);
+    assert!(r.is_ok(), "{out}");
+    assert_eq!(env.follows, [true]);
+    assert!(out.contains("clock source set to 'Stereo Direct'"), "{out}");
 }
 
 #[test]
@@ -321,7 +364,7 @@ fn status_shows_the_clock_source_and_a_mismatch() {
     let (_, out) = run(&["--status"], &mut env);
     assert!(
         out.contains(
-            "clock source (ALSA)     DSP Clock (does not match direct mode on: ALSA should say 'Stereo Direct')\n"
+            "clock source (ALSA)     DSP Clock (does not match direct mode on: ALSA should say 'Stereo Direct'; `g6 --playback-direct-mode Enabled` sets it)\n"
         ),
         "{out}"
     );

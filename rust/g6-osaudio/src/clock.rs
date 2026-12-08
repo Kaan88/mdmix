@@ -89,6 +89,37 @@ pub fn failure(direct: bool, e: &ClockError) -> String {
     )
 }
 
+/// How often, and how far apart, the G6 is asked for its Direct mode after a change before the clock follows: a
+/// G6 still settling answers the old value for a moment, so one opposite answer is not taken as a refusal.
+pub const POLL_TRIES: usize = 10;
+/// The gap between two of those asks.
+pub const POLL_GAP: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Turns a clock source mismatch found on a read (Direct mode known, the clock on the other item) into one fix:
+/// the first read of a mismatch asks for the clock to be set, later reads of the same mismatch don't, so a fix
+/// that failed is not retried on every refresh. A read that matches forgets, so a later drift is fixed again.
+#[derive(Clone, Debug, Default)]
+pub struct Healer {
+    tried: Option<(bool, String)>,
+}
+
+impl Healer {
+    /// After a read of Direct mode and the clock source: `Some(direct)` when the clock should be set to follow it.
+    pub fn after_read(&mut self, direct: Option<bool>, clock: Option<&str>) -> Option<bool> {
+        let (d, item) = (direct?, clock?);
+        if item == item_for(d) {
+            self.tried = None;
+            return None;
+        }
+        let key = (d, item.to_string());
+        if self.tried.as_ref() == Some(&key) {
+            return None;
+        }
+        self.tried = Some(key);
+        Some(d)
+    }
+}
+
 /// The checks before the clock source is changed for a Direct mode change to `want`, from what was read of the
 /// G6s over HID: how many there are (`None`: not told) and the Direct mode the G6 reads now (`None`: not told).
 /// With more than one G6 nothing tells which one's card goes with the G6 that got Direct mode; a G6 that reads the
@@ -353,6 +384,23 @@ mod tests {
                 .contains("not among ALSA's sound cards")
         );
         assert!(follow_with(&mut f, true).is_err());
+    }
+
+    #[test]
+    fn a_mismatch_is_fixed_once_per_mismatch() {
+        let mut h = Healer::default();
+        // unknown Direct mode or clock: nothing to do
+        assert_eq!(h.after_read(None, Some(DSP)), None);
+        assert_eq!(h.after_read(Some(true), None), None);
+        // Direct mode on with DSP Clock: fix it, once
+        assert_eq!(h.after_read(Some(true), Some(DSP)), Some(true));
+        assert_eq!(h.after_read(Some(true), Some(DSP)), None);
+        assert_eq!(h.after_read(Some(true), Some(DSP)), None);
+        // a matching read forgets; a later drift is fixed again
+        assert_eq!(h.after_read(Some(true), Some(DIRECT)), None);
+        assert_eq!(h.after_read(Some(true), Some(DSP)), Some(true));
+        // another mismatch is another fix
+        assert_eq!(h.after_read(Some(false), Some(DIRECT)), Some(false));
     }
 
     #[test]

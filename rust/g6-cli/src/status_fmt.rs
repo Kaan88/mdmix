@@ -258,10 +258,15 @@ pub fn clock_text(clock: &Result<ClockSource, String>, direct: Option<bool>) -> 
     match clock {
         Ok(c) => match c.matches(direct) {
             Some(false) => format!(
-                "{} (does not match direct mode {}: ALSA should say '{}')",
+                "{} (does not match direct mode {}: ALSA should say '{}'; `g6 --playback-direct-mode {}` sets it)",
                 c.item,
                 on_off(direct),
-                clock::item_for(direct == Some(true))
+                clock::item_for(direct == Some(true)),
+                if direct == Some(true) {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                }
             ),
             _ => c.item.clone(),
         },

@@ -118,6 +118,9 @@ struct Clocked {
     fail: Option<String>,
     /// What the G6s read before the clock follows: how many, and Direct mode now.
     checks: (Option<usize>, Option<bool>),
+    /// Direct mode answers given first, in order, before `checks.1`.
+    reads: Vec<Option<bool>>,
+    asked: usize,
 }
 
 impl Device for Clocked {
@@ -144,8 +147,16 @@ impl Device for Clocked {
             .clone()
             .map_or(Ok(()), |e| Err(g6_osaudio::clock::ClockError::not_set(e)))
     }
-    fn clock_checks(&mut self) -> (Option<usize>, Option<bool>) {
-        self.checks
+    fn hid_g6_count(&mut self) -> Option<usize> {
+        self.checks.0
+    }
+    fn direct_mode_now(&mut self) -> Option<bool> {
+        self.asked += 1;
+        if self.reads.is_empty() {
+            self.checks.1
+        } else {
+            self.reads.remove(0)
+        }
     }
 }
 
@@ -167,6 +178,8 @@ fn the_clock_source_follows_direct_mode_after_the_g6() {
         follows: Vec::new(),
         fail: None,
         checks: (None, None),
+        reads: Vec::new(),
+        asked: 0,
     };
     let r = serve(
         &mut dev,
@@ -198,6 +211,8 @@ fn a_clock_source_that_does_not_follow_is_said_apart_from_the_write() {
         follows: Vec::new(),
         fail: Some("the G6's ALSA card 3 has no 'Speaker Clock Source' control".into()),
         checks: (None, None),
+        reads: Vec::new(),
+        asked: 0,
     };
     let r = serve(
         &mut dev,
@@ -211,6 +226,43 @@ fn a_clock_source_that_does_not_follow_is_said_apart_from_the_write() {
         "{e}"
     );
     assert_eq!(dev.sent, g6_proto::commands::direct_mode(true));
+}
+
+/// The owner's bug: right after turning Direct mode on the G6 still answered "off" for a moment, and the clock was
+/// left on DSP Clock. It is asked again until it settles.
+#[test]
+fn a_g6_still_settling_is_asked_again_before_the_clock_follows() {
+    let mut dev = Clocked {
+        sent: Vec::new(),
+        follows: Vec::new(),
+        fail: None,
+        checks: (Some(1), Some(true)),
+        reads: vec![Some(false), Some(false)],
+        asked: 0,
+    };
+    let r = serve(
+        &mut dev,
+        &direct_write(Setting::DirectMode, Action::DirectMode(true), true),
+    );
+    assert_eq!(dev.asked, 3);
+    assert_eq!(dev.follows, [true]);
+    assert_eq!(r.writes[0].follow_up, None);
+    // one that never settles is left alone after the last ask
+    let mut dev = Clocked {
+        sent: Vec::new(),
+        follows: Vec::new(),
+        fail: None,
+        checks: (Some(1), Some(false)),
+        reads: Vec::new(),
+        asked: 0,
+    };
+    let r = serve(
+        &mut dev,
+        &direct_write(Setting::DirectMode, Action::DirectMode(true), true),
+    );
+    assert_eq!(dev.asked, g6_osaudio::clock::POLL_TRIES);
+    assert!(dev.follows.is_empty());
+    assert!(r.writes[0].follow_up.is_some());
 }
 
 #[test]
@@ -227,6 +279,8 @@ fn two_g6s_or_a_direct_mode_that_did_not_take_leave_the_clock_alone() {
             follows: Vec::new(),
             fail: None,
             checks,
+            reads: Vec::new(),
+            asked: 0,
         };
         let r = serve(
             &mut dev,
