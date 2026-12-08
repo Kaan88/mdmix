@@ -84,6 +84,20 @@ const MACOS_WORDS: DesktopWords = DesktopWords {
     needs_icon: "Needs the menu-bar item.",
 };
 
+/// The file name of the program a start-at-sign-in entry runs (its command: the program quoted, then arguments), so
+/// the help stays short; the whole command when it has none.
+fn stale_program(cmd: &str) -> &str {
+    let program = match cmd.strip_prefix('"').and_then(|r| r.split_once('"')) {
+        Some((p, _)) => p,
+        None => cmd.split_whitespace().next().unwrap_or(cmd),
+    };
+    program
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(cmd)
+}
+
 pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
     let appearance = Page::new(
         "Appearance",
@@ -141,9 +155,14 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
         ],
     );
     use g6_osaudio::desktop::Autostart;
-    let autostart = crate::program_path()
-        .map(|exe| g6_osaudio::desktop::autostart_state(&exe))
-        .unwrap_or(Autostart::Off);
+    // The tests read no entry of this machine's.
+    let autostart = if cfg!(test) {
+        Autostart::Off
+    } else {
+        crate::program_path()
+            .map(|exe| g6_osaudio::desktop::autostart_state(&exe))
+            .unwrap_or(Autostart::Off)
+    };
     let words = if model.os.menu_bar {
         &MACOS_WORDS
     } else if model.os.name == crate::os::Os::LINUX.name {
@@ -152,9 +171,10 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
         &WINDOWS_WORDS
     };
     let autostart_help = match &autostart {
-        Autostart::Stale(cmd) => {
-            format!("Another copy starts at sign-in ({cmd}). Turn on to start this one.")
-        }
+        Autostart::Stale(cmd) => format!(
+            "Another copy starts at sign-in ({}). Turn on to start this one.",
+            stale_program(cmd)
+        ),
         _ => words.autostart_help.to_string(),
     };
     let needs_icon = |item: Item| {
@@ -253,6 +273,19 @@ mod tests {
                 assert!(fit.problems().is_empty(), "{size:?}: {:?}", fit.problems());
             }
         }
+    }
+
+    #[test]
+    fn a_stale_entry_names_its_program_only() {
+        assert_eq!(
+            stale_program("\"/home/u/Applications/mdmix-0.6.0.AppImage\" --tray"),
+            "mdmix-0.6.0.AppImage"
+        );
+        assert_eq!(
+            stale_program("\"C:\\Apps\\g6-gui.exe\" --tray"),
+            "g6-gui.exe"
+        );
+        assert_eq!(stale_program("g6-gui --tray"), "g6-gui");
     }
 
     #[test]
