@@ -57,7 +57,7 @@ const WINDOWS_WORDS: DesktopWords = DesktopWords {
 /// Linux: start at sign-in is an XDG autostart entry. The tray icon is not made on Linux yet, so the options that
 /// hide the window into it keep it shown; their help says so.
 const LINUX_WORDS: DesktopWords = DesktopWords {
-    page: "Linux",
+    page: "Desktop",
     autostart: "Start at sign-in",
     autostart_help: "Runs the app at sign-in (an entry in ~/.config/autostart).",
     start_min: "Start in the tray",
@@ -277,7 +277,7 @@ mod tests {
         // Linux has its page, start at sign-in included.
         m.os = crate::os::Os::LINUX;
         let f = form(&Prefs::default(), &m);
-        assert_eq!(f.page_names(), ["Appearance", "Device", "Linux"]);
+        assert_eq!(f.page_names(), ["Appearance", "Device", "Desktop"]);
         for id in [AUTOSTART, START_MIN, TRAY, CLOSE_TRAY, MIN_TRAY] {
             assert_eq!(f.page_of(id), Some(2));
         }
