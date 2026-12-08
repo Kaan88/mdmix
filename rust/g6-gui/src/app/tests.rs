@@ -189,7 +189,22 @@ fn saved_lighting_errors_abort_the_change_and_never_claim_success() {
     });
     let written = ["The saved lighting could not be written: disk full".to_string()];
     assert_eq!(job_toasts(&mut app, Job::SaveLighting), written);
+    assert_eq!(
+        app.model.saved.profiles.len(),
+        1,
+        "a failed save leaves no new profile"
+    );
     assert_eq!(job_toasts(&mut app, Job::DeleteLighting(0)), written);
+    assert_eq!(
+        app.model.saved.profiles.len(),
+        1,
+        "a failed save deletes nothing"
+    );
+    assert_eq!(job_toasts(&mut app, Job::SaveSwatch), written);
+    assert!(
+        app.model.saved.swatches.is_empty(),
+        "a failed save adds no swatch"
+    );
     STORE_FAIL.with(|f| *f.borrow_mut() = StoreFail::default());
 }
 

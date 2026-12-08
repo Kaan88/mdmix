@@ -153,14 +153,13 @@ impl App {
                     self.say(Toast::plain("Pick a colour first."));
                     return;
                 };
+                let before = self.model.saved.clone();
                 if job == Job::SaveSwatch {
                     self.model.saved.add_swatch(c);
                 } else {
                     self.model.saved.remove_swatch(c);
                 }
-                if let Err(t) = self.save_lighting() {
-                    self.say(Toast::plain(t));
-                }
+                self.commit_lighting(before);
             }
             Job::SaveLighting => {
                 if let Err(t) = self.reload_lighting() {
@@ -181,14 +180,17 @@ impl App {
                     period: m.effect.and(m.effect_period),
                     ring: m.status.ring_enabled,
                 };
+                let before = self.model.saved.clone();
                 match self.model.saved.save_profile(p) {
-                    Ok(()) => match self.save_lighting() {
-                        Ok(()) => {
+                    Ok(()) => {
+                        if self.commit_lighting(before) {
                             self.say(Toast::plain(format!("Saved the lighting as {n}.")));
                         }
-                        Err(t) => self.say(Toast::plain(t)),
-                    },
-                    Err(e) => self.say(Toast::plain(e)),
+                    }
+                    Err(e) => {
+                        self.model.saved = before;
+                        self.say(Toast::plain(e));
+                    }
                 }
             }
             Job::DeleteLighting(i) => {
@@ -204,10 +206,10 @@ impl App {
                     return;
                 }
                 if let Some(name) = shown {
+                    let before = self.model.saved.clone();
                     self.model.saved.delete_profile(&name);
-                    match self.save_lighting() {
-                        Ok(()) => self.say(Toast::plain(format!("Deleted {name}."))),
-                        Err(t) => self.say(Toast::plain(t)),
+                    if self.commit_lighting(before) {
+                        self.say(Toast::plain(format!("Deleted {name}.")));
                     }
                 }
             }
@@ -247,6 +249,19 @@ impl App {
                 .map_err(|e| format!("The saved lighting could not be read: {e}"))?;
         }
         Ok(())
+    }
+
+    /// Saves a change made to the store; if the write fails, says why and puts the store back as `before` (what the
+    /// file still holds), so the window doesn't show a change that isn't saved. True when it was written.
+    fn commit_lighting(&mut self, before: g6_device::lighting_store::LightingStore) -> bool {
+        match self.save_lighting() {
+            Ok(()) => true,
+            Err(t) => {
+                self.model.saved = before;
+                self.say(Toast::plain(t));
+                false
+            }
+        }
     }
 
     /// Writes the saved lighting to the per-user data folder; an error says why.
