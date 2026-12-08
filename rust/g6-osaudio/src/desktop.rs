@@ -529,7 +529,11 @@ pub mod xdg {
                         Ok(Outcome::Written) => {
                             report(&format!("launcher entry written for {}", exe.display()))
                         }
-                        Ok(_) => {}
+                        Ok(Outcome::Refused) => report(&format!(
+                            "no launcher entry: this program's path ({}) or name can't go in one",
+                            exe.display()
+                        )),
+                        Ok(Outcome::UpToDate | Outcome::NotOurs | Outcome::SystemHasOne) => {}
                         Err(e) => report(&format!("the launcher entry could not be written: {e}")),
                     }
                 });
