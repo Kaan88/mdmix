@@ -3,6 +3,12 @@
 The starting brief for the session that ports mdmix to macOS, written 2026-12-07 at v0.5.0 (`f/g0-proto`, tagged and
 released on GitHub). Windows is done. macOS comes next and Linux after it, and 1.0 ships once all three are done.
 
+> **Update after 0.6.0.** The macOS port shipped in 0.6.0, and work is now on `main`, not `f/g0-proto`. Since 0.6.0 the
+> window keeps one running copy per user on macOS: a lock file (`instance.lock`, `flock`) in the data folder; a second
+> start reopens the running app and ends; if the lock can't be taken for another reason, the start goes on and the log
+> says why. That code and the other macOS changes since 0.6.0 have not been compiled yet. Start at login is still to
+> do. Linux is next: see `doc/linux.md`. The brief below is kept as it was written.
+
 ## Where things stand
 
 - **Repo:** github.com/Kaan88/mdmix. Work branch `f/g0-proto`; GitHub's default branch `main` is far behind and is not

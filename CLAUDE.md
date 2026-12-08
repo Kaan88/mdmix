@@ -2,7 +2,8 @@
 
 Controls a Creative SoundBlaster X G6 over USB (HID + USB Audio Control). It is a Rust workspace in `rust/` (the
 original Python version was removed on 2026-12-07 and lives in the git history). Layout: `rust/README.md`; plans:
-`doc/rust-port.md`, `doc/gui-plan.md`.
+`doc/rust-port.md`, `doc/gui-plan.md`; Linux: `doc/linux.md`; changes since the last release:
+`doc/releases/unreleased.md`.
 
 ## Commands (run in `rust/`)
 
@@ -37,8 +38,9 @@ never add guessed command bytes.
 - Decoder mode and DAC filter: an older note said they read back as 0 while Direct mode is on, but
   `tests/vectors/status_live.json` contradicts it. Unconfirmed; capture to check.
 - SBX, voice clarity, volume and mixer values: no readback yet.
-- `--toggle-output` in the CLI toggles from a temp file, not from the device. The GUI already uses readback; the CLI
-  could too.
+- Nothing since 0.6.0 has been run on a real G6, and the macOS code changed since 0.6.0 has not been compiled. Linux
+  work starts from `doc/linux.md`.
+- Design items deferred: #25 keyboard access, #26 greyed-out device info in Settings, #27 the Mixer at 760x600.
 
 ## Using the shared toolkit (`Kaan88/markdown-shared-rs`)
 

@@ -22,6 +22,8 @@ Out of scope, as in the Python version: firmware updates, the Speaker Type and B
 
 ## Where it stands
 
+This section is the port's history. For later changes see `doc/releases/` (`unreleased.md` for those since 0.6.0).
+
 Phases 1 and 2 are done (step G0 of `doc/gui-plan.md`), and the HID half of phase 3: the `rust/` workspace has
 `g6-proto`, `g6-device` (HID through `hidapi`), `g6-cli` (binary `g6`) and `g6-testui`, a throwaway egui test
 harness. Build, test and fixture commands are in `rust/README.md`.
@@ -92,10 +94,13 @@ Known differences from Python:
   `NaN`/`Infinity`, integers of any size, error messages), not by `serde_json`. A lone surrogate escape in a profile string
   becomes U+FFFD, where Python keeps the surrogate. Its `repr` in error messages escapes fewer non-printable
   characters than Python's.
-- **`--status` mixer values** come from `g6-osaudio` on Windows; on other platforms `mixer` is `null` (the Linux
-  `amixer` reader is not ported yet).
+- **`--status` mixer values** come from `g6-osaudio` on Windows and macOS; on Linux `mixer` is `null` (the Linux
+  reader is not written yet, see `doc/linux.md`).
 - **Temp directory** for `--toggle-output`: TMPDIR, TEMP, TMP, then the OS default, without Python's check that
-  the directory is writable.
+  the directory is writable. Unlike Python, the toggle now goes away from the output the G6 reports; the temp file is
+  only a fallback when the G6 can't be read.
+- **Checks before writing** (since 0.6.0, unlike Python): every option's value is checked before the first write,
+  and `--status` exits with 1 when the G6 answers none of its queries or the read fails part way.
 - **Lighting effects** without `--dry-run` run on the device; the music meter is `g6-osaudio`'s
   `open_output_meter` (Windows only). The Ctrl+C path is tested with a fake clock and a recording transport
   only, never on the device.
