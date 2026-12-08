@@ -134,8 +134,22 @@ needed.
 - **No mixer** says why: the window's mixer note shows the reason (no G6 card, `amixer` not found).
 - **The default flag** asks the sound server: `pactl get-default-sink` / `get-default-source`, then the `alsa.card`
   of that node in `pactl list sinks` / `sources`. Without `pactl` or a server nothing is default. Each `pactl` call
-  gets 3 s; one that hangs is killed and nothing is default. PipeWire watches the hardware mixer, so its own volume
-  follows a write.
+  gets 3 s; one that hangs is killed and nothing is default. The answer is kept for 10 s, so the mixer read after a
+  change doesn't ask again. PipeWire watches the hardware mixer, so its own volume follows a write.
+- **A write reads back only its control** (`amixer cget`), not the whole card.
+
+### Speed (measured on the owner's G6, 2026-12-09)
+
+| Step | Before | After |
+|---|---|---|
+| A full status read over HID (53 queries), which the window makes after every write and, for an output switch, before it too | 2.7 s: each query opened the hidraw node, about 50 ms an open, 0.2-0.4 ms a query | one open (about 50 ms) and about 15 ms of queries |
+| `g6 --status` | 2.8 s | 0.19-0.25 s |
+| The mixer read after a change | 5 subprocesses (`amixer contents`, 4 `pactl`), about 60 ms | `amixer contents`, about 5-10 ms (the `pactl` answer kept 10 s; the first read about 77 ms) |
+| A volume or mute write | 3 `amixer` runs (about 7 ms each) | the same, the read-back being `cget` of that control |
+
+So the slowness was the window's HID status reads, in this program, not the G6: an output switch read the whole
+status two or three times around the switch, each read 2.7 s. `amixer` and `pactl` cost milliseconds. The
+settling waits of the worker (400 ms) run only when the G6 answers a read without its output.
 
 ### The clock source that follows Direct mode
 
@@ -148,8 +162,10 @@ on over HID leaves it on 'DSP Clock', and then ALSA refuses 352.8 kHz and higher
   It is read back. A clock source that is already right is left alone.
 - Before the write, the clock source is left alone, with an error saying why, when more than one G6 is connected
   (two G6 cards in ALSA, or two G6s over HID: nothing tells which card goes with the G6 that got Direct mode), or
-  when the G6, asked once more right after the write, reads the opposite Direct mode (it did not take it). An
-  unanswered ask goes ahead. The Direct mode change itself is sent either way.
+  when the G6 still reads the opposite Direct mode after it settled (it did not take it). Right after a change the
+  G6 answers the old value for a moment, so it is asked up to 10 times, 100 ms apart, until it reads what was sent
+  (41d8700 asked once, and on the owner's G6 turning Direct mode on left the clock on 'DSP Clock'). An unanswered
+  ask goes ahead. The Direct mode change itself is sent either way.
 - A missing control or a failed write (a busy device, say) is an error that says Direct mode was set but the clock
   source was not, with `amixer`'s message. A write `amixer` took that could not be read back says the clock source
   was sent but could not be verified. In `g6` it stops the run, as any failed write does, and the error ends with
@@ -159,15 +175,18 @@ on over HID leaves it on 'DSP Clock', and then ALSA refuses 352.8 kHz and higher
 - `--dry-run` prints the `amixer` command it would run (it reads the clock source, which writes nothing).
 - `g6 --status` shows `clock source (ALSA)` after Direct mode (`clock_source` in `--json`), with a note when it does
   not match Direct mode.
-- **A mismatch at startup is not fixed by itself.** Direct mode set before this change, by SoundBlaster Command on
-  another computer, or with the G6 replugged, can leave the two out of step: Direct mode on with 'DSP Clock' (high
-  rates refused), or off with 'Stereo Direct'. mdmix only acts when it sends a Direct mode change. `g6 --status`
-  shows such a mismatch; the window does not flag it yet. To fix it, send Direct mode again
-  (`g6 --playback-direct-mode Enabled` or `Disabled`).
+- **A mismatch is repaired.** Direct mode set by SoundBlaster Command on another computer, a replugged G6, a failed
+  write or another tool can leave the two out of step: Direct mode on with 'DSP Clock' (high rates refused), or off
+  with 'Stereo Direct'. The window sets the clock to match when a read finds them apart, once per mismatch (a fix
+  that failed is not tried again on every refresh, only after the state changes; the log says what it did). From
+  the command line, send Direct mode again: `g6 --playback-direct-mode Enabled` (or `Disabled`) repairs it, and
+  the `g6 --status` mismatch note names that command.
 - Not known: whether S/PDIF-out Direct mode needs a clock source of its own. It is left alone.
 
 Try it (the owner, with sound playing): `g6 --dry-run --playback-direct-mode Enabled` shows the step, then
-`g6 --playback-direct-mode Enabled && g6 --status`, and play a 352.8 or 384 kHz file.
+`g6 --playback-direct-mode Enabled && g6 --status`, and play a 352.8 or 384 kHz file. To test the round trip:
+`g6 --playback-direct-mode Disabled && g6 --status` (expect 'DSP Clock'), then
+`g6 --playback-direct-mode Enabled && g6 --status` (expect 'Stereo Direct').
 
 ## Plan: what is left
 
