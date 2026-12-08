@@ -1157,6 +1157,33 @@ fn a_cancel_puts_back_a_colour_the_tick_sent() {
     );
 }
 
+/// A drag that went out on another colour, then on the colour from before the open, and held a third back: a cancel
+/// drops the held one from the pending values too, so the row shows what went last and nothing waits on the held one.
+#[test]
+fn a_cancel_drops_a_held_colour_from_pending() {
+    let (mut app, rx) = picker_over_an_effect();
+    let original = intent::rgb_val([12, 34, 56]);
+    app.write_colour(intent::rgb_val([1, 1, 1]), Phase::Drag);
+    std::thread::sleep(crate::desk::THROTTLE);
+    app.write_colour(original, Phase::Drag);
+    app.write_colour(intent::rgb_val([200, 10, 10]), Phase::Drag);
+    while rx.try_recv().is_ok() {}
+    app.close_picker(false);
+    assert_eq!(
+        Setting::Colour.current(&app.desk.shown(&app.model)),
+        Some(original)
+    );
+    assert_eq!(
+        app.desk.pending.get(&Setting::Colour).map(|p| p.val),
+        Some(original)
+    );
+    let back: Vec<Cmd> = rx.try_iter().collect();
+    assert!(
+        matches!(back.as_slice(), [Cmd::Effect(r)] if r.rgb == Some((12, 34, 56))),
+        "{back:?}"
+    );
+}
+
 /// A cancel restarts the effect in the colour it ran in when the picker opened, not the colour picked meanwhile: a
 /// Pulsate with no colour known starts again with none (its red), not in the green that was picked.
 #[test]

@@ -170,9 +170,21 @@ impl Desk {
 
     /// The window stopped a drag without a release (a colour picker closed under the marker it held): a value that
     /// was waiting out the throttle is dropped, so it cannot go out after the fact and overwrite what went since.
+    /// The value it held is no longer pending either: the pending value goes back to the drag's last write, or away
+    /// when nothing of the drag went.
     pub fn abandon(&mut self, s: Setting) {
-        if self.held.is_some_and(|h| h.setting == s) {
+        if let Some(h) = self.held.filter(|h| h.setting == s) {
             self.held = None;
+            match h.sent {
+                Some((_, v)) => {
+                    if let Some(p) = self.pending.get_mut(&s) {
+                        p.val = v;
+                    }
+                }
+                None => {
+                    self.pending.remove(&s);
+                }
+            }
         }
         if self.flush.is_some_and(|(fs, _)| fs == s) {
             self.flush = None;
