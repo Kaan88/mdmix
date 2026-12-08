@@ -442,9 +442,9 @@ pub struct Cli {
     #[arg(long, help_heading = SBX, value_name = "{0..100}", value_parser = int_0_100,
           help = "Level of the Smart Volume effect, 0 to 100.")]
     pub sbx_smart_volume_value: Option<i64>,
-    #[arg(long, help_heading = SBX, value_name = "{Night|Loud}", value_parser = ["Night", "Loud", "Normal"],
+    #[arg(long, help_heading = SBX, value_name = "{Night|Loud|Normal}", value_parser = ["Night", "Loud", "Normal"],
           hide_possible_values = true,
-          help = "Use a Smart Volume preset instead of a level; takes precedence over --sbx-smart-volume-value. Normal is accepted too: it goes back to a level, 50 or --sbx-smart-volume-value when given.")]
+          help = "Use a Smart Volume preset instead of a level; takes precedence over --sbx-smart-volume-value. Normal goes back to a level: 50, or --sbx-smart-volume-value when given.")]
     pub sbx_smart_volume_special_value: Option<String>,
     #[arg(long, help_heading = SBX, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true,
