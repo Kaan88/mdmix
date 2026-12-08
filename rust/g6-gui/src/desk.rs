@@ -551,8 +551,14 @@ impl Desk {
             .writes
             .iter()
             .find_map(|w| w.follow_up.clone().map(|t| Toast::about(w.setting, t)));
+        // Linux: a clock source fix the worker made on its own after a read, and that failed (said once).
+        let notice = r
+            .notice
+            .clone()
+            .map(|t| Toast::about(Setting::DirectMode, t));
         let (bad, good) = self.reconcile_rest(m, r, now);
-        let bad = follow_up.or(bad);
+        // Another write's failure is said first, the clock's after it; neither hides the other.
+        let bad = join_toasts(join_toasts(bad, follow_up), notice);
         // A switch this turn failed (or the G6 contradicted) is no longer pending: what was waiting for it goes now.
         let dropped = self.drop_other_output(shown, &[]).or(dropped);
         // The drop is said over a confirmation (the switch's own, say), an error over both.
@@ -957,6 +963,17 @@ impl Desk {
             // Undoing is not undone again; a setting without Undo leaves none behind.
             _ => None,
         };
+    }
+}
+
+/// Two error toasts as one: the first's text, then the second's; about the first's setting. Either alone as it is.
+fn join_toasts(first: Option<Toast>, then: Option<Toast>) -> Option<Toast> {
+    match (first, then) {
+        (Some(a), Some(b)) => Some(Toast {
+            text: format!("{} {}", a.text, b.text),
+            setting: a.setting.or(b.setting),
+        }),
+        (a, b) => a.or(b),
     }
 }
 

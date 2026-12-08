@@ -270,6 +270,7 @@ fn a_read_that_leaves_values_out_is_read_again_quietly() {
         status: Ok(status),
         mixer: None,
         mixer_why: None,
+        notice: None,
         writes: Vec::new(),
         effect_ended: None,
         more: false,
@@ -319,6 +320,7 @@ fn follow_up_reads_wait_for_an_effect_and_one_goes_when_it_stops() {
         status: Ok(status),
         mixer: None,
         mixer_why: None,
+        notice: None,
         writes: Vec::new(),
         effect_ended: None,
         more: false,
@@ -2295,6 +2297,7 @@ fn an_unconfirmed_eq_edit_is_not_judged_against_the_output_switched_to() {
         status: Ok(rig.dev.status.clone()),
         mixer: None,
         mixer_why: None,
+        notice: None,
         writes: Vec::new(),
         effect_ended: None,
         more: false,
@@ -2315,6 +2318,7 @@ fn plain_read(status: DeviceStatus, writes: Vec<WriteOutcome>) -> ReadResult {
         status: Ok(status),
         mixer: None,
         mixer_why: None,
+        notice: None,
         writes,
         effect_ended: None,
         more: false,
@@ -2453,4 +2457,46 @@ fn an_eq_edit_between_two_queued_switches_survives_a_read_from_before_them() {
     assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
     let mem = rig.dev.memory.as_ref().unwrap();
     assert_eq!(mem.get("Headphones"), Some(&Val::On(!on)));
+}
+
+/// A clock source fix the worker made on its own and that failed is said; another write's failure is said first,
+/// with the clock's after it, so neither hides the other.
+#[test]
+fn a_failed_heal_is_said_and_a_follow_up_does_not_hide_another_failure() {
+    let mut rig = Rig::new();
+    let r = ReadResult {
+        user: false,
+        status: Ok(rig.dev.status.clone()),
+        mixer: rig.dev.mixer.clone(),
+        mixer_why: None,
+        notice: Some(
+            "The clock source is 'DSP Clock' with Direct mode on, and it could not be set.".into(),
+        ),
+        writes: Vec::new(),
+        effect_ended: None,
+        more: false,
+    };
+    let t = rig.desk.reconcile(&mut rig.m, r, rig.t).expect("a toast");
+    assert!(
+        t.text.starts_with("The clock source is 'DSP Clock'"),
+        "{}",
+        t.text
+    );
+    let joined = super::join_toasts(
+        Some(Toast::plain("EQ was not changed: busy.")),
+        Some(Toast::plain(
+            "Direct mode was turned on on the G6, but the clock source was not set.",
+        )),
+    )
+    .unwrap();
+    assert_eq!(
+        joined.text,
+        "EQ was not changed: busy. Direct mode was turned on on the G6, but the clock source was not set."
+    );
+    assert_eq!(
+        super::join_toasts(None, Some(Toast::plain("x")))
+            .unwrap()
+            .text,
+        "x"
+    );
 }

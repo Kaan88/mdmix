@@ -121,6 +121,8 @@ struct Clocked {
     /// Direct mode answers given first, in order, before `checks.1`.
     reads: Vec<Option<bool>>,
     asked: usize,
+    /// The Direct mode each heal after a read was asked with.
+    heals: Vec<Option<bool>>,
 }
 
 impl Device for Clocked {
@@ -149,6 +151,10 @@ impl Device for Clocked {
     }
     fn hid_g6_count(&mut self) -> Option<usize> {
         self.checks.0
+    }
+    fn heal_clock(&mut self, direct: Option<bool>) -> Option<String> {
+        self.heals.push(direct);
+        None
     }
     fn direct_mode_now(&mut self) -> Option<bool> {
         self.asked += 1;
@@ -180,6 +186,7 @@ fn the_clock_source_follows_direct_mode_after_the_g6() {
         checks: (None, None),
         reads: Vec::new(),
         asked: 0,
+        heals: Vec::new(),
     };
     let r = serve(
         &mut dev,
@@ -213,6 +220,7 @@ fn a_clock_source_that_does_not_follow_is_said_apart_from_the_write() {
         checks: (None, None),
         reads: Vec::new(),
         asked: 0,
+        heals: Vec::new(),
     };
     let r = serve(
         &mut dev,
@@ -239,6 +247,7 @@ fn a_g6_still_settling_is_asked_again_before_the_clock_follows() {
         checks: (Some(1), Some(true)),
         reads: vec![Some(false), Some(false)],
         asked: 0,
+        heals: Vec::new(),
     };
     let r = serve(
         &mut dev,
@@ -255,6 +264,7 @@ fn a_g6_still_settling_is_asked_again_before_the_clock_follows() {
         checks: (Some(1), Some(false)),
         reads: Vec::new(),
         asked: 0,
+        heals: Vec::new(),
     };
     let r = serve(
         &mut dev,
@@ -281,6 +291,7 @@ fn two_g6s_or_a_direct_mode_that_did_not_take_leave_the_clock_alone() {
             checks,
             reads: Vec::new(),
             asked: 0,
+            heals: Vec::new(),
         };
         let r = serve(
             &mut dev,
@@ -1477,4 +1488,28 @@ fn a_write_for_the_output_a_switch_failed_to_reach_is_refused_in_the_next_turn()
         got[0].writes[0].result,
         Err(format!("{NOT_SENT_REPORTS}Speakers"))
     );
+}
+
+/// A turn that sent a Direct mode change doesn't heal from its read-back: the clock followed the write already, and a
+/// read still showing the old Direct mode would turn it back. Any other turn heals from its read.
+#[test]
+fn the_turn_of_a_direct_mode_change_does_not_heal() {
+    let mut dev = Clocked {
+        sent: Vec::new(),
+        follows: Vec::new(),
+        fail: None,
+        checks: (Some(1), None),
+        reads: Vec::new(),
+        asked: 0,
+        heals: Vec::new(),
+    };
+    serve(
+        &mut dev,
+        &direct_write(Setting::DirectMode, Action::DirectMode(true), true),
+    );
+    assert_eq!(dev.follows, [true]);
+    assert!(dev.heals.is_empty(), "{:?}", dev.heals);
+    serve(&mut dev, &direct_write(Setting::Eq, Action::Eq(true), true));
+    // the live sample has Direct mode on
+    assert_eq!(dev.heals, [Some(true)]);
 }

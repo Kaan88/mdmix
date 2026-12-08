@@ -114,6 +114,8 @@ pub struct ReadResult {
     pub mixer: Option<MixerView>,
     /// Why `mixer` is `None`, where the system says (`g6_osaudio::read_mixer_checked`).
     pub mixer_why: Option<String>,
+    /// Something the worker did on its own to say once: Linux's clock source fix that failed.
+    pub notice: Option<String>,
     pub writes: Vec<WriteOutcome>,
     /// The effect stopped by itself (a frame failed: the G6 went away), and why. The window drops its effect.
     pub effect_ended: Option<String>,
@@ -270,8 +272,10 @@ pub trait Device {
     }
     /// After a read: Linux's clock source set to match the Direct mode read, when they disagree, once per
     /// mismatch (`g6_osaudio::clock::Healer`). Nothing elsewhere and in the tests' fakes.
-    fn heal_clock(&mut self, direct: Option<bool>) {
+    /// Returns what to tell the person: a fix that failed, once per mismatch (`None` otherwise).
+    fn heal_clock(&mut self, direct: Option<bool>) -> Option<String> {
         let _ = direct;
+        None
     }
     /// Whether the last read put off probing a format list: the worker reads again once that read was delivered.
     fn formats_put_off(&mut self) -> bool {
@@ -398,6 +402,8 @@ fn serve_checked(
     // The output a switch that went out was to enter, and whether its send failed.
     let mut switched: Option<Output> = None;
     let mut switch_failed = false;
+    // This turn sent a Direct mode change (and the clock followed it).
+    let mut followed = false;
     let writes = q
         .writes
         .iter()
@@ -419,6 +425,7 @@ fn serve_checked(
                         // Linux: the ALSA clock source follows the Direct mode just sent. One that doesn't is said
                         // apart: the Direct mode write itself went out.
                         if let Some(direct) = action.direct_mode_after(&[Batch::Hid(r)]) {
+                            followed = true;
                             let g6s = dev.hid_g6_count();
                             // a G6 still settling can answer the old Direct mode for a moment: asked again
                             let mut now = dev.direct_mode_now();
@@ -460,7 +467,9 @@ fn serve_checked(
         })
         .collect::<Vec<_>>();
     let mut status = dev.read();
-    heal(dev, &status);
+    // A turn that sent a Direct mode change has had the clock follow it already: a read right after could still
+    // show the old Direct mode, and healing from it would turn the clock back.
+    let notice = if followed { None } else { heal(dev, &status) };
     // Right after a write, an output switch above all, the G6 can leave a query unanswered while it settles. A
     // read-back without the output is read again, a little later, a few times.
     if !writes.is_empty() {
@@ -521,6 +530,7 @@ fn serve_checked(
         status,
         mixer: dev.mixer(),
         mixer_why: dev.mixer_why(),
+        notice,
         writes,
         effect_ended: None,
         more: false,
@@ -542,9 +552,10 @@ const SETTLE_GAP: Duration = Duration::from_millis(400);
 const SETTLE_GAP: Duration = Duration::from_millis(1);
 
 /// After a read of the G6: Linux's clock source follows the Direct mode read when they disagree (once).
-fn heal(dev: &mut dyn Device, status: &Result<DeviceStatus, String>) {
-    if let Ok(s) = status {
-        dev.heal_clock(s.direct_mode);
+fn heal(dev: &mut dyn Device, status: &Result<DeviceStatus, String>) -> Option<String> {
+    match status {
+        Ok(s) => dev.heal_clock(s.direct_mode),
+        Err(_) => None,
     }
 }
 
@@ -735,6 +746,7 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
                             status: Err(NO_DEVICE.into()),
                             mixer: dev.mixer(),
                             mixer_why: dev.mixer_why(),
+                            notice: None,
                             writes: Vec::new(),
                             effect_ended: None,
                             more: false,
@@ -1097,31 +1109,36 @@ impl Device for RealDevice {
         g6_proto::status::parse_mode_flags(&r).map(|f| f.direct_mode)
     }
 
-    fn heal_clock(&mut self, direct: Option<bool>) {
+    fn heal_clock(&mut self, direct: Option<bool>) -> Option<String> {
+        // Direct mode unknown: nothing to match the clock to, and no amixer run for it.
+        direct?;
         let Some(Ok(now)) = g6_osaudio::clock::read() else {
-            return;
+            return None;
         };
-        let Some(d) = self.healer.after_read(direct, Some(&now.item)) else {
-            return;
-        };
+        let d = self.healer.after_read(direct, Some(&now.item))?;
         let g6s = self.hid_g6_count();
         let done =
             g6_osaudio::clock::guard(d, g6s, None).and_then(|()| g6_osaudio::clock::follow(d));
-        crate::log::append(&match done {
-            Ok(_) => format!(
-                "the clock source was '{}' with Direct mode {}: set to '{}'",
-                now.item,
-                if d { "on" } else { "off" },
-                g6_osaudio::clock::item_for(d)
-            ),
-            Err(e) => format!(
-                "the clock source is '{}' with Direct mode {} and could not be set to '{}' ({}); not tried again until it changes",
-                now.item,
-                if d { "on" } else { "off" },
-                g6_osaudio::clock::item_for(d),
-                e.why
-            ),
-        });
+        let on = if d { "on" } else { "off" };
+        let want = g6_osaudio::clock::item_for(d);
+        match done {
+            Ok(_) => {
+                crate::log::append(&format!(
+                    "the clock source was '{}' with Direct mode {on}: set to '{want}'",
+                    now.item
+                ));
+                None
+            }
+            Err(e) => {
+                let text = format!(
+                    "The clock source is '{}' with Direct mode {on}, and it could not be set to '{want}' ({}).",
+                    now.item, e.why
+                );
+                crate::log::append(&format!("{text} Not tried again until it changes."));
+                // said once: the healer asks again only after the state changed
+                Some(text)
+            }
+        }
     }
 
     fn mixer(&mut self) -> Option<MixerView> {
