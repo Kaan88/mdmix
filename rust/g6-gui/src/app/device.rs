@@ -286,9 +286,15 @@ impl App {
             Ok(cmd) => {
                 // A static colour, or the light going off, stops a running effect before the desk writes. A click on
                 // the colour already set writes nothing, so the effect puts that colour back itself: stopped without
-                // it, the light would stay on whatever frame went last.
-                let mut stops = self.effect_cmds(s, v);
-                self.remember_effect(s, v);
+                // it, the light would stay on whatever frame went last. A colour that doesn't go now (held back by
+                // the throttle, or a drag or release that didn't move) leaves the effect running: the stop goes with
+                // the write when the tick sends it ([`App::send_ticked`]), so the light never sits on a frame.
+                let colour_held = s == Setting::Colour && cmd.is_none() && phase != Phase::Click;
+                let mut stops = Vec::new();
+                if !colour_held {
+                    stops = self.effect_cmds(s, v);
+                    self.remember_effect(s, v);
+                }
                 if cmd.is_none() && phase == Phase::Click && s == Setting::Colour {
                     for c in &mut stops {
                         if let Cmd::StopEffect { restore } = c {

@@ -146,12 +146,20 @@ impl App {
 
     /// Sends what the desk's tick released (a throttled value that waited out its time). A colour that goes while the
     /// picker is open is the picker's: it is recorded as sent, so a cancel puts the colour from before the open back.
+    /// A colour going now stops a running effect first, as one sent at once does ([`App::intent_sent`]).
     pub(super) fn send_ticked(&mut self, cmd: Cmd) {
         if let Cmd::Write(w) = &cmd
             && w.setting == Setting::Colour
-            && let Some(pk) = &mut self.fx.pick
         {
-            pk.sent = Some(w.val);
+            let v = w.val;
+            for stop in self.effect_cmds(Setting::Colour, v) {
+                self.send(stop);
+            }
+            self.remember_effect(Setting::Colour, v);
+            self.sync_meter();
+            if let Some(pk) = &mut self.fx.pick {
+                pk.sent = Some(v);
+            }
         }
         self.send(cmd);
     }

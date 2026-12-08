@@ -1060,3 +1060,45 @@ fn a_cancel_puts_back_a_colour_the_tick_sent() {
         "{back:?}"
     );
 }
+
+/// Accept, or a press on the marker where it stands, with the colour unchanged writes nothing, so the running effect
+/// is left running and remembered: stopping it alone would freeze the light on an effect frame.
+#[test]
+fn an_unchanged_pick_leaves_the_effect_running() {
+    let (mut app, rx) = picker_over_an_effect();
+    let same = intent::rgb_val([12, 34, 56]);
+    app.write_colour(same, Phase::Drag);
+    app.write_colour(same, Phase::Release);
+    app.close_picker(true);
+    let sent: Vec<Cmd> = rx.try_iter().collect();
+    assert!(sent.is_empty(), "{sent:?}");
+    assert_eq!(app.model.effect, Some(Effect::Pulsate));
+    assert_eq!(app.prefs.effect, Some(remembered()));
+}
+
+/// A colour the throttle held back leaves the effect running until the tick sends it; the stop then goes first.
+#[test]
+fn a_throttled_colour_stops_the_effect_when_it_goes() {
+    let (mut app, rx) = picker_over_an_effect();
+    let v = intent::rgb_val([200, 10, 10]);
+    // A first drag goes at once and stops the effect; put the effect back to watch the next, throttled one.
+    app.write_colour(intent::rgb_val([1, 1, 1]), Phase::Drag);
+    while rx.try_recv().is_ok() {}
+    app.model.effect = Some(Effect::Pulsate);
+    app.prefs.effect = Some(remembered());
+    app.write_colour(v, Phase::Drag);
+    assert!(rx.try_recv().is_err(), "held back by the throttle");
+    assert_eq!(app.model.effect, Some(Effect::Pulsate));
+    let later = Instant::now() + crate::desk::THROTTLE * 2;
+    let cmd = app
+        .desk
+        .tick(&app.model, later)
+        .expect("the waiting colour");
+    app.send_ticked(cmd);
+    let sent: Vec<Cmd> = rx.try_iter().collect();
+    assert!(
+        matches!(sent.as_slice(), [Cmd::StopEffect { restore: false }, Cmd::Write(w)] if w.val == v),
+        "{sent:?}"
+    );
+    assert_eq!(app.prefs.effect, None);
+}
