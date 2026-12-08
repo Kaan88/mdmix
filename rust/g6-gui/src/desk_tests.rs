@@ -72,6 +72,12 @@ impl Fake {
 }
 
 impl Device for Fake {
+    fn hid_g6_count(&mut self) -> Option<usize> {
+        Some(1)
+    }
+    fn direct_mode_now(&mut self) -> Option<bool> {
+        self.status.direct_mode
+    }
     fn follow_clock(&mut self, _direct: bool) -> Result<(), g6_osaudio::clock::ClockError> {
         self.clock_fail.clone().map_or(Ok(()), Err)
     }
@@ -1586,6 +1592,7 @@ fn a_clock_source_failure_is_said_as_it_is() {
     rig.dev.clock_fail = Some(ClockError {
         why: "read back failed".into(),
         unverified: true,
+        unconfirmed: None,
     });
     rig.dev.failed_reads = 5;
     rig.click(Setting::DirectMode, Val::On(false));
@@ -2499,4 +2506,35 @@ fn a_failed_heal_is_said_and_a_follow_up_does_not_hide_another_failure() {
             .text,
         "x"
     );
+}
+
+/// An unconfirmed Direct mode change asks for a read of its own, so the worker's heal can set the clock source.
+#[test]
+fn an_unconfirmed_direct_mode_asks_for_a_read_of_its_own() {
+    let mut rig = Rig::new();
+    let r = ReadResult {
+        user: false,
+        status: Ok(rig.dev.status.clone()),
+        mixer: rig.dev.mixer.clone(),
+        mixer_why: None,
+        notice: None,
+        writes: vec![WriteOutcome {
+            setting: Setting::DirectMode,
+            val: Val::On(true),
+            result: Ok(()),
+            follow_up: Some(
+                "Direct mode on was sent to the G6, but it could not be confirmed.".into(),
+            ),
+            recheck: true,
+        }],
+        effect_ended: None,
+        more: false,
+    };
+    rig.desk.reconcile(&mut rig.m, r, rig.t);
+    let due = rig.desk.settle_due().expect("a read is due");
+    assert!(rig.desk.follow_up(rig.t).is_none(), "not before its time");
+    assert!(matches!(
+        rig.desk.follow_up(due),
+        Some(Cmd::Read { user: false })
+    ));
 }

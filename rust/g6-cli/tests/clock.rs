@@ -95,6 +95,8 @@ struct FakeClock {
     /// `direct_reads` (answered first, in order) has run out.
     direct_now: Option<bool>,
     direct_reads: Vec<Option<bool>>,
+    /// With nothing else to answer, the Direct mode just sent (a G6 that took it); off: no answer.
+    echo: bool,
     /// How many times it was asked.
     asked: usize,
     /// How many G6s HID lists (`None`: not told).
@@ -110,6 +112,7 @@ impl FakeClock {
             follows: Vec::new(),
             direct: Some(false),
             direct_now: None,
+            echo: true,
             direct_reads: Vec::new(),
             asked: 0,
             g6s: Some(1),
@@ -141,11 +144,21 @@ impl Env for FakeClock {
     }
     fn read_direct_mode(&mut self) -> Result<Option<bool>, CliError> {
         self.asked += 1;
-        if self.direct_reads.is_empty() {
-            Ok(self.direct_now)
-        } else {
-            Ok(self.direct_reads.remove(0))
+        if !self.direct_reads.is_empty() {
+            return Ok(self.direct_reads.remove(0));
         }
+        if self.direct_now.is_some() || !self.echo {
+            return Ok(self.direct_now);
+        }
+        // a G6 that took what it was sent: the last Direct mode reports in the device's log
+        let hid = self.device.log.borrow().hid.clone();
+        Ok(if hid.ends_with(&commands::direct_mode(true)) {
+            Some(true)
+        } else if hid.ends_with(&commands::direct_mode(false)) {
+            Some(false)
+        } else {
+            self.direct
+        })
     }
     fn hid_g6_count(&mut self) -> Option<usize> {
         self.g6s
@@ -330,6 +343,32 @@ fn direct_mode_on_again_repairs_a_clock_left_on_dsp() {
     assert!(r.is_ok(), "{out}");
     assert_eq!(env.follows, [true]);
     assert!(out.contains("clock source set to 'Stereo Direct'"), "{out}");
+}
+
+/// Fail closed: no Direct mode after the write, or a G6 count that can't be read, leaves the clock alone; the message
+/// says why and names the repair.
+#[test]
+fn an_unconfirmed_direct_mode_or_an_unknown_count_leaves_the_clock() {
+    let mut env = FakeClock::on("DSP Clock");
+    env.echo = false;
+    let e = message(run(&["--playback-direct-mode", "Enabled"], &mut env).0);
+    assert!(
+        e.starts_with("Direct mode on was sent to the G6, but it could not be confirmed (the G6 gave no Direct mode after the write); the clock source was left at 'DSP Clock'."),
+        "{e}"
+    );
+    assert!(
+        e.contains("Send `g6 --playback-direct-mode Enabled` again once the G6 answers, or check with `g6 --status`."),
+        "{e}"
+    );
+    assert!(env.follows.is_empty());
+    assert_eq!(env.asked, g6_osaudio::clock::POLL_TRIES);
+    // the HID change itself went ahead
+    assert_eq!(env.device.log.borrow().hid, commands::direct_mode(true));
+    let mut env = FakeClock::on("DSP Clock");
+    env.g6s = None;
+    let e = message(run(&["--playback-direct-mode", "Enabled"], &mut env).0);
+    assert!(e.contains("could not be counted"), "{e}");
+    assert!(env.follows.is_empty());
 }
 
 #[test]

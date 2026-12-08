@@ -170,12 +170,15 @@ on over HID leaves it on 'DSP Clock', and then ALSA refuses 352.8 kHz and higher
   Direct mode goes off (also when S/PDIF-out Direct turns it off), back to 'DSP Clock'. The write is by control
   name and item name, never by index: `amixer -c <card> cset iface=MIXER,name='Speaker Clock Source' '<item>'`.
   It is read back. A clock source that is already right is left alone.
-- Before the write, the clock source is left alone, with an error saying why, when more than one G6 is connected
-  (two G6 cards in ALSA, or two G6s over HID: nothing tells which card goes with the G6 that got Direct mode), or
-  when the G6 still reads the opposite Direct mode after it settled (it did not take it). Right after a change the
-  G6 answers the old value for a moment, so it is asked up to 10 times, 100 ms apart, until it reads what was sent
-  (41d8700 asked once, and on the owner's G6 turning Direct mode on left the clock on 'DSP Clock'). An unanswered
-  ask goes ahead. The Direct mode change itself is sent either way.
+- The clock follows only when it is sure (fail closed, `clock::guard`): one G6 (the count over HID is one, several
+  or unknown; several and unknown both refuse, as do two G6 cards in ALSA), and that G6 reads back the Direct mode
+  that was sent. Right after a change the G6 answers the old value, or nothing, for a moment, so it is asked up to
+  10 times, 100 ms apart, until it reads what was sent (41d8700 asked once, and on the owner's G6 turning Direct mode
+  on left the clock on 'DSP Clock'). Still the opposite: it did not take it. Still no answer: "Direct mode on was
+  sent to the G6, but it could not be confirmed (...); the clock source was left at 'DSP Clock'." In `g6` the message
+  names the repair (`g6 --playback-direct-mode Enabled` again, or `g6 --status` to check); the window reads again in
+  a turn of its own a moment later, whose heal sets the clock once Direct mode reads back. The Direct mode change
+  itself is sent either way.
 - A missing control or a failed write (a busy device, say) is an error that says Direct mode was set but the clock
   source was not, with `amixer`'s message. A write `amixer` took that could not be read back says the clock source
   was sent but could not be verified. In `g6` it stops the run, as any failed write does, and the error ends with

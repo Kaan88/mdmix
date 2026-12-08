@@ -874,23 +874,22 @@ pub fn follow_clock(
         }
         return Ok(());
     }
-    // More than one G6, or one that still reads the opposite Direct mode after settling: the clock source is
-    // left alone. A G6 right after the write can answer the old value for a moment, so it is asked again a few
-    // times; an unanswered ask goes ahead.
-    let checked = match now {
-        Ok(_) => {
+    // Fail closed (`clock::guard`): the clock source follows only one G6 that reads back what was sent. A G6 right
+    // after the write can answer the old value, or nothing, for a moment, so it is asked again a few times.
+    let checked = match &now {
+        Ok(current) => {
             let g6s = env.hid_g6_count();
             let mut reads = env.read_direct_mode().ok().flatten();
             for _ in 1..clock::POLL_TRIES {
-                if reads != Some(!direct) {
+                if reads == Some(direct) {
                     break;
                 }
                 env.sleep(clock::POLL_GAP.as_secs_f64());
                 reads = env.read_direct_mode().ok().flatten();
             }
-            clock::guard(direct, g6s, reads)
+            clock::guard(direct, g6s, reads, Some(&current.item))
         }
-        Err(e) => Err(clock::ClockError::not_set(e)),
+        Err(e) => Err(clock::ClockError::not_set(e.clone())),
     };
     match checked.and_then(|()| env.follow_clock_source(direct)) {
         Ok(Some(card)) => writeln!(
@@ -899,6 +898,13 @@ pub fn follow_clock(
             clock::command(card, want)
         )?,
         Ok(None) => writeln!(io.out, "{os}: clock source already '{want}'")?,
+        Err(e) if e.unconfirmed.is_some() => {
+            return Err(CliError::Msg(format!(
+                "{} Send `g6 --playback-direct-mode {}` again once the G6 answers, or check with `g6 --status`.",
+                clock::failure(direct, &e),
+                if direct { "Enabled" } else { "Disabled" }
+            )));
+        }
         Err(e) => return Err(CliError::Msg(clock::failure(direct, &e))),
     }
     Ok(())

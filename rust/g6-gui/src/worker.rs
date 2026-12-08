@@ -102,6 +102,9 @@ pub struct WriteOutcome {
     /// The write went out, but a step after it failed: Linux's ALSA clock source after a Direct mode change. Said as
     /// it is, apart from the write's own result (which settles through the read-back).
     pub follow_up: Option<String>,
+    /// The G6 did not confirm the Direct mode it was sent, so the clock source was left alone: read again in a turn
+    /// of its own, whose heal sets it once Direct mode reads back.
+    pub recheck: bool,
 }
 
 /// What a turn of the worker gave: the writes it sent, then the status read after them (or why there isn't one), and
@@ -270,6 +273,10 @@ pub trait Device {
     fn direct_mode_now(&mut self) -> Option<bool> {
         None
     }
+    /// Linux: the clock source's item now, for a message (`g6_osaudio::clock::read`); `None` where not told.
+    fn clock_item(&mut self) -> Option<String> {
+        None
+    }
     /// After a read: Linux's clock source set to match the Direct mode read, when they disagree, once per
     /// mismatch (`g6_osaudio::clock::Healer`). Nothing elsewhere and in the tests' fakes.
     /// Returns what to tell the person: a fix that failed, once per mismatch (`None` otherwise).
@@ -409,6 +416,7 @@ fn serve_checked(
         .iter()
         .map(|w| {
             let mut follow_up = None;
+            let mut recheck = false;
             let result = match &w.target {
                 _ if blocked.is_some() => Err(blocked.unwrap_or_default().to_string()),
                 _ if dev.leaving() => Err(NOT_SENT_LEAVING.into()),
@@ -427,19 +435,23 @@ fn serve_checked(
                         if let Some(direct) = action.direct_mode_after(&[Batch::Hid(r)]) {
                             followed = true;
                             let g6s = dev.hid_g6_count();
-                            // a G6 still settling can answer the old Direct mode for a moment: asked again
+                            // a G6 still settling can answer the old Direct mode, or nothing, for a moment: asked
+                            // again until it reads what was sent
                             let mut now = dev.direct_mode_now();
                             for _ in 1..g6_osaudio::clock::POLL_TRIES {
-                                if now != Some(!direct) {
+                                if now == Some(direct) {
                                     break;
                                 }
                                 thread::sleep(CLOCK_POLL_GAP);
                                 now = dev.direct_mode_now();
                             }
-                            follow_up = g6_osaudio::clock::guard(direct, g6s, now)
-                                .and_then(|()| dev.follow_clock(direct))
-                                .err()
-                                .map(|e| g6_osaudio::clock::failure(direct, &e));
+                            let current = dev.clock_item();
+                            let err =
+                                g6_osaudio::clock::guard(direct, g6s, now, current.as_deref())
+                                    .and_then(|()| dev.follow_clock(direct))
+                                    .err();
+                            recheck = err.as_ref().is_some_and(|e| e.unconfirmed.is_some());
+                            follow_up = err.map(|e| g6_osaudio::clock::failure(direct, &e));
                         }
                         Ok(())
                     });
@@ -463,6 +475,7 @@ fn serve_checked(
                 val: w.val,
                 result,
                 follow_up,
+                recheck,
             }
         })
         .collect::<Vec<_>>();
@@ -1109,6 +1122,10 @@ impl Device for RealDevice {
         g6_proto::status::parse_mode_flags(&r).map(|f| f.direct_mode)
     }
 
+    fn clock_item(&mut self) -> Option<String> {
+        g6_osaudio::clock::read()?.ok().map(|c| c.item)
+    }
+
     fn heal_clock(&mut self, direct: Option<bool>) -> Option<String> {
         // Direct mode unknown: nothing to match the clock to, and no amixer run for it.
         direct?;
@@ -1117,8 +1134,8 @@ impl Device for RealDevice {
         };
         let d = self.healer.after_read(direct, Some(&now.item))?;
         let g6s = self.hid_g6_count();
-        let done =
-            g6_osaudio::clock::guard(d, g6s, None).and_then(|()| g6_osaudio::clock::follow(d));
+        let done = g6_osaudio::clock::guard(d, g6s, Some(d), Some(&now.item))
+            .and_then(|()| g6_osaudio::clock::follow(d));
         let on = if d { "on" } else { "off" };
         let want = g6_osaudio::clock::item_for(d);
         match done {

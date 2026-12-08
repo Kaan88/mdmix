@@ -117,6 +117,9 @@ pub struct Desk {
     /// A read-back's output was doubted (`doubt_output`): a read of its own, at this time, to settle it. It waits
     /// neither for a lighting effect nor for the quiet refreshes' count: the output switch must not stay wrong.
     output_check: Option<Instant>,
+    /// Linux: a Direct mode change the G6 did not confirm left the clock source alone; a read of its own, at this time,
+    /// lets the worker's heal set it once Direct mode reads back (a turn with the write never heals).
+    clock_check: Option<Instant>,
 }
 
 /// How many quiet reads a status that leaves values out gets before the kept values are left as they are.
@@ -556,6 +559,9 @@ impl Desk {
             .notice
             .clone()
             .map(|t| Toast::about(Setting::DirectMode, t));
+        if r.writes.iter().any(|w| w.recheck) {
+            self.clock_check = Some(now + SETTLE_AT[0]);
+        }
         let (bad, good) = self.reconcile_rest(m, r, now);
         // Another write's failure is said first, the clock's after it; neither hides the other.
         let bad = join_toasts(join_toasts(bad, follow_up), notice);
@@ -869,7 +875,7 @@ impl Desk {
         // Only the quiet refresh waits for an effect; the settle reads after the user's own writes and their
         // give-up run on.
         let mut due: Option<Instant> = self.refresh_at.filter(|_| !self.hold);
-        if let Some(at) = self.output_check {
+        for at in [self.output_check, self.clock_check].into_iter().flatten() {
             due = Some(due.map_or(at, |d| d.min(at)));
         }
         for st in self.settling.values() {
@@ -906,6 +912,10 @@ impl Desk {
         let mut due = false;
         if self.output_check.is_some_and(|at| now >= at) {
             self.output_check = None;
+            due = true;
+        }
+        if self.clock_check.is_some_and(|at| now >= at) {
+            self.clock_check = None;
             due = true;
         }
         if !self.hold && self.refresh_at.is_some_and(|at| now >= at) {

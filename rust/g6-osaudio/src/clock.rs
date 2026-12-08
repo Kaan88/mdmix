@@ -53,6 +53,9 @@ pub struct ClockError {
     pub why: String,
     /// The write went out and `amixer` took it, but reading it back failed: it may well be set.
     pub unverified: bool,
+    /// Left alone because the G6 did not confirm the Direct mode it was sent (no answer after settling): the
+    /// clock source's item then, where known. The next read that gives Direct mode repairs it (the window's heal).
+    pub unconfirmed: Option<Option<String>>,
 }
 
 impl ClockError {
@@ -61,6 +64,16 @@ impl ClockError {
         ClockError {
             why: why.into(),
             unverified: false,
+            unconfirmed: None,
+        }
+    }
+
+    /// Left alone because the G6 did not confirm Direct mode; `left_at` is the clock source's item, where known.
+    pub fn unconfirmed(why: impl Into<String>, left_at: Option<&str>) -> ClockError {
+        ClockError {
+            why: why.into(),
+            unverified: false,
+            unconfirmed: Some(left_at.map(str::to_string)),
         }
     }
 }
@@ -75,6 +88,14 @@ impl From<String> for ClockError {
 /// be seen to).
 pub fn failure(direct: bool, e: &ClockError) -> String {
     let (on, item, why) = (if direct { "on" } else { "off" }, item_for(direct), &e.why);
+    if let Some(left) = &e.unconfirmed {
+        let left = left
+            .as_deref()
+            .map_or_else(|| "as it was".to_string(), |l| format!("at '{l}'"));
+        return format!(
+            "Direct mode {on} was sent to the G6, but it could not be confirmed ({why}); the clock source was left {left}."
+        );
+    }
     if e.unverified {
         return format!(
             "Direct mode was turned {on} on the G6 and the clock source was sent '{item}', but it could not be verified ({why}). `g6 --status` shows it."
@@ -122,18 +143,36 @@ impl Healer {
 }
 
 /// The checks before the clock source is changed for a Direct mode change to `want`, from what was read of the
-/// G6s over HID: how many there are (`None`: not told) and the Direct mode the G6 reads now (`None`: not told).
-/// With more than one G6 nothing tells which one's card goes with the G6 that got Direct mode; a G6 that reads the
-/// opposite of what was just sent did not take it. Either way the clock source is left alone.
+/// G6s over HID: how many there are (one, several, or `None`, unknown) and the Direct mode the G6 reads now after
+/// settling (`None`: no answer). They fail closed: the clock source changes only for one G6 that reads back what was
+/// sent. Several G6s, or a count that can't be read, leave it alone (nothing tells which card goes with the G6 that got
+/// Direct mode); so does a G6 that reads the opposite (it did not take it), or one that gives no answer (unconfirmed;
+/// `current`, the clock source's item now, goes in the message). The window's heal sets it once a later read gives
+/// Direct mode.
 pub fn guard(
     want: bool,
     hid_g6s: Option<usize>,
     direct_now: Option<bool>,
+    current: Option<&str>,
 ) -> Result<(), ClockError> {
-    if let Some(n) = hid_g6s.filter(|n| *n > 1) {
-        return Err(ClockError::not_set(format!(
-            "{n} G6s are connected and mdmix can't tell which one's clock source goes with the one it set, so the clock source was left alone"
-        )));
+    match hid_g6s {
+        None => {
+            return Err(ClockError::not_set(
+                "the connected G6s could not be counted, so the clock source was left alone",
+            ));
+        }
+        Some(n) if n > 1 => {
+            return Err(ClockError::not_set(format!(
+                "{n} G6s are connected and mdmix can't tell which one's clock source goes with the one it set, so the clock source was left alone"
+            )));
+        }
+        Some(_) => {}
+    }
+    if direct_now.is_none() {
+        return Err(ClockError::unconfirmed(
+            "the G6 gave no Direct mode after the write",
+            current,
+        ));
     }
     if direct_now == Some(!want) {
         return Err(ClockError::not_set(format!(
@@ -247,6 +286,7 @@ pub(crate) fn follow_with(alsa: &mut dyn Alsa, direct: bool) -> Result<Option<u3
         (Ok(()), Err(e)) => Err(ClockError {
             why: format!("`{cmd}` ran, but reading it back failed: {e}"),
             unverified: true,
+            unconfirmed: None,
         }),
     }
 }
@@ -352,17 +392,30 @@ mod tests {
     }
 
     #[test]
-    fn the_guard_refuses_many_g6s_and_a_direct_mode_that_did_not_take() {
-        assert_eq!(guard(true, None, None), Ok(()));
-        assert_eq!(guard(true, Some(1), Some(true)), Ok(()));
-        let e = guard(true, Some(2), Some(true)).unwrap_err();
+    fn the_guard_fails_closed() {
+        // one G6 that reads back what was sent: the clock follows
+        assert_eq!(guard(true, Some(1), Some(true), Some(DSP)), Ok(()));
+        // several, or a count that can't be read: left alone
+        let e = guard(true, Some(2), Some(true), Some(DSP)).unwrap_err();
         assert!(e.why.starts_with("2 G6s are connected"), "{e:?}");
-        let e = guard(true, Some(1), Some(false)).unwrap_err();
+        let e = guard(true, None, Some(true), Some(DSP)).unwrap_err();
+        assert!(e.why.contains("could not be counted"), "{e:?}");
+        assert_eq!(e.unconfirmed, None);
+        // the opposite: it did not take
+        let e = guard(true, Some(1), Some(false), Some(DSP)).unwrap_err();
         assert_eq!(
             e.why,
             "the G6 reads Direct mode off right after it was turned on, so the clock source was left alone"
         );
-        assert!(guard(false, None, Some(true)).is_err());
+        // no answer: unconfirmed, the clock left where it is
+        let e = guard(true, Some(1), None, Some(DSP)).unwrap_err();
+        assert_eq!(e.unconfirmed, Some(Some(DSP.to_string())));
+        assert_eq!(
+            failure(true, &e),
+            "Direct mode on was sent to the G6, but it could not be confirmed (the G6 gave no Direct mode after the write); the clock source was left at 'DSP Clock'."
+        );
+        let e = guard(false, Some(1), None, None).unwrap_err();
+        assert!(failure(false, &e).ends_with("the clock source was left as it was."));
     }
 
     #[test]

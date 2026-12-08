@@ -158,11 +158,19 @@ impl Device for Clocked {
     }
     fn direct_mode_now(&mut self) -> Option<bool> {
         self.asked += 1;
-        if self.reads.is_empty() {
-            self.checks.1
-        } else {
-            self.reads.remove(0)
+        if !self.reads.is_empty() {
+            return self.reads.remove(0);
         }
+        // with nothing set, a G6 that took the Direct mode it was last sent
+        self.checks.1.or_else(|| {
+            if self.sent.ends_with(&g6_proto::commands::direct_mode(true)) {
+                Some(true)
+            } else if self.sent.ends_with(&g6_proto::commands::direct_mode(false)) {
+                Some(false)
+            } else {
+                None
+            }
+        })
     }
 }
 
@@ -183,7 +191,7 @@ fn the_clock_source_follows_direct_mode_after_the_g6() {
         sent: Vec::new(),
         follows: Vec::new(),
         fail: None,
-        checks: (None, None),
+        checks: (Some(1), None),
         reads: Vec::new(),
         asked: 0,
         heals: Vec::new(),
@@ -217,7 +225,7 @@ fn a_clock_source_that_does_not_follow_is_said_apart_from_the_write() {
         sent: Vec::new(),
         follows: Vec::new(),
         fail: Some("the G6's ALSA card 3 has no 'Speaker Clock Source' control".into()),
-        checks: (None, None),
+        checks: (Some(1), None),
         reads: Vec::new(),
         asked: 0,
         heals: Vec::new(),
@@ -1512,4 +1520,56 @@ fn the_turn_of_a_direct_mode_change_does_not_heal() {
     serve(&mut dev, &direct_write(Setting::Eq, Action::Eq(true), true));
     // the live sample has Direct mode on
     assert_eq!(dev.heals, [Some(true)]);
+}
+
+/// Fail closed: a Direct mode change the G6 doesn't confirm leaves the clock alone and asks for a read of its own;
+/// that read (a turn without the write) heals the clock once Direct mode reads back.
+#[test]
+fn an_unconfirmed_direct_mode_leaves_the_clock_and_the_next_read_heals() {
+    let mut dev = Clocked {
+        sent: Vec::new(),
+        follows: Vec::new(),
+        fail: None,
+        checks: (Some(1), None),
+        reads: vec![None; g6_osaudio::clock::POLL_TRIES],
+        asked: 0,
+        heals: Vec::new(),
+    };
+    let r = serve(
+        &mut dev,
+        &direct_write(Setting::DirectMode, Action::DirectMode(true), true),
+    );
+    assert!(dev.follows.is_empty(), "the clock was left alone");
+    assert!(r.writes[0].recheck);
+    let e = r.writes[0].follow_up.clone().unwrap();
+    assert!(e.contains("could not be confirmed"), "{e}");
+    assert!(dev.heals.is_empty(), "no heal in the write's own turn");
+    // the read of its own: the live sample reads Direct mode on, so the heal gets it
+    let mut q = Queue::default();
+    q.add(Cmd::Read { user: false });
+    serve(&mut dev, &q);
+    assert_eq!(dev.heals, [Some(true)]);
+    // an unknown G6 count refuses too, without a recheck
+    let mut dev = Clocked {
+        sent: Vec::new(),
+        follows: Vec::new(),
+        fail: None,
+        checks: (None, Some(true)),
+        reads: Vec::new(),
+        asked: 0,
+        heals: Vec::new(),
+    };
+    let r = serve(
+        &mut dev,
+        &direct_write(Setting::DirectMode, Action::DirectMode(true), true),
+    );
+    assert!(dev.follows.is_empty());
+    assert!(!r.writes[0].recheck);
+    assert!(
+        r.writes[0]
+            .follow_up
+            .clone()
+            .unwrap()
+            .contains("could not be counted")
+    );
 }
