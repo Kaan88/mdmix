@@ -34,6 +34,10 @@ struct Fake {
     fail_default: Option<&'static str>,
     /// Data source writes after the first are refused.
     source_once: bool,
+    /// A successful `set_default_device` also moves the selected source here (another app racing).
+    default_moves_source: Option<u32>,
+    /// The selected source can't be read until a source is written.
+    source_unread: bool,
     writes: usize,
 }
 
@@ -89,6 +93,8 @@ impl Fake {
             blind_after_write: None,
             fail_default: None,
             source_once: false,
+            default_moves_source: None,
+            source_unread: false,
             writes: 0,
         }
     }
@@ -137,6 +143,9 @@ impl Hal for Fake {
         }
         if self.write()? {
             self.default[idx(flow)] = dev;
+            if let Some(s) = self.default_moves_source {
+                self.source = s;
+            }
         }
         Ok(())
     }
@@ -192,7 +201,7 @@ impl Hal for Fake {
         }
     }
     fn data_source(&mut self, dev: DeviceId, flow: Flow) -> Option<u32> {
-        (dev == G6 && flow == Flow::Recording).then_some(self.source)
+        (dev == G6 && flow == Flow::Recording && !self.source_unread).then_some(self.source)
     }
     fn set_data_source(&mut self, dev: DeviceId, flow: Flow, id: u32) -> Result<(), String> {
         assert_eq!((dev, flow), (G6, Flow::Recording));
@@ -201,6 +210,7 @@ impl Hal for Fake {
             return Err("Core Audio error 'busy'".into());
         }
         if self.write()? {
+            self.source_unread = false;
             self.source = id;
         }
         Ok(())
@@ -426,6 +436,31 @@ fn a_source_that_can_not_be_put_back_is_named() {
         "macOS did not make the G6's SPDIF In the default input (Core Audio error 'nope'). The G6's selected input is now SPDIF In, not Line In: it could not be put back (Core Audio error 'busy')."
     );
     assert_eq!(f.source, 3);
+}
+
+#[test]
+fn a_default_that_took_with_a_moved_source_says_so() {
+    let mut f = Fake::new();
+    f.default_moves_source = Some(1);
+    let e = set_default_endpoint(&mut f, "What U Hear", DefaultRole::Device).unwrap_err();
+    assert_eq!(
+        e,
+        "The G6 is now the default input, but it records from Line In, not What U Hear."
+    );
+    assert_eq!(f.default, [MAC, G6]);
+}
+
+#[test]
+fn an_unknown_old_source_is_not_put_back() {
+    let mut f = Fake::new();
+    f.source_unread = true;
+    f.fail_default = Some("Core Audio error 'nope'");
+    let e = set_default_endpoint(&mut f, "External Mic", DefaultRole::Device).unwrap_err();
+    assert_eq!(
+        e,
+        "macOS did not make the G6's External Mic the default input (Core Audio error 'nope'). The G6's selected input was changed to External Mic; the input selected before is unknown, so it was not put back."
+    );
+    assert_eq!(f.source, 2);
 }
 
 #[test]
