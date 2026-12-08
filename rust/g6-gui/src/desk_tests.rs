@@ -2308,3 +2308,33 @@ fn an_eq_edit_meant_for_a_switch_that_did_not_take_is_refused_in_a_later_turn() 
     );
     assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
 }
+
+#[test]
+fn an_eq_edit_between_two_queued_switches_survives_a_read_from_before_them() {
+    let mut rig = Rig::new();
+    rig.dev.memory = Some(Default::default());
+    rig.dev.status.output = Some("Speakers".into());
+    rig.m.status.output = Some("Speakers".into());
+    let Some(Val::On(on)) = Setting::Eq.current(&rig.m) else {
+        panic!("a switch")
+    };
+    let cmds = [
+        rig.act(Setting::Output, Val::Int(1), Phase::Click),
+        rig.act(Setting::Eq, Val::On(!on), Phase::Click),
+        rig.act(Setting::Output, Val::Int(0), Phase::Click),
+    ];
+    assert_eq!(rig.desk.pending[&Setting::Eq].on, Some(Output::Headphones));
+    // a read from before any of it shows Speakers, where the last switch goes: the EQ is not yet sent, so it stays
+    let early = plain_read(rig.dev.status.clone(), Vec::new());
+    rig.desk.reconcile(&mut rig.m, early, rig.t);
+    assert!(rig.desk.pending.contains_key(&Setting::Eq));
+    rig.run(cmds.into_iter().flatten().collect());
+    let toast = rig.toast.clone().unwrap_or_default();
+    assert!(
+        !toast.contains("not") && !toast.contains("couldn't"),
+        "{toast}"
+    );
+    assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
+    let mem = rig.dev.memory.as_ref().unwrap();
+    assert_eq!(mem.get("Headphones"), Some(&Val::On(!on)));
+}
