@@ -17,7 +17,7 @@ Linux yet: the writes are tested with fakes only.
 | Single instance | A lock file, as on macOS (`instance.lock` in `~/.local/share/g6-gui`). A second start ends with a line in the log; it does not bring the first window forward |
 | Start at sign-in | Settings, Linux page, "Start at sign-in": an XDG autostart entry (`~/.config/autostart/mdmix-g6-gui.desktop`, running `g6-gui --tray`), written and read by `g6_osaudio::desktop`. A program path with a double quote or a line break is refused with a message; the entry's program is compared with this one exactly. Tested on the entry's text only; the file write and a real sign-in are untried |
 | Tray icon | **Untried on a Linux panel.** The window makes no tray icon on Linux yet: `g6_osaudio::desktop::Tray` is Windows only, and the toolkit's StatusNotifierItem tray is not wired in. The tray options are shown, but without an icon they keep the window shown: a `--tray` start (start at sign-in with "Start in the tray") opens the window, closing quits, minimising stays on the taskbar (`App::without_icon`, tested). The same fallback covers a panel with no StatusNotifierItem host once the icon is wired |
-| Window shadow | The toolkit's `shadow::Shadow`, wired as its window host wires it (`g6-gui/src/app/shadow.rs`). KDE Wayland: KWin's shadow protocol, square corners. GNOME, sway, X11, Xwayland, no compositor: no shadow, the window as before. Rounded corners and a shadow on other desktops need the toolkit's client-drawn margin (feature `client-margin`), which needs the owner's patched winit and softbuffer as `[patch.crates-io]` for the whole workspace: not done (see the plan below). `MD_SHADOW=none` or `MDSHARED_NO_SHADOW=1` turn it off; `MDSHARED_SHADOW_LOG=1` logs the route |
+| Window shadow and rounded corners | The toolkit's `shadow::Shadow` on its client-drawn margin (mdshared-ui `client-margin`, Linux only), with the owner's patched winit and softbuffer as `[patch.crates-io]` in `rust/Cargo.toml` (see "Window shadow" below). Seen on this desktop: see "Window shadow" |
 | Packages | The release has a tar.gz with `g6`, `g6-gui` and the udev rule (`tools/release-linux.sh`). No AppImage yet |
 
 ## Build and test
@@ -88,6 +88,11 @@ command that writes to the G6 needs `--dry-run` unless the owner asked for that 
 
 ## Open items
 
+- **Windows and macOS with the patched winit and softbuffer never compiled.** The `[patch.crates-io]` for the
+  window shadow (`rust/Cargo.toml`) replaces winit and softbuffer on every system, though the forks change only
+  Wayland (winit: `set_content_margin`, nothing unless called; softbuffer: `set_premultiplied_alpha`, a no-op off
+  Wayland). This machine has no Windows or macOS target (system Rust, no rustup), so neither was checked here;
+  CI's Windows and macOS jobs are the first build. The shadow code itself is `cfg(target_os = "linux")`.
 - **macOS code since 0.6.0 never compiled.** `g6-osaudio/src/mac.rs` and the macOS parts of `g6-gui` (such as the
   single-instance lock) build only on macOS. They changed after 0.6.0 and have not been built since. A Linux or
   Windows build does not catch their errors; CI's macOS job, or a Mac, will.
@@ -189,6 +194,47 @@ Try it (the owner, with sound playing): `g6 --dry-run --playback-direct-mode Ena
 `g6 --playback-direct-mode Disabled && g6 --status` (expect 'DSP Clock'), then
 `g6 --playback-direct-mode Enabled && g6 --status` (expect 'Stereo Direct').
 
+## Window shadow
+
+`g6-gui/src/app/shadow.rs` wires the toolkit's `mdshared_ui::shadow::Shadow` into g6-gui's own winit loop the way
+the toolkit's window host does under `host-shadow` and as its `docs/LINUX.md` "app-side checklist" asks:
+`prepare_corners` on the attributes (transparent, and on Wayland grown by the margin), `attach_corners` after
+`create_window`, `set_min_content_size(760x600)`, `set_premultiplied_alpha(wants_alpha())` on the softbuffer
+surface, `update` on `Resized`, `ScaleFactorChanged` and `Focused`; the surface (winit's size) and the content
+(`size`, what is drawn) are two sizes, the content is copied to `content_origin` with alpha 0xFF, then
+`paint_frame` and `paint_corners`; the pointer goes through `to_content`, so the resize band outside the content is
+an edge (`window::edge_at` tests `x < EDGE`). The corners follow the "Window corners" setting (default Round). The
+saved window size is the content's.
+
+It needs mdshared-ui's `client-margin` (on for Linux in `g6-gui/Cargo.toml`), g6-gui's feature `client-margin`
+(default; the softbuffer call) and the `[patch.crates-io]` in `rust/Cargo.toml`: winit
+`Kaan88/winit@89ace86e65387b44cec55730e5691e894b451722` and softbuffer
+`Kaan88/softbuffer@dd18fec9d08e2f466c42d4c2cece62aa0ee1eba9`, the revisions the toolkit's docs name ("Both apps pin
+..."). They are in one commit: reverting it goes back to stock crates and KWin's route only (the code builds either
+way).
+
+| Route | Where | Looks |
+|---|---|---|
+| client (Wayland) | every compositor while the corners are rounded (`Auto`, KDE included); `MD_SHADOW=client` | the margin round the content carries the shadow; rounded corners; margin 0 (square) while maximised, fullscreen or tiled |
+| kwin | KDE Wayland with square corners, or `MD_SHADOW=kwin` | KWin draws the shadow outside the window; square |
+| client-x11 | X11 and Xwayland only with `MD_SHADOW=client` | ARGB window with `_GTK_FRAME_EXTENTS`; rounded; the margin stays when maximised (off screen) and when tiled (over the neighbour: the toolkit's known X11 limit) |
+| none | X11 by default, no compositor, `MD_SHADOW=none`, `MDSHARED_NO_SHADOW=1` | the window as before |
+
+`MDSHARED_SHADOW_LOG=1` logs the route taken.
+
+Seen on this desktop (2026-12-09, KDE Plasma Wayland, scale 1; the window launched with scratch settings and
+`MDSHARED_SHADOW_LOG=1`, nothing clicked; screenshots of the active window):
+
+- Auto on Wayland: route `client`, rounded corners, the shadow in the margin round the content.
+- `MD_SHADOW=client` on Wayland: the same.
+- `MD_SHADOW=client` on Xwayland (`WAYLAND_DISPLAY` unset): route `client-x11`, rounded, shadowed; the window is
+  72 px smaller than asked, as the toolkit says of X11 (the window manager takes the request as the whole window).
+  The size kept at closing is then the window's, so it doesn't shrink start after start.
+- Auto on Xwayland: route `none`, the window as before.
+
+Not tried: a drag or a resize from the outer band, maximise, tile and fullscreen (margin 0), a scale change, KWin's
+route (square corners chosen), GNOME, sway, a real X11 session.
+
 ## Plan: what is left
 
 1. **Default device and format** belong to the sound server (PipeWire or PulseAudio), not to ALSA: through
@@ -196,10 +242,8 @@ Try it (the owner, with sound playing): `g6 --dry-run --playback-direct-mode Ena
    through PipeWire's settings or left out. Then `Os::LINUX.endpoint_settings` can come on (the gear also holds the
    balance, which ALSA can do: the two channels of a volume).
 2. **Writes on a real G6:** each volume, mute, monitoring level and the clock source, once, with sound playing.
-3. **The window's shadow beyond KDE, and rounded corners:** the toolkit's client-drawn margin (`client-margin`) with
-   its `[patch.crates-io]` winit and softbuffer forks. The patch applies to every system's build, so it is the
-   owner's call. Then the present copies the content to the margin's offset (alpha 0xFF), the pointer and sizes are
-   mapped back, and `paint_frame`/`paint_corners` draw the margin, as the toolkit's host does (`host/margin.rs`).
+3. **The window's shadow:** tried by a person on GNOME, sway, a real X11 session, a fractional scale, with a drag
+   and a resize from the outer band, maximise, tile and fullscreen (only launched here, nothing clicked).
 4. **The desktop:** wire the toolkit's StatusNotifierItem tray in and try it on a real panel (KDE, GNOME with the
    AppIndicator extension), and a panel without a host (the window must stay reachable); start at sign-in tried at
    a real sign-in; a hand-over to the running copy (the lock only stops a second one); an AppImage.
