@@ -27,6 +27,8 @@ struct Fake {
     silent_output: usize,
     /// The next reads answer the other output, as a G6 settling after a write might.
     wrong_output: usize,
+    /// The next reads leave the EQ switch out, as a G6 still settling can.
+    silent_eq: usize,
     /// The per-output memory: an output switch keeps the EQ of the output it leaves and puts back the one kept for
     /// the output it enters, as the real switch does through `output_memory`. Off unless a test turns it on.
     memory: Option<std::collections::HashMap<String, Val>>,
@@ -47,6 +49,7 @@ impl Fake {
             failed_reads: 0,
             silent_output: 0,
             wrong_output: 0,
+            silent_eq: 0,
             memory: None,
         }
     }
@@ -119,6 +122,10 @@ impl Device for Fake {
             if self.silent_output > 0 {
                 self.silent_output = self.silent_output.saturating_sub(1);
                 s.output = None;
+            }
+            if self.silent_eq > 0 {
+                self.silent_eq -= 1;
+                s.eq_enabled = None;
             }
             if self.wrong_output > 0 {
                 self.wrong_output -= 1;
@@ -2128,4 +2135,51 @@ fn writes_after_a_failed_output_switch_are_not_sent_and_the_switch_is_reported()
         .reconcile(&mut rig.m, first, rig.t)
         .expect("a toast");
     assert!(t.text.starts_with("Output was not changed"), "{}", t.text);
+}
+
+#[test]
+fn an_unconfirmed_eq_edit_is_not_judged_against_the_output_switched_to() {
+    let mut rig = Rig::new();
+    rig.dev.status.output = Some("Speakers".into());
+    rig.m.status.output = Some("Speakers".into());
+    Setting::Eq.put(Val::On(true), &mut rig.m);
+    rig.dev.status = rig.m.status.clone();
+    let mut mem = std::collections::HashMap::new();
+    mem.insert("Headphones".to_string(), Val::On(true));
+    rig.dev.memory = Some(mem);
+    // EQ Off on Speakers: sent, but the read-backs leave the EQ out
+    rig.dev.silent_eq = 1;
+    rig.click(Setting::Eq, Val::On(false));
+    assert_eq!(rig.desk.pending[&Setting::Eq].on, Some(Output::Speakers));
+    assert!(rig.desk.settling.contains_key(&Setting::Eq));
+    // then Headphones, whose own EQ is On
+    rig.later(100);
+    rig.click(Setting::Output, Val::Int(1));
+    let toast = rig.toast.clone().unwrap_or_default();
+    assert!(!toast.contains("was not set"), "{toast}");
+    assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
+    assert!(rig.desk.settling.is_empty());
+    assert_ne!(rig.desk.undo.map(|u| u.setting), Some(Setting::Eq));
+    // the drop alone, with the read showing Headphones, is said neutrally
+    let mut d = Desk::default();
+    let mut m = rig.m.clone();
+    m.status.output = Some("Speakers".into());
+    d.intent(&m, Setting::Eq, Val::On(false), Phase::Click, rig.t)
+        .unwrap();
+    let r = ReadResult {
+        user: false,
+        status: Ok(rig.dev.status.clone()),
+        mixer: None,
+        writes: Vec::new(),
+        effect_ended: None,
+        more: false,
+    };
+    let t = d.reconcile(&mut m, r, rig.t).expect("a toast");
+    assert!(
+        t.text
+            .contains("couldn't be confirmed before the output switch"),
+        "{}",
+        t.text
+    );
+    assert!(d.pending.is_empty());
 }
