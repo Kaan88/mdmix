@@ -172,7 +172,18 @@ impl App {
             return;
         };
         let in_hand = self.desk.dragging() == Some(Setting::Colour);
-        let write = pick::on_close(pk.sent, pk.colour(), pk.original, accept, in_hand);
+        let mut write = pick::on_close(pk.sent, pk.colour(), pk.original, accept, in_hand);
+        // With no colour known before the open, a cancel that restarts an effect puts back the colour that effect
+        // runs in (the worker's red when none is known), so the device, the row and the run agree.
+        if !accept
+            && write.is_none()
+            && pk.sent.is_some()
+            && pk.original.is_none()
+            && let Some(b) = pk.effect_before
+            && b.effect.is_some()
+        {
+            write = Some(intent::rgb_val(b.colour.unwrap_or(intent::RESTORE_DEFAULT)));
+        }
         // A drag left in hand must not send its waiting value after the fact: it would overwrite what goes now.
         self.desk.abandon(Setting::Colour, Instant::now());
         if let Some(v) = write {

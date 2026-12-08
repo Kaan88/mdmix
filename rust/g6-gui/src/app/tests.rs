@@ -1250,9 +1250,20 @@ fn a_cancel_restarts_the_effect_in_its_own_colour() {
     while rx.try_recv().is_ok() {}
     app.close_picker(false);
     let back: Vec<Cmd> = rx.try_iter().collect();
+    let red = intent::rgb_val(intent::RESTORE_DEFAULT);
     assert!(
-        matches!(back.as_slice(), [Cmd::Effect(r)] if r.rgb.is_none() && r.effect == Effect::Pulsate),
+        matches!(
+            back.as_slice(),
+            [Cmd::Write(w), Cmd::Effect(r)]
+                if w.setting == Setting::Colour && w.val == red
+                    && r.rgb.is_none() && r.effect == Effect::Pulsate
+        ),
         "{back:?}"
+    );
+    assert_eq!(
+        Setting::Colour.current(&app.desk.shown(&app.model)),
+        Some(red),
+        "the row shows the red the effect runs in"
     );
 }
 
