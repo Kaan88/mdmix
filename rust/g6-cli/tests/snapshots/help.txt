@@ -154,7 +154,7 @@ SBX effects:
       --sbx-smart-volume-value <{0..100}>
           Level of the Smart Volume effect, 0 to 100.
       --sbx-smart-volume-special-value <{Night|Loud}>
-          Use a Smart Volume preset instead of a level; takes precedence over --sbx-smart-volume-value.
+          Use a Smart Volume preset instead of a level; takes precedence over --sbx-smart-volume-value. Normal is accepted too: it goes back to a level, 50 or --sbx-smart-volume-value when given.
       --sbx-dialog-plus <{Enabled|Disabled}>
           Turn the Dialog+ effect on or off.
       --sbx-dialog-plus-value <{0..100}>

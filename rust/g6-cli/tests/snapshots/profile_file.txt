@@ -18,6 +18,7 @@
     "sbx-smart-volume-value": 74,
     "sbx-dialog-plus": "Disabled",
     "sbx-dialog-plus-value": 50,
+    "sbx-smart-volume-special-value": "Normal",
     "eq": "Disabled",
     "eq-preamp": 0.0,
     "eq-band": [

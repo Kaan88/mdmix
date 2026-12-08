@@ -105,7 +105,7 @@ pub fn profile_from_status(st: &DeviceStatus) -> PyVal {
     if let Some(m) = st
         .smart_volume_mode
         .as_deref()
-        .filter(|m| matches!(*m, "Loud" | "Night"))
+        .filter(|m| matches!(*m, "Normal" | "Loud" | "Night"))
     {
         put("sbx-smart-volume-special-value", PyVal::str(m));
     }
