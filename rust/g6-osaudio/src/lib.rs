@@ -52,6 +52,7 @@ pub const OS_NAME: &str = if cfg!(windows) {
     "this system"
 };
 
+pub mod clock;
 pub mod desktop;
 
 pub mod settings;

@@ -111,6 +111,97 @@ fn spdif_direct_on_turns_direct_off_when_it_was_on() {
     assert_eq!(dev.sent, want);
 }
 
+/// A G6 with Linux's ALSA clock source: records each follow, and fails it when told to.
+struct Clocked {
+    sent: Vec<HidReport>,
+    follows: Vec<bool>,
+    fail: Option<String>,
+}
+
+impl Device for Clocked {
+    fn send(&mut self, _w: &Write, r: &[HidReport]) -> Result<(), String> {
+        self.sent.extend_from_slice(r);
+        Ok(())
+    }
+    fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<DeviceStatus, String> {
+        Ok(sample::live_status())
+    }
+    fn mixer(&mut self) -> Option<MixerView> {
+        None
+    }
+    fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_frames(&mut self) {}
+    fn follow_clock(&mut self, direct: bool) -> Result<(), String> {
+        self.follows.push(direct);
+        self.fail.clone().map_or(Ok(()), Err)
+    }
+}
+
+fn direct_write(setting: Setting, action: Action, on: bool) -> Queue {
+    let mut q = Queue::default();
+    q.add(Cmd::Write(Write {
+        setting,
+        val: Val::On(on),
+        target: Target::Hid(action),
+        on: None,
+    }));
+    q
+}
+
+#[test]
+fn the_clock_source_follows_direct_mode_after_the_g6() {
+    let mut dev = Clocked {
+        sent: Vec::new(),
+        follows: Vec::new(),
+        fail: None,
+    };
+    let r = serve(
+        &mut dev,
+        &direct_write(Setting::DirectMode, Action::DirectMode(true), true),
+    );
+    assert!(r.writes[0].result.is_ok());
+    assert_eq!(dev.sent, g6_proto::commands::direct_mode(true));
+    assert_eq!(dev.follows, [true]);
+    serve(
+        &mut dev,
+        &direct_write(Setting::DirectMode, Action::DirectMode(false), false),
+    );
+    assert_eq!(dev.follows, [true, false]);
+    // S/PDIF-out Direct turns Direct mode off (the live sample has it on): the clock goes back to DSP
+    serve(
+        &mut dev,
+        &direct_write(Setting::SpdifDirect, Action::SpdifOutDirectMode(true), true),
+    );
+    assert_eq!(dev.follows, [true, false, false]);
+    // anything else leaves it alone
+    serve(&mut dev, &direct_write(Setting::Eq, Action::Eq(true), true));
+    assert_eq!(dev.follows.len(), 3);
+}
+
+#[test]
+fn a_clock_source_that_does_not_follow_fails_the_write_saying_direct_mode_was_set() {
+    let mut dev = Clocked {
+        sent: Vec::new(),
+        follows: Vec::new(),
+        fail: Some("the G6's ALSA card 3 has no 'Speaker Clock Source' control".into()),
+    };
+    let r = serve(
+        &mut dev,
+        &direct_write(Setting::DirectMode, Action::DirectMode(true), true),
+    );
+    let e = r.writes[0].result.clone().unwrap_err();
+    assert!(
+        e.starts_with("Direct mode was turned on on the G6, but the clock source was not set to 'Stereo Direct'"),
+        "{e}"
+    );
+    assert_eq!(dev.sent, g6_proto::commands::direct_mode(true));
+}
+
 #[test]
 fn an_output_switch_writes_back_what_was_kept_for_the_output() {
     let mut dev = Remembers {

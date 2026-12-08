@@ -12,6 +12,7 @@ use crate::hid_transport::HidTransport;
 use crate::os_volume::OsVolume;
 use crate::transport::{DryRunTransport, Transport};
 use g6_device::{Hid, Lookup, STATUS_NOT_FOUND, detect_error};
+use g6_osaudio::clock::ClockSource;
 use g6_osaudio::settings::{DefaultRole, OsSettings, SpeakerSetup};
 use g6_osaudio::{Flow, Mixer};
 use g6_proto::model::Output;
@@ -79,6 +80,16 @@ pub trait Env {
     fn os_volume(&mut self, write: &OsVolume) -> Result<(), String> {
         let _ = write;
         Err(OS_NOT_AVAILABLE.into())
+    }
+    /// The G6's ALSA clock source (Linux), which follows Direct mode; `None` where there is none
+    /// (`g6_osaudio::clock::read`).
+    fn read_clock_source(&mut self) -> Option<Result<ClockSource, String>> {
+        None
+    }
+    /// Sets the clock source to go with Direct mode `direct` (`g6_osaudio::clock::follow`).
+    fn follow_clock_source(&mut self, direct: bool) -> Result<Option<u32>, String> {
+        let _ = direct;
+        Ok(None)
     }
     /// The speaker layout options: the Windows speaker setup of the G6 playback endpoint.
     fn set_speaker_setup(&mut self, setup: SpeakerSetup) -> Result<(), String> {
@@ -263,6 +274,14 @@ impl Env for SystemEnv {
 
     fn set_speaker_setup(&mut self, setup: SpeakerSetup) -> Result<(), String> {
         g6_osaudio::settings::set_speaker_setup(setup)
+    }
+
+    fn read_clock_source(&mut self) -> Option<Result<ClockSource, String>> {
+        g6_osaudio::clock::read()
+    }
+
+    fn follow_clock_source(&mut self, direct: bool) -> Result<Option<u32>, String> {
+        g6_osaudio::clock::follow(direct)
     }
 
     fn os_volume(&mut self, write: &OsVolume) -> Result<(), String> {

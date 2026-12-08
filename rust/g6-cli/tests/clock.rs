@@ -1,0 +1,224 @@
+//! Linux's ALSA clock source following Direct mode, against a fake system: what is written, what a dry run says,
+//! what `--status` shows, and the error when the clock source does not follow. Nothing here touches ALSA.
+
+use std::io::Write;
+use std::path::PathBuf;
+
+use g6_cli::env::Env;
+use g6_cli::run::main_with;
+use g6_cli::transport::{RecordingTransport, Transport};
+use g6_cli::{CliError, Io};
+use g6_osaudio::OS_NAME;
+use g6_osaudio::clock::ClockSource;
+use g6_proto::commands;
+use g6_proto::status::DeviceStatus;
+
+/// A G6 on ALSA card 3 whose clock source is `item` (`None`: no clock source to follow, as on Windows).
+struct FakeClock {
+    item: Option<Result<String, String>>,
+    /// The next follow fails with this.
+    fail: Option<String>,
+    follows: Vec<bool>,
+    direct: Option<bool>,
+    device: RecordingTransport,
+}
+
+impl FakeClock {
+    fn on(item: &str) -> FakeClock {
+        FakeClock {
+            item: Some(Ok(item.into())),
+            fail: None,
+            follows: Vec::new(),
+            direct: Some(false),
+            device: RecordingTransport::default(),
+        }
+    }
+}
+
+impl Env for FakeClock {
+    fn open_device(
+        &mut self,
+        _dry_run: bool,
+        _debug: bool,
+        _out: &mut dyn Write,
+    ) -> Result<Box<dyn Transport>, CliError> {
+        Ok(Box::new(self.device.clone()))
+    }
+    fn read_status(&mut self) -> Result<DeviceStatus, CliError> {
+        Ok(DeviceStatus {
+            firmware: Some("2.1.250903.1324".into()),
+            direct_mode: self.direct,
+            ..DeviceStatus::default()
+        })
+    }
+    fn read_clock_source(&mut self) -> Option<Result<ClockSource, String>> {
+        self.item
+            .clone()
+            .map(|r| r.map(|item| ClockSource { card: 3, item }))
+    }
+    fn follow_clock_source(&mut self, direct: bool) -> Result<Option<u32>, String> {
+        self.follows.push(direct);
+        if let Some(e) = self.fail.take() {
+            return Err(e);
+        }
+        let want = g6_osaudio::clock::item_for(direct);
+        if self.item == Some(Ok(want.into())) {
+            return Ok(None);
+        }
+        self.item = Some(Ok(want.into()));
+        Ok(Some(3))
+    }
+    fn toggle_state_path(&self) -> PathBuf {
+        unreachable!()
+    }
+    fn monotonic(&mut self) -> f64 {
+        0.0
+    }
+    fn sleep(&mut self, _seconds: f64) {}
+    fn output_meter(&mut self) -> Option<Box<dyn FnMut() -> f64>> {
+        None
+    }
+}
+
+fn run(args: &[&str], env: &mut FakeClock) -> (Result<(), CliError>, String) {
+    let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let r = main_with(
+        &argv,
+        env,
+        &mut Io {
+            out: &mut out,
+            err: &mut err,
+        },
+    );
+    (r, String::from_utf8(out).unwrap())
+}
+
+fn message(r: Result<(), CliError>) -> String {
+    match r {
+        Err(CliError::Msg(m)) => m,
+        other => panic!("not an error message: {other:?}"),
+    }
+}
+
+#[test]
+fn direct_mode_on_sets_stereo_direct_after_the_g6() {
+    let mut env = FakeClock::on("DSP Clock");
+    let (r, out) = run(&["--playback-direct-mode", "Enabled"], &mut env);
+    assert!(r.is_ok(), "{out}");
+    assert_eq!(env.device.log.borrow().hid, commands::direct_mode(true));
+    assert_eq!(env.follows, [true]);
+    assert!(
+        out.ends_with(&format!(
+            "{OS_NAME}: clock source set to 'Stereo Direct' (amixer -c 3 cset iface=MIXER,name='Speaker Clock Source' 'Stereo Direct')\n"
+        )),
+        "{out}"
+    );
+}
+
+#[test]
+fn direct_mode_off_sets_dsp_clock_and_a_right_one_is_left() {
+    let mut env = FakeClock::on("Stereo Direct");
+    let (r, out) = run(&["--playback-direct-mode", "Disabled"], &mut env);
+    assert!(r.is_ok(), "{out}");
+    assert_eq!(env.item, Some(Ok("DSP Clock".into())));
+    let (r, out) = run(&["--playback-direct-mode", "Disabled"], &mut env);
+    assert!(r.is_ok(), "{out}");
+    assert!(
+        out.ends_with(&format!("{OS_NAME}: clock source already 'DSP Clock'\n")),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_dry_run_prints_the_amixer_step_and_writes_nothing() {
+    let mut env = FakeClock::on("DSP Clock");
+    let (r, out) = run(
+        &["--dry-run", "--playback-direct-mode", "Enabled"],
+        &mut env,
+    );
+    assert!(r.is_ok(), "{out}");
+    assert!(env.follows.is_empty());
+    assert!(
+        out.contains(
+            "dry run: would run amixer -c 3 cset iface=MIXER,name='Speaker Clock Source' 'Stereo Direct'\n"
+        ),
+        "{out}"
+    );
+    let (_, out) = run(
+        &["--dry-run", "--playback-direct-mode", "Disabled"],
+        &mut env,
+    );
+    assert!(
+        out.contains("dry run: the clock source (Speaker Clock Source) is already 'DSP Clock'\n"),
+        "{out}"
+    );
+    assert!(env.follows.is_empty());
+}
+
+#[test]
+fn a_clock_source_that_does_not_follow_is_an_error_after_the_g6() {
+    let mut env = FakeClock::on("DSP Clock");
+    env.fail = Some("`amixer ...` failed: Device or resource busy".into());
+    let (r, _) = run(&["--playback-direct-mode", "Enabled"], &mut env);
+    let e = message(r);
+    assert!(
+        e.starts_with("Direct mode was turned on on the G6, but the clock source was not set to 'Stereo Direct' (`amixer ...` failed: Device or resource busy)."),
+        "{e}"
+    );
+    // the G6 got its write first
+    assert_eq!(env.device.log.borrow().hid, commands::direct_mode(true));
+    // a missing control: the read says why, nothing is written
+    let mut env = FakeClock::on("DSP Clock");
+    env.item = Some(Err(
+        "the G6's ALSA card 3 has no 'Speaker Clock Source' control".into(),
+    ));
+    let e = message(run(&["--playback-direct-mode", "Enabled"], &mut env).0);
+    assert!(e.contains("has no 'Speaker Clock Source' control"), "{e}");
+    assert!(env.follows.is_empty());
+}
+
+#[test]
+fn without_a_clock_source_nothing_is_said() {
+    let mut env = FakeClock::on("DSP Clock");
+    env.item = None;
+    let (r, out) = run(&["--playback-direct-mode", "Enabled"], &mut env);
+    assert!(r.is_ok());
+    assert!(!out.contains("clock source"), "{out}");
+    assert!(env.follows.is_empty());
+}
+
+#[test]
+fn spdif_direct_follows_only_when_it_turns_direct_mode_off() {
+    // Direct mode was off: S/PDIF-out Direct sends no Direct mode change, the clock is left alone
+    let mut env = FakeClock::on("Stereo Direct");
+    let (r, out) = run(&["--playback-spdif-out-direct-mode", "Enabled"], &mut env);
+    assert!(r.is_ok(), "{out}");
+    assert!(env.follows.is_empty());
+}
+
+#[test]
+fn status_shows_the_clock_source_and_a_mismatch() {
+    let mut env = FakeClock::on("DSP Clock");
+    env.direct = Some(false);
+    let (_, out) = run(&["--status"], &mut env);
+    assert!(
+        out.contains("  clock source (ALSA)     DSP Clock\n"),
+        "{out}"
+    );
+    env.direct = Some(true);
+    let (_, out) = run(&["--status"], &mut env);
+    assert!(
+        out.contains(
+            "clock source (ALSA)     DSP Clock (does not match direct mode on: ALSA should say 'Stereo Direct')\n"
+        ),
+        "{out}"
+    );
+    let (_, out) = run(&["--status", "--json"], &mut env);
+    assert!(out.contains("\"clock_source\": \"DSP Clock\""), "{out}");
+    env.item = None;
+    let (_, out) = run(&["--status"], &mut env);
+    assert!(!out.contains("clock source"), "{out}");
+    let (_, out) = run(&["--status", "--json"], &mut env);
+    assert!(!out.contains("clock_source"), "{out}");
+}

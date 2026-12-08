@@ -298,6 +298,23 @@ fn output_switch(o: Output, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoErro
 }
 
 impl Action {
+    /// The Direct mode the G6 is left in by this action's `batches`, when they change it: `DirectMode` itself, and
+    /// S/PDIF-out Direct going on when its batch turns Direct mode off too. `None` for everything else. (Linux's
+    /// ALSA clock source follows it.)
+    pub fn direct_mode_after(&self, batches: &[Batch]) -> Option<bool> {
+        match self {
+            Action::DirectMode(on) => Some(*on),
+            Action::SpdifOutDirectMode(true) => {
+                let off = cmd::direct_mode(false);
+                batches
+                    .iter()
+                    .any(|b| matches!(b, Batch::Hid(r) if r.windows(off.len()).any(|w| w == off.as_slice())))
+                    .then_some(false)
+            }
+            _ => None,
+        }
+    }
+
     /// One of the six speaker layout actions, which send nothing.
     pub fn is_speaker_layout(&self) -> bool {
         matches!(
@@ -492,6 +509,25 @@ mod tests {
                 .unwrap_or(false);
             assert_eq!(a.is_usb(), usb, "{a:?}");
         }
+    }
+
+    #[test]
+    fn direct_mode_after_follows_what_the_batches_send() {
+        let after = |a: Action, on: Option<bool>| {
+            let b = a.batches(&mut Direct(on)).unwrap();
+            a.direct_mode_after(&b)
+        };
+        assert_eq!(after(Action::DirectMode(true), None), Some(true));
+        assert_eq!(after(Action::DirectMode(false), None), Some(false));
+        // S/PDIF-out Direct turns Direct mode off only when it was on
+        assert_eq!(
+            after(Action::SpdifOutDirectMode(true), Some(true)),
+            Some(false)
+        );
+        assert_eq!(after(Action::SpdifOutDirectMode(true), Some(false)), None);
+        assert_eq!(after(Action::SpdifOutDirectMode(true), None), None);
+        assert_eq!(after(Action::SpdifOutDirectMode(false), Some(true)), None);
+        assert_eq!(after(Action::Eq(true), None), None);
     }
 
     #[test]

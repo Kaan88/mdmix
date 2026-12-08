@@ -9,7 +9,7 @@ use crate::profile::{
     load_profile_argv, profile_to_argv, profile_to_save, settings_len, write_profile,
 };
 use crate::pyval::decode_text_file;
-use crate::status_fmt::format_status_full;
+use crate::status_fmt::format_status_clock;
 use crate::transport::Transport;
 use crate::{CliError, Io, os_error_text};
 use g6_device::PendingMemory;
@@ -203,10 +203,17 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
         if !unanswered {
             let mixer = env.read_mixer();
             let os = env.read_os_settings();
+            let clock = env.read_clock_source();
             writeln!(
                 io.out,
                 "{}",
-                format_status_full(&status, mixer.as_ref(), os.as_ref(), cli.json)
+                format_status_clock(
+                    &status,
+                    mixer.as_ref(),
+                    os.as_ref(),
+                    clock.as_ref(),
+                    cli.json
+                )
             )?;
         }
         // a read that failed part way leaves gaps: the status is still shown, but the run says so and fails
@@ -660,6 +667,10 @@ pub fn apply_requested_changes(
         for batch in &batches {
             send(device, batch, io.out)?;
         }
+        // Linux: the ALSA clock source follows the Direct mode just sent
+        if let Some(direct) = action.direct_mode_after(&batches) {
+            follow_clock(direct, cli.dry_run, env, io)?;
+        }
         // the switch went out: only now is it recorded
         if let Some(Err(e)) = toggled
             .filter(|_| !cli.dry_run)
@@ -677,6 +688,54 @@ pub fn apply_requested_changes(
                 "warning: the output settings could not be saved ({e}); the switch was sent"
             )?;
         }
+    }
+    Ok(())
+}
+
+/// After Direct mode went to `direct` on the G6: sets the G6's ALSA clock source to the item that goes with it
+/// (Linux; elsewhere there is none and nothing is said). A dry run prints the `amixer` command it would run. A
+/// clock source that can't be read or set fails the run with an error saying Direct mode was set but the clock
+/// source was not.
+pub fn follow_clock(
+    direct: bool,
+    dry_run: bool,
+    env: &mut dyn Env,
+    io: &mut Io,
+) -> Result<(), CliError> {
+    use g6_osaudio::clock;
+    let want = clock::item_for(direct);
+    let Some(now) = env.read_clock_source() else {
+        return Ok(());
+    };
+    let os = g6_osaudio::OS_NAME;
+    if dry_run {
+        match now {
+            Ok(c) if c.item == want => writeln!(
+                io.out,
+                "dry run: the clock source ({}) is already '{want}'",
+                clock::CONTROL
+            )?,
+            Ok(c) => writeln!(
+                io.out,
+                "dry run: would run {}",
+                clock::command(c.card, want)
+            )?,
+            Err(e) => writeln!(
+                io.out,
+                "dry run: would set the clock source ({}) to '{want}', but it can't be read: {e}",
+                clock::CONTROL
+            )?,
+        }
+        return Ok(());
+    }
+    match now.and_then(|_| env.follow_clock_source(direct)) {
+        Ok(Some(card)) => writeln!(
+            io.out,
+            "{os}: clock source set to '{want}' ({})",
+            clock::command(card, want)
+        )?,
+        Ok(None) => writeln!(io.out, "{os}: clock source already '{want}'")?,
+        Err(e) => return Err(CliError::Msg(clock::failure(direct, &e))),
     }
     Ok(())
 }

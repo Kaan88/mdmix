@@ -245,6 +245,12 @@ pub trait Device {
         let _ = (before, target);
         None
     }
+    /// After a write that changed Direct mode: makes the G6's ALSA clock source follow it (Linux,
+    /// `g6_osaudio::clock::follow`; nothing elsewhere and in the tests' fakes).
+    fn follow_clock(&mut self, direct: bool) -> Result<(), String> {
+        let _ = direct;
+        Ok(())
+    }
     /// Whether the last read put off probing a format list: the worker reads again once that read was delivered.
     fn formats_put_off(&mut self) -> bool {
         false
@@ -387,7 +393,17 @@ fn serve_checked(
                 Target::Hid(action) => {
                     let before = read_before(dev, action, wrote);
                     wrote = true;
-                    let result = reports_with(action, before).and_then(|r| dev.send(w, &r));
+                    let result = reports_with(action, before).and_then(|r| {
+                        dev.send(w, &r)?;
+                        // Linux: the ALSA clock source follows the Direct mode just sent; one that doesn't is this
+                        // write's error, saying Direct mode was set
+                        match action.direct_mode_after(&[Batch::Hid(r)]) {
+                            Some(direct) => dev
+                                .follow_clock(direct)
+                                .map_err(|e| g6_osaudio::clock::failure(direct, &e)),
+                            None => Ok(()),
+                        }
+                    });
                     if let Action::SetOutput(to) = action {
                         if result.is_ok() {
                             switched = Some(*to);
@@ -1001,6 +1017,10 @@ impl Device for RealDevice {
 
     fn formats_put_off(&mut self) -> bool {
         std::mem::take(&mut self.probe_put_off)
+    }
+
+    fn follow_clock(&mut self, direct: bool) -> Result<(), String> {
+        g6_osaudio::clock::follow(direct).map(|_| ())
     }
 
     fn mixer(&mut self) -> Option<MixerView> {

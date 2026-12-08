@@ -298,7 +298,7 @@ pub(crate) fn g6_card(alsa: &mut dyn Alsa) -> Result<u32, String> {
 }
 
 /// The G6's card and its controls.
-fn g6_controls(alsa: &mut dyn Alsa) -> Result<(u32, Vec<Control>), String> {
+pub(crate) fn g6_controls(alsa: &mut dyn Alsa) -> Result<(u32, Vec<Control>), String> {
     let card = g6_card(alsa)?;
     let controls = parse_contents(&alsa.contents(card)?);
     Ok((card, controls))
@@ -615,4 +615,4 @@ pub(crate) fn set_monitoring_level(
 
 #[cfg(test)]
 #[path = "alsa_tests.rs"]
-mod tests;
+pub(crate) mod tests;
