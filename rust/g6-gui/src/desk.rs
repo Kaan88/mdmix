@@ -482,33 +482,47 @@ impl Desk {
         {
             self.output_check = Some(now + SETTLE_AT[0]);
         }
+        let shown = Self::shown_on(&r);
+        let dropped = self.drop_other_output(shown);
+        let t = self.reconcile_rest(m, r, now);
+        // A switch this turn failed (or the G6 contradicted) is no longer pending: what was waiting for it goes now.
+        let dropped = self.drop_other_output(shown).or(dropped);
+        t.or(dropped)
+    }
+
+    /// Drops, unjudged, every value kept per output that was sent on another output than the G6 shows, unless a
+    /// switch to that output is still on its way. The neutral notice for the last one dropped.
+    fn drop_other_output(&mut self, shown: Option<Output>) -> Option<Toast> {
+        let shown = shown?;
+        let coming = self
+            .pending
+            .get(&Setting::Output)
+            .and_then(|p| output_of_val(p.val));
+        let gone: Vec<Setting> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.on.is_some_and(|o| o != shown && Some(o) != coming))
+            .map(|(s, _)| *s)
+            .collect();
         let mut dropped = None;
-        if let Some(shown) = Self::shown_on(&r) {
-            let gone: Vec<Setting> = self
-                .pending
-                .iter()
-                .filter(|(_, p)| p.on.is_some_and(|o| o != shown))
-                .map(|(s, _)| *s)
-                .collect();
-            for s in gone {
-                self.pending.remove(&s);
-                self.settling.remove(&s);
-                if self.held.is_some_and(|h| h.setting == s) {
-                    self.held = None;
-                }
-                if self.flush.is_some_and(|(fs, _)| fs == s) {
-                    self.flush = None;
-                }
-                dropped = Some(Toast::about(
-                    s,
-                    format!(
-                        "{} couldn't be confirmed before the output switch.",
-                        s.label()
-                    ),
-                ));
+        for s in gone {
+            self.pending.remove(&s);
+            self.settling.remove(&s);
+            if self.held.is_some_and(|h| h.setting == s) {
+                self.held = None;
             }
+            if self.flush.is_some_and(|(fs, _)| fs == s) {
+                self.flush = None;
+            }
+            dropped = Some(Toast::about(
+                s,
+                format!(
+                    "{} couldn't be confirmed before the output switch.",
+                    s.label()
+                ),
+            ));
         }
-        self.reconcile_rest(m, r, now).or(dropped)
+        dropped
     }
 
     fn reconcile_rest(&mut self, m: &mut Model, r: ReadResult, now: Instant) -> Option<Toast> {

@@ -2183,3 +2183,40 @@ fn an_unconfirmed_eq_edit_is_not_judged_against_the_output_switched_to() {
     );
     assert!(d.pending.is_empty());
 }
+
+fn plain_read(status: DeviceStatus, writes: Vec<WriteOutcome>) -> ReadResult {
+    ReadResult {
+        user: false,
+        status: Ok(status),
+        mixer: None,
+        writes,
+        effect_ended: None,
+        more: false,
+    }
+}
+
+#[test]
+fn a_value_waiting_for_its_switch_is_not_dropped_by_a_read_from_before_it() {
+    let mut rig = Rig::new();
+    rig.dev.status.output = Some("Speakers".into());
+    rig.m.status.output = Some("Speakers".into());
+    let cmds = [
+        rig.act(Setting::Output, Val::Int(1), Phase::Click),
+        rig.act(Setting::Eq, Val::On(false), Phase::Click),
+    ];
+    assert_eq!(rig.desk.pending[&Setting::Eq].on, Some(Output::Headphones));
+    // a read made before the switch went out still shows Speakers: the EQ is still on its way
+    let early = plain_read(rig.dev.status.clone(), Vec::new());
+    let t = rig.desk.reconcile(&mut rig.m, early, rig.t);
+    assert!(rig.desk.pending.contains_key(&Setting::Eq), "{t:?}");
+    // the switch fails: its part alone comes back, and what waited for it goes with it
+    rig.dev.refuse = true;
+    let mut q = Queue::default();
+    for c in cmds.into_iter().flatten() {
+        q.add(c);
+    }
+    let mut results = Vec::new();
+    serve_parts(&mut rig.dev, q, &mut |r| results.push(r));
+    rig.desk.reconcile(&mut rig.m, results.remove(0), rig.t);
+    assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
+}
