@@ -759,6 +759,9 @@ fn claim_single_instance() -> Option<mdshared_app::single_mutex::Guard> {
 /// another copy holds it: it was handed this start (a bundle is reopened, which shows its window) and this start
 /// ends. A lock that can't be taken for another reason (no data folder) lets the start run without one.
 /// Not `mdshared_app::single`, which listens on TCP.
+///
+/// Untested on a Mac so far: a second start while the first is still starting (before its event loop answers a
+/// reopen), a start from outside a bundle (it just ends), and the first copy quitting while a second waits.
 #[cfg(target_os = "macos")]
 fn claim_single_instance_macos() -> Option<Option<std::fs::File>> {
     let Some(dir) = g6_device::data_dir() else {
@@ -775,7 +778,8 @@ fn claim_single_instance_macos() -> Option<Option<std::fs::File>> {
                     .map(std::path::Path::to_path_buf)
             });
             if let Some(b) = bundle {
-                let _ = std::process::Command::new("/usr/bin/open").arg(b).status();
+                // Spawned, not waited for: this start ends at once, and `open` is not held up by it.
+                let _ = std::process::Command::new("/usr/bin/open").arg(b).spawn();
             }
             None
         }
