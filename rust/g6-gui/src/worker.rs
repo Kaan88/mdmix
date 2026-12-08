@@ -46,6 +46,9 @@ pub struct Write {
     pub setting: Setting,
     pub val: Val,
     pub target: Target,
+    /// For a setting the G6 keeps per output: the output the window meant it for. The worker refuses it unsent
+    /// while its last read shows the G6 on the other output.
+    pub on: Option<Output>,
 }
 
 /// What the UI asks of the worker.
@@ -260,6 +263,9 @@ pub trait Device {
     fn switch_sent(&mut self, sent: bool) {
         let _ = sent;
     }
+    /// After an output switch that went out but that the read-back didn't show (still the old output, or the window
+    /// closed first): the memory is kept without a last target.
+    fn switch_unsure(&mut self) {}
 }
 
 /// The window has no toggle and names the output of every preset, so neither question is asked; an output switch
@@ -349,7 +355,21 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
 /// [`serve`], with every write refused unsent when `blocked` says why (an output switch before it failed). Writes
 /// not yet sent when the window starts closing are refused too.
 fn serve_unless(dev: &mut dyn Device, q: &Queue, blocked: Option<&str>) -> ReadResult {
+    serve_checked(dev, q, blocked, None).0
+}
+
+/// [`serve_unless`], also giving back why the later parts of the turn are not to be sent: an output switch that
+/// failed, or that went out but after which the G6 still reports another output.
+fn serve_checked(
+    dev: &mut dyn Device,
+    q: &Queue,
+    blocked: Option<&str>,
+    seen: Option<Output>,
+) -> (ReadResult, Option<String>) {
     let mut wrote = false;
+    // The output a switch that went out was to enter, and whether its send failed.
+    let mut switched: Option<Output> = None;
+    let mut switch_failed = false;
     let writes = q
         .writes
         .iter()
@@ -359,12 +379,25 @@ fn serve_unless(dev: &mut dyn Device, q: &Queue, blocked: Option<&str>) -> ReadR
             result: match &w.target {
                 _ if blocked.is_some() => Err(blocked.unwrap_or_default().to_string()),
                 _ if dev.leaving() => Err(NOT_SENT_LEAVING.into()),
+                // Meant for the output the G6 was last read not to be on (a switch that didn't take, say).
+                _ if w.on.zip(seen).is_some_and(|(on, at)| on != at) => Err(format!(
+                    "{NOT_SENT_REPORTS}{}",
+                    seen.map_or("", Output::name)
+                )),
                 Target::Hid(action) => {
                     let before = read_before(dev, action, wrote);
                     wrote = true;
                     let result = reports_with(action, before).and_then(|r| dev.send(w, &r));
-                    if matches!(action, Action::SetOutput(_)) {
-                        dev.switch_sent(result.is_ok());
+                    if let Action::SetOutput(to) = action {
+                        if result.is_ok() {
+                            switched = Some(*to);
+                        } else {
+                            // A send that failed may still have got its switch report out: the memory is kept, with
+                            // no last target. One that went out is committed once the read-back agrees.
+                            switched = None;
+                            switch_failed = true;
+                            dev.switch_unsure();
+                        }
                     }
                     result
                 }
@@ -390,14 +423,53 @@ fn serve_unless(dev: &mut dyn Device, q: &Queue, blocked: Option<&str>) -> ReadR
             status = dev.read();
         }
     }
-    ReadResult {
+    let mut stop = switch_failed.then(|| NOT_SENT_SWITCH.to_string());
+    if let Some(to) = switched {
+        // A switch that went out but that the read-back doesn't show yet is read again a few times; one the G6
+        // still contradicts after that is taken as not made: its memory is not committed and the later parts,
+        // meant for the output it was to enter, are not sent.
+        let other = |st: &Result<DeviceStatus, String>| match st {
+            Ok(s) => s.output.clone().filter(|o| o != to.name()),
+            Err(_) => None,
+        };
+        let mut cut = false;
+        for _ in 0..SETTLE_TRIES {
+            if other(&status).is_none() {
+                break;
+            }
+            if dev.leaving() {
+                cut = true;
+                break;
+            }
+            thread::sleep(SETTLE_GAP);
+            let again = dev.read();
+            // A read that failed keeps the last answer: it says nothing about the output.
+            if again.as_ref().is_ok_and(|s| s.output.is_some()) || status.is_err() {
+                status = again;
+            }
+        }
+        let shown = status.as_ref().ok().and_then(|s| s.output.as_deref());
+        match other(&status) {
+            // Made only when the G6 is seen on the output it was sent to.
+            None if shown == Some(to.name()) => dev.switch_sent(true),
+            // The window closing cut the re-reads short, or no read gave the output: unknown.
+            None => dev.switch_unsure(),
+            Some(_) if cut => dev.switch_unsure(),
+            Some(o) => {
+                dev.switch_unsure();
+                stop = Some(format!("{NOT_SENT_STILL}{o}"));
+            }
+        }
+    }
+    let r = ReadResult {
         user: q.user,
         status,
         mixer: dev.mixer(),
         writes,
         effect_ended: None,
         more: false,
-    }
+    };
+    (r, stop)
 }
 
 /// How often, and how far apart, a read-back that came without the output is read again.
@@ -535,6 +607,7 @@ fn put_back(dev: &mut dyn Device, rgb: [u8; 3]) {
         setting: Setting::Colour,
         val: rgb_val(rgb),
         target: Target::Hid(action),
+        on: None,
     };
     let _ = dev.send(&w, &reports);
 }
@@ -571,6 +644,8 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
     let mut running: Option<Effector> = None;
     // Whether the G6 was there at the last read or check; `None` before the first.
     let mut there: Option<bool> = None;
+    // The output the last read showed, carried from turn to turn.
+    let mut seen: Option<Output> = None;
     loop {
         match next_wake(rx, running.as_ref()) {
             Wake::Check => {
@@ -653,7 +728,7 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
                 if q.writes.is_empty() && !q.read {
                     continue;
                 }
-                serve_parts(dev, q, &mut |r| hand(deliver, &mut there, r));
+                serve_parts_seen(dev, q, &mut seen, &mut |r| hand(deliver, &mut there, r));
                 // The first read lists the formats in use alone; their probe follows, in a read of its own.
                 if dev.formats_put_off() {
                     let mut again = Queue::default();
@@ -667,20 +742,38 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
 
 /// Serves a turn part by part ([`Queue::split`]). Once an output switch fails, the later parts' writes, meant for the
 /// output it was to enter, are refused unsent; once the window starts closing, no further part is served.
+#[cfg(test)]
 pub fn serve_parts(dev: &mut dyn Device, q: Queue, deliver: &mut dyn FnMut(ReadResult)) {
-    let mut blocked = false;
+    serve_parts_seen(dev, q, &mut None, deliver);
+}
+
+/// [`serve_parts`], with `seen`, the output the worker's last read showed, carried from turn to turn: a write meant
+/// for the other output is refused unsent.
+pub fn serve_parts_seen(
+    dev: &mut dyn Device,
+    q: Queue,
+    seen: &mut Option<Output>,
+    deliver: &mut dyn FnMut(ReadResult),
+) {
+    let mut blocked: Option<String> = None;
     let parts = q.split();
     let last = parts.len().saturating_sub(1);
     for (i, part) in parts.into_iter().enumerate() {
         if dev.leaving() {
             return;
         }
-        let mut r = serve_unless(dev, &part, blocked.then_some(NOT_SENT_SWITCH));
+        let (mut r, stop) = serve_checked(dev, &part, blocked.as_deref(), *seen);
+        if let Ok(Some(o)) = r
+            .status
+            .as_ref()
+            .map(|s| s.output.as_deref().and_then(Output::from_name))
+        {
+            *seen = Some(o);
+        }
         r.more = i < last;
-        blocked |= r
-            .writes
-            .iter()
-            .any(|w| w.setting == Setting::Output && w.result.is_err());
+        if blocked.is_none() {
+            blocked = stop;
+        }
         deliver(r);
     }
 }
@@ -845,6 +938,14 @@ impl Device for RealDevice {
         }
     }
 
+    fn switch_unsure(&mut self) {
+        if let Some(p) = self.pending.take()
+            && let Err(e) = p.commit_unsure()
+        {
+            eprintln!("g6-gui: output settings not saved: {e}");
+        }
+    }
+
     fn switch_sent(&mut self, sent: bool) {
         let pending = self.pending.take();
         if let (true, Some(p)) = (sent, pending)
@@ -957,6 +1058,10 @@ const NO_DEVICE: &str = "No G6 could be found. Is it connected to this computer?
 const NO_ANSWER: &str = "The G6 was found but did not answer.";
 /// Why a write after a failed output switch was not sent: it was meant for the output the switch was to enter.
 pub const NOT_SENT_SWITCH: &str = "not sent: the output switch before it failed";
+/// Followed by the output the G6 was last read on, for a write meant for the other one.
+pub const NOT_SENT_REPORTS: &str = "not sent: the G6 reports ";
+/// Followed by the output the G6 still reports after a switch that went out but didn't take.
+pub const NOT_SENT_STILL: &str = "not sent: the G6 still reports ";
 const NOT_SENT_LEAVING: &str = "not sent: the window is closing";
 
 /// A read where nothing answered is not a status: the G6 was found but said nothing.

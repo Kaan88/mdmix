@@ -72,6 +72,14 @@ impl PendingMemory {
     pub fn commit(self) -> Result<(), String> {
         write_atomic(&self.path, &self.text)
     }
+
+    /// For a switch that went out but that the G6 hasn't been seen to make: the settings kept for the output left
+    /// are written, with no last target, so the next switch takes nothing kept as stale on its account.
+    pub fn commit_unsure(self) -> Result<(), String> {
+        let mut m = Memory::from_text(&self.text);
+        m.last_target = None;
+        write_atomic(&self.path, &m.to_text())
+    }
 }
 
 /// Before a switch to `target`: reads the memory at `path`, keeps the settings `before` shows for the output in
@@ -424,6 +432,27 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_switch_seen_late_keeps_what_the_output_left_had() {
+        let dir = std::env::temp_dir().join(format!("g6-device-unsure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(OUTPUT_MEMORY_FILE);
+        let on = |o: &str, eq: bool| DeviceStatus {
+            output: Some(o.into()),
+            eq_enabled: Some(eq),
+            ..DeviceStatus::default()
+        };
+        // Speakers -> Headphones went out, but the read-back still showed Speakers
+        let (_, pending) = switch_output_memory(&path, &on("Speakers", true), Output::Headphones);
+        pending.commit_unsure().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("last"), "{text}");
+        // the G6 did reach Headphones; the next switch back finds Speakers' settings, not dropped as stale
+        let (restore, _) = switch_output_memory(&path, &on("Headphones", false), Output::Speakers);
+        assert_eq!(restore.and_then(|r| r.eq), Some(true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

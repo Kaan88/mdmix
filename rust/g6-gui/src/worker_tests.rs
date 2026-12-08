@@ -20,6 +20,7 @@ fn w(setting: Setting, val: Val) -> Cmd {
         setting,
         val,
         target: Target::Hid(Action::Eq(true)),
+        on: None,
     })
 }
 
@@ -102,6 +103,7 @@ fn spdif_direct_on_turns_direct_off_when_it_was_on() {
         setting: Setting::SpdifDirect,
         val: Val::On(true),
         target: Target::Hid(Action::SpdifOutDirectMode(true)),
+        on: None,
     }));
     serve(&mut dev, &q);
     let mut want = g6_proto::commands::spdif_direct(true);
@@ -121,6 +123,7 @@ fn an_output_switch_writes_back_what_was_kept_for_the_output() {
         setting: Setting::Output,
         val: Val::Int(1),
         target: Target::Hid(Action::SetOutput(Output::Headphones)),
+        on: None,
     }));
     serve(&mut dev, &q);
     // the memory was handed the read made before the switch
@@ -146,11 +149,13 @@ fn after_another_write_the_output_left_is_read_again_until_two_reads_agree() {
         setting: Setting::Eq,
         val: Val::On(true),
         target: Target::Hid(Action::Eq(true)),
+        on: None,
     }));
     q.add(Cmd::Write(Write {
         setting: Setting::Output,
         val: Val::Int(1),
         target: Target::Hid(Action::SetOutput(Output::Headphones)),
+        on: None,
     }));
     serve(&mut dev, &q);
     assert_eq!(
@@ -199,6 +204,7 @@ fn switch_to_headphones() -> Queue {
         setting: Setting::Output,
         val: Val::Int(1),
         target: Target::Hid(Action::Eq(true)),
+        on: None,
     }));
     q
 }
@@ -248,6 +254,7 @@ fn a_windows_mixer_write_goes_to_the_os_and_not_to_hid() {
         setting: Setting::MasterVolume,
         val: Val::Int(42),
         target: Target::Os(os.clone()),
+        on: None,
     }));
     let r = serve(&mut dev, &q);
     assert_eq!(dev.os_writes, [os]);
@@ -804,6 +811,7 @@ fn output_write(to: Output) -> Cmd {
         setting: Setting::Output,
         val: Val::Int(i64::from(to == Output::Headphones)),
         target: Target::Hid(Action::SetOutput(to)),
+        on: None,
     })
 }
 
@@ -1115,4 +1123,176 @@ fn a_read_back_that_found_no_g6_is_not_read_again() {
     dev.reads = 0;
     let _ = serve(&mut dev, &q);
     assert_eq!(dev.reads, 1 + SETTLE_TRIES);
+}
+
+/// A G6 that takes the switches it is sent, but whose read-back keeps showing the old output for `lag` reads after
+/// each one; it records what was sent and every commit of the per-output memory.
+struct Lagging {
+    shown: Output,
+    target: Output,
+    lag: usize,
+    since: usize,
+    sent: Vec<Setting>,
+    commits: Vec<&'static str>,
+    /// The window starts closing at this read.
+    close_at: Option<usize>,
+    reads: usize,
+    /// The switch's send fails (its report may have gone out all the same).
+    fail_switch: bool,
+    /// After the first read, every read finds the G6 silent.
+    silent_after: bool,
+}
+
+impl Device for Lagging {
+    fn send(&mut self, w: &Write, _r: &[HidReport]) -> Result<(), String> {
+        if let Target::Hid(Action::SetOutput(o)) = &w.target {
+            if self.fail_switch {
+                return Err("the write failed".into());
+            }
+            self.target = *o;
+            self.since = 0;
+        }
+        self.sent.push(w.setting);
+        Ok(())
+    }
+    fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<DeviceStatus, String> {
+        self.reads += 1;
+        self.since += 1;
+        if self.silent_after && self.reads > 1 {
+            return Err(NO_ANSWER.into());
+        }
+        if self.since > self.lag {
+            self.shown = self.target;
+        }
+        let mut s = sample::live_status();
+        s.output = Some(self.shown.name().into());
+        Ok(s)
+    }
+    fn mixer(&mut self) -> Option<MixerView> {
+        None
+    }
+    fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_frames(&mut self) {}
+    fn switch_sent(&mut self, sent: bool) {
+        self.commits.push(if sent { "sent" } else { "dropped" });
+    }
+    fn switch_unsure(&mut self) {
+        self.commits.push("unsure");
+    }
+    fn leaving(&self) -> bool {
+        self.close_at.is_some_and(|c| self.reads >= c)
+    }
+}
+
+fn lagging(lag: usize) -> Lagging {
+    Lagging {
+        shown: Output::Speakers,
+        target: Output::Speakers,
+        lag,
+        since: 0,
+        sent: Vec::new(),
+        commits: Vec::new(),
+        close_at: None,
+        reads: 0,
+        fail_switch: false,
+        silent_after: false,
+    }
+}
+
+fn switch_then_eq() -> Queue {
+    let mut q = Queue::default();
+    q.add(output_write(Output::Headphones));
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(Cmd::Read { user: true });
+    q
+}
+
+#[test]
+fn a_switch_the_read_back_contradicts_blocks_the_later_parts() {
+    let mut dev = lagging(usize::MAX);
+    let mut got = Vec::new();
+    serve_parts(&mut dev, switch_then_eq(), &mut |r| got.push(r));
+    assert_eq!(got.len(), 2);
+    // the switch went out, but the EQ meant for Headphones was not sent and the memory was not committed
+    assert_eq!(dev.sent, [Setting::Output]);
+    // the memory is kept, but with no last target
+    assert_eq!(dev.commits, ["unsure"]);
+    assert_eq!(
+        got[1].writes[0].result,
+        Err(format!("{NOT_SENT_STILL}Speakers"))
+    );
+}
+
+#[test]
+fn a_switch_the_read_back_shows_late_lets_the_later_parts_go() {
+    // the first read and one re-read still show Speakers, then Headphones
+    let mut dev = lagging(2);
+    let mut got = Vec::new();
+    serve_parts(&mut dev, switch_then_eq(), &mut |r| got.push(r));
+    assert_eq!(dev.sent, [Setting::Output, Setting::Eq]);
+    assert_eq!(dev.commits, ["sent"]);
+    assert!(got[1].writes[0].result.is_ok());
+    assert_eq!(
+        got[0].status.as_ref().unwrap().output.as_deref(),
+        Some("Headphones")
+    );
+}
+
+#[test]
+fn a_window_closing_during_the_re_reads_leaves_the_switch_unsure() {
+    let mut dev = lagging(usize::MAX);
+    // one read before the switch, one read-back: then the window closes
+    dev.close_at = Some(2);
+    let mut got = Vec::new();
+    serve_parts(&mut dev, switch_then_eq(), &mut |r| got.push(r));
+    assert_eq!(dev.commits, ["unsure"]);
+    assert_eq!(dev.reads, 2);
+    assert_eq!(dev.sent, [Setting::Output]);
+    assert_eq!(got.len(), 1);
+}
+
+#[test]
+fn a_switch_whose_send_failed_keeps_its_memory_unsure() {
+    let mut dev = lagging(0);
+    dev.fail_switch = true;
+    serve_parts(&mut dev, switch_then_eq(), &mut |_| {});
+    assert_eq!(dev.commits, ["unsure"]);
+}
+
+#[test]
+fn a_switch_no_read_back_shows_is_not_committed_as_made() {
+    // the read before the switch answers; every read-back after it finds the G6 silent
+    let mut dev = lagging(0);
+    dev.silent_after = true;
+    serve_parts(&mut dev, switch_then_eq(), &mut |_| {});
+    assert_eq!(dev.commits, ["unsure"]);
+}
+
+#[test]
+fn a_write_for_the_output_a_switch_failed_to_reach_is_refused_in_the_next_turn() {
+    let mut dev = lagging(usize::MAX);
+    let mut seen = None;
+    let mut q = Queue::default();
+    q.add(output_write(Output::Headphones));
+    serve_parts_seen(&mut dev, q, &mut seen, &mut |_| {});
+    assert_eq!(seen, Some(Output::Speakers));
+    let mut q = Queue::default();
+    q.add(Cmd::Write(Write {
+        setting: Setting::Eq,
+        val: Val::On(true),
+        target: Target::Hid(Action::Eq(true)),
+        on: Some(Output::Headphones),
+    }));
+    let mut got = Vec::new();
+    serve_parts_seen(&mut dev, q, &mut seen, &mut |r| got.push(r));
+    assert_eq!(dev.sent, [Setting::Output]);
+    assert_eq!(
+        got[0].writes[0].result,
+        Err(format!("{NOT_SENT_REPORTS}Speakers"))
+    );
 }

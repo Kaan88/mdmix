@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use crate::intent::{Setting, Val};
 use crate::model::{Conn, Model};
 use crate::worker::{Cmd, ReadResult, Write, WriteOutcome};
+use g6_proto::model::Output;
 use g6_proto::status::DeviceStatus;
 
 /// The least time between two writes of a dragged slider (the mockup's figure; to tune on the device).
@@ -48,6 +49,12 @@ pub struct Pending {
     /// Another control took over from this slider while its gesture was open: its answer says nothing about Undo,
     /// which keeps the step of the control that displaced it.
     pub displaced: bool,
+    /// For a setting the G6 keeps per output (SBX switches, EQ): the output it was sent on, so a read of the other
+    /// output never judges it.
+    pub on: Option<Output>,
+    /// Its write came back sent: only then can a read of another output leave it unconfirmed. One still on its way
+    /// waits for its own outcome (the worker refuses it if the G6 is on the other output).
+    pub out: bool,
 }
 
 /// The slider in hand.
@@ -259,6 +266,8 @@ impl Desk {
                 before,
                 undo,
                 displaced: false,
+                on: self.sent_on(m, s),
+                out: false,
             },
         );
         // A new value replaces whatever the last one was waiting for.
@@ -338,6 +347,7 @@ impl Desk {
             setting: s,
             val: v,
             target,
+            on: self.pending.get(&s).and_then(|p| p.on),
         }))
     }
 
@@ -374,6 +384,31 @@ impl Desk {
         }
         self.sent_now(h.setting, v, now);
         self.send(m, h.setting, v).ok()
+    }
+
+    /// Before an output switch: a value kept per output that still waits (a drag's throttled value, by pointer or by
+    /// keys, or one left to flush) goes now, ahead of the switch, so it lands on the output it was set on.
+    pub fn before_switch(&mut self, m: &Model, now: Instant) -> Option<Cmd> {
+        if let Some((s, v)) = self.flush.filter(|(s, _)| per_output(*s)) {
+            self.flush = None;
+            return self.send_or_drop(m, s, v);
+        }
+        let h = self.held.filter(|h| per_output(h.setting))?;
+        let v = h.waiting?;
+        self.sent_now(h.setting, v, now);
+        self.send_or_drop(m, h.setting, v)
+    }
+
+    /// The write of `v`, or, when it can't be built, its pending value dropped and the reason left as a notice.
+    fn send_or_drop(&mut self, m: &Model, s: Setting, v: Val) -> Option<Cmd> {
+        match self.send(m, s, v) {
+            Ok(c) => Some(c),
+            Err(t) => {
+                self.pending.remove(&s);
+                self.notice = Some(t);
+                None
+            }
+        }
     }
 
     /// A toast the desk left for the window (`tick` can only return a command).
@@ -458,21 +493,113 @@ impl Desk {
         false
     }
 
+    /// The output a write of `s` asked for now goes out on: none for a setting not kept per output; else the output
+    /// a pending switch goes to (it is sent first), or the one in use.
+    fn sent_on(&self, m: &Model, s: Setting) -> Option<Output> {
+        if !per_output(s) {
+            return None;
+        }
+        match self.pending.get(&Setting::Output) {
+            Some(p) => output_of_val(p.val),
+            None => crate::facts::output_of(&m.status),
+        }
+    }
+
+    /// The output a turn shows the G6 on: the read's, or, when the read gave none, that of a switch this turn sent.
+    fn shown_on(r: &ReadResult) -> Option<Output> {
+        match &r.status {
+            Ok(s) if s.output.is_some() => s.output.as_deref().and_then(Output::from_name),
+            _ => r
+                .writes
+                .iter()
+                .rev()
+                .find(|w| w.setting == Setting::Output && w.result.is_ok())
+                .and_then(|w| output_of_val(w.val)),
+        }
+    }
+
     /// A turn of the worker came back: the model takes the read, and each write is settled against it. Returns the
     /// toast to show, if any (an error wins over a confirmation). A read-back that leaves a setting unanswered keeps
     /// its requested value pending and schedules follow-up reads (`follow_up`); nothing is said until one answers.
-    pub fn reconcile(&mut self, m: &mut Model, r: ReadResult, now: Instant) -> Option<Toast> {
-        let why = r.status.as_ref().err().cloned();
-        let wrote = !r.writes.is_empty();
-        let about = r.writes.first().map(|w| w.setting);
-        let mut status = r.status;
-        if let Ok(s) = status.as_mut()
+    /// A value kept per output that is still waiting when the G6 shows the other output is dropped, unjudged.
+    pub fn reconcile(&mut self, m: &mut Model, mut r: ReadResult, now: Instant) -> Option<Toast> {
+        if let Ok(s) = r.status.as_mut()
             && !r.user
             && self.doubt_output(m, s, &r.writes)
         {
             self.output_check = Some(now + SETTLE_AT[0]);
         }
-        m.apply(status, r.mixer);
+        let shown = Self::shown_on(&r);
+        for w in r.writes.iter().filter(|w| w.result.is_ok()) {
+            if let Some(p) = self.pending.get_mut(&w.setting)
+                && p.val == w.val
+            {
+                p.out = true;
+            }
+        }
+        // A write the worker refused (meant for the other output, say) is reported as such, not dropped.
+        let refused: Vec<Setting> = r
+            .writes
+            .iter()
+            .filter(|w| w.result.is_err())
+            .map(|w| w.setting)
+            .collect();
+        let dropped = self.drop_other_output(shown, &refused);
+        let (bad, good) = self.reconcile_rest(m, r, now);
+        // A switch this turn failed (or the G6 contradicted) is no longer pending: what was waiting for it goes now.
+        let dropped = self.drop_other_output(shown, &[]).or(dropped);
+        // The drop is said over a confirmation (the switch's own, say), an error over both.
+        bad.or(dropped).or(good)
+    }
+
+    /// Drops, unjudged, every value kept per output that was sent on another output than the G6 shows, unless a
+    /// switch to that output is still on its way. The neutral notice for the last one dropped.
+    fn drop_other_output(&mut self, shown: Option<Output>, keep: &[Setting]) -> Option<Toast> {
+        let shown = shown?;
+        let coming = self
+            .pending
+            .get(&Setting::Output)
+            .and_then(|p| output_of_val(p.val));
+        let gone: Vec<Setting> = self
+            .pending
+            .iter()
+            .filter(|(s, p)| {
+                p.out && !keep.contains(s) && p.on.is_some_and(|o| o != shown && Some(o) != coming)
+            })
+            .map(|(s, _)| *s)
+            .collect();
+        let mut dropped = None;
+        for s in gone {
+            self.pending.remove(&s);
+            self.settling.remove(&s);
+            if self.held.is_some_and(|h| h.setting == s) {
+                self.held = None;
+            }
+            if self.flush.is_some_and(|(fs, _)| fs == s) {
+                self.flush = None;
+            }
+            dropped = Some(Toast::about(
+                s,
+                format!(
+                    "{} couldn't be confirmed before the output switch.",
+                    s.label()
+                ),
+            ));
+        }
+        dropped
+    }
+
+    /// The rest of [`Desk::reconcile`]: the error toast and the confirmation, apart.
+    fn reconcile_rest(
+        &mut self,
+        m: &mut Model,
+        r: ReadResult,
+        now: Instant,
+    ) -> (Option<Toast>, Option<Toast>) {
+        let why = r.status.as_ref().err().cloned();
+        let wrote = !r.writes.is_empty();
+        let about = r.writes.first().map(|w| w.setting);
+        m.apply(r.status, r.mixer);
         if let Some(why) = why {
             // A Windows mixer write doesn't go through the G6's HID interface: one that Windows took was made, read
             // or not, and is settled against the mixer read like any other.
@@ -558,7 +685,7 @@ impl Desk {
                         reads: 0,
                     });
                 }
-                return bad.or(good);
+                return (bad, good);
             }
             let had = self
                 .pending
@@ -578,15 +705,16 @@ impl Desk {
             }
             return if failed.is_some() || had {
                 let about = failed.or(about);
-                Some(Toast {
+                let t = Toast {
                     text: format!("The G6 is not connected, so the change was not made. {why}"),
                     setting: about,
-                })
+                };
+                (Some(t), None)
             } else if wrote {
-                bad.or(good)
+                (bad, good)
             } else {
                 // A read the user asked for: its answer is the reason.
-                r.user.then(|| Toast::plain(why))
+                (r.user.then(|| Toast::plain(why)), None)
             };
         }
         if !m.stale {
@@ -638,7 +766,7 @@ impl Desk {
         if r.user && bad.is_none() && good.is_none() {
             good = Some(Toast::plain("Status read from the G6."));
         }
-        bad.or(good)
+        (bad, good)
     }
 
     /// One pending value against the model: confirmed, refused, or still unanswered. A readable setting the G6 did
@@ -818,6 +946,31 @@ impl Desk {
             // Undoing is not undone again; a setting without Undo leaves none behind.
             _ => None,
         };
+    }
+}
+
+/// The settings the G6 keeps for each output on its own (`g6_proto::memory`): the SBX switches and the EQ, and the
+/// EQ preset and SBX profile, which are judged against the read of the output in use.
+fn per_output(s: Setting) -> bool {
+    matches!(
+        s,
+        Setting::Sbx
+            | Setting::EffectOn(_)
+            | Setting::Eq
+            | Setting::EqPreset
+            | Setting::EqPreamp
+            | Setting::EqBand(_)
+            | Setting::SbxProfile
+    )
+}
+
+/// The output an output write's value names.
+fn output_of_val(v: Val) -> Option<Output> {
+    match v {
+        Val::Int(i) => crate::facts::OUTPUTS
+            .get(usize::try_from(i).ok()?)
+            .and_then(|n| Output::from_name(n)),
+        Val::On(_) => None,
     }
 }
 
