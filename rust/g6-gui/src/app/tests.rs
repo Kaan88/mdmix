@@ -282,6 +282,21 @@ fn a_default_speed_effect_is_saved_with_its_period() {
     assert_eq!(runs, [Effect::Pulsate.default_period()]);
 }
 
+/// A swatch is saved from the colour the page shows, one still waiting for its read-back included.
+#[test]
+fn a_swatch_is_saved_from_the_shown_colour() {
+    let (mut app, rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    app.model.colour = Some([1, 2, 3]);
+    app.model.effect = None;
+    app.intent(Setting::Colour, intent::rgb_val([10, 20, 30]), Phase::Click);
+    assert!(matches!(rx.try_recv(), Ok(Cmd::Write(_))));
+    app.run_job(Job::SaveSwatch);
+    assert_eq!(app.model.saved.swatches, [[10, 20, 30]]);
+    app.run_job(Job::RemoveSwatch);
+    assert!(app.model.saved.swatches.is_empty());
+}
+
 /// Applying a profile starts its effect at the saved period, and the prefs remember that period.
 #[test]
 fn applying_a_profile_starts_its_effect_at_the_saved_period() {

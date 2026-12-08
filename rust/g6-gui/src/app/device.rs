@@ -150,7 +150,8 @@ impl App {
                     self.say(Toast::plain(t));
                     return;
                 }
-                let Some(c) = self.model.colour else {
+                // The colour the page shows, a write still waiting for its read-back included.
+                let Some(c) = self.desk.shown(&self.model).colour else {
                     self.say(Toast::plain("Pick a colour first."));
                     return;
                 };
