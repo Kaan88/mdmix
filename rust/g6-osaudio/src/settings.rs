@@ -101,27 +101,54 @@ pub fn balance_write(levels: &[f32], balance: i64) -> Result<[f32; 2], String> {
     Ok(balance_levels(loud, balance))
 }
 
-/// Whether Windows now holds `want` (an endpoint id) as the default endpoint in every role asked for: `got` has, per
-/// role set, its name and the default endpoint's id read back (`None`: none could be read).
-pub fn check_defaults(
-    short: &str,
-    want: &str,
-    got: &[(&str, Option<String>)],
-) -> Result<(), String> {
-    let missed: Vec<&str> = got
-        .iter()
-        .filter(|(_, id)| id.as_deref() != Some(want))
-        .map(|(role, _)| *role)
-        .collect();
+/// One default role as `make_default` saw it: the default endpoint's id before and after (`None`: unreadable) and
+/// the `SetDefaultEndpoint` error, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleOutcome {
+    pub role: &'static str,
+    pub before: Option<String>,
+    pub set_error: Option<String>,
+    pub after: Option<String>,
+}
+
+/// Whether Windows now holds `want` (an endpoint id) as the default endpoint in every role asked for, judged by the
+/// ids read back after every role was tried. The `Err` names the roles that changed and those that did not, so a
+/// partial switch is never hidden behind the first failing call.
+pub fn check_defaults(short: &str, want: &str, roles: &[RoleOutcome]) -> Result<(), String> {
+    let is = |id: &Option<String>| id.as_deref() == Some(want);
+    let missed: Vec<&RoleOutcome> = roles.iter().filter(|r| !is(&r.after)).collect();
     if missed.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "Windows took the call but {short} is not the default for the {} role{}.",
-            missed.join(", "),
-            if missed.len() == 1 { "" } else { "s" }
-        ))
+        return Ok(());
     }
+    let names = |v: &[&RoleOutcome]| v.iter().map(|r| r.role).collect::<Vec<_>>().join(", ");
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let changed: Vec<&RoleOutcome> = roles
+        .iter()
+        .filter(|r| is(&r.after) && !is(&r.before))
+        .collect();
+    let errors: Vec<String> = missed
+        .iter()
+        .filter_map(|r| r.set_error.as_ref().map(|e| format!("{}: {e}", r.role)))
+        .collect();
+    let mut msg = format!(
+        "Windows did not make {short} the default for the {} role{}",
+        names(&missed),
+        plural(missed.len())
+    );
+    if !errors.is_empty() {
+        msg += &format!(" ({})", errors.join("; "));
+    }
+    msg += ".";
+    if !changed.is_empty() {
+        msg += &format!(
+            " It is now the default for the {} role{}.",
+            names(&changed),
+            plural(changed.len())
+        );
+    } else {
+        msg += " No role changed.";
+    }
+    Err(msg)
 }
 
 /// The rows `--status` adds to its Mixer section.
@@ -524,28 +551,57 @@ mod tests {
         );
     }
 
+    fn role(
+        role: &'static str,
+        before: Option<&str>,
+        err: Option<&str>,
+        after: Option<&str>,
+    ) -> RoleOutcome {
+        RoleOutcome {
+            role,
+            before: before.map(str::to_string),
+            set_error: err.map(str::to_string),
+            after: after.map(str::to_string),
+        }
+    }
+
     #[test]
     fn defaults_are_judged_by_reading_them_back() {
         let id = "{0.0.0.00000000}.{g6}";
         let ok = [
-            ("console", Some(id.to_string())),
-            ("multimedia", Some(id.to_string())),
+            role("console", None, None, Some(id)),
+            role("multimedia", None, Some("refused"), Some(id)),
         ];
         assert_eq!(check_defaults("Speakers", id, &ok), Ok(()));
-        let half = [
-            ("console", Some(id.to_string())),
-            ("communications", Some("{other}".to_string())),
+        let none = [
+            role("console", None, None, None),
+            role("multimedia", None, None, None),
         ];
-        let e = check_defaults("Speakers", id, &half).unwrap_err();
+        let e = check_defaults("Speakers", id, &none).unwrap_err();
         assert!(
-            e.contains("communications role") && e.contains("Speakers"),
+            e.contains("console, multimedia roles") && e.contains("No role changed"),
             "{e}"
         );
-        let none = [("console", None), ("multimedia", None)];
+    }
+
+    #[test]
+    fn a_failing_role_still_reports_the_roles_that_changed() {
+        let id = "{g6}";
+        let roles = [
+            role("console", Some("{other}"), None, Some(id)),
+            role("multimedia", Some("{other}"), None, Some(id)),
+            role(
+                "communications",
+                Some("{other}"),
+                Some("E_FAIL"),
+                Some("{other}"),
+            ),
+        ];
+        let e = check_defaults("Speakers", id, &roles).unwrap_err();
         assert!(
-            check_defaults("Speakers", id, &none)
-                .unwrap_err()
-                .contains("console, multimedia roles")
+            e.contains("communications role (communications: E_FAIL)")
+                && e.contains("now the default for the console, multimedia roles"),
+            "{e}"
         );
     }
 

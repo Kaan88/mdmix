@@ -157,22 +157,33 @@ fn make_default(
     if role.communication() {
         roles.push(eCommunications);
     }
-    for r in &roles {
-        // SAFETY: `id` is a NUL-terminated wide string that outlives the call; the role is a plain enum.
-        unsafe { policy.SetDefaultEndpoint(PCWSTR(id.as_ptr()), *r) }
-            .ok()
-            .map_err(|e| format!("Windows did not make {short} a default device: {e}"))?;
-    }
     let en = enumerator().map_err(core_error)?;
-    let got: Vec<(&str, Option<String>)> = roles
+    let name = |r: ERole| match r {
+        x if x == eConsole => "console",
+        x if x == eMultimedia => "multimedia",
+        _ => "communications",
+    };
+    let before: Vec<Option<String>> = roles.iter().map(|r| default_of(&en, flow, *r)).collect();
+    // Every role is tried, even after one fails, and every one is read back, so the error says which changed.
+    let errors: Vec<Option<String>> = roles
         .iter()
         .map(|r| {
-            let name = match *r {
-                x if x == eConsole => "console",
-                x if x == eMultimedia => "multimedia",
-                _ => "communications",
-            };
-            (name, default_of(&en, flow, *r))
+            // SAFETY: `id` is a NUL-terminated wide string that outlives the call; the role is a plain enum.
+            unsafe { policy.SetDefaultEndpoint(PCWSTR(id.as_ptr()), *r) }
+                .ok()
+                .err()
+                .map(|e| e.to_string())
+        })
+        .collect();
+    let got: Vec<crate::settings::RoleOutcome> = roles
+        .iter()
+        .zip(before)
+        .zip(errors)
+        .map(|((r, before), set_error)| crate::settings::RoleOutcome {
+            role: name(*r),
+            before,
+            set_error,
+            after: default_of(&en, flow, *r),
         })
         .collect();
     crate::settings::check_defaults(short, &own, &got)
