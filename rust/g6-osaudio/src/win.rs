@@ -13,7 +13,9 @@
 use std::ffi::c_void;
 use std::marker::PhantomData;
 
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Devices::FunctionDiscovery::{
+    PKEY_Device_ContainerId, PKEY_Device_FriendlyName,
+};
 use windows::Win32::Foundation::{E_FAIL, PROPERTYKEY};
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
@@ -27,7 +29,7 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize, STGM_READ,
 };
-use windows::Win32::System::Variant::{VT_BLOB, VT_LPWSTR, VT_UI4};
+use windows::Win32::System::Variant::{VT_BLOB, VT_CLSID, VT_LPWSTR, VT_UI4};
 use windows::core::{Interface, PCWSTR, PWSTR, Result};
 
 use crate::{
@@ -78,6 +80,7 @@ enum Prop {
     Text(String),
     U32(u32),
     Blob(Vec<u8>),
+    Guid(String),
     Other,
 }
 
@@ -97,6 +100,13 @@ fn property(dev: &IMMDevice, key: &PROPERTYKEY) -> Result<Prop> {
             }
         } else if inner.vt == VT_UI4 {
             Prop::U32(inner.Anonymous.ulVal)
+        } else if inner.vt == VT_CLSID {
+            let g = inner.Anonymous.puuid;
+            if g.is_null() {
+                Prop::Other
+            } else {
+                Prop::Guid(format!("{:?}", *g))
+            }
         } else if inner.vt == VT_BLOB {
             let blob = inner.Anonymous.blob;
             if blob.pBlobData.is_null() {
@@ -120,12 +130,12 @@ pub(crate) fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }
 }
 
-/// `_g6_devices`: active endpoints of one direction whose name looks like a G6, in enumeration order, the first of
-/// each short name only: with two G6s every read and write takes the first, as the HID side does (and warns).
-pub(crate) fn g6_devices(
+/// Active endpoints of one direction whose name looks like a G6, with their physical device
+/// (`PKEY_Device_ContainerId`; `None` when unreadable), in enumeration order.
+fn g6_candidates(
     en: &IMMDeviceEnumerator,
     flow: EDataFlow,
-) -> Result<Vec<(String, IMMDevice)>> {
+) -> Result<Vec<(String, Option<String>, IMMDevice)>> {
     let mut out = Vec::new();
     // SAFETY: COM calls on interface pointers we own; indexes stay below the count the collection reported.
     unsafe {
@@ -138,15 +148,40 @@ pub(crate) fn g6_devices(
                 _ => continue,
             };
             if is_g6_endpoint(&name) {
-                out.push((name, dev));
+                let container = match property(&dev, &PKEY_Device_ContainerId) {
+                    Ok(Prop::Guid(g)) => Some(g),
+                    _ => None,
+                };
+                out.push((name, container, dev));
             }
         }
     }
-    let (out, dropped) = crate::first_of_each_name(out);
-    if dropped {
+    Ok(out)
+}
+
+/// `_g6_devices`: the G6 endpoints of one direction, in enumeration order, all of one physical G6. With more than
+/// one G6 connected, one is picked across both directions (see [`crate::one_g6`]) so that every read and write
+/// (and the monitoring topology walk) lands on the same device, and a warning is given. The HID side picks its own
+/// first G6; nothing ties the two to the same unit.
+pub(crate) fn g6_devices(
+    en: &IMMDeviceEnumerator,
+    flow: EDataFlow,
+) -> Result<Vec<(String, IMMDevice)>> {
+    let mut all = Vec::new();
+    for f in [eRender, eCapture] {
+        for (name, container, dev) in g6_candidates(en, f)? {
+            all.push((name, container, (f, dev)));
+        }
+    }
+    let (kept, many) = crate::one_g6(all);
+    if many {
         crate::warn_many_g6();
     }
-    Ok(out)
+    Ok(kept
+        .into_iter()
+        .filter(|(_, (f, _))| *f == flow)
+        .map(|(name, (_, dev))| (name, dev))
+        .collect())
 }
 
 pub(crate) fn device_id(dev: &IMMDevice) -> Result<String> {

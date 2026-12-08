@@ -93,7 +93,8 @@ fn g6_all(hal: &mut dyn Hal) -> Result<Vec<DeviceId>, String> {
     Ok(out)
 }
 
-/// The G6 among Core Audio's devices: the first, as the HID side takes the first; with more than one, a warning.
+/// The G6 among Core Audio's devices: the first; with more than one, a warning. (The HID side picks its own first G6;
+/// nothing ties the two to the same unit.)
 fn g6(hal: &mut dyn Hal) -> Result<DeviceId, String> {
     let all = g6_all(hal)?;
     if all.len() > 1 {

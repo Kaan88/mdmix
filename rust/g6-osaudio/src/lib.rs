@@ -150,18 +150,53 @@ pub const MONITORING_LABELS: [(&str, &str); 3] = [
 /// The output itself; already reported as the playback endpoint.
 pub const OUTPUT_PART: &str = "Speaker";
 
-/// Adds `key` to an ordered list of pairs unless it is there: the first endpoint of a name is kept, as the writes
-/// (`win.rs`'s `endpoint_of`) and the HID side (`g6-device`'s `lookup`) take the first G6.
+/// Adds `key` to an ordered list of pairs unless it is there: the first endpoint of a name is kept (the backends
+/// already keep one G6's endpoints only; see [`one_g6`]).
 fn set<V>(items: &mut Vec<(String, V)>, key: &str, value: V) {
     if !items.iter().any(|(k, _)| k == key) {
         items.push((key.to_string(), value));
     }
 }
 
-/// The first item of each short name, in order, and whether any were dropped (more than one G6 is present). With two
-/// G6s Windows names the second one's endpoints 'Speakers (2- Sound BlasterX G6)' and so on; every read and write
-/// takes the first, as the HID side does.
-pub fn first_of_each_name<T>(items: Vec<(String, T)>) -> (Vec<(String, T)>, bool) {
+/// Whether Windows numbered the endpoint as a further copy of a device: 'Speakers (2- Sound BlasterX G6)'.
+fn numbered_copy(name: &str) -> bool {
+    name.split_once(" (").is_some_and(|(_, tail)| {
+        let digits = tail.chars().take_while(char::is_ascii_digit).count();
+        digits > 0 && tail[digits..].starts_with("- ")
+    })
+}
+
+/// The endpoints of one physical G6, from `items` (name, container id, item) of every direction. Endpoints are
+/// grouped by container (the physical device; `None`, unreadable, is a group of its own); the group picked is the
+/// first with a name Windows did not number ('2- ...'), else the first. Within it the first of each short name is
+/// kept. The flag says whether anything was dropped, i.e. more than one G6 seems to be connected.
+pub fn one_g6<T>(items: Vec<(String, Option<String>, T)>) -> (Vec<(String, T)>, bool) {
+    let mut containers: Vec<Option<String>> = Vec::new();
+    for (_, c, _) in &items {
+        if !containers.contains(c) {
+            containers.push(c.clone());
+        }
+    }
+    let unnumbered =
+        |c: &Option<String>| items.iter().any(|(n, ic, _)| ic == c && !numbered_copy(n));
+    let chosen = containers
+        .iter()
+        .find(|c| unnumbered(c))
+        .or(containers.first())
+        .cloned();
+    let mut dropped = containers.len() > 1;
+    let mine: Vec<(String, T)> = items
+        .into_iter()
+        .filter(|(_, c, _)| Some(c) == chosen.as_ref())
+        .map(|(n, _, t)| (n, t))
+        .collect();
+    let (kept, dup) = first_of_each_name(mine);
+    dropped |= dup;
+    (kept, dropped)
+}
+
+/// The first item of each short name, in order, and whether any were dropped.
+fn first_of_each_name<T>(items: Vec<(String, T)>) -> (Vec<(String, T)>, bool) {
     let mut out: Vec<(String, T)> = Vec::new();
     let mut dropped = false;
     for (name, item) in items {
@@ -1101,20 +1136,45 @@ mod tests {
     }
 
     #[test]
-    fn a_second_g6_is_dropped_in_favour_of_the_first() {
+    fn a_second_g6_is_dropped_by_physical_device() {
+        let a = Some("{a}".to_string());
+        let b = Some("{b}".to_string());
+        // B enumerates first, and Windows numbered A's Line In: the kept endpoints are still all of one device.
         let items = vec![
-            ("Speakers (Sound BlasterX G6)".to_string(), 1),
-            ("Speakers (2- Sound BlasterX G6)".to_string(), 2),
-            ("Line In (2- Sound BlasterX G6)".to_string(), 3),
-            ("Line In (Sound BlasterX G6)".to_string(), 4),
+            (
+                "Speakers (2- Sound BlasterX G6)".to_string(),
+                b.clone(),
+                "B",
+            ),
+            ("Speakers (Sound BlasterX G6)".to_string(), a.clone(), "A"),
+            ("Line In (2- Sound BlasterX G6)".to_string(), a.clone(), "A"),
+            ("Line In (Sound BlasterX G6)".to_string(), b.clone(), "B"),
+            (
+                "External Mic (2- Sound BlasterX G6)".to_string(),
+                b.clone(),
+                "B",
+            ),
         ];
-        let (kept, dropped) = first_of_each_name(items);
-        assert!(dropped);
-        assert_eq!(kept.iter().map(|(_, i)| *i).collect::<Vec<_>>(), vec![1, 3]);
-        let (kept, dropped) =
-            first_of_each_name(vec![("Speakers (Sound BlasterX G6)".to_string(), 1)]);
-        assert!(!dropped);
-        assert_eq!(kept.len(), 1);
+        let (kept, many) = one_g6(items);
+        assert!(many);
+        assert!(kept.iter().all(|(_, d)| *d == kept[0].1), "{kept:?}");
+        let names: Vec<&str> = kept.iter().map(|(n, _)| short_name(n)).collect();
+        assert_eq!(names, vec!["Speakers", "Line In", "External Mic"]);
+        // every container numbered: the first is taken
+        let (kept, _) = one_g6(vec![
+            ("Speakers (3- Sound BlasterX G6)".to_string(), a.clone(), 1),
+            ("Speakers (2- Sound BlasterX G6)".to_string(), b.clone(), 2),
+        ]);
+        assert_eq!(kept.iter().map(|(_, i)| *i).collect::<Vec<_>>(), vec![1]);
+        // one G6: nothing dropped
+        let (kept, many) = one_g6(vec![
+            ("Speakers (Sound BlasterX G6)".to_string(), a.clone(), 1),
+            ("Line In (Sound BlasterX G6)".to_string(), a, 2),
+        ]);
+        assert!(!many);
+        assert_eq!(kept.len(), 2);
+        assert!(numbered_copy("Speakers (12- Sound BlasterX G6)"));
+        assert!(!numbered_copy("Speakers (Sound BlasterX G6)"));
     }
 
     #[test]
