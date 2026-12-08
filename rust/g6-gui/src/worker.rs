@@ -260,6 +260,9 @@ pub trait Device {
     fn switch_sent(&mut self, sent: bool) {
         let _ = sent;
     }
+    /// After an output switch that went out but that the read-back didn't show (still the old output, or the window
+    /// closed first): the memory is kept without a last target.
+    fn switch_unsure(&mut self) {}
 }
 
 /// The window has no toggle and names the output of every preset, so neither question is asked; an output switch
@@ -419,8 +422,13 @@ fn serve_checked(
             Ok(s) => s.output.clone().filter(|o| o != to.name()),
             Err(_) => None,
         };
+        let mut cut = false;
         for _ in 0..SETTLE_TRIES {
-            if other(&status).is_none() || dev.leaving() {
+            if other(&status).is_none() {
+                break;
+            }
+            if dev.leaving() {
+                cut = true;
                 break;
             }
             thread::sleep(SETTLE_GAP);
@@ -431,8 +439,10 @@ fn serve_checked(
             }
         }
         match other(&status) {
+            // The window closing cut the re-reads short: unknown, and nothing more is sent anyway.
+            Some(_) if cut => dev.switch_unsure(),
             Some(o) => {
-                dev.switch_sent(false);
+                dev.switch_unsure();
                 stop = Some(format!("{NOT_SENT_STILL}{o}"));
             }
             None => dev.switch_sent(true),
@@ -890,6 +900,14 @@ impl Device for RealDevice {
             Ok(Lookup::Found(_)) => Some(true),
             Ok(_) => Some(false),
             Err(_) => None,
+        }
+    }
+
+    fn switch_unsure(&mut self) {
+        if let Some(p) = self.pending.take()
+            && let Err(e) = p.commit_unsure()
+        {
+            eprintln!("g6-gui: output settings not saved: {e}");
         }
     }
 

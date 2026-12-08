@@ -1125,7 +1125,10 @@ struct Lagging {
     lag: usize,
     since: usize,
     sent: Vec<Setting>,
-    commits: Vec<bool>,
+    commits: Vec<&'static str>,
+    /// The window starts closing at this read.
+    close_at: Option<usize>,
+    reads: usize,
 }
 
 impl Device for Lagging {
@@ -1141,6 +1144,7 @@ impl Device for Lagging {
         Ok(())
     }
     fn read(&mut self) -> Result<DeviceStatus, String> {
+        self.reads += 1;
         self.since += 1;
         if self.since > self.lag {
             self.shown = self.target;
@@ -1157,7 +1161,13 @@ impl Device for Lagging {
     }
     fn end_frames(&mut self) {}
     fn switch_sent(&mut self, sent: bool) {
-        self.commits.push(sent);
+        self.commits.push(if sent { "sent" } else { "dropped" });
+    }
+    fn switch_unsure(&mut self) {
+        self.commits.push("unsure");
+    }
+    fn leaving(&self) -> bool {
+        self.close_at.is_some_and(|c| self.reads >= c)
     }
 }
 
@@ -1169,6 +1179,8 @@ fn lagging(lag: usize) -> Lagging {
         since: 0,
         sent: Vec::new(),
         commits: Vec::new(),
+        close_at: None,
+        reads: 0,
     }
 }
 
@@ -1188,7 +1200,8 @@ fn a_switch_the_read_back_contradicts_blocks_the_later_parts() {
     assert_eq!(got.len(), 2);
     // the switch went out, but the EQ meant for Headphones was not sent and the memory was not committed
     assert_eq!(dev.sent, [Setting::Output]);
-    assert_eq!(dev.commits, [false]);
+    // the memory is kept, but with no last target
+    assert_eq!(dev.commits, ["unsure"]);
     assert_eq!(
         got[1].writes[0].result,
         Err(format!("{NOT_SENT_STILL}Speakers"))
@@ -1202,10 +1215,23 @@ fn a_switch_the_read_back_shows_late_lets_the_later_parts_go() {
     let mut got = Vec::new();
     serve_parts(&mut dev, switch_then_eq(), &mut |r| got.push(r));
     assert_eq!(dev.sent, [Setting::Output, Setting::Eq]);
-    assert_eq!(dev.commits, [true]);
+    assert_eq!(dev.commits, ["sent"]);
     assert!(got[1].writes[0].result.is_ok());
     assert_eq!(
         got[0].status.as_ref().unwrap().output.as_deref(),
         Some("Headphones")
     );
+}
+
+#[test]
+fn a_window_closing_during_the_re_reads_leaves_the_switch_unsure() {
+    let mut dev = lagging(usize::MAX);
+    // one read before the switch, one read-back: then the window closes
+    dev.close_at = Some(2);
+    let mut got = Vec::new();
+    serve_parts(&mut dev, switch_then_eq(), &mut |r| got.push(r));
+    assert_eq!(dev.commits, ["unsure"]);
+    assert_eq!(dev.reads, 2);
+    assert_eq!(dev.sent, [Setting::Output]);
+    assert_eq!(got.len(), 1);
 }
