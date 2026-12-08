@@ -102,11 +102,15 @@ pub fn profile_from_status(st: &DeviceStatus) -> PyVal {
             }
         }
     }
-    if let Some(m) = st
-        .smart_volume_mode
-        .as_deref()
-        .filter(|m| matches!(*m, "Normal" | "Loud" | "Night"))
-    {
+    // Normal writes a level of 50 %, which only the saved level then puts right: without one it is left out
+    let level_known = st
+        .sbx_control(SbxControl::SmartVolume)
+        .is_some_and(|s| s.level.is_some());
+    if let Some(m) = st.smart_volume_mode.as_deref().filter(|m| match *m {
+        "Normal" => level_known,
+        "Loud" | "Night" => true,
+        _ => false,
+    }) {
         put("sbx-smart-volume-special-value", PyVal::str(m));
     }
     put_bool(&mut put, "eq", st.eq_enabled);
@@ -307,6 +311,25 @@ mod tests {
 
     fn get<'a>(s: &'a [(String, PyVal)], k: &str) -> Option<&'a PyVal> {
         s.iter().find(|(n, _)| n == k).map(|(_, v)| v)
+    }
+
+    #[test]
+    fn smart_volume_normal_is_saved_only_with_its_level() {
+        let key = "sbx-smart-volume-special-value";
+        let with_level = |level| {
+            let mut sbx = [g6_proto::status::SbxState::default(); 5];
+            sbx[SbxControl::SmartVolume.index()].level = level;
+            DeviceStatus {
+                sbx: Some(sbx),
+                smart_volume_mode: Some("Normal".into()),
+                ..DeviceStatus::default()
+            }
+        };
+        assert!(get(&settings(&with_level(Some(70))), key).is_some());
+        assert!(get(&settings(&with_level(None)), key).is_none());
+        let mut night = with_level(None);
+        night.smart_volume_mode = Some("Night".into());
+        assert!(get(&settings(&night), key).is_some());
     }
 
     #[test]
