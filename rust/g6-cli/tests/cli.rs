@@ -1829,3 +1829,13 @@ fn spdif_direct_on_follows_the_read_and_a_failed_read_sends_it_alone() {
     let (sent, _) = real_run(&args, &tmp, silent);
     assert_eq!(sent, g6_proto::commands::spdif_direct(true));
 }
+
+#[test]
+fn a_g6_that_will_not_open_says_why() {
+    let e = g6_device::DeviceError("Permission denied".into());
+    let text = g6_cli::env::open_error(&e);
+    assert!(
+        text.contains("Permission denied") && text.contains("udev"),
+        "{text}"
+    );
+}

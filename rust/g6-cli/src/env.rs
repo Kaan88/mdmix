@@ -204,7 +204,12 @@ impl Env for SystemEnv {
     fn read_status(&mut self) -> Result<DeviceStatus, CliError> {
         let mut hid = Hid::new().map_err(|e| CliError::Msg(e.0))?;
         match hid.find_path().map_err(|e| CliError::Msg(e.0))? {
-            Some(path) => Ok(hid.read_status(&path)),
+            Some(path) => {
+                // each query opens the G6 and counts a failed open as no answer: open it once first, so a G6 this
+                // user may not open says so instead of answering nothing
+                drop(hid.open(&path).map_err(|e| CliError::Msg(open_error(&e)))?);
+                Ok(hid.read_status(&path))
+            }
             None => Err(CliError::msg(STATUS_NOT_FOUND)),
         }
     }
@@ -315,4 +320,11 @@ impl Env for SystemEnv {
         let meter = g6_osaudio::open_output_meter()?;
         Some(Box::new(move || meter.peak()))
     }
+}
+
+/// Why the status can't be read when the G6 is listed but won't open.
+pub fn open_error(e: &g6_device::DeviceError) -> String {
+    format!(
+        "the G6 was found but could not be opened ({e}); check that this user may open it (on Linux a udev rule is          needed) and that no other program holds it"
+    )
 }
