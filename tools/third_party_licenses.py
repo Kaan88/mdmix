@@ -23,12 +23,15 @@ NATIVE = {
     "hidapi": ["etc/hidapi"],  # the HIDAPI C library it compiles
     "tracing-core": ["src/spin"],  # a vendored copy of the spin crate
     "wayland-protocols": ["protocols"],  # the protocol XML its code is generated from
+    "wayland-protocols-plasma": ["plasma-wayland-protocols"],  # the KDE protocol XML its code is generated from
 }
 # Folders with licence files for content that is not built into the binaries (petgraph's logo images).
 NOT_LINKED = {"petgraph": ["assets/images"]}
 SKIP_DIRS = {".git", "target", "tests", "benches", "examples"}
-# Below the crate root only a licence document counts (LICENSE-bsd.txt), not a source file (notice.rs).
-NESTED_LICENCE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)[^.]*(\.(txt|md))?$", re.IGNORECASE)
+# Below the crate root a licence document counts (LICENSE-bsd.txt, COPYING.LIB), not a source file (copying.rs),
+# and every file in a REUSE-style LICENSES folder counts.
+NESTED_LICENCE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)([-_][^.]*)?(\.[A-Za-z0-9]+)?$", re.IGNORECASE)
+SOURCE_EXT = {".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".py", ".js", ".ts", ".go", ".java", ".swift"}
 
 
 def metadata(rust_dir, target):
@@ -85,10 +88,16 @@ def licence_text(p):
     return None
 
 
-def files_in(d, pattern=NESTED_LICENCE_FILE):
+def is_licence_file(d, n):
+    if os.path.basename(os.path.normpath(d)) == "LICENSES":
+        return True
+    return bool(NESTED_LICENCE_FILE.match(n)) and os.path.splitext(n)[1].lower() not in SOURCE_EXT
+
+
+def files_in(d):
     try:
         return sorted(os.path.join(d, n) for n in os.listdir(d)
-                      if pattern.match(n) and os.path.isfile(os.path.join(d, n)))
+                      if os.path.isfile(os.path.join(d, n)) and is_licence_file(d, n))
     except OSError:
         return []
 
@@ -98,12 +107,16 @@ def native_text(p):
     here = os.path.dirname(p["manifest_path"])
     texts = []
     for rel in NATIVE.get(p["name"], []):
-        files = files_in(os.path.join(here, rel))
+        files = []
+        for d, subdirs, _ in os.walk(os.path.join(here, rel)):
+            subdirs[:] = sorted(x for x in subdirs if x not in SKIP_DIRS)
+            files += files_in(d)
         if not files:
             sys.exit(f"{p['name']} {p['version']}: no licence file in {rel} (its bundled code)")
         for f in files:
+            name = os.path.relpath(f, here).replace(os.sep, "/")
             with open(f, encoding="utf-8", errors="replace") as fh:
-                texts.append(f"--- {rel}/{os.path.basename(f)} (bundled code) ---\n" + fh.read())
+                texts.append(f"--- {name} (bundled code) ---\n" + fh.read())
     return "\n".join(texts) or None
 
 

@@ -61,23 +61,35 @@ function Get-ThirdPartyLicenses {
         "hidapi" = @("etc/hidapi")                 # the HIDAPI C library it compiles
         "tracing-core" = @("src/spin")             # a vendored copy of the spin crate
         "wayland-protocols" = @("protocols")       # the protocol XML its code is generated from
+        "wayland-protocols-plasma" = @("plasma-wayland-protocols")  # the KDE protocol XML its code is generated from
     }
     # Folders with licence files for content that is not built into the binaries (petgraph's logo images).
     $notLinked = @{ "petgraph" = @("assets/images") }
     $skipDirs = ".git", "target", "tests", "benches", "examples"
-    # Below the crate root only a licence document counts (LICENSE-bsd.txt), not a source file (notice.rs).
-    $nestedLicence = '^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)[^.]*(\.(txt|md))?$'
+    # Below the crate root a licence document counts (LICENSE-bsd.txt, COPYING.LIB), not a source file (copying.rs),
+    # and every file in a REUSE-style LICENSES folder counts.
+    $nestedLicence = '^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)([-_][^.]*)?(\.[A-Za-z0-9]+)?$'
+    $sourceExt = ".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".py", ".js", ".ts", ".go", ".java", ".swift"
     function Get-NestedLicenceFiles($d) {
-        @(Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $nestedLicence } | Sort-Object Name)
+        $all = (Split-Path -Leaf $d) -ceq "LICENSES"
+        @(Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue |
+            Where-Object { $all -or ($_.Name -match $nestedLicence -and $_.Extension -notin $sourceExt) } | Sort-Object Name)
     }
     function Get-NativeLicenceText($p) {
         $dir = Split-Path -Parent $p.manifest_path
         $texts = @()
         foreach ($rel in @($native[$p.name])) {
             if (-not $rel) { continue }
-            $files = Get-NestedLicenceFiles (Join-Path $dir $rel)
+            $root = [IO.Path]::GetFullPath((Join-Path $dir $rel))
+            $files = @(Get-NestedLicenceFiles $root)
+            foreach ($s in Get-ChildItem -LiteralPath $root -Directory -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName) {
+                if (-not ($s.FullName.Substring($root.Length) -split '[\\/]' | Where-Object { $_ -in $skipDirs })) { $files += Get-NestedLicenceFiles $s.FullName }
+            }
             if (-not $files) { throw "$($p.name) $($p.version): no licence file in $rel (its bundled code)" }
-            foreach ($f in $files) { $texts += "--- $rel/$($f.Name) (bundled code) ---`n" + (Get-Content -LiteralPath $f.FullName -Raw) }
+            foreach ($f in $files) {
+                $name = $rel + "/" + ($f.FullName.Substring($root.Length).TrimStart('\', '/') -replace '\\', '/')
+                $texts += "--- $name (bundled code) ---`n" + (Get-Content -LiteralPath $f.FullName -Raw)
+            }
         }
         if ($texts) { $texts -join "`n" } else { $null }
     }
