@@ -1,0 +1,12 @@
+#!/bin/sh
+# The AppImage's entry: the window (g6-gui), or the command line (g6) when the AppImage is started through a link
+# named g6 (ln -s mdmix-....AppImage ~/.local/bin/g6) or with --cli as its first argument.
+here="$(dirname "$(readlink -f "$0")")"
+case "$(basename "${ARGV0:-$0}")" in
+    g6) exec "$here/usr/lib/mdmix/g6" "$@" ;;
+esac
+if [ "${1:-}" = "--cli" ]; then
+    shift
+    exec "$here/usr/lib/mdmix/g6" "$@"
+fi
+exec "$here/usr/lib/mdmix/g6-gui" "$@"
