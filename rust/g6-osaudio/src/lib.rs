@@ -176,19 +176,24 @@ pub fn one_g6<T, K: PartialEq>(
     flow_of: impl Fn(&T) -> K,
 ) -> (Vec<(String, T)>, bool) {
     // Endpoints whose container could not be read are taken to be of the one known container only when nothing
-    // hints at a second unit: exactly one distinct container was read AND no name is numbered ('2- ...'). Windows
-    // numbers a name only when another device already has it, so a numbered name means a second G6 may be present
-    // whose endpoints could be among the unreadable ones; folding them in could then merge two units. Otherwise
-    // one G6 with a failed read is not two G6s.
+    // hints at a second unit: exactly one distinct container was read AND no two endpoints share a direction and
+    // short name. One G6 has each (direction, name) once, so a repeat means a second unit whose endpoints could be
+    // among the unreadable ones; folding them in could then merge two units. (Numbered names alone are no such
+    // hint: a single reinstalled G6 may carry '2- ...' on every endpoint.) Otherwise one G6 with a failed read is
+    // not two G6s.
     let mut known: Vec<&String> = Vec::new();
     for c in items.iter().filter_map(|(_, c, _)| c.as_ref()) {
         if !known.contains(&c) {
             known.push(c);
         }
     }
-    let any_numbered = items.iter().any(|(n, _, _)| numbered_copy(n));
+    let repeated = items.iter().enumerate().any(|(i, (n, _, t))| {
+        items[..i]
+            .iter()
+            .any(|(m, _, u)| flow_of(u) == flow_of(t) && short_name(m) == short_name(n))
+    });
     let items = match known.as_slice() {
-        [only] if !any_numbered => {
+        [only] if !repeated => {
             let only = (*only).clone();
             items
                 .into_iter()
@@ -1237,7 +1242,7 @@ mod tests {
             kept.iter().map(|(_, i)| *i).collect::<Vec<_>>(),
             vec![1, 2, 3]
         );
-        // a numbered name hints at a second unit: unreadable containers are not folded into the one read
+        // a repeated name hints at a second unit: unreadable containers are not folded into the one read
         let (kept, many) = one_g6(
             vec![
                 ("Speakers (Sound BlasterX G6)".to_string(), None, 1),
@@ -1272,6 +1277,20 @@ mod tests {
         assert_eq!(
             kept.iter().map(|(_, (_, i))| *i).collect::<Vec<_>>(),
             vec![1, 2]
+        );
+        // one reinstalled G6, every name numbered, some containers unreadable: one device, no warning
+        let (kept, many) = one_g6(
+            vec![
+                ("Speakers (2- Sound BlasterX G6)".to_string(), None, 1),
+                ("Line In (2- Sound BlasterX G6)".to_string(), b.clone(), 2),
+                ("External Mic (2- Sound BlasterX G6)".to_string(), None, 3),
+            ],
+            |_| (),
+        );
+        assert!(!many);
+        assert_eq!(
+            kept.iter().map(|(_, i)| *i).collect::<Vec<_>>(),
+            vec![1, 2, 3]
         );
         assert!(numbered_copy("Speakers (12- Sound BlasterX G6)"));
         assert!(!numbered_copy("Speakers (Sound BlasterX G6)"));
