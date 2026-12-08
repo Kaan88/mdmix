@@ -721,8 +721,22 @@ pub fn later_options(cli: &Cli, rest: &[Action]) -> Vec<String> {
     for a in rest {
         add(option_of(a));
     }
-    if cli.set_default_endpoint.is_some() {
-        add("--set-default-endpoint".into());
+    // then what `os_settings::apply_os_settings` does, in its order: the lighting store, the defaults, ...
+    for (given, flag) in [
+        (
+            cli.lighting_profile_save.is_some(),
+            "--lighting-profile-save",
+        ),
+        (
+            cli.lighting_profile_delete.is_some(),
+            "--lighting-profile-delete",
+        ),
+        (cli.lighting_profile_list, "--lighting-profile-list"),
+        (cli.set_default_endpoint.is_some(), "--set-default-endpoint"),
+    ] {
+        if given {
+            add(flag.into());
+        }
     }
     for (given, flag) in [
         (cli.playback_balance.is_some(), "--playback-balance"),

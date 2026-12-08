@@ -333,3 +333,39 @@ fn status_shows_the_clock_source_and_a_mismatch() {
     let (_, out) = run(&["--status", "--json"], &mut env);
     assert!(!out.contains("clock_source"), "{out}");
 }
+
+/// The options after a stop include the lighting store's, in the order the run would have done them.
+#[test]
+fn later_options_name_the_lighting_store_options() {
+    let argv: Vec<String> = [
+        "--lighting-rgb",
+        "1",
+        "2",
+        "3",
+        "--lighting-profile-save",
+        "Mine",
+        "--lighting-profile-delete",
+        "Old",
+        "--lighting-profile-list",
+        "--set-default-endpoint",
+        "Speakers",
+        "--lighting-effect",
+        "cycle",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let cli = g6_cli::args::parse(&argv).expect("the command line parses");
+    let rest = cli.to_request().actions();
+    assert_eq!(
+        g6_cli::run::later_options(&cli, &rest),
+        [
+            "--lighting-rgb",
+            "--lighting-profile-save",
+            "--lighting-profile-delete",
+            "--lighting-profile-list",
+            "--set-default-endpoint",
+            "--lighting-effect",
+        ]
+    );
+}
