@@ -689,7 +689,7 @@ fn the_signal_path_and_the_speaker_setup_explain_themselves_in_tips() {
     let (_, out) = render_at(Page::Playback, Sample::Busy, DARK, (1180.0, 1400.0), 0.0);
     let tips = tips(&out);
     let count = |start: &str| tips.iter().filter(|t| t.starts_with(start)).count();
-    // The label and the switch of each.
+    // The label and the switch of each (a row of its own now, one control column).
     assert_eq!(count(pages::DIRECT_HELP), 2, "{tips:?}");
     assert_eq!(count("Passes the stream to the optical output"), 2);
     // The heading and both rows of the speaker setup.

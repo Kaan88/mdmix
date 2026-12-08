@@ -125,18 +125,17 @@ pub(crate) fn playback(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
         Card::new(
             "Signal path",
             vec![
-                Item::Inline(vec![
-                    Inline::new(
-                        "Direct Mode",
-                        Ctl::Toggle(s.direct_mode, live(Setting::DirectMode)),
-                    )
-                    .help(DIRECT_HELP),
-                    Inline::new(
-                        "SPDIF-Out Direct Mode",
-                        Ctl::Toggle(s.spdif_direct, live(Setting::SpdifDirect)),
-                    )
-                    .help(SPDIF_DIRECT_HELP),
-                ]),
+                // Two rows, so every control of the card starts on one column.
+                toggle_row("Direct Mode", s.direct_mode, live(Setting::DirectMode))
+                    .help(DIRECT_HELP)
+                    .item(),
+                toggle_row(
+                    "SPDIF-Out Direct Mode",
+                    s.spdif_direct,
+                    live(Setting::SpdifDirect),
+                )
+                .help(SPDIF_DIRECT_HELP)
+                .item(),
                 row(
                     "Filters",
                     dd(filter, &facts::filter_labels(), live(Setting::DacFilter)),
