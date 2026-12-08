@@ -208,6 +208,22 @@ impl Hid {
         })
     }
 
+    /// How many G6s are connected: their interface 4 entries, listed afresh (by enumeration alone; nothing is
+    /// opened).
+    pub fn count(&mut self) -> Result<usize, DeviceError> {
+        self.api.reset_devices()?;
+        self.api.add_devices(VENDOR_ID, PRODUCT_ID)?;
+        Ok(self
+            .api
+            .device_list()
+            .filter(|i| {
+                i.vendor_id() == VENDOR_ID
+                    && i.product_id() == PRODUCT_ID
+                    && i.interface_number() == HID_INTERFACE
+            })
+            .count())
+    }
+
     /// The path of interface 4, if the G6 is there.
     pub fn find_path(&mut self) -> Result<Option<CString>, DeviceError> {
         Ok(match self.lookup()? {

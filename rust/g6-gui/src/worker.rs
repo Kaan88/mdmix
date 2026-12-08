@@ -99,6 +99,9 @@ pub struct WriteOutcome {
     pub setting: Setting,
     pub val: Val,
     pub result: Result<(), String>,
+    /// The write went out, but a step after it failed: Linux's ALSA clock source after a Direct mode change. Said as
+    /// it is, apart from the write's own result (which settles through the read-back).
+    pub follow_up: Option<String>,
 }
 
 /// What a turn of the worker gave: the writes it sent, then the status read after them (or why there isn't one), and
@@ -247,9 +250,14 @@ pub trait Device {
     }
     /// After a write that changed Direct mode: makes the G6's ALSA clock source follow it (Linux,
     /// `g6_osaudio::clock::follow`; nothing elsewhere and in the tests' fakes).
-    fn follow_clock(&mut self, direct: bool) -> Result<(), String> {
+    fn follow_clock(&mut self, direct: bool) -> Result<(), g6_osaudio::clock::ClockError> {
         let _ = direct;
         Ok(())
+    }
+    /// Before the clock source follows: how many G6s HID lists, and the Direct mode the G6 reads now (one query);
+    /// `None` where not told (`g6_osaudio::clock::guard`).
+    fn clock_checks(&mut self) -> (Option<usize>, Option<bool>) {
+        (None, None)
     }
     /// Whether the last read put off probing a format list: the worker reads again once that read was delivered.
     fn formats_put_off(&mut self) -> bool {
@@ -379,10 +387,9 @@ fn serve_checked(
     let writes = q
         .writes
         .iter()
-        .map(|w| WriteOutcome {
-            setting: w.setting,
-            val: w.val,
-            result: match &w.target {
+        .map(|w| {
+            let mut follow_up = None;
+            let result = match &w.target {
                 _ if blocked.is_some() => Err(blocked.unwrap_or_default().to_string()),
                 _ if dev.leaving() => Err(NOT_SENT_LEAVING.into()),
                 // Meant for the output the G6 was last read not to be on (a switch that didn't take, say).
@@ -395,14 +402,16 @@ fn serve_checked(
                     wrote = true;
                     let result = reports_with(action, before).and_then(|r| {
                         dev.send(w, &r)?;
-                        // Linux: the ALSA clock source follows the Direct mode just sent; one that doesn't is this
-                        // write's error, saying Direct mode was set
-                        match action.direct_mode_after(&[Batch::Hid(r)]) {
-                            Some(direct) => dev
-                                .follow_clock(direct)
-                                .map_err(|e| g6_osaudio::clock::failure(direct, &e)),
-                            None => Ok(()),
+                        // Linux: the ALSA clock source follows the Direct mode just sent. One that doesn't is said
+                        // apart: the Direct mode write itself went out.
+                        if let Some(direct) = action.direct_mode_after(&[Batch::Hid(r)]) {
+                            let (g6s, now) = dev.clock_checks();
+                            follow_up = g6_osaudio::clock::guard(direct, g6s, now)
+                                .and_then(|()| dev.follow_clock(direct))
+                                .err()
+                                .map(|e| g6_osaudio::clock::failure(direct, &e));
                         }
+                        Ok(())
                     });
                     if let Action::SetOutput(to) = action {
                         if result.is_ok() {
@@ -418,7 +427,13 @@ fn serve_checked(
                     result
                 }
                 Target::Os(os) => dev.os_write(w, os),
-            },
+            };
+            WriteOutcome {
+                setting: w.setting,
+                val: w.val,
+                result,
+                follow_up,
+            }
         })
         .collect::<Vec<_>>();
     let mut status = dev.read();
@@ -1019,8 +1034,17 @@ impl Device for RealDevice {
         std::mem::take(&mut self.probe_put_off)
     }
 
-    fn follow_clock(&mut self, direct: bool) -> Result<(), String> {
+    fn follow_clock(&mut self, direct: bool) -> Result<(), g6_osaudio::clock::ClockError> {
         g6_osaudio::clock::follow(direct).map(|_| ())
+    }
+
+    fn clock_checks(&mut self) -> (Option<usize>, Option<bool>) {
+        let g6s = self.hid().ok().and_then(|h| h.count().ok());
+        let now = self.path().ok().and_then(|path| {
+            let r = self.hid().ok()?.ask(&path, g6_proto::status::Q_FLAGS)?;
+            g6_proto::status::parse_mode_flags(&r).map(|f| f.direct_mode)
+        });
+        (g6s, now)
     }
 
     fn mixer(&mut self) -> Option<MixerView> {

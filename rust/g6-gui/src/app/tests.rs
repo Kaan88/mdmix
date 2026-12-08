@@ -100,6 +100,7 @@ fn only_a_last_read_back_with_a_write_unsent_may_end_the_effect() {
         setting: Setting::Sbx,
         val: Val::On(true),
         result,
+        follow_up: None,
     };
     let mut r = ReadResult {
         user: false,

@@ -273,7 +273,7 @@ fn base_of<'a>(controls: &'a [Control], key: &str, suffix: &str) -> Option<&'a s
 }
 
 /// The G6's cards, by USB id, in card order.
-fn g6_cards(alsa: &mut dyn Alsa) -> Vec<u32> {
+pub(crate) fn g6_cards(alsa: &mut dyn Alsa) -> Vec<u32> {
     let mut cards: Vec<u32> = alsa
         .usb_cards()
         .into_iter()

@@ -116,6 +116,8 @@ struct Clocked {
     sent: Vec<HidReport>,
     follows: Vec<bool>,
     fail: Option<String>,
+    /// What the G6s read before the clock follows: how many, and Direct mode now.
+    checks: (Option<usize>, Option<bool>),
 }
 
 impl Device for Clocked {
@@ -136,9 +138,14 @@ impl Device for Clocked {
         Ok(())
     }
     fn end_frames(&mut self) {}
-    fn follow_clock(&mut self, direct: bool) -> Result<(), String> {
+    fn follow_clock(&mut self, direct: bool) -> Result<(), g6_osaudio::clock::ClockError> {
         self.follows.push(direct);
-        self.fail.clone().map_or(Ok(()), Err)
+        self.fail
+            .clone()
+            .map_or(Ok(()), |e| Err(g6_osaudio::clock::ClockError::not_set(e)))
+    }
+    fn clock_checks(&mut self) -> (Option<usize>, Option<bool>) {
+        self.checks
     }
 }
 
@@ -159,6 +166,7 @@ fn the_clock_source_follows_direct_mode_after_the_g6() {
         sent: Vec::new(),
         follows: Vec::new(),
         fail: None,
+        checks: (None, None),
     };
     let r = serve(
         &mut dev,
@@ -184,22 +192,51 @@ fn the_clock_source_follows_direct_mode_after_the_g6() {
 }
 
 #[test]
-fn a_clock_source_that_does_not_follow_fails_the_write_saying_direct_mode_was_set() {
+fn a_clock_source_that_does_not_follow_is_said_apart_from_the_write() {
     let mut dev = Clocked {
         sent: Vec::new(),
         follows: Vec::new(),
         fail: Some("the G6's ALSA card 3 has no 'Speaker Clock Source' control".into()),
+        checks: (None, None),
     };
     let r = serve(
         &mut dev,
         &direct_write(Setting::DirectMode, Action::DirectMode(true), true),
     );
-    let e = r.writes[0].result.clone().unwrap_err();
+    // the Direct mode write went out; the clock source is said apart
+    assert!(r.writes[0].result.is_ok());
+    let e = r.writes[0].follow_up.clone().unwrap();
     assert!(
         e.starts_with("Direct mode was turned on on the G6, but the clock source was not set to 'Stereo Direct'"),
         "{e}"
     );
     assert_eq!(dev.sent, g6_proto::commands::direct_mode(true));
+}
+
+#[test]
+fn two_g6s_or_a_direct_mode_that_did_not_take_leave_the_clock_alone() {
+    for (checks, says) in [
+        ((Some(2), Some(true)), "2 G6s are connected"),
+        (
+            (Some(1), Some(false)),
+            "the G6 reads Direct mode off right after it was turned on",
+        ),
+    ] {
+        let mut dev = Clocked {
+            sent: Vec::new(),
+            follows: Vec::new(),
+            fail: None,
+            checks,
+        };
+        let r = serve(
+            &mut dev,
+            &direct_write(Setting::DirectMode, Action::DirectMode(true), true),
+        );
+        assert!(dev.follows.is_empty());
+        assert_eq!(dev.sent, g6_proto::commands::direct_mode(true));
+        let e = r.writes[0].follow_up.clone().unwrap();
+        assert!(e.contains(says), "{e}");
+    }
 }
 
 #[test]

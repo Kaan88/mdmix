@@ -9,7 +9,7 @@ use g6_cli::run::main_with;
 use g6_cli::transport::{RecordingTransport, Transport};
 use g6_cli::{CliError, Io};
 use g6_osaudio::OS_NAME;
-use g6_osaudio::clock::ClockSource;
+use g6_osaudio::clock::{ClockError, ClockSource};
 use g6_proto::commands;
 use g6_proto::status::DeviceStatus;
 
@@ -91,6 +91,10 @@ struct FakeClock {
     fail: Option<String>,
     follows: Vec<bool>,
     direct: Option<bool>,
+    /// What the one-query Direct mode read answers after the write (`None`: no answer).
+    direct_now: Option<bool>,
+    /// How many G6s HID lists (`None`: not told).
+    g6s: Option<usize>,
     device: RecordingTransport,
 }
 
@@ -101,6 +105,8 @@ impl FakeClock {
             fail: None,
             follows: Vec::new(),
             direct: Some(false),
+            direct_now: None,
+            g6s: Some(1),
             device: RecordingTransport::default(),
         }
     }
@@ -127,10 +133,16 @@ impl Env for FakeClock {
             .clone()
             .map(|r| r.map(|item| ClockSource { card: 3, item }))
     }
-    fn follow_clock_source(&mut self, direct: bool) -> Result<Option<u32>, String> {
+    fn read_direct_mode(&mut self) -> Result<Option<bool>, CliError> {
+        Ok(self.direct_now)
+    }
+    fn hid_g6_count(&mut self) -> Option<usize> {
+        self.g6s
+    }
+    fn follow_clock_source(&mut self, direct: bool) -> Result<Option<u32>, ClockError> {
         self.follows.push(direct);
         if let Some(e) = self.fail.take() {
-            return Err(e);
+            return Err(ClockError::not_set(e));
         }
         let want = g6_osaudio::clock::item_for(direct);
         if self.item == Some(Ok(want.into())) {
@@ -247,6 +259,34 @@ fn a_clock_source_that_does_not_follow_is_an_error_after_the_g6() {
     let e = message(run(&["--playback-direct-mode", "Enabled"], &mut env).0);
     assert!(e.contains("has no 'Speaker Clock Source' control"), "{e}");
     assert!(env.follows.is_empty());
+}
+
+#[test]
+fn two_g6s_or_a_direct_mode_that_did_not_take_leave_the_clock_alone() {
+    let mut env = FakeClock::on("DSP Clock");
+    env.g6s = Some(2);
+    let e = message(run(&["--playback-direct-mode", "Enabled"], &mut env).0);
+    assert!(e.contains("2 G6s are connected"), "{e}");
+    assert!(env.follows.is_empty());
+    // the HID change itself went ahead
+    assert_eq!(env.device.log.borrow().hid, commands::direct_mode(true));
+    let mut env = FakeClock::on("DSP Clock");
+    env.direct_now = Some(false);
+    let e = message(run(&["--playback-direct-mode", "Enabled"], &mut env).0);
+    assert!(
+        e.contains("the G6 reads Direct mode off right after it was turned on"),
+        "{e}"
+    );
+    assert!(env.follows.is_empty());
+    // a read that agrees goes ahead
+    let mut env = FakeClock::on("DSP Clock");
+    env.direct_now = Some(true);
+    assert!(
+        run(&["--playback-direct-mode", "Enabled"], &mut env)
+            .0
+            .is_ok()
+    );
+    assert_eq!(env.follows, [true]);
 }
 
 #[test]

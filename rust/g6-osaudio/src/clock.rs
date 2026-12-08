@@ -46,19 +46,71 @@ pub fn command(card: u32, item: &str) -> String {
     format!("amixer -c {card} cset iface=MIXER,name='{CONTROL}' '{item}'")
 }
 
-/// The error for a Direct mode change that went out to the G6 while the clock source did not follow: `why` is
-/// what went wrong.
-pub fn failure(direct: bool, why: &str) -> String {
+/// Why the clock source did not (verifiably) follow Direct mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClockError {
+    pub why: String,
+    /// The write went out and `amixer` took it, but reading it back failed: it may well be set.
+    pub unverified: bool,
+}
+
+impl ClockError {
+    /// Not set: refused before the write, or the write failed or did not take.
+    pub fn not_set(why: impl Into<String>) -> ClockError {
+        ClockError {
+            why: why.into(),
+            unverified: false,
+        }
+    }
+}
+
+impl From<String> for ClockError {
+    fn from(why: String) -> ClockError {
+        ClockError::not_set(why)
+    }
+}
+
+/// The error for a Direct mode change that went out to the G6 while the clock source did not follow (or could not
+/// be seen to).
+pub fn failure(direct: bool, e: &ClockError) -> String {
+    let (on, item, why) = (if direct { "on" } else { "off" }, item_for(direct), &e.why);
+    if e.unverified {
+        return format!(
+            "Direct mode was turned {on} on the G6 and the clock source was sent '{item}', but it could not be verified ({why}). `g6 --status` shows it."
+        );
+    }
     format!(
-        "Direct mode was turned {} on the G6, but the clock source was not set to '{}' ({why}). {}",
-        if direct { "on" } else { "off" },
-        item_for(direct),
+        "Direct mode was turned {on} on the G6, but the clock source was not set to '{item}' ({why}). {}",
         if direct {
             "Until it is, ALSA refuses 352.8 kHz and higher rates."
         } else {
             "Set it by hand or turn Direct mode on and off again."
         }
     )
+}
+
+/// The checks before the clock source is changed for a Direct mode change to `want`, from what was read of the
+/// G6s over HID: how many there are (`None`: not told) and the Direct mode the G6 reads now (`None`: not told).
+/// With more than one G6 nothing tells which one's card goes with the G6 that got Direct mode; a G6 that reads the
+/// opposite of what was just sent did not take it. Either way the clock source is left alone.
+pub fn guard(
+    want: bool,
+    hid_g6s: Option<usize>,
+    direct_now: Option<bool>,
+) -> Result<(), ClockError> {
+    if let Some(n) = hid_g6s.filter(|n| *n > 1) {
+        return Err(ClockError::not_set(format!(
+            "{n} G6s are connected and mdmix can't tell which one's clock source goes with the one it set, so the clock source was left alone"
+        )));
+    }
+    if direct_now == Some(!want) {
+        return Err(ClockError::not_set(format!(
+            "the G6 reads Direct mode {} right after it was turned {}, so the clock source was left alone",
+            if want { "off" } else { "on" },
+            if want { "on" } else { "off" }
+        )));
+    }
+    Ok(())
 }
 
 /// The clock source of the G6: `None` where there is no such control to follow (Windows, macOS), otherwise the item
@@ -77,7 +129,7 @@ pub fn read() -> Option<Result<ClockSource, String>> {
 /// Sets the clock source to the item for Direct mode `direct` and reads it back: `Ok(Some(card))` when it was
 /// written, `Ok(None)` when it was right already or this system has no such control, `Err` with why otherwise
 /// (pass it to [`failure`]).
-pub fn follow(direct: bool) -> Result<Option<u32>, String> {
+pub fn follow(direct: bool) -> Result<Option<u32>, ClockError> {
     #[cfg(target_os = "linux")]
     {
         follow_with(&mut crate::alsa_sys::System, direct)
@@ -90,7 +142,7 @@ pub fn follow(direct: bool) -> Result<Option<u32>, String> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-use crate::alsa::{Alsa, Control, g6_controls, parse_contents};
+use crate::alsa::{Alsa, Control, g6_cards, g6_controls, parse_contents};
 
 #[cfg(any(target_os = "linux", test))]
 fn clock_of(card: u32, controls: &[Control]) -> Result<(ClockSource, &Control), String> {
@@ -119,22 +171,34 @@ pub(crate) fn read_with(alsa: &mut dyn Alsa) -> Result<ClockSource, String> {
 
 /// [`follow`] on `alsa`.
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn follow_with(alsa: &mut dyn Alsa, direct: bool) -> Result<Option<u32>, String> {
+pub(crate) fn follow_with(alsa: &mut dyn Alsa, direct: bool) -> Result<Option<u32>, ClockError> {
     let item = item_for(direct);
+    let cards = g6_cards(alsa);
+    if cards.len() > 1 {
+        return Err(ClockError::not_set(format!(
+            "{} G6s are among ALSA's cards ({}) and mdmix can't tell which one got Direct mode, so the clock source was left alone",
+            cards.len(),
+            cards
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
     let (card, controls) = g6_controls(alsa)?;
     let (now, ctl) = clock_of(card, &controls)?;
     if now.item == item {
         return Ok(None);
     }
     if !ctl.items.iter().any(|i| i == item) {
-        return Err(format!(
+        return Err(ClockError::not_set(format!(
             "'{CONTROL}' on ALSA card {card} has no item '{item}', only {}",
             ctl.items
                 .iter()
                 .map(|i| format!("'{i}'"))
                 .collect::<Vec<_>>()
                 .join(", ")
-        ));
+        )));
     }
     let cmd = command(card, item);
     let wrote = alsa.cset(card, &id(), item);
@@ -143,9 +207,15 @@ pub(crate) fn follow_with(alsa: &mut dyn Alsa, direct: bool) -> Result<Option<u3
         .and_then(|t| clock_of(card, &parse_contents(&t)).map(|(c, _)| c));
     match (wrote, after) {
         (_, Ok(a)) if a.item == item => Ok(Some(card)),
-        (Err(e), _) => Err(format!("`{cmd}` failed: {e}")),
-        (Ok(()), Ok(a)) => Err(format!("`{cmd}` ran, but it still reads '{}'", a.item)),
-        (Ok(()), Err(e)) => Err(format!("`{cmd}` ran, but it could not be read back: {e}")),
+        (Err(e), _) => Err(ClockError::not_set(format!("`{cmd}` failed: {e}"))),
+        (Ok(()), Ok(a)) => Err(ClockError::not_set(format!(
+            "`{cmd}` ran, but it still reads '{}'",
+            a.item
+        ))),
+        (Ok(()), Err(e)) => Err(ClockError {
+            why: format!("`{cmd}` ran, but reading it back failed: {e}"),
+            unverified: true,
+        }),
     }
 }
 
@@ -196,14 +266,16 @@ mod tests {
         let mut f = Fake::g6();
         f.fail = Some("amixer: Control hw:3 element write error: Device or resource busy".into());
         let e = follow_with(&mut f, false).unwrap_err();
+        assert!(!e.unverified);
         assert_eq!(
-            e,
+            e.why,
             "`amixer -c 3 cset iface=MIXER,name='Speaker Clock Source' 'DSP Clock'` failed: amixer: Control hw:3 element write error: Device or resource busy"
         );
         assert_eq!(
             failure(false, &e),
             format!(
-                "Direct mode was turned off on the G6, but the clock source was not set to 'DSP Clock' ({e}). Set it by hand or turn Direct mode on and off again."
+                "Direct mode was turned off on the G6, but the clock source was not set to 'DSP Clock' ({}). Set it by hand or turn Direct mode on and off again.",
+                e.why
             )
         );
     }
@@ -213,10 +285,52 @@ mod tests {
         let mut f = Fake::g6();
         f.ignore = true;
         let e = follow_with(&mut f, false).unwrap_err();
+        assert!(!e.unverified);
         assert!(
-            e.ends_with("ran, but it still reads 'Stereo Direct'"),
-            "{e}"
+            e.why.ends_with("ran, but it still reads 'Stereo Direct'"),
+            "{e:?}"
         );
+    }
+
+    #[test]
+    fn a_write_that_can_not_be_read_back_is_unverified_not_unset() {
+        let mut f = Fake::g6();
+        f.unreadable_after_write = true;
+        let e = follow_with(&mut f, false).unwrap_err();
+        assert!(e.unverified, "{e:?}");
+        assert!(e.why.contains("reading it back failed"), "{e:?}");
+        let text = failure(false, &e);
+        assert!(
+            text.starts_with("Direct mode was turned off on the G6 and the clock source was sent 'DSP Clock', but it could not be verified ("),
+            "{text}"
+        );
+        assert!(!text.contains("was not set"), "{text}");
+    }
+
+    #[test]
+    fn two_g6_cards_leave_the_clock_alone() {
+        let mut f = Fake::g6();
+        f.cards.push((5, "041e:3256".into()));
+        let e = follow_with(&mut f, false).unwrap_err();
+        assert!(
+            e.why.starts_with("2 G6s are among ALSA's cards (3, 5)"),
+            "{e:?}"
+        );
+        assert!(f.writes.is_empty());
+    }
+
+    #[test]
+    fn the_guard_refuses_many_g6s_and_a_direct_mode_that_did_not_take() {
+        assert_eq!(guard(true, None, None), Ok(()));
+        assert_eq!(guard(true, Some(1), Some(true)), Ok(()));
+        let e = guard(true, Some(2), Some(true)).unwrap_err();
+        assert!(e.why.starts_with("2 G6s are connected"), "{e:?}");
+        let e = guard(true, Some(1), Some(false)).unwrap_err();
+        assert_eq!(
+            e.why,
+            "the G6 reads Direct mode off right after it was turned on, so the clock source was left alone"
+        );
+        assert!(guard(false, None, Some(true)).is_err());
     }
 
     #[test]
@@ -227,7 +341,7 @@ mod tests {
             .replace("Speaker Clock Source", "Something Else Entirely");
         let e = follow_with(&mut f, true).unwrap_err();
         assert_eq!(
-            e,
+            e.why,
             "the G6's ALSA card 3 has no 'Speaker Clock Source' control"
         );
         assert!(f.writes.is_empty());

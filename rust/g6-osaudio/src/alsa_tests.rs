@@ -13,6 +13,8 @@ pub(crate) struct Fake {
     pub fail: Option<String>,
     /// `cset` says it worked and changes nothing.
     pub ignore: bool,
+    /// After a `cset`, `contents` fails.
+    pub unreadable_after_write: bool,
 }
 
 impl Fake {
@@ -27,6 +29,7 @@ impl Fake {
             writes: Vec::new(),
             fail: None,
             ignore: false,
+            unreadable_after_write: false,
         }
     }
 
@@ -44,6 +47,9 @@ impl Alsa for Fake {
     }
 
     fn contents(&mut self, card: u32) -> Result<String, String> {
+        if self.unreadable_after_write && !self.writes.is_empty() {
+            return Err("amixer: Mixer hw:3 load error: Device or resource busy".into());
+        }
         if card == 3 {
             Ok(self.text.clone())
         } else {

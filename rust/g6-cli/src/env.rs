@@ -12,7 +12,7 @@ use crate::hid_transport::HidTransport;
 use crate::os_volume::OsVolume;
 use crate::transport::{DryRunTransport, Transport};
 use g6_device::{Hid, Lookup, STATUS_NOT_FOUND, detect_error};
-use g6_osaudio::clock::ClockSource;
+use g6_osaudio::clock::{ClockError, ClockSource};
 use g6_osaudio::settings::{DefaultRole, OsSettings, SpeakerSetup};
 use g6_osaudio::{Flow, Mixer};
 use g6_proto::model::Output;
@@ -87,9 +87,13 @@ pub trait Env {
         None
     }
     /// Sets the clock source to go with Direct mode `direct` (`g6_osaudio::clock::follow`).
-    fn follow_clock_source(&mut self, direct: bool) -> Result<Option<u32>, String> {
+    fn follow_clock_source(&mut self, direct: bool) -> Result<Option<u32>, ClockError> {
         let _ = direct;
         Ok(None)
+    }
+    /// How many G6s are connected over HID, by enumeration alone; `None` when not told.
+    fn hid_g6_count(&mut self) -> Option<usize> {
+        None
     }
     /// The speaker layout options: the Windows speaker setup of the G6 playback endpoint.
     fn set_speaker_setup(&mut self, setup: SpeakerSetup) -> Result<(), String> {
@@ -280,8 +284,12 @@ impl Env for SystemEnv {
         g6_osaudio::clock::read()
     }
 
-    fn follow_clock_source(&mut self, direct: bool) -> Result<Option<u32>, String> {
+    fn follow_clock_source(&mut self, direct: bool) -> Result<Option<u32>, ClockError> {
         g6_osaudio::clock::follow(direct)
+    }
+
+    fn hid_g6_count(&mut self) -> Option<usize> {
+        Hid::new().and_then(|mut h| h.count()).ok()
     }
 
     fn os_volume(&mut self, write: &OsVolume) -> Result<(), String> {

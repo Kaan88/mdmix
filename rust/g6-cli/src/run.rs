@@ -860,7 +860,16 @@ pub fn follow_clock(
         }
         return Ok(());
     }
-    match now.and_then(|_| env.follow_clock_source(direct)) {
+    // More than one G6, or one that reads the opposite Direct mode: the clock source is left alone.
+    let checked = match now {
+        Ok(_) => clock::guard(
+            direct,
+            env.hid_g6_count(),
+            env.read_direct_mode().ok().flatten(),
+        ),
+        Err(e) => Err(clock::ClockError::not_set(e)),
+    };
+    match checked.and_then(|()| env.follow_clock_source(direct)) {
         Ok(Some(card)) => writeln!(
             io.out,
             "{os}: clock source set to '{want}' ({})",

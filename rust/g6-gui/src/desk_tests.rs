@@ -32,6 +32,8 @@ struct Fake {
     /// The per-output memory: an output switch keeps the EQ of the output it leaves and puts back the one kept for
     /// the output it enters, as the real switch does through `output_memory`. Off unless a test turns it on.
     memory: Option<std::collections::HashMap<String, Val>>,
+    /// Linux's clock source does not follow a Direct mode change: why.
+    clock_fail: Option<g6_osaudio::clock::ClockError>,
 }
 
 impl Fake {
@@ -51,6 +53,7 @@ impl Fake {
             wrong_output: 0,
             silent_eq: 0,
             memory: None,
+            clock_fail: None,
         }
     }
 
@@ -66,6 +69,9 @@ impl Fake {
 }
 
 impl Device for Fake {
+    fn follow_clock(&mut self, _direct: bool) -> Result<(), g6_osaudio::clock::ClockError> {
+        self.clock_fail.clone().map_or(Ok(()), Err)
+    }
     fn send(&mut self, w: &Write, reports: &[HidReport]) -> Result<(), String> {
         if let Some(e) = self.fail() {
             return Err(e);
@@ -1525,6 +1531,40 @@ fn a_master_volume_drag_is_throttled_and_the_release_is_sent() {
         rig.toast.as_deref(),
         Some("Master volume set to 99 %. Ctrl+Z undoes it.")
     );
+}
+
+/// Linux's clock source not following Direct mode is said as it is: not as "Direct Mode was not changed", and not
+/// replaced by the read-back's failure.
+#[test]
+fn a_clock_source_failure_is_said_as_it_is() {
+    use g6_osaudio::clock::ClockError;
+    let mut rig = Rig::new();
+    rig.dev.status.direct_mode = Some(false);
+    rig.m = Model::with_status(rig.dev.status.clone(), rig.dev.mixer.clone());
+    rig.dev.clock_fail = Some(ClockError::not_set("amixer: busy"));
+    rig.click(Setting::DirectMode, Val::On(true));
+    let toast = rig.toast.clone().unwrap_or_default();
+    assert!(
+        toast.starts_with("Direct mode was turned on on the G6, but the clock source was not set to 'Stereo Direct' (amixer: busy)."),
+        "{toast}"
+    );
+    assert!(!toast.contains("was not changed"), "{toast}");
+    // the read after the write fails: the clock error stays
+    let mut rig = Rig::new();
+    rig.dev.status.direct_mode = Some(true);
+    rig.m = Model::with_status(rig.dev.status.clone(), rig.dev.mixer.clone());
+    rig.dev.clock_fail = Some(ClockError {
+        why: "read back failed".into(),
+        unverified: true,
+    });
+    rig.dev.failed_reads = 5;
+    rig.click(Setting::DirectMode, Val::On(false));
+    let toast = rig.toast.clone().unwrap_or_default();
+    assert!(
+        toast.starts_with("Direct mode was turned off on the G6 and the clock source was sent 'DSP Clock', but it could not be verified"),
+        "{toast}"
+    );
+    assert!(!toast.contains("not connected"), "{toast}");
 }
 
 #[test]

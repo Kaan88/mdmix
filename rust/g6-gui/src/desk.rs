@@ -545,7 +545,14 @@ impl Desk {
             .map(|w| w.setting)
             .collect();
         let dropped = self.drop_other_output(shown, &refused);
+        // A step after a write that went out (Linux's clock source after Direct mode) failed: said as it is, whatever
+        // the read-back says of the write itself.
+        let follow_up = r
+            .writes
+            .iter()
+            .find_map(|w| w.follow_up.clone().map(|t| Toast::about(w.setting, t)));
         let (bad, good) = self.reconcile_rest(m, r, now);
+        let bad = follow_up.or(bad);
         // A switch this turn failed (or the G6 contradicted) is no longer pending: what was waiting for it goes now.
         let dropped = self.drop_other_output(shown, &[]).or(dropped);
         // The drop is said over a confirmation (the switch's own, say), an error over both.
