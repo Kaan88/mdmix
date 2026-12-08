@@ -16,7 +16,7 @@ Linux yet: the writes are tested with fakes only.
 | The window (`g6-gui`) | Run on KDE Plasma Wayland (launched, nothing that writes clicked). It shows the G6's settings, and the volumes, mutes and monitoring (`Os::LINUX`: ALSA, monitoring on). No endpoint gear (format, balance, defaults), no meter. Settings has a Desktop page (start at sign-in, the tray options) |
 | Single instance | A lock file, as on macOS (`instance.lock` in `~/.local/share/g6-gui`). A second start ends with a line in the log; it does not bring the first window forward |
 | Start at sign-in | Settings, Desktop page, "Start at sign-in": an XDG autostart entry (`~/.config/autostart/mdmix-g6-gui.desktop`, running `g6-gui --tray`; from the AppImage, the AppImage, not its mount), written and read by `g6_osaudio::desktop`. A program path with a double quote or a line break is refused with a message; the entry's program is compared with this one exactly. Tested on the entry's text only; the file write and a real sign-in are untried |
-| Tray icon | The toolkit's StatusNotifierItem (`mdshared_ui::tray`, as the macOS menu-bar item), with the Windows icon's menu (Speakers, Headphones, Open, Quit). Seen on KDE Plasma 6.8 Wayland: the item registers (title mdmix); with "Close to tray" on, closing lets the window go and the process stays; the item's Activate makes the window again (winit can't hide a Wayland window, so hiding lets it go and showing makes it again). Without a StatusNotifierItem host there is no icon and the window never hides (`App::without_icon`). "Minimize to tray" can't work on Wayland: winit reports no minimized state there |
+| Tray icon | The toolkit's StatusNotifierItem (`mdshared_ui::tray`, as the macOS menu-bar item), with the Windows icon's menu (Speakers, Headphones, Open, Quit). Seen on KDE Plasma 6.8 Wayland: the item registers (title mdmix); with "Close to tray" on, closing lets the window go and the process stays; the item's Activate makes the window again (winit can't hide a Wayland window, so hiding lets it go and showing makes it again, with the size, place and maximized state it had). Without a StatusNotifierItem host there is no icon and the window never hides (`App::without_icon`). "Minimize to tray" can't work on Wayland: winit reports no minimized state there |
 | Window shadow and rounded corners | The toolkit's `shadow::Shadow` on its client-drawn margin (mdshared-ui `client-margin`, Linux only), with the owner's patched winit and softbuffer as `[patch.crates-io]` in `rust/Cargo.toml` (see "Window shadow" below). Seen on this desktop: see "Window shadow" |
 | Taskbar icon | The window is identified as `g6-gui` (Wayland app id, X11 `WM_CLASS`) with its 256 px icon for X11. KDE and GNOME find a Wayland window's icon through the launcher entry named as its app id, so at start `g6-gui` writes `~/.local/share/applications/g6-gui.desktop` and `icons/hicolor/256x256/apps/g6-gui.png` (by the toolkit's `desktop_entry` rules: a marker line makes it ours, the user's own entry is never touched, a package's in `$XDG_DATA_DIRS` wins, written only when missing or different, each file renamed into place). `g6-gui --remove-launcher` removes it. KWin reports the window's desktop file as `g6-gui` |
 | Window backdrop | Shown on Linux only where the compositor offers KWin's blur (`org_kde_kwin_blur_manager`, which the toolkit's `blur` speaks); then the pixels carry alpha while the chrome is frosted. KWin 6.8 (this machine) offers `ext_background_effect_manager_v1` instead, so the setting is hidden there and the chrome stays flat. Speaking the new protocol is the toolkit's to add |
@@ -80,7 +80,8 @@ Verified:
 Not verified:
 
 - No write on Linux: not a G6 setting, not a volume or mute, not the clock source. They are tested with fakes only.
-- The window has not been run on Linux.
+- The window was run on KDE Plasma Wayland only, and the agent clicked nothing that writes to the G6 (only the
+  window's close button and the tray item, through KWin and D-Bus).
 - The udev rule has not been tried on a fresh machine (this one could already open the G6).
 - Nothing since 0.6.0 has been run on a real G6 on any system. Those fixes are tested with fakes only.
 - The commits since 0.6.0 are not pushed, so CI has not run on them on any system.
@@ -142,7 +143,8 @@ needed.
 - **No mixer** says why: the window's mixer note shows the reason (no G6 card, `amixer` not found).
 - **The default flag** asks the sound server: `pactl get-default-sink` / `get-default-source`, then the `alsa.card`
   of that node in `pactl list sinks` / `sources`. Without `pactl` or a server nothing is default. Each `pactl` call
-  gets 3 s; one that hangs is killed and nothing is default. The answer is kept for 10 s, so the mixer read after a
+  gets 3 s; one that hangs is killed, nothing is default, and the rest of that lookup is not asked (one limit, not
+  four). The answer is kept for 10 s, so the mixer read after a
   change doesn't ask again. PipeWire watches the hardware mixer, so its own volume follows a write.
 - **A write reads back only its control** (`amixer cget`), not the whole card.
 
@@ -186,7 +188,9 @@ on over HID leaves it on 'DSP Clock', and then ALSA refuses 352.8 kHz and higher
 - **A mismatch is repaired.** Direct mode set by SoundBlaster Command on another computer, a replugged G6, a failed
   write or another tool can leave the two out of step: Direct mode on with 'DSP Clock' (high rates refused), or off
   with 'Stereo Direct'. The window sets the clock to match when a read finds them apart, once per mismatch (a fix
-  that failed is not tried again on every refresh, only after the state changes; the log says what it did). From
+  that failed is said once in a toast and the log, and not tried again on every refresh, only after the state
+  changes). It doesn't heal from the read of a turn that sent a Direct mode change (the clock followed that write
+  already), nor when the read gave no Direct mode. From
   the command line, send Direct mode again: `g6 --playback-direct-mode Enabled` (or `Disabled`) repairs it, and
   the `g6 --status` mismatch note names that command.
 - Not known: whether S/PDIF-out Direct mode needs a clock source of its own. It is left alone.
@@ -265,7 +269,7 @@ install a udev rule).
 
 At its first start `g6-gui` writes the launcher entry for the user with `Exec=` the AppImage itself (`$APPIMAGE`, not
 its mount), and rewrites it when the AppImage moves or its version changes; start at sign-in runs the AppImage too.
-`--remove-launcher` removes the entry and icon. Built and run here (2026-12-09, KDE Plasma 6.8 Wayland): 5.6 MB;
+`--remove-launcher` removes the entry and icon. A path or name an entry can't hold is logged, not written. Built and run here (2026-12-09, KDE Plasma 6.8 Wayland): 5.6 MB;
 `--cli --status` read the G6; the entry was written to `~/.local/share/applications/g6-gui.desktop` with the
 AppImage's path; the taskbar showed mdmix's icon for the window and the tray its icon.
 5. **Two G6s:** the ALSA card and the HID device are each the first one found; nothing matches them. The clock
