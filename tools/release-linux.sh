@@ -32,6 +32,8 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 cp "$TARGET_DIR/$TARGET/release/g6" "$TARGET_DIR/$TARGET/release/g6-gui" "$STAGE/"
 cp "$ROOT/LICENSE" "$STAGE/LICENSE.txt"
+# The launcher entry and icon the desktop finds the window's taskbar icon through (its app id is g6-gui).
+cp "$RUST/g6-gui/assets/linux/g6-gui.desktop" "$RUST/g6-gui/assets/linux/g6-gui.png" "$STAGE/"
 python3 "$ROOT/tools/third_party_licenses.py" "$RUST" "$TARGET" > "$STAGE/THIRD-PARTY-LICENSES.txt"
 # The rule g6 prints (UDEV_RULE in g6-cli), so the two can't differ.
 RULE=$(grep -o 'r#"SUBSYSTEM[^#]*"#' "$RUST/g6-cli/src/hid_transport.rs" | head -n 1 | sed 's/^r#"//; s/"#$//')
@@ -43,8 +45,8 @@ mdmix $VER for Linux x86_64 (glibc $GLIBC or newer; $(rustc --version))
 Source: https://github.com/Kaan88/mdmix, commit $REV
 
 g6      the command line (g6 --help, g6 --status). Add --dry-run to see the bytes without sending them.
-g6-gui  the window. On Linux it shows and sets the G6's own settings; the computer's sound settings (volumes, mutes,
-        default device) are not built for Linux yet, so the window leaves them out.
+g6-gui  the window: the G6's own settings, and the volumes, mutes and monitoring through ALSA (amixer). The default
+        device and format are not built for Linux yet.
 
 First, let your user open the G6 (once):
   sudo cp 50-soundblaster-x-g6.rules /etc/udev/rules.d/
@@ -52,6 +54,11 @@ First, let your user open the G6 (once):
 then unplug and replug the G6. Without it, g6 --status shows every value as unknown.
 
 Nothing is installed; copy g6 and g6-gui where you like (~/.local/bin). Settings: ~/.local/share/g6-gui.
+The taskbar icon: g6-gui writes its launcher entry and icon for your user on its first start
+(~/.local/share/applications/g6-gui.desktop, ~/.local/share/icons/hicolor/256x256/apps/g6-gui.png). For a
+system-wide install use the two files here instead (g6-gui on the PATH):
+  sudo install -Dm644 g6-gui.desktop /usr/share/applications/g6-gui.desktop
+  sudo install -Dm644 g6-gui.png /usr/share/icons/hicolor/256x256/apps/g6-gui.png
 Not yet tried with a G6 on Linux by a person: see doc/linux.md for what works and what is planned.
 Third-party crates and their licences: THIRD-PARTY-LICENSES.txt.
 EOF

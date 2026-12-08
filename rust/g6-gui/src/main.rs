@@ -13,6 +13,16 @@
 /// The app's name, as the window's title, its title row and the tray icon's tip show it. The device card names the
 /// G6 itself.
 pub const APP_NAME: &str = "mdmix";
+
+/// The program a launcher entry or start at sign-in runs: on Linux from an AppImage the AppImage itself (`$APPIMAGE`),
+/// not the temporary mount it runs from; otherwise this executable.
+pub fn program_path() -> std::io::Result<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(p) = mdshared_app::appimage::path() {
+        return Ok(p);
+    }
+    std::env::current_exe()
+}
 mod app;
 mod args;
 mod cache;
@@ -45,6 +55,32 @@ use args::Mode;
 /// Where shots go unless `--out` says: under `target/`, which git ignores.
 const SHOT_DIR: &str = "target/g6-gui-shots";
 
+/// `--remove-launcher`: the launcher entry and icon this program wrote, removed (Linux).
+fn remove_launcher() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    {
+        match g6_osaudio::desktop::xdg::launcher::remove(&app::LAUNCHER) {
+            Ok(true) => {
+                println!("removed the launcher entry and icon");
+                ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                println!("no launcher entry of g6-gui's to remove");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("g6-gui: the launcher entry could not be removed: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        println!("there is no launcher entry to remove on this system");
+        ExitCode::SUCCESS
+    }
+}
+
 fn main() -> ExitCode {
     log::install_panic_hook();
     // the OS-audio side's warnings (more than one G6) would be lost on stderr in a windowed build
@@ -59,6 +95,7 @@ fn main() -> ExitCode {
             print!("{}", args::usage());
             ExitCode::SUCCESS
         }
+        Ok(Mode::RemoveLauncher) => remove_launcher(),
         Ok(Mode::Run { page, tray }) => {
             let code = app::run(page, tray);
             if code != 0 {

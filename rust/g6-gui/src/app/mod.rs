@@ -183,6 +183,26 @@ const TRAY_ICON: &[u8] = include_bytes!("../../assets/mdmix-tray.ico");
 #[cfg(windows)]
 const APP_ICON: &[u8] = include_bytes!("../../assets/mdmix.ico");
 
+/// Linux: the app id the window is identified with (Wayland's app id, X11's `WM_CLASS`), which is also the name of
+/// its launcher entry and icon.
+const APP_ID: &str = "g6-gui";
+
+/// Linux: the app's icon at 256 px (from `assets/mdmix-icon-1024.png`): X11's window icon, and the launcher's.
+#[cfg(target_os = "linux")]
+const APP_PNG: &[u8] = include_bytes!("../../assets/linux/g6-gui.png");
+
+/// Linux: the launcher entry the desktop finds the window's icon through (`g6_osaudio::desktop::xdg::launcher`).
+#[cfg(target_os = "linux")]
+pub const LAUNCHER: g6_osaudio::desktop::xdg::launcher::Spec =
+    g6_osaudio::desktop::xdg::launcher::Spec {
+        name: APP_ID,
+        display_name: "mdmix",
+        comment: "Sound BlasterX G6 control panel",
+        categories: &["AudioVideo", "Audio", "Mixer"],
+        icon_png: APP_PNG,
+        version: env!("CARGO_PKG_VERSION"),
+    };
+
 /// Adds or removes the "Start with Windows" entry, which runs this program with `--tray`. The tests write nothing.
 fn set_autostart(on: bool) -> Result<(), String> {
     #[cfg(test)]
@@ -193,7 +213,7 @@ fn set_autostart(on: bool) -> Result<(), String> {
     #[cfg(not(test))]
     {
         let cmd = if on {
-            let exe = std::env::current_exe()
+            let exe = crate::program_path()
                 .map_err(|e| format!("This program's path isn't known: {e}"))?;
             Some(g6_osaudio::desktop::autostart_command(&exe, "--tray"))
         } else {
@@ -204,6 +224,11 @@ fn set_autostart(on: bool) -> Result<(), String> {
 }
 
 pub fn run(page: Option<Page>, tray: bool) -> i32 {
+    // Linux: the launcher entry and icon, so the taskbar shows the app's icon (written when missing or out of date).
+    #[cfg(target_os = "linux")]
+    if let Ok(exe) = crate::program_path() {
+        g6_osaudio::desktop::xdg::launcher::ensure(LAUNCHER, exe, crate::log::append);
+    }
     // One window at a time: a second start brings the first to the front and ends.
     #[cfg(windows)]
     let Some(instance) = claim_single_instance() else {
@@ -1018,7 +1043,10 @@ impl ApplicationHandler<UserEvent> for App {
             Some((x, y)) => attributes.with_position(PhysicalPosition::new(x, y)),
             None => attributes,
         };
-        let attributes = window::identify(attributes, "g6-gui", None);
+        #[cfg(target_os = "linux")]
+        let attributes = window::identify(attributes, APP_ID, Some(APP_PNG));
+        #[cfg(not(target_os = "linux"))]
+        let attributes = window::identify(attributes, APP_ID, None);
         #[cfg(windows)]
         let attributes = {
             use winit::platform::windows::WindowAttributesExtWindows;

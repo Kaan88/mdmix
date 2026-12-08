@@ -34,6 +34,10 @@ USAGE
   g6-gui --shots <dir>
       Render every page in both themes, and the other states, into <dir>.
 
+  g6-gui --remove-launcher
+      Linux: remove the launcher entry and icon g6-gui wrote for this user (~/.local/share/applications/g6-gui.desktop
+      and its icon). A start writes them again; remove the program (or the AppImage) first to keep them away.
+
   g6-gui --help
 ";
 
@@ -137,6 +141,8 @@ pub enum Mode {
     },
     Shot(ShotArgs),
     Shots(PathBuf),
+    /// Linux: remove the launcher entry and icon this program wrote.
+    RemoveLauncher,
     Help,
 }
 
@@ -154,6 +160,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--help" | "-h" => return Ok(Mode::Help),
+            "--remove-launcher" => return Ok(Mode::RemoveLauncher),
             "--tray" => tray = true,
             "--page" => {
                 let v = value(&mut it, a)?;

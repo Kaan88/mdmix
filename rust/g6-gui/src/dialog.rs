@@ -138,7 +138,7 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
         ],
     );
     use g6_osaudio::desktop::Autostart;
-    let autostart = std::env::current_exe()
+    let autostart = crate::program_path()
         .map(|exe| g6_osaudio::desktop::autostart_state(&exe))
         .unwrap_or(Autostart::Off);
     let words = if model.os.menu_bar {
