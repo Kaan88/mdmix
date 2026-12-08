@@ -72,13 +72,10 @@ fn snapshot(name: &str, actual: &str) {
                 if l.starts_with("dry run: would") || l.starts_with("Windows: ") {
                     l.replace("Windows", OS_NAME)
                 } else {
+                    // the heading of the default-device options, in this system's words
                     l.replace(
-                        "Windows sound settings (Windows only)",
-                        if OS_NAME == "Linux" {
-                            "Windows and macOS sound settings (not on Linux yet)"
-                        } else {
-                            "macOS sound settings"
-                        },
+                        "Windows sound settings (default device and balance also on macOS; not on Linux yet)",
+                        args::WINDOWS,
                     )
                 }
             })

@@ -32,14 +32,16 @@ const RECORDING_AUDIO: &str = "Recording volume";
 const SBX: &str = "SBX effects";
 const EQUALIZER: &str = "Equalizer";
 const PROFILES: &str = "Saved settings";
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-const WINDOWS: &str = "Windows sound settings (Windows only)";
-/// On Linux the volumes and mutes work (ALSA), these options not yet.
-#[cfg(target_os = "linux")]
-const WINDOWS: &str = "Windows and macOS sound settings (not on Linux yet)";
-/// The same options on macOS, where the Core Audio backend takes them.
-#[cfg(target_os = "macos")]
-const WINDOWS: &str = "macOS sound settings";
+/// The heading of the default-device, balance and test-sound options, in this system's words. The volumes and mutes
+/// are under their own headings and work on Windows, macOS and Linux; these options do not all work everywhere, and
+/// the heading says where they do.
+pub const WINDOWS: &str = if cfg!(target_os = "macos") {
+    "macOS sound settings (the test sounds: Windows only)"
+} else if cfg!(target_os = "linux") {
+    "Default device and balance (Windows, macOS) and test sounds (Windows): not on Linux yet"
+} else {
+    "Windows sound settings (default device and balance also on macOS; not on Linux yet)"
+};
 
 const ED: [&str; 2] = ["Enabled", "Disabled"];
 const CHANNELS: [&str; 3] = ["Both", "Left", "Right"];
