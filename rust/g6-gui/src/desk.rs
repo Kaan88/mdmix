@@ -584,8 +584,17 @@ impl Desk {
             let Some(p) = self.pending.get(&w.setting).copied() else {
                 continue;
             };
-            // A newer value was asked for since this one was sent: it is still on its way.
+            // A newer value was asked for since this one was sent: it is still on its way. A failed output switch is
+            // still said, though: the writes after it went unsent.
             if p.val != w.val {
+                if w.setting == Setting::Output
+                    && let Err(e) = &w.result
+                {
+                    bad = Some(Toast::about(
+                        w.setting,
+                        format!("{} was not changed: {e}", w.setting.label()),
+                    ));
+                }
                 continue;
             }
             if let Err(e) = w.result {

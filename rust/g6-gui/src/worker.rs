@@ -109,6 +109,23 @@ pub struct ReadResult {
     pub writes: Vec<WriteOutcome>,
     /// The effect stopped by itself (a frame failed: the G6 went away), and why. The window drops its effect.
     pub effect_ended: Option<String>,
+    /// More parts of the same turn follow ([`Queue::split`]): this read-back is not the turn's last word.
+    pub more: bool,
+}
+
+impl ReadResult {
+    /// Whether this result may take a running effect away when it finds the G6 away: not while more of the turn
+    /// follows, and not when the turn's HID writes all went out (a G6 that took them is there; only its read-back
+    /// failed).
+    pub fn may_end_effect(&self) -> bool {
+        let hid: Vec<_> = self
+            .writes
+            .iter()
+            .filter(|w| !w.setting.is_mixer())
+            .collect();
+        let all_sent = !hid.is_empty() && hid.iter().all(|w| w.result.is_ok());
+        !self.more && !all_sent
+    }
 }
 
 /// The commands of one turn, merged.
@@ -234,6 +251,10 @@ pub trait Device {
     fn present(&mut self) -> Option<bool> {
         None
     }
+    /// Whether the window is closing: the worker sends nothing more and reads no more than it must.
+    fn leaving(&self) -> bool {
+        false
+    }
     /// After an output switch: whether it went out, so the memory from [`Device::output_memory`] is written (or
     /// dropped).
     fn switch_sent(&mut self, sent: bool) {
@@ -322,6 +343,12 @@ fn read_before(dev: &mut dyn Device, action: &Action, after_write: bool) -> Befo
 
 /// One turn: the writes in order, then the status read.
 pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
+    serve_unless(dev, q, None)
+}
+
+/// [`serve`], with every write refused unsent when `blocked` says why (an output switch before it failed). Writes
+/// not yet sent when the window starts closing are refused too.
+fn serve_unless(dev: &mut dyn Device, q: &Queue, blocked: Option<&str>) -> ReadResult {
     let mut wrote = false;
     let writes = q
         .writes
@@ -330,6 +357,8 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
             setting: w.setting,
             val: w.val,
             result: match &w.target {
+                _ if blocked.is_some() => Err(blocked.unwrap_or_default().to_string()),
+                _ if dev.leaving() => Err(NOT_SENT_LEAVING.into()),
                 Target::Hid(action) => {
                     let before = read_before(dev, action, wrote);
                     wrote = true;
@@ -348,8 +377,13 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
     // read-back without the output is read again, a little later, a few times.
     if !writes.is_empty() {
         for _ in 0..SETTLE_TRIES {
-            // A read that failed outright is read again too: right after a switch the G6 can answer nothing at all.
-            if matches!(&status, Ok(s) if s.output.is_some()) {
+            // A read where the G6 answered nothing is read again too: right after a switch it can say nothing at
+            // all. One that found no G6, or that the window's closing cut short, is not.
+            let again = match &status {
+                Ok(s) => s.output.is_none(),
+                Err(e) => e == NO_ANSWER,
+            };
+            if !again || dev.leaving() {
                 break;
             }
             thread::sleep(SETTLE_GAP);
@@ -362,6 +396,7 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
         mixer: dev.mixer(),
         writes,
         effect_ended: None,
+        more: false,
     }
 }
 
@@ -557,6 +592,7 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
                             mixer: dev.mixer(),
                             writes: Vec::new(),
                             effect_ended: None,
+                            more: false,
                         },
                     ),
                     _ => {}
@@ -617,9 +653,7 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
                 if q.writes.is_empty() && !q.read {
                     continue;
                 }
-                for part in q.split() {
-                    hand(deliver, &mut there, serve(dev, &part));
-                }
+                serve_parts(dev, q, &mut |r| hand(deliver, &mut there, r));
                 // The first read lists the formats in use alone; their probe follows, in a read of its own.
                 if dev.formats_put_off() {
                     let mut again = Queue::default();
@@ -628,6 +662,26 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
                 }
             }
         }
+    }
+}
+
+/// Serves a turn part by part ([`Queue::split`]). Once an output switch fails, the later parts' writes, meant for the
+/// output it was to enter, are refused unsent; once the window starts closing, no further part is served.
+pub fn serve_parts(dev: &mut dyn Device, q: Queue, deliver: &mut dyn FnMut(ReadResult)) {
+    let mut blocked = false;
+    let parts = q.split();
+    let last = parts.len().saturating_sub(1);
+    for (i, part) in parts.into_iter().enumerate() {
+        if dev.leaving() {
+            return;
+        }
+        let mut r = serve_unless(dev, &part, blocked.then_some(NOT_SENT_SWITCH));
+        r.more = i < last;
+        blocked |= r
+            .writes
+            .iter()
+            .any(|w| w.setting == Setting::Output && w.result.is_err());
+        deliver(r);
     }
 }
 
@@ -778,6 +832,10 @@ impl Device for RealDevice {
         restore
     }
 
+    fn leaving(&self) -> bool {
+        self.leaving.load(Ordering::SeqCst)
+    }
+
     fn present(&mut self) -> Option<bool> {
         let hid = self.hid().ok()?;
         match hid.lookup() {
@@ -896,11 +954,15 @@ impl Device for RealDevice {
 }
 
 const NO_DEVICE: &str = "No G6 could be found. Is it connected to this computer?";
+const NO_ANSWER: &str = "The G6 was found but did not answer.";
+/// Why a write after a failed output switch was not sent: it was meant for the output the switch was to enter.
+pub const NOT_SENT_SWITCH: &str = "not sent: the output switch before it failed";
+const NOT_SENT_LEAVING: &str = "not sent: the window is closing";
 
 /// A read where nothing answered is not a status: the G6 was found but said nothing.
 pub fn status_of(s: DeviceStatus) -> Result<DeviceStatus, String> {
     if s.firmware.is_none() && s.output.is_none() && s.sbx.is_none() {
-        Err("The G6 was found but did not answer.".into())
+        Err(NO_ANSWER.into())
     } else {
         Ok(s)
     }

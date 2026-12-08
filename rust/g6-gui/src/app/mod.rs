@@ -713,8 +713,10 @@ impl App {
 /// What a finished read says about the lighting effect: a G6 that went away takes the effect with it (the worker
 /// stops streaming frames it can't send), and the worker may also have stopped the effect itself, with the words for
 /// a toast. `None` leaves the effect as it is.
-fn effect_after_read(model: &mut Model, ended: Option<String>) -> Option<Toast> {
-    if matches!(model.conn, Conn::Away(_)) {
+/// `may_end` is [`ReadResult::may_end_effect`]: a G6 shown away by a read-back that is not the turn's last, or after
+/// writes it all took, leaves the effect running.
+fn effect_after_read(model: &mut Model, ended: Option<String>, may_end: bool) -> Option<Toast> {
+    if may_end && matches!(model.conn, Conn::Away(_)) {
         model.effect = None;
         return None;
     }

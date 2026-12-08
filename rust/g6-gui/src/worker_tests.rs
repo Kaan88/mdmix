@@ -1039,3 +1039,80 @@ fn a_listed_g6_whose_read_failed_is_read_again() {
     drop(cmds);
     thread.join().unwrap();
 }
+
+/// A G6 that answers nothing (or isn't found), and the window starts closing once `close_after` writes went out.
+struct Closing {
+    sent: Vec<Setting>,
+    reads: usize,
+    close_after: usize,
+    no_device: bool,
+}
+
+impl Device for Closing {
+    fn send(&mut self, w: &Write, _r: &[HidReport]) -> Result<(), String> {
+        self.sent.push(w.setting);
+        Ok(())
+    }
+    fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<DeviceStatus, String> {
+        self.reads += 1;
+        if self.no_device {
+            Err(NO_DEVICE.into())
+        } else {
+            Err(NO_ANSWER.into())
+        }
+    }
+    fn mixer(&mut self) -> Option<MixerView> {
+        None
+    }
+    fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_frames(&mut self) {}
+    fn leaving(&self) -> bool {
+        self.sent.len() >= self.close_after
+    }
+}
+
+#[test]
+fn a_closing_window_stops_the_turn_short() {
+    let mut dev = Closing {
+        sent: Vec::new(),
+        reads: 0,
+        close_after: 1,
+        no_device: false,
+    };
+    let mut q = Queue::default();
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(w(Setting::Sbx, Val::On(true)));
+    q.add(output_write(Output::Headphones));
+    q.add(w(Setting::Eq, Val::On(false)));
+    let mut got = Vec::new();
+    serve_parts(&mut dev, q, &mut |r| got.push(r));
+    // the first write went, the second is refused unsent, the read is not retried and no later part is served
+    assert_eq!(dev.sent, [Setting::Eq]);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].writes[1].result, Err(NOT_SENT_LEAVING.into()));
+    assert_eq!(dev.reads, 1);
+}
+
+#[test]
+fn a_read_back_that_found_no_g6_is_not_read_again() {
+    let mut dev = Closing {
+        sent: Vec::new(),
+        reads: 0,
+        close_after: usize::MAX,
+        no_device: true,
+    };
+    let mut q = Queue::default();
+    q.add(w(Setting::Eq, Val::On(true)));
+    assert!(serve(&mut dev, &q).status.is_err());
+    assert_eq!(dev.reads, 1);
+    // one where the G6 said nothing is
+    dev.no_device = false;
+    dev.reads = 0;
+    let _ = serve(&mut dev, &q);
+    assert_eq!(dev.reads, 1 + SETTLE_TRIES);
+}

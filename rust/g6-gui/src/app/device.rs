@@ -33,6 +33,7 @@ impl App {
         // The writes of the turn are settled against its read; a read the user asked for says how it went.
         let read_ok = r.status.is_ok();
         let ended = r.effect_ended.clone();
+        let may_end = r.may_end_effect();
         if let Some(t) = self.desk.reconcile(&mut self.model, r, Instant::now()) {
             self.say(t);
         }
@@ -41,7 +42,7 @@ impl App {
         // fail while the frames still go (a status query timed out), and an effect chosen while the worker was
         // reading after a failed frame would start there after this result. Then the window and the worker agree.
         let had = self.model.effect.is_some();
-        if let Some(t) = effect_after_read(&mut self.model, ended) {
+        if let Some(t) = effect_after_read(&mut self.model, ended, may_end) {
             self.say(t);
         }
         if had && self.model.effect.is_none() {

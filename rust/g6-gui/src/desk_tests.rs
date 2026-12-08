@@ -3,7 +3,7 @@
 use super::*;
 use crate::intent::OsWrite;
 use crate::sample::Sample;
-use crate::worker::{Device, Queue, serve};
+use crate::worker::{Device, Queue, serve, serve_parts};
 use std::collections::HashSet;
 
 use g6_proto::wire::HidReport;
@@ -27,6 +27,9 @@ struct Fake {
     silent_output: usize,
     /// The next reads answer the other output, as a G6 settling after a write might.
     wrong_output: usize,
+    /// The per-output memory: an output switch keeps the EQ of the output it leaves and puts back the one kept for
+    /// the output it enters, as the real switch does through `output_memory`. Off unless a test turns it on.
+    memory: Option<std::collections::HashMap<String, Val>>,
 }
 
 impl Fake {
@@ -44,6 +47,7 @@ impl Fake {
             failed_reads: 0,
             silent_output: 0,
             wrong_output: 0,
+            memory: None,
         }
     }
 
@@ -67,6 +71,21 @@ impl Device for Fake {
         self.writes.push((w.setting, w.val));
         if !self.stubborn {
             let mut m = Model::with_status(self.status.clone(), self.mixer.clone());
+            if w.setting == Setting::Output
+                && let Some(mem) = self.memory.as_mut()
+            {
+                let leaving = m.status.output.clone().unwrap_or_default();
+                if let Some(eq) = Setting::Eq.current(&m) {
+                    mem.insert(leaving, eq);
+                }
+                w.setting.put(w.val, &mut m);
+                let entering = m.status.output.clone().unwrap_or_default();
+                if let Some(eq) = mem.get(&entering).copied() {
+                    Setting::Eq.put(eq, &mut m);
+                }
+                self.status = m.status;
+                return Ok(());
+            }
             w.setting.put(w.val, &mut m);
             self.status = m.status;
         }
@@ -150,8 +169,15 @@ impl Rig {
         for c in cmds {
             q.add(c);
         }
-        let r = serve(&mut self.dev, &q);
-        self.toast = self.desk.reconcile(&mut self.m, r, self.t).map(|t| t.text);
+        // Part by part, as the worker serves a turn; the last toast made is the one left showing.
+        let mut results = Vec::new();
+        serve_parts(&mut self.dev, q, &mut |r| results.push(r));
+        self.toast = None;
+        for r in results {
+            if let Some(t) = self.desk.reconcile(&mut self.m, r, self.t) {
+                self.toast = Some(t.text);
+            }
+        }
     }
 
     fn act(&mut self, s: Setting, v: Val, phase: Phase) -> Option<Cmd> {
@@ -226,6 +252,7 @@ fn a_read_that_leaves_values_out_is_read_again_quietly() {
         mixer: None,
         writes: Vec::new(),
         effect_ended: None,
+        more: false,
     };
     let full = m.status.clone();
     let partial = DeviceStatus {
@@ -273,6 +300,7 @@ fn follow_up_reads_wait_for_an_effect_and_one_goes_when_it_stops() {
         mixer: None,
         writes: Vec::new(),
         effect_ended: None,
+        more: false,
     };
     // The effect runs, then a read leaves a value out: a refresh is scheduled but never asked for.
     assert_eq!(desk.hold_reads(true), None);
@@ -2038,4 +2066,66 @@ fn a_failed_g6_read_still_takes_the_fresh_mixer() {
     let mut m = Model::with_status(Sample::Busy.model().status, None);
     m.apply(Err("gone".into()), Some(crate::sample::busy_mixer()));
     assert_eq!(m.mixer, Some(crate::sample::busy_mixer()));
+}
+
+#[test]
+fn an_eq_edit_between_two_switches_settles_on_the_output_it_was_made_on() {
+    let mut rig = Rig::new();
+    rig.dev.memory = Some(Default::default());
+    rig.dev.status.output = Some("Speakers".into());
+    rig.m.status.output = Some("Speakers".into());
+    let eq = Setting::Eq.current(&rig.m).expect("the EQ is read");
+    let Val::On(on) = eq else { panic!("a switch") };
+    // Headphones, the EQ flipped there, then Speakers again: one turn
+    let cmds = [
+        rig.act(Setting::Output, Val::Int(1), Phase::Click),
+        rig.act(Setting::Eq, Val::On(!on), Phase::Click),
+        rig.act(Setting::Output, Val::Int(0), Phase::Click),
+    ];
+    rig.run(cmds.into_iter().flatten().collect());
+    let toast = rig.toast.clone().unwrap_or_default();
+    assert!(!toast.contains("not"), "{toast}");
+    assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
+    // Speakers has its own EQ back, and Headphones kept the edit
+    assert_eq!(Setting::Eq.current(&rig.m), Some(eq));
+    let mem = rig.dev.memory.as_ref().unwrap();
+    assert_eq!(mem.get("Headphones"), Some(&Val::On(!on)));
+}
+
+#[test]
+fn writes_after_a_failed_output_switch_are_not_sent_and_the_switch_is_reported() {
+    let mut rig = Rig::new();
+    rig.dev.status.output = Some("Speakers".into());
+    rig.m.status.output = Some("Speakers".into());
+    let Some(Val::On(on)) = Setting::Eq.current(&rig.m) else {
+        panic!("a switch")
+    };
+    let cmds = [
+        rig.act(Setting::Output, Val::Int(1), Phase::Click),
+        rig.act(Setting::Eq, Val::On(!on), Phase::Click),
+        rig.act(Setting::Output, Val::Int(0), Phase::Click),
+    ];
+    // the switch is refused: the EQ meant for Headphones must not go to Speakers
+    rig.dev.refuse = true;
+    let mut results = Vec::new();
+    let mut q = Queue::default();
+    for c in cmds.into_iter().flatten() {
+        q.add(c);
+    }
+    serve_parts(&mut rig.dev, q, &mut |r| results.push(r));
+    assert_eq!(results.len(), 3);
+    for r in &results[1..] {
+        assert_eq!(
+            r.writes[0].result,
+            Err(crate::worker::NOT_SENT_SWITCH.into())
+        );
+    }
+    assert!(rig.dev.writes.is_empty());
+    // the switch's failure is said even though a newer output is already waiting
+    let first = results.remove(0);
+    let t = rig
+        .desk
+        .reconcile(&mut rig.m, first, rig.t)
+        .expect("a toast");
+    assert!(t.text.starts_with("Output was not changed"), "{}", t.text);
 }
