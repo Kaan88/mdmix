@@ -251,10 +251,26 @@ impl Hid {
                 payload.len()
             )));
         }
-        let mut report = [0u8; REPORT_LEN];
-        report[..payload.len()].copy_from_slice(payload);
         let h = self.open(path)?;
         h.0.set_blocking_mode(true)?;
+        Self::query_on(&h, payload, accept)
+    }
+
+    /// [`Hid::query`] on a handle already open (in blocking mode). Opening the G6's hidraw node costs about 50 ms
+    /// and a query on an open handle well under a millisecond, so a status read of some 50 queries opens it once.
+    fn query_on(
+        h: &Handle,
+        payload: &[u8],
+        accept: impl Fn(&HidReport) -> bool,
+    ) -> Result<Option<HidReport>, DeviceError> {
+        if payload.len() > REPORT_LEN {
+            return Err(DeviceError(format!(
+                "HID query payload too long: {} > {REPORT_LEN}",
+                payload.len()
+            )));
+        }
+        let mut report = [0u8; REPORT_LEN];
+        report[..payload.len()].copy_from_slice(payload);
         h.write_report(&report)?;
         let deadline = Instant::now() + Duration::from_millis(HID_READ_TIMEOUT_MS as u64);
         first_accepted(deadline, &accept, |wait_ms| {
@@ -279,8 +295,16 @@ impl Hid {
     /// [`Hid::read_status`] that also gives the first error a query met (an open or read that failed), so a caller
     /// can tell a status with gaps from one the G6 answered whole.
     pub fn read_status_checked(&self, path: &CStr) -> (DeviceStatus, Option<DeviceError>) {
+        // one open for the whole read (see `query_on`)
+        let h = match self
+            .open(path)
+            .and_then(|h| h.0.set_blocking_mode(true).map(|()| h).map_err(Into::into))
+        {
+            Ok(h) => h,
+            Err(e) => return (DeviceStatus::default(), Some(e)),
+        };
         let mut first: Option<DeviceError> = None;
-        let status = collect_status(|p| match self.query(path, p, |r| answers(p, r)) {
+        let status = collect_status(|p| match Self::query_on(&h, p, |r| answers(p, r)) {
             Ok(r) => r,
             Err(e) => {
                 first.get_or_insert(e);
@@ -293,7 +317,18 @@ impl Hid {
     /// [`Hid::read_status`] that stops asking once `abort` says so: each remaining query counts as no answer and
     /// goes unsent, so a caller that is leaving is not held up by the rest of the read.
     pub fn read_status_unless(&self, path: &CStr, abort: impl Fn() -> bool) -> DeviceStatus {
-        collect_status(|p| unless(&abort, || self.ask(path, p)))
+        // one open for the whole read (see `query_on`); a G6 that won't open answers nothing
+        let Ok(h) = self
+            .open(path)
+            .and_then(|h| h.0.set_blocking_mode(true).map(|()| h).map_err(Into::into))
+        else {
+            return DeviceStatus::default();
+        };
+        collect_status(|p| {
+            unless(&abort, || {
+                Self::query_on(&h, p, |r| answers(p, r)).ok().flatten()
+            })
+        })
     }
 }
 
