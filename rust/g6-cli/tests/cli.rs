@@ -180,6 +180,11 @@ impl Env for TestEnv {
         }
     }
 
+    fn read_status_checked(&mut self) -> Result<(DeviceStatus, Option<String>), CliError> {
+        let status = self.read_status()?;
+        Ok((status, STATUS_READ_ERROR.with(|e| e.borrow().clone())))
+    }
+
     /// Recorded, never made.
     fn os_volume(&mut self, write: &g6_cli::os_volume::OsVolume) -> Result<(), String> {
         if OS_FAIL.with(|f| f.get()) {
@@ -249,6 +254,9 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     /// Whether those writes fail.
     static OS_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The error a status read meets part way, as a G6 unplugged mid-read gives.
+    static STATUS_READ_ERROR: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 struct Output {
@@ -701,6 +709,26 @@ fn status_text_and_json() {
     let parsed: Value = serde_json::from_str(&json.out).expect("--json prints JSON");
     assert!(parsed.get("firmware").is_some());
     assert!(parsed["mixer"].is_null());
+}
+
+#[test]
+fn status_read_failing_part_way_is_shown_and_fails() {
+    let tmp = TempDir::new("status-partial");
+    let mut env = TestEnv {
+        device: Device::DryRun(Lookup::NoDevice),
+        status: Some(live_exchanges()),
+        toggle: tmp.0.join("toggle"),
+    };
+    STATUS_READ_ERROR.with(|e| *e.borrow_mut() = Some("device disconnected".into()));
+    let o = run(&argv(&["--status"]), &mut env);
+    STATUS_READ_ERROR.with(|e| *e.borrow_mut() = None);
+    // the status that was read is still shown
+    assert!(o.out.contains("Firmware") || o.out.contains("firmware"), "{}", o.out);
+    assert!(o.err.contains("warning: the status is incomplete"), "{}", o.err);
+    assert!(o.err.contains("device disconnected"), "{}", o.err);
+    let (_, err, code) = shown(o);
+    assert_ne!(code, 0);
+    assert!(err.contains(g6_cli::run::STATUS_INCOMPLETE), "{err}");
 }
 
 #[test]

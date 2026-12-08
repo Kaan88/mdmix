@@ -179,8 +179,9 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
     // a status with some answers is shown as it is; one with none is a failure, not an all-unknown status. The
     // other options given with it are still applied, and the run fails at the end
     let mut unanswered = false;
+    let mut read_failed: Option<String> = None;
     if cli.status {
-        let status = env.read_status()?;
+        let (status, error) = env.read_status_checked()?;
         unanswered = status.is_unanswered();
         if !unanswered {
             let mixer = env.read_mixer();
@@ -191,19 +192,34 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
                 format_status_full(&status, mixer.as_ref(), os.as_ref(), cli.json)
             )?;
         }
+        // a read that failed part way leaves gaps: the status is still shown, but the run says so and fails
+        if let Some(e) = error.filter(|_| !unanswered) {
+            writeln!(
+                io.err,
+                "warning: the status is incomplete: reading the G6 failed part way ({e})"
+            )?;
+            read_failed = Some(e);
+        }
         if cli.only_status_requested() {
-            return if unanswered {
-                Err(CliError::msg(STATUS_UNANSWERED))
-            } else {
-                Ok(())
-            };
+            return status_result(unanswered, read_failed);
         }
     }
     apply_changes(&cli, env, io)?;
+    status_result(unanswered, read_failed)
+}
+
+/// Why `--status` fails when reading the G6 failed part way; the warning before it says how.
+pub const STATUS_INCOMPLETE: &str = "the status shown is incomplete";
+
+/// How a run with `--status` ends: a status the G6 answered none of, or one whose read failed part way, fails it.
+fn status_result(unanswered: bool, read_failed: Option<String>) -> Result<(), CliError> {
     if unanswered {
         return Err(CliError::msg(STATUS_UNANSWERED));
     }
-    Ok(())
+    match read_failed {
+        Some(_) => Err(CliError::msg(STATUS_INCOMPLETE)),
+        None => Ok(()),
+    }
 }
 
 /// Everything but the status: the changes the command line asks for, in order.

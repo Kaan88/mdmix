@@ -34,6 +34,11 @@ pub trait Env {
     ) -> Result<Box<dyn Transport>, CliError>;
     /// Reads the status over HID (reading only, so a dry run does it too).
     fn read_status(&mut self) -> Result<DeviceStatus, CliError>;
+    /// [`Env::read_status`] for `--status`, with the first error a query met after the G6 was opened (`None`: every
+    /// query went out and was read), so a status with gaps from a failed read is not shown as a whole one.
+    fn read_status_checked(&mut self) -> Result<(DeviceStatus, Option<String>), CliError> {
+        Ok((self.read_status()?, None))
+    }
     /// The output in use, from one query (`None`: the G6 gave no answer it could be told from).
     fn read_output(&mut self) -> Result<Option<Output>, CliError> {
         Ok(self
@@ -202,13 +207,18 @@ impl Env for SystemEnv {
     }
 
     fn read_status(&mut self) -> Result<DeviceStatus, CliError> {
+        Ok(self.read_status_checked()?.0)
+    }
+
+    fn read_status_checked(&mut self) -> Result<(DeviceStatus, Option<String>), CliError> {
         let mut hid = Hid::new().map_err(|e| CliError::Msg(e.0))?;
         match hid.find_path().map_err(|e| CliError::Msg(e.0))? {
             Some(path) => {
                 // each query opens the G6 and counts a failed open as no answer: open it once first, so a G6 this
                 // user may not open says so instead of answering nothing
                 drop(hid.open(&path).map_err(|e| CliError::Msg(open_error(&e)))?);
-                Ok(hid.read_status(&path))
+                let (status, error) = hid.read_status_checked(&path);
+                Ok((status, error.map(|e| e.0)))
             }
             None => Err(CliError::msg(STATUS_NOT_FOUND)),
         }
