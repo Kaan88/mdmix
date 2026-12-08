@@ -273,8 +273,9 @@ begin
   RegDeleteKeyIfEmpty(PathRoot, RemoveBackslash(ExtractFilePath('{#OwnKey}')));
 end;
 
-procedure UpdatePath(const Dir: String);
-var Ours: Boolean; Rec, Prev: String;
+// Removes the PATH entry of an earlier install of ours in another folder; True if Dir's own entry is ours.
+function DropOldPath(const Dir: String): Boolean;
+var Rec, Prev: String; Ours: Boolean;
 begin
   Ours := False;
   if PathRecord(Rec) then begin
@@ -289,6 +290,13 @@ begin
       else RemoveFromPath(Prev);   // moved: the old folder's entry goes; Dir is ours only if added below
     end;
   end;
+  Result := Ours;
+end;
+
+procedure UpdatePath(const Dir: String);
+var Ours: Boolean;
+begin
+  Ours := DropOldPath(Dir);
   if WizardIsTaskSelected('addtopath') then begin
     if AddToPath(Dir) then SetPathRecord(Dir)
     else if Ours then SetPathRecord(Dir)   // already there from an earlier install of ours: still ours
@@ -304,9 +312,12 @@ begin
   if CurStep = ssInstall then LegacyPathTask := PrevHadPathTask;
   if CurStep = ssPostInstall then begin
     // A folder with ';' in its name cannot be a PATH entry.
-    if Pos(';', ExpandConstant('{app}')) > 0 then
-      Log('PATH not changed: the install folder contains a semicolon')
-    else UpdatePath(ExpandConstant('{app}'));
+    // An earlier install's entry still goes, and nothing is recorded as ours.
+    if Pos(';', ExpandConstant('{app}')) > 0 then begin
+      Log('PATH entry not added: the install folder contains a semicolon');
+      DropOldPath(ExpandConstant('{app}'));
+      SetPathRecord('');
+    end else UpdatePath(ExpandConstant('{app}'));
     if not WizardIsTaskSelected('autostart') then RemoveOurRunValue;
   end;
 end;
