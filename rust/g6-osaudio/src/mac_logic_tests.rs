@@ -468,6 +468,14 @@ fn a_partly_readable_device_has_no_levels() {
 }
 
 #[test]
+fn with_two_g6s_the_first_is_used() {
+    let mut f = Fake::new();
+    f.devices.push((99, "Sound BlasterX G6"));
+    assert_eq!(g6_all(&mut f), Ok(vec![G6, 99]));
+    assert_eq!(g6(&mut f), Ok(G6));
+}
+
+#[test]
 fn names_match_ignoring_case_as_on_windows() {
     let mut f = Fake::new();
     set_default_endpoint(&mut f, "speakers", DefaultRole::Both).unwrap();

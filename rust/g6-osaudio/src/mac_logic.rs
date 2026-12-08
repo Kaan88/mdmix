@@ -82,14 +82,26 @@ fn flow_text(flow: Flow) -> &'static str {
     }
 }
 
-/// The G6 among Core Audio's devices.
-fn g6(hal: &mut dyn Hal) -> Result<DeviceId, String> {
+/// The G6s among Core Audio's devices, in Core Audio's order.
+fn g6_all(hal: &mut dyn Hal) -> Result<Vec<DeviceId>, String> {
+    let mut out = Vec::new();
     for dev in hal.devices()? {
         if hal.name(dev).is_some_and(|n| is_g6_endpoint(&n)) {
-            return Ok(dev);
+            out.push(dev);
         }
     }
-    Err("The G6 is not among macOS's audio devices.".into())
+    Ok(out)
+}
+
+/// The G6 among Core Audio's devices: the first, as the HID side takes the first; with more than one, a warning.
+fn g6(hal: &mut dyn Hal) -> Result<DeviceId, String> {
+    let all = g6_all(hal)?;
+    if all.len() > 1 {
+        crate::warn_many_g6();
+    }
+    all.first()
+        .copied()
+        .ok_or_else(|| "The G6 is not among macOS's audio devices.".into())
 }
 
 /// The selected input source of the G6: (id, Windows name).

@@ -120,7 +120,8 @@ pub(crate) fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }
 }
 
-/// `_g6_devices`: active endpoints of one direction whose name looks like a G6, in enumeration order.
+/// `_g6_devices`: active endpoints of one direction whose name looks like a G6, in enumeration order, the first of
+/// each short name only: with two G6s every read and write takes the first, as the HID side does (and warns).
 pub(crate) fn g6_devices(
     en: &IMMDeviceEnumerator,
     flow: EDataFlow,
@@ -140,6 +141,10 @@ pub(crate) fn g6_devices(
                 out.push((name, dev));
             }
         }
+    }
+    let (out, dropped) = crate::first_of_each_name(out);
+    if dropped {
+        crate::warn_many_g6();
     }
     Ok(out)
 }

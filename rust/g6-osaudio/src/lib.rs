@@ -150,12 +150,38 @@ pub const MONITORING_LABELS: [(&str, &str); 3] = [
 /// The output itself; already reported as the playback endpoint.
 pub const OUTPUT_PART: &str = "Speaker";
 
-/// Sets `key` in an ordered list of pairs: an existing key keeps its place.
+/// Adds `key` to an ordered list of pairs unless it is there: the first endpoint of a name is kept, as the writes
+/// (`win.rs`'s `endpoint_of`) and the HID side (`g6-device`'s `lookup`) take the first G6.
 fn set<V>(items: &mut Vec<(String, V)>, key: &str, value: V) {
-    match items.iter_mut().find(|(k, _)| k == key) {
-        Some((_, v)) => *v = value,
-        None => items.push((key.to_string(), value)),
+    if !items.iter().any(|(k, _)| k == key) {
+        items.push((key.to_string(), value));
     }
+}
+
+/// The first item of each short name, in order, and whether any were dropped (more than one G6 is present). With two
+/// G6s Windows names the second one's endpoints 'Speakers (2- Sound BlasterX G6)' and so on; every read and write
+/// takes the first, as the HID side does.
+pub fn first_of_each_name<T>(items: Vec<(String, T)>) -> (Vec<(String, T)>, bool) {
+    let mut out: Vec<(String, T)> = Vec::new();
+    let mut dropped = false;
+    for (name, item) in items {
+        if out.iter().any(|(n, _)| short_name(n) == short_name(&name)) {
+            dropped = true;
+        } else {
+            out.push((name, item));
+        }
+    }
+    (out, dropped)
+}
+
+/// Says once per process, on stderr, that more than one G6 is connected and the first one is used.
+pub fn warn_many_g6() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        eprintln!(
+            "warning: more than one Sound BlasterX G6 is connected; mdmix uses the first one it finds."
+        );
+    });
 }
 
 /// The label SBC's Mixer uses for a driver part: 'Microphone Volume' -> 'External Mic'. Unknown names keep the
@@ -208,7 +234,7 @@ pub fn group_monitoring(controls: &[TopologyControl]) -> Vec<(String, Monitoring
 
 type Entries = Vec<(String, EndpointEntry)>;
 
-/// `endpoints_by_flow`: (playback, recording) keyed by short name; a repeated name replaces the earlier entry.
+/// `endpoints_by_flow`: (playback, recording) keyed by short name; a repeated name (a second G6) keeps the first entry.
 pub fn endpoints_by_flow(endpoints: &[EndpointVolume]) -> (Entries, Entries) {
     let (mut playback, mut recording) = (Vec::new(), Vec::new());
     for ep in endpoints {
@@ -1070,8 +1096,25 @@ mod tests {
             ep("Speakers (2- Sound BlasterX G6)", Flow::Playback, 41),
         ]);
         assert_eq!(p.len(), 1);
-        assert_eq!(p[0].1.level_percent, 41);
+        assert_eq!(p[0].1.level_percent, 40, "the first G6 is kept");
         assert_eq!(r[0].0, "External Mic");
+    }
+
+    #[test]
+    fn a_second_g6_is_dropped_in_favour_of_the_first() {
+        let items = vec![
+            ("Speakers (Sound BlasterX G6)".to_string(), 1),
+            ("Speakers (2- Sound BlasterX G6)".to_string(), 2),
+            ("Line In (2- Sound BlasterX G6)".to_string(), 3),
+            ("Line In (Sound BlasterX G6)".to_string(), 4),
+        ];
+        let (kept, dropped) = first_of_each_name(items);
+        assert!(dropped);
+        assert_eq!(kept.iter().map(|(_, i)| *i).collect::<Vec<_>>(), vec![1, 3]);
+        let (kept, dropped) =
+            first_of_each_name(vec![("Speakers (Sound BlasterX G6)".to_string(), 1)]);
+        assert!(!dropped);
+        assert_eq!(kept.len(), 1);
     }
 
     #[test]
