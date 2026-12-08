@@ -30,6 +30,9 @@
 #define AppName "mdmix"
 #define AppExe "g6-gui.exe"
 #define RunValue "mdmix G6"
+; Setup's own record of the PATH entry it added (see UpdatePath), in HKCU or HKLM like the Path it describes.
+#define OwnKey "Software\mdmix\Setup"
+#define OwnValue "PathAdded"
 ; The GUI holds the toolkit's single-instance mutex (mdshared_app::single_mutex, id mdmix-g6-gui), which is
 ; session-local; mdmix-g6-gui is the name versions up to 0.5.0 held, for an upgrade over one that runs.
 #define AppMutexes "Local\mdshared-single.mdmix-g6-gui.mutex,mdmix-g6-gui"
@@ -183,9 +186,11 @@ begin
   Result := Pos(';' + Uppercase(Dir) + ';', ';' + Uppercase(Paths) + ';') > 0;
 end;
 
-procedure AddToPath(const Dir: String);
+// True if Dir was appended to the Path value; False if it was there already or Path could not be read.
+function AddToPath(const Dir: String): Boolean;
 var Paths: String;
 begin
+  Result := False;
   if not RegQueryStringValue(PathRoot, PathKey, 'Path', Paths) then begin
     // A Path that exists but cannot be read as a string must not be overwritten.
     if RegValueExists(PathRoot, PathKey, 'Path') then begin
@@ -196,7 +201,7 @@ begin
   end;
   if PathHas(Paths, Dir) then exit;
   if (Paths <> '') and (Copy(Paths, Length(Paths), 1) <> ';') then Paths := Paths + ';';
-  RegWriteExpandStringValue(PathRoot, PathKey, 'Path', Paths + Dir);
+  Result := RegWriteExpandStringValue(PathRoot, PathKey, 'Path', Paths + Dir);
 end;
 
 procedure RemoveFromPath(const Dir: String);
@@ -221,14 +226,57 @@ begin
     RegWriteExpandStringValue(PathRoot, PathKey, 'Path', NewPaths);
 end;
 
+// PATH ownership. Setup records in PathRoot\{#OwnKey}, value {#OwnValue}, the folder it appended to PATH
+// itself, or '' when the PATH entry (if any) is not its own: an entry the user or another program made is never
+// removed. The record sits in the same root as the Path it describes, so a per-user and an all-users install
+// keep separate records. Versions up to 0.5.0 added PATH without a record: with no record at all (the value is
+// missing, not ''), an entry that equals the install folder is taken as theirs, but only on an upgrade (a
+// previous install exists) or on uninstall; a fresh install never removes an entry it did not add.
+function PathRecord(var Dir: String): Boolean;
+begin
+  Result := RegQueryStringValue(PathRoot, '{#OwnKey}', '{#OwnValue}', Dir);
+end;
+
+function PathIsOurs(const Dir: String; Legacy: Boolean): Boolean;
+var Rec: String;
+begin
+  if PathRecord(Rec) then Result := (Rec <> '') and (CompareText(Rec, Dir) = 0)
+  else Result := Legacy;
+end;
+
+procedure SetPathRecord(const Dir: String);
+begin
+  if not RegWriteStringValue(PathRoot, '{#OwnKey}', '{#OwnValue}', Dir) then Log('Could not record PATH ownership');
+end;
+
+procedure DropPathRecord;
+begin
+  RegDeleteValue(PathRoot, '{#OwnKey}', '{#OwnValue}');
+  RegDeleteKeyIfEmpty(PathRoot, '{#OwnKey}');
+  RegDeleteKeyIfEmpty(PathRoot, RemoveBackslash(ExtractFilePath('{#OwnKey}')));
+end;
+
+procedure UpdatePath(const Dir: String);
+var Ours: Boolean;
+begin
+  Ours := PathIsOurs(Dir, WizardForm.PrevAppDir <> '');
+  if WizardIsTaskSelected('addtopath') then begin
+    if AddToPath(Dir) then SetPathRecord(Dir)
+    else if Ours then SetPathRecord(Dir)   // already there from an earlier install of ours: still ours
+    else SetPathRecord('');                // already there, put by someone else (or Path unreadable)
+  end else begin
+    if Ours then RemoveFromPath(Dir);
+    SetPathRecord('');
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then begin
     // A folder with ';' in its name cannot be a PATH entry.
     if Pos(';', ExpandConstant('{app}')) > 0 then
       Log('PATH not changed: the install folder contains a semicolon')
-    else if WizardIsTaskSelected('addtopath') then AddToPath(ExpandConstant('{app}'))
-    else RemoveFromPath(ExpandConstant('{app}'));
+    else UpdatePath(ExpandConstant('{app}'));
     if not WizardIsTaskSelected('autostart') then RemoveOurRunValue;
   end;
 end;
@@ -237,7 +285,8 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var Data: String;
 begin
   if CurUninstallStep = usUninstall then begin
-    RemoveFromPath(ExpandConstant('{app}'));
+    if PathIsOurs(ExpandConstant('{app}'), True) then RemoveFromPath(ExpandConstant('{app}'));
+    DropPathRecord;
     RemoveOurRunValue;
   end;
   if CurUninstallStep = usPostUninstall then begin
