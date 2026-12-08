@@ -178,18 +178,21 @@ impl App {
         if let Some(v) = write {
             self.write_colour(v, if accept { Phase::Release } else { Phase::Click });
         }
-        // A cancel after a colour went puts back the effect that colour stopped, at its period, and the prefs' record.
+        // A cancel after a colour went puts back the effect that colour stopped, at its period and in its colour, and
+        // the prefs' record and a resume still waiting (a colour sent forgets them even with no effect running).
         if !accept
             && pk.sent.is_some()
             && let Some(b) = pk.effect_before
             && self.model.effect.is_none()
         {
-            self.model.music_wheel = b.wheel;
-            let colour = self.desk.shown(&self.model).colour;
-            let v = Val::Int(intent::effect_index(Some(b.effect)) as i64);
-            for cmd in intent::effect_cmds_at(&mut self.model, colour, v, b.period) {
-                self.send(cmd);
+            if let Some(effect) = b.effect {
+                self.model.music_wheel = b.wheel;
+                let v = Val::Int(intent::effect_index(Some(effect)) as i64);
+                for cmd in intent::effect_cmds_at(&mut self.model, b.colour, v, b.period) {
+                    self.send(cmd);
+                }
             }
+            self.resume = b.resume;
             if self.prefs.effect != b.pref {
                 self.prefs.effect = b.pref;
                 self.prefs.save();
@@ -199,14 +202,19 @@ impl App {
         self.redraw();
     }
 
-    /// The effect running now, as [`pick::EffectBefore`] keeps it.
+    /// The effect running now, the colour it runs in, and what the prefs and a waiting resume remember, as
+    /// [`pick::EffectBefore`] keeps them; `None` when there is nothing of an effect to put back.
     pub(super) fn effect_before(&self) -> Option<pick::EffectBefore> {
-        self.model.effect.map(|effect| pick::EffectBefore {
-            effect,
-            period: self.model.effect_period,
-            wheel: self.model.music_wheel,
-            pref: self.prefs.effect,
-        })
+        (self.model.effect.is_some() || self.prefs.effect.is_some() || self.resume.is_some()).then(
+            || pick::EffectBefore {
+                effect: self.model.effect,
+                period: self.model.effect_period,
+                wheel: self.model.music_wheel,
+                colour: self.desk.shown(&self.model).colour,
+                pref: self.prefs.effect,
+                resume: self.resume,
+            },
+        )
     }
 
     /// A press with the colour picker open: it is the picker's on its card; anywhere else the picker closes as a

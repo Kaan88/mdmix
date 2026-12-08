@@ -1157,6 +1157,52 @@ fn a_cancel_puts_back_a_colour_the_tick_sent() {
     );
 }
 
+/// A cancel restarts the effect in the colour it ran in when the picker opened, not the colour picked meanwhile: a
+/// Pulsate with no colour known starts again with none (its red), not in the green that was picked.
+#[test]
+fn a_cancel_restarts_the_effect_in_its_own_colour() {
+    let (mut app, rx) = picker_over_an_effect();
+    app.model.colour = None;
+    let before = app.effect_before();
+    if let Some(pk) = &mut app.fx.pick {
+        pk.effect_before = before;
+        pk.original = None;
+    }
+    app.write_colour(intent::rgb_val([0, 200, 0]), Phase::Click);
+    while rx.try_recv().is_ok() {}
+    app.close_picker(false);
+    let back: Vec<Cmd> = rx.try_iter().collect();
+    assert!(
+        matches!(back.as_slice(), [Cmd::Effect(r)] if r.rgb.is_none() && r.effect == Effect::Pulsate),
+        "{back:?}"
+    );
+}
+
+/// An effect the prefs remember but that is not running (a resume still waiting) is not lost to a pick and a
+/// cancel: the prefs' record and the resume come back, and nothing is started.
+#[test]
+fn a_cancel_keeps_a_remembered_effect_that_was_not_running() {
+    let (mut app, rx) = picker_over_an_effect();
+    app.model.effect = None;
+    app.resume = Some(remembered());
+    let before = app.effect_before();
+    if let Some(pk) = &mut app.fx.pick {
+        pk.effect_before = before;
+    }
+    app.write_colour(intent::rgb_val([0, 200, 0]), Phase::Click);
+    assert_eq!(app.prefs.effect, None);
+    assert_eq!(app.resume, None);
+    while rx.try_recv().is_ok() {}
+    app.close_picker(false);
+    assert!(
+        !rx.try_iter().any(|c| matches!(c, Cmd::Effect(_))),
+        "nothing ran, so nothing starts"
+    );
+    assert_eq!(app.model.effect, None);
+    assert_eq!(app.prefs.effect, Some(remembered()));
+    assert_eq!(app.resume, Some(remembered()));
+}
+
 /// Accept, or a press on the marker where it stands, with the colour unchanged writes nothing, so the running effect
 /// is left running and remembered: stopping it alone would freeze the light on an effect frame.
 #[test]
