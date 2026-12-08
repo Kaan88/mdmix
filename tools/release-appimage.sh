@@ -2,6 +2,7 @@
 # Linux release as an AppImage, the way mdview builds its own (its packaging/linux/build-appimage.sh): the binaries
 # built in packaging/linux/Dockerfile (Ubuntu 20.04, glibc 2.31) from the repository mounted read-only, then an AppDir
 # packed by appimagetool with a pinned, hash-checked AppImage runtime. A sibling of release-linux.sh (the tar.gz).
+# RUST_TOOLCHAIN (default 1.99.1, as CI) picks the toolchain the image installs.
 #
 #   sh tools/release-appimage.sh             # writes dist/mdmix-<version>-linux-x86_64.AppImage
 #   sh tools/release-appimage.sh /some/dir   # another output folder
@@ -33,7 +34,7 @@ version="$(awk '/^\[workspace\.package\]/{p=1;next} /^\[/{p=0} p&&/^version[ ]*=
 mkdir -p "$cache/$app/cargo" "$cache/$app/target-linux"
 
 # 1. The build image (a no-op when nothing changed).
-docker build -q -t "$image" --build-arg "RUST_TOOLCHAIN=${RUST_TOOLCHAIN:-stable}" packaging/linux >/dev/null
+docker build -q -t "$image" --build-arg "RUST_TOOLCHAIN=${RUST_TOOLCHAIN:-1.99.1}" packaging/linux >/dev/null
 
 # 2. The release binaries, built as the caller's user from the read-only repository.
 docker run --rm --user "$(id -u):$(id -g)" \
