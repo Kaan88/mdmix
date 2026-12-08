@@ -157,7 +157,9 @@ pub fn check_defaults(short: &str, want: &str, roles: &[RoleOutcome]) -> Result<
             errors(&unread)
         ));
     }
-    parts.push(if now.is_empty() {
+    parts.push(if now.is_empty() && !unread.is_empty() {
+        format!("{short} is not confirmed as the default for any role.")
+    } else if now.is_empty() {
         format!("{short} is not the default for any role.")
     } else {
         format!("{short} is now the default for the {}.", names(&now))
@@ -593,7 +595,7 @@ mod tests {
         ];
         assert_eq!(
             check_defaults("Speakers", id, &none).unwrap_err(),
-            "The default for the console, multimedia roles could not be read back. Speakers is not the default for any role."
+            "The default for the console, multimedia roles could not be read back. Speakers is not confirmed as the default for any role."
         );
     }
 
