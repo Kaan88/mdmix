@@ -374,14 +374,14 @@ pub(crate) fn mixer_of(controls: &[Control], defaults: (bool, bool)) -> Mixer {
     m
 }
 
-/// The mixer of the G6, `None` without one or when its controls can't be read. `defaults` tells, for a card,
-/// whether the sound server's default output and input are on it.
+/// The mixer of the G6, or why there is none (no G6 card, `amixer` missing or failing). `defaults` tells, for a
+/// card, whether the sound server's default output and input are on it.
 pub(crate) fn read_mixer(
     alsa: &mut dyn Alsa,
     defaults: impl FnOnce(u32) -> (bool, bool),
-) -> Option<Mixer> {
-    let (card, controls) = g6_controls(alsa).ok()?;
-    Some(mixer_of(&controls, defaults(card)))
+) -> Result<Mixer, String> {
+    let (card, controls) = g6_controls(alsa)?;
+    Ok(mixer_of(&controls, defaults(card)))
 }
 
 /// The ALSA card of the sound server's node called `name`, from what `pactl list sinks` (or `sources`) prints: the

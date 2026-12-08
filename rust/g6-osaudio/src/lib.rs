@@ -482,8 +482,21 @@ pub fn format_mixer_rows(mixer: &Mixer) -> Vec<(String, String)> {
     rows
 }
 
+/// Playback, recording and monitoring levels of the G6, or why there are none (no G6 among the system's devices,
+/// `amixer` missing, ...). Linux says why; Windows and macOS say only that there was none.
+pub fn read_mixer_checked() -> Result<Mixer, String> {
+    #[cfg(target_os = "linux")]
+    {
+        alsa::read_mixer(&mut alsa_sys::System, alsa_sys::defaults_on)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        read_mixer().ok_or_else(|| format!("{OS_NAME} gave no G6 mixer"))
+    }
+}
+
 /// Playback, recording and monitoring levels of the G6, or `None` when this platform has no reader or Core Audio
-/// failed anywhere: the mixer is optional extra information.
+/// failed anywhere: the mixer is optional extra information. [`read_mixer_checked`] also says why.
 pub fn read_mixer() -> Option<Mixer> {
     #[cfg(windows)]
     {
@@ -495,7 +508,7 @@ pub fn read_mixer() -> Option<Mixer> {
     }
     #[cfg(target_os = "linux")]
     {
-        alsa::read_mixer(&mut alsa_sys::System, alsa_sys::defaults_on)
+        read_mixer_checked().ok()
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {

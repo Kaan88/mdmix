@@ -259,7 +259,8 @@ fn the_card_is_found_by_usb_id() {
             .unwrap_err()
             .contains("not among ALSA's sound cards")
     );
-    assert_eq!(read_mixer(&mut f, |_| (false, false)), None);
+    let e = read_mixer(&mut f, |_| (false, false)).unwrap_err();
+    assert!(e.contains("not among ALSA's sound cards"), "{e}");
 }
 
 #[test]

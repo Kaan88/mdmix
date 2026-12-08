@@ -606,6 +606,7 @@ impl Desk {
         let why = r.status.as_ref().err().cloned();
         let wrote = !r.writes.is_empty();
         let about = r.writes.first().map(|w| w.setting);
+        m.mixer_why = r.mixer.is_none().then(|| r.mixer_why.clone()).flatten();
         m.apply(r.status, r.mixer);
         if let Some(why) = why {
             // A Windows mixer write doesn't go through the G6's HID interface: one that Windows took was made, read

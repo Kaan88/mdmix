@@ -271,6 +271,8 @@ pub struct Model {
     pub have_status: bool,
     pub conn: Conn,
     pub mixer: Option<MixerView>,
+    /// Why there is no mixer, where the system said (Linux: no G6 card, `amixer` missing, ...).
+    pub mixer_why: Option<String>,
     /// What the last read actually answered. A read can leave queries out (the G6 settling after a write, an output
     /// switch above all); `status` keeps the value known before for each of them, so nothing blanks, but a kept
     /// value is not an answer: `Setting::confirmed` looks here and says "unanswered" rather than "the device has
@@ -319,6 +321,7 @@ impl Model {
             have_status: false,
             conn: Conn::Reading,
             mixer: None,
+            mixer_why: None,
             heard: DeviceStatus::default(),
             stale: false,
             colour: None,
@@ -340,6 +343,7 @@ impl Model {
             have_status: true,
             conn: Conn::Cached,
             mixer,
+            mixer_why: None,
             stale: false,
             colour: None,
             effect: None,
@@ -358,6 +362,7 @@ impl Model {
             have_status: true,
             conn: Conn::Connected,
             mixer,
+            mixer_why: None,
             stale: false,
             colour: None,
             effect: None,

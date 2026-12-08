@@ -112,6 +112,8 @@ pub struct ReadResult {
     pub user: bool,
     pub status: Result<DeviceStatus, String>,
     pub mixer: Option<MixerView>,
+    /// Why `mixer` is `None`, where the system says (`g6_osaudio::read_mixer_checked`).
+    pub mixer_why: Option<String>,
     pub writes: Vec<WriteOutcome>,
     /// The effect stopped by itself (a frame failed: the G6 went away), and why. The window drops its effect.
     pub effect_ended: Option<String>,
@@ -237,6 +239,10 @@ pub trait Device {
     fn os_write(&mut self, w: &Write, os: &OsWrite) -> Result<(), String>;
     fn read(&mut self) -> Result<DeviceStatus, String>;
     fn mixer(&mut self) -> Option<MixerView>;
+    /// Why the last [`Device::mixer`] gave none, where the system said.
+    fn mixer_why(&mut self) -> Option<String> {
+        None
+    }
     /// Writes one effect frame's reports on a handle held open between frames (the CLI's `hold_hid_open`).
     fn frame(&mut self, reports: &[HidReport]) -> Result<(), String>;
     /// Lets the held handle go (the CLI's `end_hid_hold`).
@@ -496,6 +502,7 @@ fn serve_checked(
         user: q.user,
         status,
         mixer: dev.mixer(),
+        mixer_why: dev.mixer_why(),
         writes,
         effect_ended: None,
         more: false,
@@ -696,6 +703,7 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
                             user: false,
                             status: Err(NO_DEVICE.into()),
                             mixer: dev.mixer(),
+                            mixer_why: dev.mixer_why(),
                             writes: Vec::new(),
                             effect_ended: None,
                             more: false,
@@ -842,6 +850,7 @@ impl Worker {
                     formats: Default::default(),
                     probe_ok: false,
                     probe_put_off: false,
+                    mixer_why: None,
                 };
                 run(&mut dev, &rx, &peak, &mut deliver);
                 let _ = done_tx.send(());
@@ -901,6 +910,8 @@ struct RealDevice {
     probe_ok: bool,
     /// A read listed an endpoint's current format alone, its probe put off.
     probe_put_off: bool,
+    /// Why the last mixer read gave none.
+    mixer_why: Option<String>,
 }
 
 impl RealDevice {
@@ -1034,6 +1045,10 @@ impl Device for RealDevice {
         std::mem::take(&mut self.probe_put_off)
     }
 
+    fn mixer_why(&mut self) -> Option<String> {
+        self.mixer_why.clone()
+    }
+
     fn follow_clock(&mut self, direct: bool) -> Result<(), g6_osaudio::clock::ClockError> {
         g6_osaudio::clock::follow(direct).map(|_| ())
     }
@@ -1048,7 +1063,9 @@ impl Device for RealDevice {
     }
 
     fn mixer(&mut self) -> Option<MixerView> {
-        let Some(mut v) = g6_osaudio::read_mixer().as_ref().map(MixerView::from_os) else {
+        let read = g6_osaudio::read_mixer_checked();
+        self.mixer_why = read.as_ref().err().cloned();
+        let Ok(mut v) = read.as_ref().map(MixerView::from_os) else {
             // Gone (or Core Audio failing): the lists are probed again when it is back.
             self.formats.clear();
             return None;
