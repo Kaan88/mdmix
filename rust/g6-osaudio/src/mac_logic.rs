@@ -406,9 +406,12 @@ pub(crate) fn set_default_endpoint_of(
         (Flow::Recording, None) => None,
     };
     let mut wrote = Ok(());
+    // The source selected before, when this call changes it: put back if the default device does not take.
+    let mut old_source = None;
     if let Some((id, name)) = &want_source
         && hal.data_source(dev, flow) != Some(*id)
     {
+        old_source = hal.data_source(dev, flow);
         let set = hal.set_data_source(dev, flow, *id);
         // The input first: a source that did not take leaves the default device alone, so nothing is half done.
         if hal.data_source(dev, flow) != Some(*id) {
@@ -434,11 +437,37 @@ pub(crate) fn set_default_endpoint_of(
         Some((_, name)) => format!("the G6's {name}"),
         None => format!("the G6's {}", flow_text(flow)),
     };
-    Err(format!(
+    let mut msg = format!(
         "macOS did not make {what} the default {} ({}).",
         flow_text(flow),
         why(wrote)
-    ))
+    );
+    if let (Some((id, name)), Some(old)) = (&want_source, old_source) {
+        let back = hal.set_data_source(dev, flow, old);
+        let now = hal.data_source(dev, flow);
+        let old_name = hal
+            .data_sources(dev, flow)
+            .into_iter()
+            .find(|(i, _)| *i == old)
+            .map_or_else(
+                || "the input selected before".into(),
+                |(_, n)| source_key(&n).to_string(),
+            );
+        if now == Some(old) {
+            msg += &format!(" The G6's selected input was put back to {old_name}.");
+        } else if now == Some(*id) {
+            msg += &format!(
+                " The G6's selected input is now {name}, not {old_name}: it could not be put back ({}).",
+                why(back)
+            );
+        } else {
+            msg += &format!(
+                " The G6's selected input was changed from {old_name} and could not be put back ({}).",
+                why(back)
+            );
+        }
+    }
+    Err(msg)
 }
 
 /// As [`set_default_endpoint_of`], by name alone: 'Speakers' is the output, any other name an input.

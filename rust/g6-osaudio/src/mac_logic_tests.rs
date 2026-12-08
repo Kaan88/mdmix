@@ -30,6 +30,10 @@ struct Fake {
     stuck: Option<u32>,
     /// A channel element whose volume can't be read once anything was written.
     blind_after_write: Option<u32>,
+    /// `set_default_device` fails with this error and changes nothing.
+    fail_default: Option<&'static str>,
+    /// Data source writes after the first are refused.
+    source_once: bool,
     writes: usize,
 }
 
@@ -83,6 +87,8 @@ impl Fake {
             fail: None,
             stuck: None,
             blind_after_write: None,
+            fail_default: None,
+            source_once: false,
             writes: 0,
         }
     }
@@ -125,6 +131,10 @@ impl Hal for Fake {
         Some(self.default[idx(flow)])
     }
     fn set_default_device(&mut self, flow: Flow, dev: DeviceId) -> Result<(), String> {
+        if let Some(e) = self.fail_default {
+            self.writes += 1;
+            return Err(e.into());
+        }
         if self.write()? {
             self.default[idx(flow)] = dev;
         }
@@ -186,6 +196,10 @@ impl Hal for Fake {
     }
     fn set_data_source(&mut self, dev: DeviceId, flow: Flow, id: u32) -> Result<(), String> {
         assert_eq!((dev, flow), (G6, Flow::Recording));
+        if self.source_once && self.writes > 0 {
+            self.writes += 1;
+            return Err("Core Audio error 'busy'".into());
+        }
         if self.write()? {
             self.source = id;
         }
@@ -387,6 +401,31 @@ fn the_default_device_and_the_input_it_records_from() {
         e,
         "macOS did not make the G6's What U Hear the default input (the value did not change)."
     );
+}
+
+#[test]
+fn a_failed_default_input_puts_the_old_source_back() {
+    let mut f = Fake::new();
+    f.fail_default = Some("Core Audio error 'nope'");
+    let e = set_default_endpoint(&mut f, "What U Hear", DefaultRole::Device).unwrap_err();
+    assert_eq!(
+        e,
+        "macOS did not make the G6's What U Hear the default input (Core Audio error 'nope'). The G6's selected input was put back to Line In."
+    );
+    assert_eq!((f.default, f.source), ([MAC, 81], 1));
+}
+
+#[test]
+fn a_source_that_can_not_be_put_back_is_named() {
+    let mut f = Fake::new();
+    f.fail_default = Some("Core Audio error 'nope'");
+    f.source_once = true;
+    let e = set_default_endpoint(&mut f, "SPDIF In", DefaultRole::Device).unwrap_err();
+    assert_eq!(
+        e,
+        "macOS did not make the G6's SPDIF In the default input (Core Audio error 'nope'). The G6's selected input is now SPDIF In, not Line In: it could not be put back (Core Audio error 'busy')."
+    );
+    assert_eq!(f.source, 3);
 }
 
 #[test]
