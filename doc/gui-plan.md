@@ -835,3 +835,30 @@ bands put `Hit::Inert` over their column, as the band sliders do.
 the cursor over a handle and the feel of the 14 px reach are unchecked. The track is fixed at the press, so a preamp
 read-back that changes mid-drag shifts the mapping only at the next press. The same scroll problem exists, from before
 G5, for `Hit::Slide` and `travel_rect` (they take the cut region as the slider's track); not fixed here.
+
+### Fixes after 0.6.0: Run / Not verified (2026-12-08)
+
+**Built:**
+
+- An output switch is a part of its own in the worker's queue, and the parts after it wait for it. A switch counts as
+  made only when a read-back shows its output. A switch that failed, or that the G6 still contradicts, stops the parts
+  after it ("not sent: the output switch before it failed", "not sent: the G6 still reports …").
+- A per-output write (EQ, its preset, SBX and its profile) meant for the output the G6 was last read not to be on is
+  refused, across turns: "not sent: the G6 reports …". A per-output value still waiting goes before a switch, and a
+  read from before the switch does not drop it.
+- A failed read-back no longer calls a sent write unmade. The drop notice is said over a confirmation, below an error.
+- Lighting: picker writes stop a running effect; Cancel restarts the effect in its own colour (or the colour it
+  restarts in, when none is known); an abandoned drag puts its pending value back and settles with a read; lighting
+  profiles keep their effect speed; a failed save puts the store back and does not say Saved; swatches save and
+  remove the colour the page shows.
+- A window hidden in the tray stops the meter, unless the Music effect follows the level.
+- The OS-audio side's warning about two G6s reaches the GUI's log. The HID side picks its own first G6; nothing ties
+  the two to the same unit.
+- macOS: one running copy per user, through a lock file in the data folder (`flock`). A second start ends; run from
+  the .app bundle, it first reopens the running app with `open`. A lock that can't be taken for another reason lets the start go on and is
+  logged.
+
+**Not verified:** none of this has been run on a real G6 or in a real window. The macOS code has not been compiled.
+
+**Deferred design items:** #25 keyboard access, #26 the greyed-out device info in Settings, #27 the Mixer at the
+smallest window (760 x 600).

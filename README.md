@@ -5,9 +5,10 @@ runs on Windows, macOS and Linux and replaces Sound Blaster Command. Use it to s
 Direct mode, the DAC filter, the mixer, the microphone and the lighting from one small native app. It needs no
 account, runs no background service and sends no telemetry. It comes with a `g6` command line tool for scripts.
 
-> **Status: in development, no release yet.** Windows is the main target and builds today. The macOS port builds from
-> source: the `g6` command line reads and sets the G6 and the Mac's sound settings, and the window runs. The
-> menu-bar icon, start at login and a DMG are still to do. On Linux the `g6` command line sets the G6's own settings; the window and the system mixer come later.
+> **Status: in development. The latest release is 0.6.0.** Windows is the main target. On macOS the window and the
+> `g6` command line set the G6 and the Mac's sound settings, with a menu-bar icon; start at login is still to do. On
+> Linux the `g6` command line sets the G6's own settings; the system mixer comes later. The fixes on `main` since
+> 0.6.0 are listed in [doc/releases/unreleased.md](doc/releases/unreleased.md) and have not been tried on a real G6.
 > mdmix is unofficial and is not affiliated with, endorsed by or supported by Creative Technology Ltd.
 
 ![mdmix showing the SBX Acoustic Engine page in the dark theme](doc/screenshots/sbx-dark.png)
@@ -45,14 +46,15 @@ computer's sound settings depend on the system:
 
 | | Windows 10 and 11 | macOS 13 and later | Linux |
 |---|---|---|---|
-| G6 settings (SBX, EQ, Direct mode, DAC filter, mic, lighting, profiles) | yes | yes | `g6` command line; the window comes later |
+| G6 settings (SBX, EQ, Direct mode, DAC filter, mic, lighting, profiles) | yes | yes | `g6` command line; the window is built but not tried yet |
 | Volumes and mutes | every endpoint and input | playback, and the selected input | later |
 | Monitoring levels (Line In, mic, SPDIF In to the output) | yes | no (macOS doesn't show them) | later |
 | Audio Quality, balance, default device | yes | yes | later |
 | Default communication device | yes | no (macOS has none) | later |
 | Speaker setup (stereo, 5.1, 7.1) and speaker test | yes | no (the G6 is a stereo device on macOS) | later |
 | Live level meter and the music-reactive light | yes | no | later |
-| Tray or menu-bar icon, start at sign-in | yes | to do | to do |
+| Tray or menu-bar icon | yes | yes | to do |
+| Start at sign-in | yes | to do | to do |
 
 The window shows only the controls that work on the system it runs on, so nothing in it is greyed out because of the
 system.
@@ -61,8 +63,9 @@ Tested on G6 firmware **2.1.250903.1324**. Firmware updates are out of scope; us
 
 ## Get it
 
-There is no published release yet. Build it from source with Rust 1.99 or later (`rustup` from
-[rustup.rs](https://rustup.rs)); the code is in [`rust/`](rust/).
+Releases, with a Windows installer and zip, a macOS DMG and a Linux tar.gz, are on the
+[releases page](https://github.com/Kaan88/mdmix/releases). Or build it from source with Rust 1.99 or later (`rustup`
+from [rustup.rs](https://rustup.rs)); the code is in [`rust/`](rust/).
 
 **Windows** also needs Visual Studio Build Tools (Desktop development with C++). From the repository root:
 
@@ -73,8 +76,9 @@ powershell -File tools/release.ps1   # builds, then writes dist/mdmix-<version>-
 The zip holds `g6.exe` (the command line) and `g6-gui.exe` (the window). Nothing is installed. If Inno Setup 6 is
 installed, the script also writes `dist/mdmix-<version>-windows-x64-setup.exe`. That installer installs for the current
 user, without admin rights, into `%LOCALAPPDATA%\Programs\mdmix`. It adds a Start menu entry. A desktop shortcut,
-"Start mdmix with Windows (in the tray)" and `g6` on PATH are offered, all off by default. The installer isn't signed
-yet, so SmartScreen may warn.
+"Start mdmix with Windows (in the tray)" and `g6` on PATH are offered, all off by default. The installer removes only
+a PATH entry it added itself. One limit: on an upgrade from 0.6.0 or earlier with the PATH option ticked, an entry
+for that folder that you added yourself can be taken as the installer's and removed later. The installer isn't signed yet, so SmartScreen may warn.
 
 **macOS** (Apple Silicon or Intel, macOS 13 or later), from `rust/`:
 
@@ -83,7 +87,7 @@ cargo run --release -p g6-gui        # the window
 cargo run --release -p g6-cli -- --status
 ```
 
-A signed DMG isn't available yet.
+The release DMG isn't signed or notarized, so macOS blocks it at first; the release notes say how to open it.
 
 **Linux**: give your user access to the G6 with a udev rule and build the command line. See
 [doc/linux.md](doc/linux.md).
@@ -98,6 +102,14 @@ g6 --help                              # every setting
 ```
 
 The same flags work on every system. A setting a system doesn't have is refused with a message that says so.
+
+Every option's value is checked before the first write, so a bad value stops the run before anything is sent.
+`g6` exits with 0 on success, 1 on an error and 2 on a usage error (a bad option). A second Ctrl+C during a
+lighting effect, when the first did not stop it, ends it with 130. `--status` also exits with 1 when the G6 answers none of its queries,
+or when the read fails part way (the partial status is still shown, with a warning).
+
+With two G6s plugged in, the computer's sound settings use one of them and warn once. The USB side picks its own
+first G6, and nothing ties the two to the same unit.
 
 ## Safety
 
