@@ -439,14 +439,17 @@ fn serve_checked(
                 status = again;
             }
         }
+        let shown = status.as_ref().ok().and_then(|s| s.output.as_deref());
         match other(&status) {
-            // The window closing cut the re-reads short: unknown, and nothing more is sent anyway.
+            // Made only when the G6 is seen on the output it was sent to.
+            None if shown == Some(to.name()) => dev.switch_sent(true),
+            // The window closing cut the re-reads short, or no read gave the output: unknown.
+            None => dev.switch_unsure(),
             Some(_) if cut => dev.switch_unsure(),
             Some(o) => {
                 dev.switch_unsure();
                 stop = Some(format!("{NOT_SENT_STILL}{o}"));
             }
-            None => dev.switch_sent(true),
         }
     }
     let r = ReadResult {

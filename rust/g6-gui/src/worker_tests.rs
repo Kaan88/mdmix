@@ -1255,3 +1255,12 @@ fn a_switch_whose_send_failed_keeps_its_memory_unsure() {
     serve_parts(&mut dev, switch_then_eq(), &mut |_| {});
     assert_eq!(dev.commits, ["unsure"]);
 }
+
+#[test]
+fn a_switch_no_read_back_shows_is_not_committed_as_made() {
+    // the read before the switch answers; every read-back after it finds the G6 silent
+    let mut dev = lagging(0);
+    dev.silent_after = true;
+    serve_parts(&mut dev, switch_then_eq(), &mut |_| {});
+    assert_eq!(dev.commits, ["unsure"]);
+}
