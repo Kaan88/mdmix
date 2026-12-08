@@ -818,7 +818,10 @@ fn no_write_is_merged_across_an_output_switch() {
     q.add(output_write(Output::Headphones));
     q.add(w(Setting::Eq, Val::On(true)));
     q.add(output_write(Output::Speakers));
-    assert_eq!(settings(&q), [Setting::Output, Setting::Eq, Setting::Output]);
+    assert_eq!(
+        settings(&q),
+        [Setting::Output, Setting::Eq, Setting::Output]
+    );
     // a write before a switch is not replaced by one after it
     let mut q = Queue::default();
     q.add(w(Setting::Eq, Val::On(true)));
