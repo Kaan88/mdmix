@@ -10,3 +10,4 @@ dist/
 /rust/target
 *.pdb
 .cargo/config.local.toml
+__pycache__/
