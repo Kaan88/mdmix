@@ -180,8 +180,8 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
     }
 
     // every value is checked before the first write, the profile file's among them
-    let actions = if only_save {
-        Vec::new()
+    let planned = if only_save {
+        Planned::default()
     } else {
         preflight(&cli, env)?
     };
@@ -221,7 +221,7 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
             return status_result(unanswered, read_failed);
         }
     }
-    apply_changes(&cli, actions, env, io)?;
+    apply_changes(&cli, planned, env, io)?;
     status_result(unanswered, read_failed)
 }
 
@@ -242,7 +242,7 @@ fn status_result(unanswered: bool, read_failed: Option<String>) -> Result<(), Cl
 /// Everything but the status: the changes the command line asks for, in order.
 fn apply_changes(
     cli: &Cli,
-    actions: Vec<Action>,
+    planned: Planned,
     env: &mut dyn Env,
     io: &mut Io,
 ) -> Result<(), CliError> {
@@ -254,7 +254,7 @@ fn apply_changes(
         return crate::os_settings::apply_os_settings(cli, env, io);
     }
     let mut device = env.open_device(cli.dry_run, cli.debug, io.out)?;
-    apply_requested_changes(device.as_mut(), cli, actions, env, io)?;
+    apply_requested_changes(device.as_mut(), cli, planned, env, io)?;
     crate::os_settings::apply_os_settings(cli, env, io)?;
 
     if let Some(name) = &cli.lighting_effect {
@@ -287,7 +287,7 @@ fn apply_changes(
 /// Checks everything that can be refused before the first write (the profile file, the G6, Windows, the lighting
 /// store): the command line's own values, every action's values, the lighting profile names, and the output every EQ
 /// preset and SBX profile will be written for. Gives the actions to apply, those outputs pinned. Only reads.
-fn preflight(cli: &Cli, env: &mut dyn Env) -> Result<Vec<Action>, CliError> {
+fn preflight(cli: &Cli, env: &mut dyn Env) -> Result<Planned, CliError> {
     check_before_writing(cli)?;
     crate::lighting_profiles::check_store_changes(cli, &*env)?;
     // every volume and mute is mapped to its Windows write, and every other action's values are checked
@@ -300,10 +300,21 @@ fn preflight(cli: &Cli, env: &mut dyn Env) -> Result<Vec<Action>, CliError> {
             action.check()?;
         }
     }
-    if !cli.dry_run && cli.needs_device() {
-        pin_preset_outputs(&mut actions, env)?;
-    }
-    Ok(actions)
+    let toggles = if !cli.dry_run && cli.needs_device() {
+        pin_preset_outputs(&mut actions, env)?
+    } else {
+        Vec::new()
+    };
+    Ok(Planned { actions, toggles })
+}
+
+/// The changes to apply, as the preflight checked them.
+#[derive(Default)]
+pub struct Planned {
+    /// Every action in order, the outputs of EQ presets and SBX profiles pinned.
+    actions: Vec<Action>,
+    /// One entry per `--toggle-output`, in order: its target when the preflight worked it out.
+    toggles: Vec<Option<PlannedToggle>>,
 }
 
 /// What can be refused from the command line alone, checked before anything is written. The effect period's sign is
@@ -336,7 +347,13 @@ struct CliHost<'a> {
     pending: Option<PendingMemory>,
     /// The output a toggle switches to, recorded in the state file once the switch is sent.
     toggled: Option<Output>,
+    /// The toggle's target as the preflight worked it out, and what to say about it: used instead of reading again,
+    /// so the switch goes where the presets after it were pinned.
+    toggle_to: Option<PlannedToggle>,
 }
+
+/// A toggle's target worked out by the preflight, and the line [`CliHost::toggle`] says for it.
+type PlannedToggle = (Output, String);
 
 impl CliHost<'_> {
     fn say(&mut self, line: &str) -> Result<(), String> {
@@ -346,6 +363,11 @@ impl CliHost<'_> {
     /// The output to toggle to: away from the one the G6 says it uses. The state file is only a fallback for a G6
     /// that can't be read (a dry run without one, say); without either the toggle goes to Speakers.
     fn toggle(&mut self) -> Result<Output, String> {
+        if let Some((next, line)) = self.toggle_to.take() {
+            self.say(&line)?;
+            self.toggled = Some(next);
+            return Ok(next);
+        }
         let other = other_output;
         let next = match self.env.read_output() {
             Ok(Some(current)) => {
@@ -484,18 +506,38 @@ fn send(device: &mut dyn Transport, batch: &Batch, out: &mut dyn Write) -> Resul
 
 /// Gives every EQ preset and SBX profile without an output the output it will be written for, so a G6 that can't
 /// say which output it uses stops the run before the first write. After `--set-output` that is the output selected;
-/// after `--toggle-output` it is the output the toggle will pick, worked out the same way without saying or writing
-/// anything.
-fn pin_preset_outputs(actions: &mut [Action], env: &mut dyn Env) -> Result<(), CliError> {
+/// after `--toggle-output` it is the output the toggle will pick. That toggle target is worked out here once, only
+/// when a preset after it needs it, and given back (one entry per toggle, in order) for the apply to use as it is.
+fn pin_preset_outputs(
+    actions: &mut [Action],
+    env: &mut dyn Env,
+) -> Result<Vec<Option<PlannedToggle>>, CliError> {
     let mut output: Option<Output> = None;
-    for action in actions.iter_mut() {
-        match action {
+    let mut toggles = Vec::new();
+    for i in 0..actions.len() {
+        let needs_output =
+            |a: &Action| matches!(a, Action::EqPreset(_, None) | Action::SbxProfile(_, None));
+        let later_needs = actions[i + 1..].iter().any(needs_output);
+        match &mut actions[i] {
             Action::ToggleOutput => {
-                let next = match output {
-                    Some(o) => other_output(o),
-                    None => toggle_target_quietly(env)?,
+                if !later_needs {
+                    // nothing after it depends on where it goes: it is worked out when it is applied
+                    toggles.push(None);
+                    output = None;
+                    continue;
+                }
+                let planned = match output {
+                    Some(o) => {
+                        let next = other_output(o);
+                        (
+                            next,
+                            format!("toggling the output: {} -> {}", o.name(), next.name()),
+                        )
+                    }
+                    None => planned_toggle(env)?,
                 };
-                output = Some(next);
+                output = Some(planned.0);
+                toggles.push(Some(planned));
             }
             Action::SetOutput(o) => output = Some(*o),
             Action::EqPreset(_, slot @ None) | Action::SbxProfile(_, slot @ None) => {
@@ -508,6 +550,7 @@ fn pin_preset_outputs(actions: &mut [Action], env: &mut dyn Env) -> Result<(), C
                             dry_run: false,
                             pending: None,
                             toggled: None,
+                            toggle_to: None,
                         };
                         let o = host.known_output()?;
                         output = Some(o);
@@ -519,19 +562,24 @@ fn pin_preset_outputs(actions: &mut [Action], env: &mut dyn Env) -> Result<(), C
             _ => {}
         }
     }
-    Ok(())
+    Ok(toggles)
 }
 
-/// The output `--toggle-output` will switch to ([`CliHost::toggle`]), with nothing said or recorded.
-fn toggle_target_quietly(env: &mut dyn Env) -> Result<Output, CliError> {
+/// The output `--toggle-output` will switch to ([`CliHost::toggle`]) and the line it says, with nothing said or
+/// recorded yet.
+fn planned_toggle(env: &mut dyn Env) -> Result<PlannedToggle, CliError> {
+    let mut said = Vec::new();
     let mut host = CliHost {
-        out: &mut std::io::sink(),
+        out: &mut said,
         env,
         dry_run: false,
         pending: None,
         toggled: None,
+        toggle_to: None,
     };
-    host.toggle().map_err(CliError::Msg)
+    let next = host.toggle().map_err(CliError::Msg)?;
+    let line = String::from_utf8_lossy(&said).trim_end().to_string();
+    Ok((next, line))
 }
 
 fn other_output(o: Output) -> Output {
@@ -542,14 +590,16 @@ fn other_output(o: Output) -> Output {
     }
 }
 
-/// Every requested change in order: `actions` are the command line's, checked and pinned by the preflight.
+/// Every requested change in order, as the preflight checked and planned them.
 pub fn apply_requested_changes(
     device: &mut dyn Transport,
     cli: &Cli,
-    actions: Vec<Action>,
+    planned: Planned,
     env: &mut dyn Env,
     io: &mut Io,
 ) -> Result<(), CliError> {
+    let Planned { actions, toggles } = planned;
+    let mut toggles = toggles.into_iter();
     if !device.is_hid_available_to(io.out, io.err)? {
         return Err(CliError::msg("the G6's HID interface is not available"));
     }
@@ -576,6 +626,11 @@ pub fn apply_requested_changes(
                 dry_run: cli.dry_run,
                 pending: None,
                 toggled: None,
+                toggle_to: if matches!(action, Action::ToggleOutput) {
+                    toggles.next().flatten()
+                } else {
+                    None
+                },
             };
             let batches = action.batches(&mut host)?;
             (batches, host.pending.take(), host.toggled.take())

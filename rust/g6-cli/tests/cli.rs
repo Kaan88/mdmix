@@ -196,6 +196,9 @@ impl Env for TestEnv {
 
     /// No transcript: the G6 can't be read (a dry run without one).
     fn read_output(&mut self) -> Result<Option<g6_proto::model::Output>, CliError> {
+        if OUTPUT_READ_FAILS.with(|n| n.replace(n.get().saturating_sub(1))) > 0 {
+            return Err(CliError::msg("the read timed out"));
+        }
         match &self.status {
             Some(ex) => Ok(status_from(ex)
                 .output
@@ -254,6 +257,8 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     /// Whether those writes fail.
     static OS_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many output reads fail before they answer, as a G6 that times out once does.
+    static OUTPUT_READ_FAILS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// The error a status read meets part way, as a G6 unplugged mid-read gives.
     static STATUS_READ_ERROR: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
@@ -934,6 +939,33 @@ fn a_preset_after_a_toggle_goes_to_the_toggle_s_target() {
     let o = run(&argv(&["--toggle-output", "--eq-preset", "Rock"]), &mut env);
     assert!(o.result.is_err());
     assert!(rec.log.borrow().hid.is_empty());
+}
+
+#[test]
+fn a_toggle_goes_where_the_preflight_pinned_the_preset() {
+    use g6_proto::commands::select_output;
+    use g6_proto::model::Output as Out;
+    let tmp = TempDir::new("toggle-once");
+    let toggle = tmp.0.join("toggle");
+    // the preflight's read times out, so the state file (last toggle: Speakers) picks Headphones; the G6 answers
+    // Headphones afterwards, but the switch still goes to Headphones, where the preset was pinned, with one read
+    std::fs::write(&toggle, "Speakers").unwrap();
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: Some(live_on(0x04)),
+        toggle: toggle.clone(),
+    };
+    OUTPUT_READ_FAILS.with(|n| n.set(1));
+    let o = run(&argv(&["--toggle-output", "--eq-preset", "Rock"]), &mut env);
+    OUTPUT_READ_FAILS.with(|n| n.set(0));
+    assert!(o.result.is_ok(), "{:?} {}", o.result, o.out);
+    assert!(o.out.contains("going by the last toggle"), "{}", o.out);
+    assert_eq!(
+        stripped_hex(&rec.log.borrow().hid[0]),
+        stripped_hex(&select_output(Out::Headphones)[0])
+    );
+    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Headphones");
 }
 
 /// A clock that moves 1/30 s per sleep and says Ctrl+C was pressed after `interrupt_at` seconds.
