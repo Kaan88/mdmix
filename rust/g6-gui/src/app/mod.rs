@@ -558,8 +558,24 @@ impl App {
         #[cfg(not(windows))]
         let mut sys = frost::BlurSystem(&window);
         let pal = self.pal();
-        if self.frost.sync(want, self.focused, &pal, &mut sys) {
+        let changed = self.frost.sync(want, self.focused, &pal, &mut sys);
+        // Linux: the frosted chrome's pixels carry alpha, or KWin blurs behind an opaque rectangle.
+        self.sync_alpha();
+        if changed {
             self.redraw();
+        }
+    }
+
+    /// Linux: the window's pixels carry premultiplied alpha while the chrome is frosted (KWin's blur behind it) or the
+    /// shadow's client margin is round it (the patched softbuffer's call, as mdview makes it). Nothing elsewhere.
+    fn sync_alpha(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "client-margin"))]
+        {
+            let alpha =
+                self.frost.wants_alpha() || self.shadow.as_ref().is_some_and(|s| s.wants_alpha());
+            if let Some(surface) = self.surface.as_mut() {
+                surface.set_premultiplied_alpha(alpha);
+            }
         }
     }
 
@@ -747,13 +763,15 @@ impl App {
             return;
         };
         let age = buffer.age();
+        // The painter writes the content opaque (alpha 255) but for the frosted chrome's mark, which the keying
+        // below needs, so the bytes are copied as they are (mdview's present does the same).
         shadow::copy_content(
             &self.bmp.pixels,
             cw as usize,
             &mut buffer,
             sw as usize,
             m as usize,
-            true,
+            false,
         );
         if let Some(key) = self.frost.key() {
             for &(x, y, w, h) in &self.frost.areas {
@@ -1034,11 +1052,9 @@ impl ApplicationHandler<UserEvent> for App {
             .and_then(|c| softbuffer::Surface::new(&c, window.clone()));
         match surface {
             #[allow(unused_mut)]
-            Ok(mut s) => {
-                // The client routes need an alpha channel: the patched softbuffer's call (the toolkit's docs/LINUX.md).
-                #[cfg(all(target_os = "linux", feature = "client-margin"))]
-                s.set_premultiplied_alpha(self.shadow.as_ref().is_some_and(|sh| sh.wants_alpha()));
-                self.surface = Some(s)
+            Ok(s) => {
+                self.surface = Some(s);
+                self.sync_alpha();
             }
             Err(e) => {
                 crate::log::report(&format!("no surface: {e}"));
