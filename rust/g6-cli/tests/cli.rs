@@ -1615,6 +1615,33 @@ fn a_bad_eq_band_stops_the_run_before_the_volume_is_set() {
         assert!(rec.log.borrow().hid.is_empty());
         assert!(OS_WRITES.with(|w| w.borrow().is_empty()), "{band:?}");
     }
+    // the same for what only the lighting options can refuse
+    let mut refused: Vec<&[&str]> = vec![
+        &[
+            "--lighting-effect",
+            "pulsate",
+            "--lighting-effect-period",
+            "-1",
+        ],
+        &["--lighting-profile-save", "Empty"],
+    ];
+    if !cfg!(windows) {
+        refused.push(&[
+            "--lighting-effect",
+            "music",
+            "--lighting-effect-duration",
+            "1",
+        ]);
+    }
+    for extra in refused {
+        let mut args = vec!["--playback-volume", "80"];
+        args.extend(extra);
+        let (_, err, code) = shown(run(&argv(&args), &mut env));
+        assert_ne!(code, 0, "{err}");
+        assert!(rec.log.borrow().hid.is_empty(), "{extra:?}");
+        assert!(OS_WRITES.with(|w| w.borrow().is_empty()), "{extra:?}");
+    }
+    assert!(!tmp.0.join("lighting.txt").exists(), "nothing saved");
 }
 
 #[test]

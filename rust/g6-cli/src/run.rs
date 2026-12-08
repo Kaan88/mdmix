@@ -174,6 +174,8 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
         return Ok(());
     }
 
+    check_before_writing(&cli)?;
+
     if cli.status {
         let status = env.read_status()?;
         // a status with some answers is shown as it is; one with none is a failure, not an all-unknown status
@@ -229,6 +231,27 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
     }
     Ok(())
 }
+
+/// What can be refused from the command line alone, checked before anything is written. The effect period's sign is
+/// checked by its parser.
+fn check_before_writing(cli: &Cli) -> Result<(), CliError> {
+    if let Some(name) = &cli.lighting_effect {
+        let effect = Effect::from_name(name)?;
+        if effect == Effect::Music && !cli.dry_run && !cfg!(windows) {
+            return Err(CliError::msg(MUSIC_NEEDS_WINDOWS));
+        }
+    }
+    if let Some(name) = &cli.lighting_profile_save
+        && crate::lighting_profiles::profile_of(cli, name).is_none()
+    {
+        return Err(CliError::msg(crate::lighting_profiles::SAVE_NEEDS_OPTIONS));
+    }
+    Ok(())
+}
+
+/// Why the music effect can't run.
+const MUSIC_NEEDS_WINDOWS: &str =
+    "the music effect needs the G6's output level, which can only be read on Windows";
 
 /// What applying needs from outside the request: the output in use, the toggle state file and the output memory.
 struct CliHost<'a> {
@@ -500,9 +523,7 @@ pub fn run_lighting_effect(
             env.output_meter()
         };
         if meter.is_none() {
-            return Err(CliError::msg(
-                "the music effect needs the G6's output level, which can only be read on Windows",
-            ));
+            return Err(CliError::msg(MUSIC_NEEDS_WINDOWS));
         }
         follower = Some(LevelFollower::default());
     }

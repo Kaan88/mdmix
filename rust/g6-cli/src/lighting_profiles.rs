@@ -58,6 +58,9 @@ pub fn profile_of(cli: &Cli, name: &str) -> Option<LightingProfile> {
     (p != empty).then_some(p)
 }
 
+/// Why `--lighting-profile-save` is refused without lighting options.
+pub const SAVE_NEEDS_OPTIONS: &str = "--lighting-profile-save needs lighting options to save (--lighting-rgb,      --lighting-disable, --lighting-effect, --lighting-effect-period or --lighting-volume-ring)";
+
 fn store_path(env: &dyn Env) -> Result<std::path::PathBuf, CliError> {
     env.lighting_store_path().ok_or_else(|| {
         CliError::msg("no per-user data folder is known, so lighting profiles can't be kept")
@@ -116,10 +119,7 @@ pub fn apply_store_changes(cli: &Cli, env: &mut dyn Env, io: &mut Io) -> Result<
     let mut changed = false;
     if let Some(name) = &cli.lighting_profile_save {
         let Some(p) = profile_of(cli, name) else {
-            return Err(CliError::msg(
-                "--lighting-profile-save needs lighting options to save (--lighting-rgb, --lighting-disable, \
-                 --lighting-effect, --lighting-effect-period or --lighting-volume-ring)",
-            ));
+            return Err(CliError::msg(SAVE_NEEDS_OPTIONS));
         };
         let shown = profile_argv(&p).join(" ");
         if cli.dry_run {

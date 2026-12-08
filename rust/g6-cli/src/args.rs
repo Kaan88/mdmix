@@ -100,6 +100,16 @@ fn seconds(s: &str) -> Result<f64, String> {
     }
 }
 
+/// An effect period: [`seconds`] that are not negative (0 is the effect's default).
+fn period_seconds(s: &str) -> Result<f64, String> {
+    let v = seconds(s)?;
+    if v < 0.0 {
+        Err(format!("must be 0 or more seconds, got {}", quoted(s)))
+    } else {
+        Ok(v)
+    }
+}
+
 fn filter_names() -> [&'static str; 4] {
     DacFilter::ALL.map(DacFilter::name)
 }
@@ -254,7 +264,7 @@ pub struct Cli {
                   the loudness of the G6's output (Windows only) in the --lighting-rgb colour, or in changing \
                   colours without one.")]
     pub lighting_effect: Option<String>,
-    #[arg(long, help_heading = LIGHTING, value_name = "SECONDS", value_parser = seconds,
+    #[arg(long, help_heading = LIGHTING, value_name = "SECONDS", value_parser = period_seconds,
           help = "Length of one round of the effect, in seconds. Defaults: pulsate 2, cycle 6, music colour \
                   change 12.")]
     pub lighting_effect_period: Option<f64>,
