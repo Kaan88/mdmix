@@ -7,14 +7,15 @@ use std::ptr::{NonNull, null};
 use std::time::{Duration, Instant};
 
 use objc2_core_audio::{
-    AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
-    AudioObjectPropertyAddress, AudioObjectSetPropertyData, AudioStreamRangedDescription,
-    kAudioDevicePropertyDataSource, kAudioDevicePropertyDataSourceNameForIDCFString,
-    kAudioDevicePropertyDataSources, kAudioDevicePropertyMute, kAudioDevicePropertyStreams,
-    kAudioDevicePropertyVolumeDecibels, kAudioDevicePropertyVolumeScalar,
-    kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
-    kAudioHardwarePropertyDevices, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
+    AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectHasProperty,
+    AudioObjectID, AudioObjectPropertyAddress, AudioObjectSetPropertyData,
+    AudioStreamRangedDescription, kAudioDevicePropertyDataSource,
+    kAudioDevicePropertyDataSourceNameForIDCFString, kAudioDevicePropertyDataSources,
+    kAudioDevicePropertyMute, kAudioDevicePropertyStreams, kAudioDevicePropertyVolumeDecibels,
+    kAudioDevicePropertyVolumeScalar, kAudioHardwarePropertyDefaultInputDevice,
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices,
+    kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
     kAudioStreamPropertyAvailablePhysicalFormats, kAudioStreamPropertyPhysicalFormat,
 };
 use objc2_core_audio_types::{
@@ -240,6 +241,12 @@ impl Hal for CoreAudio {
     fn channels(&mut self, dev: DeviceId, flow: Flow) -> u32 {
         self.raw_format(dev, flow)
             .map_or(0, |f| f.mChannelsPerFrame)
+    }
+
+    fn has_volume(&mut self, dev: DeviceId, flow: Flow, element: u32) -> bool {
+        let a = addr(kAudioDevicePropertyVolumeScalar, scope(flow), element);
+        // SAFETY: `a` lives across the call, which only reads it.
+        unsafe { AudioObjectHasProperty(dev, NonNull::from(&a)) }
     }
 
     fn volume(&mut self, dev: DeviceId, flow: Flow, element: u32) -> Option<f32> {

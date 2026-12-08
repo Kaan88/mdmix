@@ -36,6 +36,10 @@ struct Fake {
     source_once: bool,
     /// A successful `set_default_device` also moves the selected source here (another app racing).
     default_moves_source: Option<u32>,
+    /// Channel elements with no volume control.
+    uncontrolled: Vec<u32>,
+    /// A main (element 0) volume control and its value.
+    main: Option<f32>,
     /// The selected source can't be read until a source is written.
     source_unread: bool,
     writes: usize,
@@ -95,6 +99,8 @@ impl Fake {
             source_once: false,
             default_moves_source: None,
             source_unread: false,
+            uncontrolled: Vec::new(),
+            main: None,
             writes: 0,
         }
     }
@@ -156,10 +162,23 @@ impl Hal for Fake {
             0
         }
     }
+    fn has_volume(&mut self, dev: DeviceId, flow: Flow, element: u32) -> bool {
+        // The G6 has channel volumes only, no main one.
+        dev == G6
+            && if element == 0 {
+                self.main.is_some()
+            } else {
+                element as usize <= self.side(flow).volume.len()
+                    && !self.uncontrolled.contains(&element)
+            }
+    }
     fn volume(&mut self, dev: DeviceId, flow: Flow, element: u32) -> Option<f32> {
         // The G6 has channel volumes only, no main one.
         if self.writes > 0 && self.blind_after_write == Some(element) {
             return None;
+        }
+        if element == 0 && dev == G6 {
+            return self.main;
         }
         let el = usize::try_from(element).ok()?.checked_sub(1)?;
         (dev == G6)
@@ -508,6 +527,24 @@ fn with_two_g6s_the_first_is_used() {
     f.devices.push((99, "Sound BlasterX G6"));
     assert_eq!(g6_all(&mut f), Ok(vec![G6, 99]));
     assert_eq!(g6(&mut f), Ok(G6));
+}
+
+#[test]
+fn levels_count_only_elements_with_a_control() {
+    let mut f = Fake::new();
+    f.out.volume = vec![1.0, 0.4];
+    // channel 1 has no control: skipped, not unreadable
+    f.uncontrolled = vec![1];
+    assert_eq!(levels(&mut f, G6, Flow::Playback), vec![(2, 0.4)]);
+    // no channel control: the main one
+    f.uncontrolled = vec![1, 2];
+    f.main = Some(0.7);
+    assert_eq!(levels(&mut f, G6, Flow::Playback), vec![(0, 0.7)]);
+    // a control that does not read: unreadable
+    f.uncontrolled = vec![];
+    f.blind_after_write = Some(2);
+    f.writes = 1;
+    assert_eq!(levels(&mut f, G6, Flow::Playback), Vec::new());
 }
 
 #[test]

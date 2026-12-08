@@ -49,6 +49,8 @@ pub(crate) trait Hal {
     fn set_default_device(&mut self, flow: Flow, dev: DeviceId) -> Result<(), String>;
     /// The channels of the device's first stream in that direction, 0 when it has none.
     fn channels(&mut self, dev: DeviceId, flow: Flow) -> u32;
+    /// Whether the element has a volume control at all (`AudioObjectHasProperty`), apart from whether it reads.
+    fn has_volume(&mut self, dev: DeviceId, flow: Flow, element: u32) -> bool;
     /// `kAudioDevicePropertyVolumeScalar`, 0..1.
     fn volume(&mut self, dev: DeviceId, flow: Flow, element: u32) -> Option<f32>;
     /// `kAudioDevicePropertyVolumeDecibels`.
@@ -154,23 +156,22 @@ fn endpoint_device(
     }
 }
 
-/// The channel volumes (elements 1..=n), or the main volume alone when no channel has one; with the elements read.
-/// Empty (unreadable) when only some channels read: a prefix of the channels would let a write that moved one
-/// channel read back as done.
+/// The volumes of the channels that have a volume control (elements 1..=n), or the main volume alone when no
+/// channel has one; with the elements read. Empty (unreadable) when an element with a control does not read: a part
+/// of the channels would let a write that moved one channel read back as done.
 fn levels(hal: &mut dyn Hal, dev: DeviceId, flow: Flow) -> Vec<(u32, f32)> {
     let n = hal.channels(dev, flow);
-    let per: Vec<Option<(u32, f32)>> = (1..=n)
-        .map(|el| hal.volume(dev, flow, el).map(|v| (el, v)))
+    let mut els: Vec<u32> = (1..=n)
+        .filter(|&el| hal.has_volume(dev, flow, el))
         .collect();
-    if !per.is_empty() && per.iter().all(Option::is_some) {
-        return per.into_iter().flatten().collect();
+    if els.is_empty() && hal.has_volume(dev, flow, 0) {
+        els.push(0);
     }
-    if per.iter().any(Option::is_some) {
-        return Vec::new();
-    }
-    hal.volume(dev, flow, 0)
-        .map(|v| vec![(0, v)])
-        .unwrap_or_default()
+    let read: Option<Vec<(u32, f32)>> = els
+        .iter()
+        .map(|&el| hal.volume(dev, flow, el).map(|v| (el, v)))
+        .collect();
+    read.unwrap_or_default()
 }
 
 /// The volume macOS shows, as Windows' master volume: the loudest channel.
