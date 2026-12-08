@@ -1,6 +1,8 @@
 //! The window's desktop glue on Windows, beside the audio glue because this crate is where the workspace keeps its
 //! `unsafe`: the "Start with Windows" entry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`) and the
-//! notification-area (tray) icon (`Shell_NotifyIconW`). Other platforms get "not available" and no icon.
+//! notification-area (tray) icon (`Shell_NotifyIconW`). On Linux, start at sign-in is an XDG autostart entry
+//! (`$XDG_CONFIG_HOME/autostart/mdmix-g6-gui.desktop`, see [`xdg`]). Other platforms get "not available" and no
+//! icon.
 
 /// What the tray icon asks the window to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +113,12 @@ pub fn autostart_state(exe: &std::path::Path) -> Autostart {
     {
         classify_autostart(crate::win_desktop::autostart_value(), exe)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let entry = xdg::entry_path().and_then(|p| std::fs::read_to_string(p).ok());
+        classify_autostart(entry.as_deref().and_then(xdg::exec_of), exe)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = exe;
         Autostart::Off
@@ -152,10 +159,150 @@ pub fn set_autostart(command: Option<&str>) -> Result<(), String> {
         let _ = command;
         Err("Open at login is not available yet.".into())
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        xdg::set(command)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = command;
-        Err("Starting with the system is only set up on Windows.".into())
+        Err("Starting with the system is only set up on Windows and Linux.".into())
+    }
+}
+
+/// Linux's start at sign-in: an XDG autostart entry (the freedesktop.org Desktop Application Autostart
+/// Specification), which KDE, GNOME, Xfce and other session managers run at sign-in. Written for this user only.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub mod xdg {
+    use std::path::PathBuf;
+
+    /// The entry's file name.
+    pub const FILE_NAME: &str = "mdmix-g6-gui.desktop";
+
+    /// Where the entry goes: `$XDG_CONFIG_HOME/autostart`, else `~/.config/autostart`. A base that is not an
+    /// absolute path counts as not set, as the specification says. `None` when neither is known.
+    pub fn entry_path() -> Option<PathBuf> {
+        let env = |k: &str| {
+            std::env::var_os(k)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+        };
+        let config = env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config")))?;
+        Some(config.join("autostart").join(FILE_NAME))
+    }
+
+    /// One argument of an `Exec` key, quoted as the Desktop Entry Specification asks: in double quotes, with `"`,
+    /// `` ` ``, `$` and `\` escaped by a backslash, and `%` doubled (a field code otherwise).
+    fn quote_arg(arg: &str) -> String {
+        let mut out = String::from("\"");
+        for c in arg.chars() {
+            match c {
+                '"' | '`' | '$' | '\\' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                '%' => out.push_str("%%"),
+                _ => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    /// A string value of a desktop entry: a backslash is written `\\` (the file's own escaping, applied after the
+    /// `Exec` quoting).
+    fn string_value(v: &str) -> String {
+        v.replace('\\', "\\\\")
+    }
+
+    /// The `Exec` value for `command` as [`super::autostart_command`] makes it: the program, quoted, then its
+    /// arguments (plain words such as `--tray`).
+    pub fn exec_line(command: &str) -> String {
+        let (program, rest) = match command.strip_prefix('"').and_then(|r| r.split_once('"')) {
+            Some((p, rest)) => (p, rest.trim()),
+            None => command.split_once(' ').unwrap_or((command, "")),
+        };
+        let mut line = quote_arg(program);
+        for arg in rest.split_whitespace() {
+            line.push(' ');
+            line.push_str(&arg.replace('%', "%%"));
+        }
+        line
+    }
+
+    /// The whole entry for `command`.
+    pub fn entry(command: &str) -> String {
+        format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name={}\n\
+             Comment=Control panel for the Sound BlasterX G6, started at sign-in\n\
+             Exec={}\n\
+             Terminal=false\n\
+             X-GNOME-Autostart-enabled=true\n",
+            super::AUTOSTART_NAME,
+            string_value(&exec_line(command))
+        )
+    }
+
+    /// The command an entry runs, as [`super::classify_autostart`] reads it (the program in double quotes, then
+    /// the rest): `None` when the entry is hidden, turned off or has no `Exec`.
+    pub fn exec_of(text: &str) -> Option<String> {
+        let mut exec = None;
+        for line in text.lines() {
+            let line = line.trim();
+            if line == "Hidden=true" || line == "X-GNOME-Autostart-enabled=false" {
+                return None;
+            }
+            if let Some(v) = line.strip_prefix("Exec=") {
+                exec = Some(v.trim().to_string());
+            }
+        }
+        let exec = exec?.replace("\\\\", "\\");
+        // the program, unquoted (`\x` is `x` inside the quotes)
+        let (program, rest) = match exec.strip_prefix('"') {
+            Some(r) => {
+                let mut prog = String::new();
+                let mut chars = r.chars();
+                loop {
+                    match chars.next()? {
+                        '\\' => prog.push(chars.next()?),
+                        '"' => break,
+                        c => prog.push(c),
+                    }
+                }
+                (prog, chars.as_str().trim().to_string())
+            }
+            None => match exec.split_once(' ') {
+                Some((p, r)) => (p.to_string(), r.trim().to_string()),
+                None => (exec.clone(), String::new()),
+            },
+        };
+        let program = program.replace("%%", "%");
+        Some(if rest.is_empty() {
+            format!("\"{program}\"")
+        } else {
+            format!("\"{program}\" {}", rest.replace("%%", "%"))
+        })
+    }
+
+    /// Writes the entry for `command`, or removes it for `None`. The file is written beside its place and renamed
+    /// into it, so a session reading it at that moment never sees half an entry.
+    pub fn set(command: Option<&str>) -> Result<(), String> {
+        let path =
+            entry_path().ok_or("No configuration folder is known (XDG_CONFIG_HOME, HOME).")?;
+        let Some(command) = command else {
+            return match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("{}: {e}", path.display())),
+            };
+        };
+        let dir = path.parent().ok_or("no autostart folder")?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let tmp = path.with_extension("desktop.tmp");
+        std::fs::write(&tmp, entry(command)).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
     }
 }
 
@@ -258,6 +405,56 @@ mod tests {
             classify_autostart(Some("\"D:/old/g6-gui.exe\" --tray".into()), exe),
             Autostart::Stale(_)
         ));
+    }
+
+    #[test]
+    fn the_xdg_entry_runs_the_program_and_reads_back_as_ours() {
+        let exe = std::path::Path::new("/home/u/My Apps/g6-gui");
+        let cmd = autostart_command(exe, "--tray");
+        let entry = xdg::entry(&cmd);
+        assert!(entry.starts_with("[Desktop Entry]\nType=Application\nName=mdmix G6\n"));
+        assert!(
+            entry.contains("\nExec=\"/home/u/My Apps/g6-gui\" --tray\n"),
+            "{entry}"
+        );
+        assert_eq!(xdg::exec_of(&entry).as_deref(), Some(cmd.as_str()));
+        assert_eq!(
+            classify_autostart(xdg::exec_of(&entry), exe),
+            Autostart::Ours
+        );
+        let other = std::path::Path::new("/opt/old/g6-gui");
+        assert!(matches!(
+            classify_autostart(xdg::exec_of(&entry), other),
+            Autostart::Stale(_)
+        ));
+    }
+
+    #[test]
+    fn the_xdg_exec_quotes_what_the_specification_reserves() {
+        let exe = std::path::Path::new("/a/$x `q` 100%\\b/g6-gui");
+        let cmd = autostart_command(exe, "--tray");
+        assert_eq!(
+            xdg::exec_line(&cmd),
+            "\"/a/\\$x \\`q\\` 100%%\\\\b/g6-gui\" --tray"
+        );
+        // the file's own escaping doubles each backslash once more, and reading undoes both
+        let entry = xdg::entry(&cmd);
+        assert_eq!(
+            classify_autostart(xdg::exec_of(&entry), exe),
+            Autostart::Ours,
+            "{entry}"
+        );
+    }
+
+    #[test]
+    fn a_hidden_or_disabled_xdg_entry_is_off() {
+        let entry = xdg::entry("\"/usr/bin/g6-gui\" --tray");
+        let exe = std::path::Path::new("/usr/bin/g6-gui");
+        for off in ["Hidden=true", "X-GNOME-Autostart-enabled=false"] {
+            let text = entry.replace("X-GNOME-Autostart-enabled=true", off);
+            assert_eq!(classify_autostart(xdg::exec_of(&text), exe), Autostart::Off);
+        }
+        assert_eq!(xdg::exec_of("[Desktop Entry]\nName=x\n"), None);
     }
 
     #[test]
