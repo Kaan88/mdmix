@@ -1116,6 +1116,16 @@ fn the_instance_lock_admits_one_copy_at_a_time() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A lock that can't be made (the data folder is a file) is not "another copy": the start runs, with the reason.
+#[test]
+fn an_instance_lock_that_cannot_be_made_says_why() {
+    let file = std::env::temp_dir().join(format!("g6-gui-lock-file-{}", std::process::id()));
+    std::fs::write(&file, b"").expect("a file");
+    let got = instance_lock(&file);
+    let _ = std::fs::remove_file(&file);
+    assert!(matches!(&got, Ok(Err(why)) if !why.is_empty()), "{got:?}");
+}
+
 // ---- the colour picker's writes ----
 
 /// The app with a Pulsate running and remembered, and the colour picker open on the colour shown.

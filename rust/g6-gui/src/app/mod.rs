@@ -757,7 +757,8 @@ fn claim_single_instance() -> Option<mdshared_app::single_mutex::Guard> {
 /// terminal, would run a second one, so the first copy holds a lock on a file in the data folder for as long as it
 /// runs (`flock`, through `File::try_lock`; the system lets it go when the process ends, crash or not). `None` when
 /// another copy holds it: it was handed this start (a bundle is reopened, which shows its window) and this start
-/// ends. A lock that can't be taken for another reason (no data folder) lets the start run without one.
+/// ends. A lock that can't be taken for another reason (no data folder) lets the start run without one, and says so
+/// in the log.
 /// Not `mdshared_app::single`, which listens on TCP.
 ///
 /// Untested on a Mac so far: a second start while the first is still starting (before its event loop answers a
@@ -765,10 +766,15 @@ fn claim_single_instance() -> Option<mdshared_app::single_mutex::Guard> {
 #[cfg(target_os = "macos")]
 fn claim_single_instance_macos() -> Option<Option<std::fs::File>> {
     let Some(dir) = g6_device::data_dir() else {
+        crate::log::report("instance lock unavailable: no data folder");
         return Some(None);
     };
     match instance_lock(&dir) {
-        Ok(lock) => Some(lock),
+        Ok(Ok(lock)) => Some(Some(lock)),
+        Ok(Err(why)) => {
+            crate::log::report(&format!("instance lock unavailable: {why}"));
+            Some(None)
+        }
         Err(()) => {
             eprintln!("g6-gui: already running; handing over to the running copy");
             // The bundle this copy runs from, reopened: LaunchServices hands the running copy the reopen.
@@ -786,25 +792,27 @@ fn claim_single_instance_macos() -> Option<Option<std::fs::File>> {
     }
 }
 
-/// The lock file of [`claim_single_instance_macos`] in `dir`, locked. `Err` when another process holds it; `Ok(None)`
-/// when it could not be made or locked for another reason.
+/// The lock file of [`claim_single_instance_macos`] in `dir`, locked. `Err` when another process holds it;
+/// `Ok(Err(why))` when it could not be made or locked for another reason.
 #[cfg(any(target_os = "macos", test))]
-fn instance_lock(dir: &std::path::Path) -> Result<Option<std::fs::File>, ()> {
-    if std::fs::create_dir_all(dir).is_err() {
-        return Ok(None);
+fn instance_lock(dir: &std::path::Path) -> Result<Result<std::fs::File, String>, ()> {
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        return Ok(Err(format!("{}: {e}", dir.display())));
     }
-    let Ok(file) = std::fs::OpenOptions::new()
+    let path = dir.join("instance.lock");
+    let file = match std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(dir.join("instance.lock"))
-    else {
-        return Ok(None);
+        .open(&path)
+    {
+        Ok(f) => f,
+        Err(e) => return Ok(Err(format!("{}: {e}", path.display()))),
     };
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Ok(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(()),
-        Err(std::fs::TryLockError::Error(_)) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Ok(Err(format!("{}: {e}", path.display()))),
     }
 }
 
