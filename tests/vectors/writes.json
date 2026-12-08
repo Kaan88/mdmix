@@ -2514,6 +2514,18 @@
   },
   {
    "argv": [
+    "--sbx-smart-volume-special-value",
+    "Normal"
+   ],
+   "hid": [
+    "5a1207019606",
+    "5a1103019606",
+    "5a12070196050000003f",
+    "5a1103019605"
+   ]
+  },
+  {
+   "argv": [
     "--sbx-dialog-plus",
     "Enabled"
    ],

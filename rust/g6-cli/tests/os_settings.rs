@@ -45,8 +45,12 @@ impl Env for FakeOs {
             None => panic!("a Windows setting opens no G6"),
         }
     }
+    /// A G6 that answers only the firmware query: a status with no answer at all fails.
     fn read_status(&mut self) -> Result<DeviceStatus, CliError> {
-        Ok(DeviceStatus::default())
+        Ok(DeviceStatus {
+            firmware: Some("1.0".into()),
+            ..DeviceStatus::default()
+        })
     }
     fn read_os_settings(&mut self) -> Option<OsSettings> {
         Some(OsSettings {
@@ -395,6 +399,54 @@ fn lighting_profiles_save_apply_list_delete() {
         out,
         "no lighting profiles saved
 "
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lighting_disable_drops_the_profile_s_effect() {
+    let dir = std::env::temp_dir().join(format!("g6-cli-lighting-fx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let rec = RecordingTransport::default();
+    let mut env = FakeOs {
+        device: Some(rec.clone()),
+        lighting: Some(dir.join("lighting.txt")),
+        ..FakeOs::default()
+    };
+    let (r, out) = run(
+        &[
+            "--lighting-profile-save",
+            "Pulse",
+            "--lighting-effect",
+            "pulsate",
+            "--lighting-effect-period",
+            "2",
+            "--lighting-effect-duration",
+            "0",
+        ],
+        &mut env,
+    );
+    assert!(r.is_ok(), "{out}");
+    let (_, out) = run(&["--lighting-profile-list"], &mut env);
+    assert!(out.contains("--lighting-effect pulsate"), "{out}");
+    let before = rec.log.borrow().hid.len();
+    let (r, out) = run(
+        &[
+            "--dry-run",
+            "--lighting-profile",
+            "Pulse",
+            "--lighting-disable",
+        ],
+        &mut env,
+    );
+    assert!(r.is_ok(), "{out}");
+    let with_profile: Vec<_> = rec.log.borrow().hid[before..].to_vec();
+    let (r, _) = run(&["--dry-run", "--lighting-disable"], &mut env);
+    assert!(r.is_ok());
+    let alone: Vec<_> = rec.log.borrow().hid[before + with_profile.len()..].to_vec();
+    assert_eq!(
+        with_profile, alone,
+        "no effect frames after --lighting-disable"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -23,6 +23,9 @@ use g6_proto::plan::{Action, Host};
 use g6_proto::sbx_profiles::find_sbx_profile;
 use g6_proto::wire::{Batch, ProtoError};
 
+/// Why `--status` fails when the G6 answered none of its queries.
+pub const STATUS_UNANSWERED: &str = "the G6 was found but answered none of the status queries";
+
 /// Reads the command line. Help and version go to stdout, a usage error to stderr.
 pub fn parse_cli_args(argv: &[String], io: &mut Io) -> Result<Cli, CliError> {
     let mut cli = match args::parse(argv) {
@@ -171,30 +174,50 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
         return Ok(());
     }
 
+    check_before_writing(&cli)?;
+
+    // a status with some answers is shown as it is; one with none is a failure, not an all-unknown status. The
+    // other options given with it are still applied, and the run fails at the end
+    let mut unanswered = false;
     if cli.status {
         let status = env.read_status()?;
-        let mixer = env.read_mixer();
-        let os = env.read_os_settings();
-        writeln!(
-            io.out,
-            "{}",
-            format_status_full(&status, mixer.as_ref(), os.as_ref(), cli.json)
-        )?;
+        unanswered = status.is_unanswered();
+        if !unanswered {
+            let mixer = env.read_mixer();
+            let os = env.read_os_settings();
+            writeln!(
+                io.out,
+                "{}",
+                format_status_full(&status, mixer.as_ref(), os.as_ref(), cli.json)
+            )?;
+        }
         if cli.only_status_requested() {
-            return Ok(());
+            return if unanswered {
+                Err(CliError::msg(STATUS_UNANSWERED))
+            } else {
+                Ok(())
+            };
         }
     }
+    apply_changes(&cli, env, io)?;
+    if unanswered {
+        return Err(CliError::msg(STATUS_UNANSWERED));
+    }
+    Ok(())
+}
 
+/// Everything but the status: the changes the command line asks for, in order.
+fn apply_changes(cli: &Cli, env: &mut dyn Env, io: &mut Io) -> Result<(), CliError> {
     // the Windows settings and speaker layouts need no G6 over HID: a command line with nothing else opens no device
     if !cli.needs_device() {
         for action in cli.to_request().actions() {
             crate::os_settings::apply_speaker_layout(&action, cli.dry_run, env, io)?;
         }
-        return crate::os_settings::apply_os_settings(&cli, env, io);
+        return crate::os_settings::apply_os_settings(cli, env, io);
     }
     let mut device = env.open_device(cli.dry_run, cli.debug, io.out)?;
-    apply_requested_changes(device.as_mut(), &cli, env, io)?;
-    crate::os_settings::apply_os_settings(&cli, env, io)?;
+    apply_requested_changes(device.as_mut(), cli, env, io)?;
+    crate::os_settings::apply_os_settings(cli, env, io)?;
 
     if let Some(name) = &cli.lighting_effect {
         let effect = Effect::from_name(name)?;
@@ -222,6 +245,27 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
     }
     Ok(())
 }
+
+/// What can be refused from the command line alone, checked before anything is written. The effect period's sign is
+/// checked by its parser.
+fn check_before_writing(cli: &Cli) -> Result<(), CliError> {
+    if let Some(name) = &cli.lighting_effect {
+        let effect = Effect::from_name(name)?;
+        if effect == Effect::Music && !cli.dry_run && !cfg!(windows) {
+            return Err(CliError::msg(MUSIC_NEEDS_WINDOWS));
+        }
+    }
+    if let Some(name) = &cli.lighting_profile_save
+        && crate::lighting_profiles::profile_of(cli, name).is_none()
+    {
+        return Err(CliError::msg(crate::lighting_profiles::SAVE_NEEDS_OPTIONS));
+    }
+    Ok(())
+}
+
+/// Why the music effect can't run.
+const MUSIC_NEEDS_WINDOWS: &str =
+    "the music effect needs the G6's output level, which can only be read on Windows";
 
 /// What applying needs from outside the request: the output in use, the toggle state file and the output memory.
 struct CliHost<'a> {
@@ -384,6 +428,39 @@ fn send(device: &mut dyn Transport, batch: &Batch, out: &mut dyn Write) -> Resul
     }
 }
 
+/// Gives every EQ preset and SBX profile without an output the output it will be written for, so a G6 that can't
+/// say which output it uses stops the run before the first write. After `--set-output` that is the output selected;
+/// after `--toggle-output` the target is only known once the toggle is applied, so those are left to be read then.
+fn pin_preset_outputs(actions: &mut [Action], env: &mut dyn Env) -> Result<(), CliError> {
+    let mut output: Option<Output> = None;
+    for action in actions.iter_mut() {
+        match action {
+            Action::ToggleOutput => return Ok(()),
+            Action::SetOutput(o) => output = Some(*o),
+            Action::EqPreset(_, slot @ None) | Action::SbxProfile(_, slot @ None) => {
+                let o = match output {
+                    Some(o) => o,
+                    None => {
+                        let mut host = CliHost {
+                            out: &mut std::io::sink(),
+                            env: &mut *env,
+                            dry_run: false,
+                            pending: None,
+                            toggled: None,
+                        };
+                        let o = host.known_output()?;
+                        output = Some(o);
+                        o
+                    }
+                };
+                *slot = Some(o);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Every requested change in order.
 pub fn apply_requested_changes(
     device: &mut dyn Transport,
@@ -394,10 +471,19 @@ pub fn apply_requested_changes(
     if !device.is_hid_available_to(io.out, io.err)? {
         return Err(CliError::msg("the G6's HID interface is not available"));
     }
-    // every volume and mute is mapped to its Windows write first, so a bad value stops the run before any write
-    let actions = cli.to_request().actions();
+    // every volume and mute is mapped to its Windows write, and every other action's values are checked, first, so
+    // a bad value stops the run before any write
+    let mut actions = cli.to_request().actions();
     for action in &actions {
-        crate::os_volume::os_volume_of(action).map_err(CliError::Msg)?;
+        if crate::os_volume::os_volume_of(action)
+            .map_err(CliError::Msg)?
+            .is_none()
+        {
+            action.check()?;
+        }
+    }
+    if !cli.dry_run {
+        pin_preset_outputs(&mut actions, env)?;
     }
 
     for action in actions {
@@ -487,9 +573,7 @@ pub fn run_lighting_effect(
             env.output_meter()
         };
         if meter.is_none() {
-            return Err(CliError::msg(
-                "the music effect needs the G6's output level, which can only be read on Windows",
-            ));
+            return Err(CliError::msg(MUSIC_NEEDS_WINDOWS));
         }
         follower = Some(LevelFollower::default());
     }

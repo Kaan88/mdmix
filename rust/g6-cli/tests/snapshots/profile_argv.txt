@@ -32,6 +32,8 @@ Disabled
 Disabled
 --sbx-dialog-plus-value
 50
+--sbx-smart-volume-special-value
+Normal
 --eq
 Disabled
 --eq-preamp

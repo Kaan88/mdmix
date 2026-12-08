@@ -100,6 +100,16 @@ fn seconds(s: &str) -> Result<f64, String> {
     }
 }
 
+/// An effect period: [`seconds`] that are not negative (0 is the effect's default).
+fn period_seconds(s: &str) -> Result<f64, String> {
+    let v = seconds(s)?;
+    if v < 0.0 {
+        Err(format!("must be 0 or more seconds, got {}", quoted(s)))
+    } else {
+        Ok(v)
+    }
+}
+
 fn filter_names() -> [&'static str; 4] {
     DacFilter::ALL.map(DacFilter::name)
 }
@@ -254,7 +264,7 @@ pub struct Cli {
                   the loudness of the G6's output (Windows only) in the --lighting-rgb colour, or in changing \
                   colours without one.")]
     pub lighting_effect: Option<String>,
-    #[arg(long, help_heading = LIGHTING, value_name = "SECONDS", value_parser = seconds,
+    #[arg(long, help_heading = LIGHTING, value_name = "SECONDS", value_parser = period_seconds,
           help = "Length of one round of the effect, in seconds. Defaults: pulsate 2, cycle 6, music colour \
                   change 12.")]
     pub lighting_effect_period: Option<f64>,
@@ -432,9 +442,9 @@ pub struct Cli {
     #[arg(long, help_heading = SBX, value_name = "{0..100}", value_parser = int_0_100,
           help = "Level of the Smart Volume effect, 0 to 100.")]
     pub sbx_smart_volume_value: Option<i64>,
-    #[arg(long, help_heading = SBX, value_name = "{Night|Loud}", value_parser = ["Night", "Loud"],
+    #[arg(long, help_heading = SBX, value_name = "{Night|Loud|Normal}", value_parser = ["Night", "Loud", "Normal"],
           hide_possible_values = true,
-          help = "Use a Smart Volume preset instead of a level; takes precedence over --sbx-smart-volume-value.")]
+          help = "Use a Smart Volume preset instead of a level; takes precedence over --sbx-smart-volume-value. Normal goes back to a level: 50, or --sbx-smart-volume-value when given.")]
     pub sbx_smart_volume_special_value: Option<String>,
     #[arg(long, help_heading = SBX, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true,

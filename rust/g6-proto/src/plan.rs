@@ -232,13 +232,19 @@ impl Request {
                 .clone()
                 .map(|(name, output)| A::SbxProfile(name, output)),
         );
-        // SBX features, switch before level; Smart Volume's mode follows its level
+        // SBX features, switch before level. Smart Volume's Normal mode writes a level of 50 %, so it goes before the
+        // level, which then wins; Loud and Night follow the level
         for (f, s) in SbxControl::ALL.into_iter().zip(self.sbx_effects) {
+            let smart = f == SbxControl::SmartVolume;
+            let (normal, special): (Vec<_>, Vec<_>) = self
+                .smart_volume_mode
+                .filter(|_| smart)
+                .into_iter()
+                .partition(|m| *m == SmartVolumeMode::Normal);
             v.extend(s.enabled.map(|x| A::SbxSwitch(f, x)));
+            v.extend(normal.into_iter().map(A::SmartVolumeMode));
             v.extend(s.level.map(|x| A::SbxLevel(f, x)));
-            if f == SbxControl::SmartVolume {
-                v.extend(self.smart_volume_mode.map(A::SmartVolumeMode));
-            }
+            v.extend(special.into_iter().map(A::SmartVolumeMode));
         }
 
         // SBX and Scout Mode exclude each other, so whichever is being switched on goes last
@@ -320,6 +326,23 @@ impl Action {
                 | A::MicMonitoringMute(_)
                 | A::MicMonitoringVolume(_)
         )
+    }
+
+    /// Checks the action's own values (band labels, gains, levels, colours, preset names) without asking or sending
+    /// anything, so a command line can be refused before its first write. What only the G6 can tell (the output in
+    /// use, Direct mode) is not checked here.
+    pub fn check(&self) -> Result<(), ProtoError> {
+        /// Answers every question without reading anything.
+        struct Offline;
+        impl Host for Offline {
+            fn toggle_target(&mut self) -> Result<Output, ProtoError> {
+                Ok(Output::Speakers)
+            }
+            fn current_output(&mut self) -> Output {
+                Output::Headphones
+            }
+        }
+        self.batches(&mut Offline).map(|_| ())
     }
 
     /// The batches this action sends, in order.
@@ -469,6 +492,42 @@ mod tests {
                 .unwrap_or(false);
             assert_eq!(a.is_usb(), usb, "{a:?}");
         }
+    }
+
+    #[test]
+    fn check_refuses_bad_values_without_a_host() {
+        assert!(Action::EqBand("1k".into(), "nope".into()).check().is_err());
+        assert!(Action::EqBand("3k".into(), "1".into()).check().is_err());
+        assert!(Action::EqBand("1k".into(), "-2.5".into()).check().is_ok());
+        assert!(
+            Action::EqPreset("NoSuchPreset".into(), None)
+                .check()
+                .is_err()
+        );
+        assert!(Action::ToggleOutput.check().is_ok());
+        assert!(Action::SpdifOutDirectMode(true).check().is_ok());
+    }
+
+    #[test]
+    fn smart_volume_normal_goes_before_the_level_and_the_others_after() {
+        let order = |m| {
+            let mut sbx_effects = [SbxSetting::default(); 5];
+            sbx_effects[SbxControl::SmartVolume.index()].level = Some(70);
+            Request {
+                smart_volume_mode: Some(m),
+                sbx_effects,
+                ..Request::default()
+            }
+            .actions()
+        };
+        let level = Action::SbxLevel(SbxControl::SmartVolume, 70);
+        let normal = SmartVolumeMode::Normal;
+        assert_eq!(
+            order(normal),
+            [Action::SmartVolumeMode(normal), level.clone()]
+        );
+        let night = SmartVolumeMode::Night;
+        assert_eq!(order(night), [level, Action::SmartVolumeMode(night)]);
     }
 
     #[test]

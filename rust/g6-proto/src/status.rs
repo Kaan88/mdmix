@@ -87,6 +87,11 @@ pub struct DeviceStatus {
 }
 
 impl DeviceStatus {
+    /// Whether the G6 answered none of the status queries: everything is unknown.
+    pub fn is_unanswered(&self) -> bool {
+        *self == collect_status(|_| None)
+    }
+
     pub fn sbx_control(&self, f: SbxControl) -> Option<SbxState> {
         self.sbx.map(|s| s[f.index()])
     }

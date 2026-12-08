@@ -934,6 +934,96 @@ fn dry_run_lighting_effect() {
 }
 
 #[test]
+fn a_profile_save_replaces_the_file_whole() {
+    let tmp = TempDir::new("profile-atomic");
+    let path = tmp.0.join("profile.json");
+    let path_s = path.to_string_lossy().into_owned();
+    std::fs::write(&path, "old").unwrap();
+    let mut env = TestEnv {
+        device: Device::DryRun(Lookup::NoDevice),
+        status: Some(live_exchanges()),
+        toggle: tmp.0.join("toggle"),
+    };
+    let o = run(&["--profile-save".into(), path_s], &mut env);
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("g6_profile")
+    );
+    let names = |dir: &std::path::Path| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    assert_eq!(names(&tmp.0), ["profile.json"]);
+    // a save that fails (the target is a folder) leaves what was there and no temporary file behind
+    let blocked = tmp.0.join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("keep"), "kept").unwrap();
+    let o = run(
+        &[
+            "--profile-save".into(),
+            blocked.to_string_lossy().into_owned(),
+        ],
+        &mut env,
+    );
+    assert!(o.result.is_err());
+    assert_eq!(
+        std::fs::read_to_string(blocked.join("keep")).unwrap(),
+        "kept"
+    );
+    let mut left = names(&tmp.0);
+    left.sort();
+    assert_eq!(left, ["blocked", "profile.json"]);
+    // a folder that doesn't exist is not made
+    let missing = tmp.0.join("nope").join("p.json");
+    let missing_s = missing.to_string_lossy().into_owned();
+    let (_, err, code) = shown(run(&["--profile-save".into(), missing_s.clone()], &mut env));
+    assert_ne!(code, 0);
+    assert!(
+        err.contains(&format!("{missing_s}: no such file or directory")),
+        "{err}"
+    );
+    assert!(!tmp.0.join("nope").exists());
+}
+
+#[test]
+fn a_status_without_any_answer_fails() {
+    let tmp = TempDir::new("status-unanswered");
+    let mut env = TestEnv {
+        device: Device::DryRun(Lookup::NoDevice),
+        status: Some(Vec::new()),
+        toggle: tmp.0.join("toggle"),
+    };
+    for args in [&["--status"][..], &["--status", "--json"]] {
+        let (out, err, code) = shown(run(&argv(args), &mut env));
+        assert_ne!(code, 0, "{out}");
+        assert!(err.contains("answered none"), "{err}");
+        assert!(out.is_empty(), "{out}");
+    }
+    // the other options are still applied, and the run fails at the end
+    let rec = RecordingTransport::default();
+    env.device = Device::Recording(rec.clone());
+    let (_, err, code) = shown(run(
+        &argv(&["--status", "--playback-volume", "80", "--eq", "Enabled"]),
+        &mut env,
+    ));
+    assert_ne!(code, 0);
+    assert!(err.contains("answered none"), "{err}");
+    assert_eq!(OS_WRITES.with(|w| w.borrow().len()), 1);
+    assert!(!rec.log.borrow().hid.is_empty());
+    // one answer is enough: a partial status is shown
+    let some: Exchanges = live_exchanges().into_iter().take(1).collect();
+    assert!(some[0].1.is_some());
+    env.status = Some(some);
+    let (out, err, code) = shown(run(&argv(&["--status"]), &mut env));
+    assert_eq!(code, 0, "{err}");
+    assert!(!out.is_empty());
+}
+
+#[test]
 fn profile_round_trip() {
     let tmp = TempDir::new("profile");
     let ex = live_exchanges();
@@ -1529,6 +1619,99 @@ fn a_bad_volume_stops_the_run_before_any_write() {
 }
 
 #[test]
+fn a_bad_eq_band_stops_the_run_before_the_volume_is_set() {
+    let tmp = TempDir::new("eq-band-bad");
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: None,
+        toggle: tmp.0.join("toggle"),
+    };
+    for band in [["1k", "nope"], ["3k", "1"]] {
+        let (_, err, code) = shown(run(
+            &argv(&["--playback-volume", "80", "--eq-band", band[0], band[1]]),
+            &mut env,
+        ));
+        assert_ne!(code, 0, "{err}");
+        assert!(rec.log.borrow().hid.is_empty());
+        assert!(OS_WRITES.with(|w| w.borrow().is_empty()), "{band:?}");
+    }
+    // the same for what only the lighting options can refuse
+    let mut refused: Vec<&[&str]> = vec![
+        &[
+            "--lighting-effect",
+            "pulsate",
+            "--lighting-effect-period",
+            "-1",
+        ],
+        &["--lighting-profile-save", "Empty"],
+    ];
+    if !cfg!(windows) {
+        refused.push(&[
+            "--lighting-effect",
+            "music",
+            "--lighting-effect-duration",
+            "1",
+        ]);
+    }
+    for extra in refused {
+        let mut args = vec!["--playback-volume", "80"];
+        args.extend(extra);
+        let (_, err, code) = shown(run(&argv(&args), &mut env));
+        assert_ne!(code, 0, "{err}");
+        assert!(rec.log.borrow().hid.is_empty(), "{extra:?}");
+        assert!(OS_WRITES.with(|w| w.borrow().is_empty()), "{extra:?}");
+    }
+    assert!(!tmp.0.join("lighting.txt").exists(), "nothing saved");
+}
+
+#[test]
+fn a_preset_whose_output_is_unknown_stops_the_run_before_the_volume_is_set() {
+    let tmp = TempDir::new("preset-output-unknown");
+    let rec = RecordingTransport::default();
+    // the G6 can't be read: the output for a preset without one is unknown
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: None,
+        toggle: tmp.0.join("toggle"),
+    };
+    for preset in [&["--eq-preset", "Flat"][..], &["--sbx-profile", "GAMING"]] {
+        let mut args = vec!["--playback-volume", "80", "--eq", "Enabled"];
+        args.extend(preset);
+        let (_, err, code) = shown(run(&argv(&args), &mut env));
+        assert_ne!(code, 0, "{err}");
+        assert!(err.contains("--eq-preset-output"), "{err}");
+        assert!(rec.log.borrow().hid.is_empty(), "{preset:?}");
+        assert!(OS_WRITES.with(|w| w.borrow().is_empty()), "{preset:?}");
+    }
+    // after --set-output the preset is for the output selected, not the one the G6 reports (Headphones)
+    env.status = Some(live_on(0x04));
+    let mut sent = Vec::new();
+    for args in [
+        &[
+            "--set-output",
+            "Speakers",
+            "--eq-preset",
+            "AdventureAndAction",
+        ][..],
+        &[
+            "--set-output",
+            "Speakers",
+            "--eq-preset",
+            "AdventureAndAction",
+            "--eq-preset-output",
+            "Speakers",
+        ],
+    ] {
+        let before = rec.log.borrow().hid.len();
+        let (_, err, code) = shown(run(&argv(args), &mut env));
+        assert_eq!(code, 0, "{err}");
+        sent.push(rec.log.borrow().hid[before..].to_vec());
+    }
+    assert_eq!(sent[0], sent[1]);
+}
+
+#[test]
 fn a_memory_that_cannot_be_saved_warns_and_still_switches() {
     use g6_proto::commands::select_output;
     use g6_proto::model::Output;
@@ -1666,4 +1849,14 @@ fn spdif_direct_on_follows_the_read_and_a_failed_read_sends_it_alone() {
         .collect();
     let (sent, _) = real_run(&args, &tmp, silent);
     assert_eq!(sent, g6_proto::commands::spdif_direct(true));
+}
+
+#[test]
+fn a_g6_that_will_not_open_says_why() {
+    let e = g6_device::DeviceError("Permission denied".into());
+    let text = g6_cli::env::open_error(&e);
+    assert!(
+        text.contains("Permission denied") && text.contains("udev"),
+        "{text}"
+    );
 }
