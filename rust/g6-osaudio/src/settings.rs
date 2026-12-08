@@ -213,8 +213,9 @@ pub(crate) trait SpeakerEndpoint {
     /// The channel mask of the device format Windows holds now (read back), `None` when unreadable.
     fn format_mask(&mut self) -> Option<u32>;
     fn set_physical_speakers(&mut self, mask: u32) -> Result<(), String>;
-    /// `PKEY_AudioEndpoint_PhysicalSpeakers` now, `None` when the key is missing.
-    fn physical_speakers(&mut self) -> Option<u32>;
+    /// `PKEY_AudioEndpoint_PhysicalSpeakers` now: `Ok(None)` when the key is missing (VT_EMPTY), `Err` when it
+    /// could not be read at all, which is not the same as a missing key.
+    fn physical_speakers(&mut self) -> Result<Option<u32>, String>;
 }
 
 /// What a speaker setup mask reads as, for messages.
@@ -260,13 +261,15 @@ pub(crate) fn apply_speaker_setup<E: SpeakerEndpoint>(
     }
     // The format is in place, whatever SetDeviceFormat returned. The mask key is optional: a refused write is
     // fine when the key already holds the setup or the endpoint has no such key at all.
-    let Err(e) = ep.set_physical_speakers(want) else {
+    let Err(mut e) = ep.set_physical_speakers(want) else {
         return Ok(());
     };
     match ep.physical_speakers() {
-        Some(m) if m == want => return Ok(()),
-        None => return Ok(()),
-        Some(_) => {}
+        Ok(Some(m)) if m == want => return Ok(()),
+        Ok(None) => return Ok(()),
+        Ok(Some(_)) => {}
+        // Unreadable is not "no such key": the key may hold an old mask, so the format goes back as for a refusal.
+        Err(r) => e = format!("{e}; the key could not be read back: {r}"),
     }
     let back = ep.set_formats(&old);
     let after = ep.format_mask();
@@ -554,6 +557,7 @@ mod tests {
         fail_format: Option<bool>,
         fail_restore: bool,
         fail_phys: bool,
+        fail_phys_read: bool,
         writes: u32,
     }
 
@@ -564,6 +568,7 @@ mod tests {
             fail_format: None,
             fail_restore: false,
             fail_phys: false,
+            fail_phys_read: false,
             writes: 0,
         }
     }
@@ -604,8 +609,11 @@ mod tests {
             self.phys = Some(m);
             Ok(())
         }
-        fn physical_speakers(&mut self) -> Option<u32> {
-            self.phys
+        fn physical_speakers(&mut self) -> Result<Option<u32>, String> {
+            if self.fail_phys_read {
+                return Err("read refused".into());
+            }
+            Ok(self.phys)
         }
     }
 
@@ -652,6 +660,19 @@ mod tests {
             Ok(())
         );
         assert_eq!(f.format, 0x60F);
+    }
+
+    #[test]
+    fn an_unreadable_physical_speakers_key_is_not_a_missing_one() {
+        let mut f = fake(0x3, None);
+        f.fail_phys = true;
+        f.fail_phys_read = true;
+        let e = apply_speaker_setup(&mut f, SpeakerSetup::FivePointOne).unwrap_err();
+        assert!(
+            e.contains("read refused") && e.contains("put back") && e.contains("still Stereo"),
+            "{e}"
+        );
+        assert_eq!(f.format, 0x3);
     }
 
     #[test]

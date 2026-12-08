@@ -346,7 +346,7 @@ impl SpeakerEndpoint for PolicyEndpoint {
         .map_err(|e| e.to_string())
     }
 
-    fn physical_speakers(&mut self) -> Option<u32> {
+    fn physical_speakers(&mut self) -> std::result::Result<Option<u32>, String> {
         let mut value = PROPVARIANT::default();
         // SAFETY: `id` outlives the call; `value` is ours and its drop clears whatever Windows put in it.
         unsafe {
@@ -358,8 +358,9 @@ impl SpeakerEndpoint for PolicyEndpoint {
             )
         }
         .ok()
-        .ok()?;
-        ui4(&value)
+        .map_err(|e| e.to_string())?;
+        // A failed call is an `Err` above; a call that worked but found no key gives VT_EMPTY, which is `None`.
+        Ok(ui4(&value))
     }
 }
 
