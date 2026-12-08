@@ -216,7 +216,18 @@ impl App {
                     return;
                 };
                 for (s, v) in intent::lighting_profile_intents(&p, self.model.os.meter) {
-                    self.intent(s, v, Phase::Click);
+                    if s == Setting::Effect {
+                        // At the period the profile saved, not the effect's default.
+                        let colour = self.desk.shown(&self.model).colour;
+                        for cmd in intent::effect_cmds_at(&mut self.model, colour, v, p.period) {
+                            self.send(cmd);
+                        }
+                        self.remember_effect(s, v);
+                        self.sync_meter();
+                        self.redraw();
+                    } else {
+                        self.intent(s, v, Phase::Click);
+                    }
                 }
             }
         }

@@ -207,6 +207,35 @@ fn a_profile_is_saved_from_the_shown_lighting() {
     assert_eq!(app.model.saved.profiles[0].rgb, Some([10, 20, 30]));
 }
 
+/// Applying a profile starts its effect at the saved period, and the prefs remember that period.
+#[test]
+fn applying_a_profile_starts_its_effect_at_the_saved_period() {
+    let (mut app, rx) = test_app();
+    app.model.effect = None;
+    app.model
+        .saved
+        .profiles
+        .push(g6_device::lighting_store::LightingProfile {
+            name: "Slow".into(),
+            rgb: Some([1, 2, 3]),
+            effect: Some("pulsate".into()),
+            period: Some(5.0),
+            ..Default::default()
+        });
+    while rx.try_recv().is_ok() {}
+    app.run_job(Job::ApplyLighting(0));
+    let runs: Vec<f64> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            Cmd::Effect(r) => Some(r.period),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(runs, [5.0]);
+    assert_eq!(app.model.effect_period, Some(5.0));
+    assert_eq!(app.prefs.effect.map(|e| e.period), Some(5.0));
+}
+
 #[test]
 fn a_speaker_test_press_while_it_plays_stops_it() {
     use std::sync::atomic::Ordering;
