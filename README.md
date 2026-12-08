@@ -77,7 +77,8 @@ The zip holds `g6.exe` (the command line) and `g6-gui.exe` (the window). Nothing
 installed, the script also writes `dist/mdmix-<version>-windows-x64-setup.exe`. That installer installs for the current
 user, without admin rights, into `%LOCALAPPDATA%\Programs\mdmix`. It adds a Start menu entry. A desktop shortcut,
 "Start mdmix with Windows (in the tray)" and `g6` on PATH are offered, all off by default. The installer removes only
-a PATH entry it added itself. The installer isn't signed yet, so SmartScreen may warn.
+a PATH entry it added itself. One limit: on an upgrade from 0.6.0 or earlier with the PATH option ticked, an entry
+for that folder that you added yourself can be taken as the installer's and removed later. The installer isn't signed yet, so SmartScreen may warn.
 
 **macOS** (Apple Silicon or Intel, macOS 13 or later), from `rust/`:
 
@@ -103,7 +104,8 @@ g6 --help                              # every setting
 The same flags work on every system. A setting a system doesn't have is refused with a message that says so.
 
 Every option's value is checked before the first write, so a bad value stops the run before anything is sent.
-`g6` exits with 0 on success and 1 on an error. `--status` also exits with 1 when the G6 answers none of its queries,
+`g6` exits with 0 on success, 1 on an error and 2 on a usage error (a bad option). A second Ctrl+C during a
+lighting effect, when the first did not stop it, ends it with 130. `--status` also exits with 1 when the G6 answers none of its queries,
 or when the read fails part way (the partial status is still shown, with a warning).
 
 With two G6s plugged in, the computer's sound settings use one of them and warn once. The USB side picks its own

@@ -854,8 +854,8 @@ G5, for `Hit::Slide` and `travel_rect` (they take the cut region as the slider's
 - A window hidden in the tray stops the meter, unless the Music effect follows the level.
 - The OS-audio side's warning about two G6s reaches the GUI's log. The HID side picks its own first G6; nothing ties
   the two to the same unit.
-- macOS: one running copy per user, through a lock file in the data folder (`flock`). A second start reopens the
-  running app with `open` and ends. A lock that can't be taken for another reason lets the start go on and is
+- macOS: one running copy per user, through a lock file in the data folder (`flock`). A second start ends; run from
+  the .app bundle, it first reopens the running app with `open`. A lock that can't be taken for another reason lets the start go on and is
   logged.
 
 **Not verified:** none of this has been run on a real G6 or in a real window. The macOS code has not been compiled.

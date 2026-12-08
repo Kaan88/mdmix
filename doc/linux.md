@@ -9,7 +9,7 @@ yet.
 | | Status |
 |---|---|
 | The G6's own settings over HID (SBX, EQ and presets, output, Direct mode, DAC filter, decoder, mic processing, lighting colour and the pulsate and cycle effects, profiles, `--status`) | The `g6` command line, as on Windows and macOS. Not yet run against a G6 on Linux |
-| Volumes, mutes, monitoring, default device, Audio Quality, balance, the music-reactive light | Not yet. `g6` refuses these options on Linux with an error (its wording still names Windows). The checks before the first write cover the values, not the platform, so G6 settings given earlier on the same command line are sent first. Give these options on their own. The music effect is the exception: it is refused before any write |
+| Volumes, mutes, monitoring, default device, Audio Quality, balance, the music-reactive light | Not yet. `g6` refuses these options on Linux with an error (its wording still names Windows). The checks before the first write cover the values, not the platform, so G6 settings given earlier on the same command line are sent first. Give these options on their own. The music effect is the exception: on every system but Windows it is refused before any write |
 | The window (`g6-gui`) | Built by CI, not run. It shows the G6's settings and none of the computer's sound settings until the Linux backend below exists |
 | Tray icon, start at sign-in, single instance | Not yet. The toolkit's tray has a Linux backend that is untested on a real panel. The single-instance guard exists on Windows (a mutex) and macOS (a lock file) only |
 | Packages | The release has a tar.gz with `g6`, `g6-gui` and the udev rule (`tools/release-linux.sh`). No AppImage yet |

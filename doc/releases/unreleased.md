@@ -26,8 +26,8 @@ mdmix, changes since 0.6.0 (not released yet). Mostly fixes. Rename this file to
   - A default-device switch reports each role. It says "not confirmed as the default" when the roles could not be read back.
   - macOS volumes need every channel read, and a missing control is told apart from a failed read.
   - On macOS, the old input is put back when setting the default fails.
-- **macOS:** only one copy runs at a time. A second start hands over to the running one. If the lock can't be taken, the log says why.
-- **Windows installer:** it removes only a PATH entry it added itself. For an install of 0.6.0 or earlier, it takes over the old folder's entry only if that install had the PATH option selected.
+- **macOS:** only one copy runs at a time. A second start ends; started from mdmix.app, it first brings the running one back. If the lock can't be taken, the log says why.
+- **Windows installer:** it removes only a PATH entry it added itself. For an install of 0.6.0 or earlier, it takes over the old folder's entry only if that install had the PATH option selected. Limit: such an entry that you added yourself can still be taken as the installer's and removed later.
 - **Under the hood:**
   - CI actions are pinned to commit SHAs, and Inno Setup to 6.7.1.
   - The release includes the licence notices of bundled code (HIDAPI), and a check that they are covered.
