@@ -209,13 +209,23 @@ fn first_of_each_name<T>(items: Vec<(String, T)>) -> (Vec<(String, T)>, bool) {
     (out, dropped)
 }
 
-/// Says once per process, on stderr, that more than one G6 is connected and the first one is used.
+/// Where warnings go besides stderr: a windowed app has no console, so it hands its log here.
+static WARN_SINK: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Sends this crate's warnings to `sink` as well as stderr (the first call wins).
+pub fn set_warn_sink(sink: fn(&str)) {
+    let _ = WARN_SINK.set(sink);
+}
+
+/// Says once per process, on stderr and to the warning sink, that more than one G6 is connected and one is used.
 pub fn warn_many_g6() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        eprintln!(
-            "warning: more than one Sound BlasterX G6 is connected; mdmix uses the first one it finds."
-        );
+        let msg = "more than one Sound BlasterX G6 is connected; mdmix uses one of them.";
+        eprintln!("warning: {msg}");
+        if let Some(sink) = WARN_SINK.get() {
+            sink(msg);
+        }
     });
 }
 
