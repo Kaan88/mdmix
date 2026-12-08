@@ -24,10 +24,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, KillTimer, LR_DEFAULTCOLOR, MF_SEPARATOR,
     MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SM_CXICON, SM_CXSMICON, SendMessageW, SetForegroundWindow, SetTimer, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
-    WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETICON,
-    WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    SM_CXICON, SM_CXSMICON, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SendMessageW,
+    SetForegroundWindow, SetTimer, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_LBUTTONUP,
+    WM_NULL, WM_RBUTTONUP, WM_SETICON, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -316,7 +316,29 @@ pub fn set_window_icon(hwnd: isize, ico: &'static [u8]) {
 pub struct TrayThread {
     hwnd: isize,
     thread: Option<JoinHandle<()>>,
+    /// Disconnected once the icon's thread has ended (its sender is dropped as the thread returns or unwinds).
+    done: Option<mpsc::Receiver<()>>,
     shown: Arc<AtomicBool>,
+}
+
+/// How long `recheck` waits for the icon's thread to answer.
+const RECHECK_WAIT_MS: u32 = 500;
+/// How long `stop` waits for the icon's thread to end, as `Worker::stop` bounds its wait.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Joins `thread` if `done` says it ended within `wait`; otherwise leaves it running (detached) and says false.
+fn join_within(
+    thread: JoinHandle<()>,
+    done: &mpsc::Receiver<()>,
+    wait: std::time::Duration,
+) -> bool {
+    match done.recv_timeout(wait) {
+        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = thread.join();
+            true
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => false,
+    }
 }
 
 impl TrayThread {
@@ -329,9 +351,12 @@ impl TrayThread {
         let (tx, rx) = mpsc::channel::<Option<isize>>();
         let shown = Arc::new(AtomicBool::new(false));
         let shown_here = Arc::clone(&shown);
+        let (done_tx, done_rx) = mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("g6-tray".into())
             .spawn(move || {
+                // dropped as the thread ends, which tells `stop` it may join
+                let _done = done_tx;
                 HANDLER.with(|h| *h.borrow_mut() = Some(handler));
                 SHOWN.with(|s| *s.borrow_mut() = Some(shown_here));
                 // SAFETY: a window class and a message-only window of our own on this thread; the icon is made from
@@ -417,6 +442,7 @@ impl TrayThread {
             Ok(Some(hwnd)) => Some(TrayThread {
                 hwnd,
                 thread: Some(thread),
+                done: Some(done_rx),
                 shown,
             }),
             _ => {
@@ -437,19 +463,24 @@ impl TrayThread {
         self.shown.load(Ordering::SeqCst)
     }
 
-    /// Tries the icon again at once (unless it is shown) and says whether it is shown now. Blocks until the
-    /// icon's thread has answered.
+    /// Tries the icon again at once (unless it is shown) and says whether it is shown now. Waits for the icon's
+    /// thread to answer, but not past a short timeout nor for a hung thread.
     pub fn recheck(&self) -> bool {
-        // SAFETY: a message to the icon's window, handled on its own thread; a window that is gone answers 0.
-        let r = unsafe {
-            SendMessageW(
+        let mut answer: usize = 0;
+        // SAFETY: a message to the icon's window, handled on its own thread; `answer` outlives the call. A window
+        // that is gone, hung or slower than the timeout makes the call return 0.
+        let sent = unsafe {
+            SendMessageTimeoutW(
                 HWND(self.hwnd as *mut std::ffi::c_void),
                 RECHECK_MESSAGE,
-                Some(WPARAM(0)),
-                Some(LPARAM(0)),
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                RECHECK_WAIT_MS,
+                Some(&mut answer),
             )
         };
-        r.0 != 0 || self.icon_shown()
+        (sent.0 != 0 && answer != 0) || self.icon_shown()
     }
 
     pub fn stop(&mut self) {
@@ -463,8 +494,36 @@ impl TrayThread {
                 LPARAM(0),
             )
         };
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        // A bounded wait: a thread that does not end in time is left to end on its own.
+        if let (Some(t), Some(done)) = (self.thread.take(), self.done.take()) {
+            join_within(t, &done, STOP_WAIT);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_thread_that_ends_is_joined() {
+        let (tx, rx) = mpsc::channel::<()>();
+        let t = std::thread::spawn(move || drop(tx));
+        assert!(join_within(t, &rx, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_thread_that_does_not_end_is_not_waited_for() {
+        let (tx, rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let t = std::thread::spawn(move || {
+            let _ = go_rx.recv();
+            drop(tx);
+        });
+        let start = Instant::now();
+        assert!(!join_within(t, &rx, Duration::from_millis(50)));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        let _ = go_tx.send(());
     }
 }
