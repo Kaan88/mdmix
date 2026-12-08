@@ -207,8 +207,10 @@ impl App {
                 }
                 if let Some(name) = shown {
                     let before = self.model.saved.clone();
-                    self.model.saved.delete_profile(&name);
-                    if self.commit_lighting(before) {
+                    if !self.model.saved.delete_profile(&name) {
+                        // Gone from the file meanwhile (deleted elsewhere): nothing to delete or write.
+                        self.say(Toast::plain(format!("{name} is no longer saved.")));
+                    } else if self.commit_lighting(before) {
                         self.say(Toast::plain(format!("Deleted {name}.")));
                     }
                 }
@@ -242,6 +244,10 @@ impl App {
         #[cfg(test)]
         if let Some(e) = tests::STORE_FAIL.with(|f| f.borrow().load.clone()) {
             return Err(format!("The saved lighting could not be read: {e}"));
+        }
+        #[cfg(test)]
+        if let Some(file) = tests::STORE_FAIL.with(|f| f.borrow().file.clone()) {
+            self.model.saved = file;
         }
         #[cfg(not(test))]
         if let Some(path) = g6_device::lighting_store::lighting_store_path() {

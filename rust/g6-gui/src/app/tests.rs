@@ -138,6 +138,8 @@ fn saved_lighting_jobs_change_the_store_and_apply_writes_the_light() {
 pub(super) struct StoreFail {
     pub load: Option<String>,
     pub save: Option<String>,
+    /// What the file holds: a reload reads it in.
+    pub file: Option<g6_device::lighting_store::LightingStore>,
 }
 
 thread_local! {
@@ -183,8 +185,8 @@ fn saved_lighting_errors_abort_the_change_and_never_claim_success() {
     );
     STORE_FAIL.with(|f| {
         *f.borrow_mut() = StoreFail {
-            load: None,
             save: Some("disk full".into()),
+            ..StoreFail::default()
         }
     });
     let written = ["The saved lighting could not be written: disk full".to_string()];
@@ -1146,4 +1148,22 @@ fn a_cancel_starts_again_the_effect_the_pick_stopped() {
     );
     assert_eq!(app.model.effect, Some(Effect::Pulsate));
     assert_eq!(app.prefs.effect, Some(remembered()));
+}
+
+/// A profile deleted elsewhere since the window drew it is not "Deleted" again: the toast says it is gone.
+#[test]
+fn deleting_a_profile_gone_from_the_file_says_so() {
+    let (mut app, _rx) = test_app();
+    app.model
+        .saved
+        .profiles
+        .push(g6_device::lighting_store::LightingProfile {
+            name: "Old".into(),
+            ..Default::default()
+        });
+    STORE_FAIL.with(|f| f.borrow_mut().file = Some(Default::default()));
+    let toasts = job_toasts(&mut app, Job::DeleteLighting(0));
+    STORE_FAIL.with(|f| *f.borrow_mut() = StoreFail::default());
+    assert_eq!(toasts, ["Old is no longer saved."]);
+    assert!(app.model.saved.profiles.is_empty());
 }
