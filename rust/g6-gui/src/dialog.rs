@@ -54,19 +54,19 @@ const WINDOWS_WORDS: DesktopWords = DesktopWords {
     needs_icon: "Needs the icon in the notification area.",
 };
 
-/// Linux: start at sign-in is an XDG autostart entry. The tray icon is not made on Linux yet, so the options that
-/// hide the window into it keep it shown; their help says so.
+/// Linux: start at sign-in is an XDG autostart entry; the tray icon is a StatusNotifierItem (KDE, GNOME with the
+/// AppIndicator extension). Without a host for it there is no icon and the window never hides; the help says so.
 const LINUX_WORDS: DesktopWords = DesktopWords {
     page: "Desktop",
     autostart: "Start at sign-in",
     autostart_help: "Runs the app at sign-in (an entry in ~/.config/autostart).",
     start_min: "Start in the tray",
-    start_min_help: "At sign-in, stay in the tray instead of opening the window. Linux has no tray icon here yet, so the window opens.",
+    start_min_help: "At sign-in, stay in the tray instead of opening the window. Where the desktop shows no tray icon, the window opens.",
     tray: "Icon in the tray",
     close: "Close to tray",
-    close_help: "Closing the window hides it in the tray; off, closing quits. Without a tray icon (Linux, for now) closing quits.",
+    close_help: "Closing the window hides it in the tray; off, closing quits. Where the desktop shows no tray icon, closing quits.",
     min: "Minimize to tray",
-    min_help: "Minimizing hides the window in the tray. Without a tray icon (Linux, for now) it stays on the taskbar.",
+    min_help: "Minimizing hides the window in the tray. On Wayland a minimized window can't be told apart, so it stays on the taskbar there.",
     needs_icon: "Needs the tray icon.",
 };
 
@@ -87,13 +87,15 @@ const MACOS_WORDS: DesktopWords = DesktopWords {
 pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
     let appearance = Page::new(
         "Appearance",
-        vec![
-            Item::new(Row::choice(
-                THEME,
-                "Theme",
-                &Theme::LABELS,
-                prefs.theme.index(),
-            )),
+        vec![Item::new(Row::choice(
+            THEME,
+            "Theme",
+            &Theme::LABELS,
+            prefs.theme.index(),
+        ))]
+        .into_iter()
+        // Only where the system can show it (Linux: KWin's blur; KWin 6.8 offers another protocol, so not there).
+        .chain(model.os.backdrop.then(|| {
             Item::new(
                 Row::choice(
                     BACKDROP,
@@ -102,17 +104,18 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
                     prefs.backdrop.index(),
                 )
                 .help(Backdrop::HELP),
-            ),
-            Item::new(
-                Row::choice(
-                    CORNERS,
-                    Corners::SETTING_LABEL,
-                    &Corners::LABELS,
-                    prefs.corners.index(),
-                )
-                .help(corners::setting_help()),
-            ),
-        ],
+            )
+        }))
+        .chain([Item::new(
+            Row::choice(
+                CORNERS,
+                Corners::SETTING_LABEL,
+                &Corners::LABELS,
+                prefs.corners.index(),
+            )
+            .help(corners::setting_help()),
+        )])
+        .collect(),
     );
     let connection = match &model.conn {
         Conn::Connected => "Connected".to_string(),
@@ -281,6 +284,11 @@ mod tests {
         for id in [AUTOSTART, START_MIN, TRAY, CLOSE_TRAY, MIN_TRAY] {
             assert_eq!(f.page_of(id), Some(2));
         }
+        // the backdrop only where the compositor offers KWin's blur (found when the window is made)
+        assert_eq!(f.page_of(BACKDROP), None);
+        m.os.backdrop = true;
+        let f = form(&Prefs::default(), &m);
+        assert_eq!(f.page_of(BACKDROP), Some(0));
         // Without its desktop options the dialog has no page for them.
         m.os = crate::os::Os::OTHER;
         let f = form(&Prefs::default(), &m);

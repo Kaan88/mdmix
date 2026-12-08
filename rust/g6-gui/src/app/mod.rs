@@ -158,13 +158,17 @@ pub enum UserEvent {
     /// A test sound's thread is done: what to say.
     Job(String),
     /// A click on the notification-area icon or its menu, or the icon entering the notification area.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Tray(g6_osaudio::desktop::TrayEvent),
     /// The grace period of a hidden start is over: without the icon in the tray yet, the window shows.
     TrayGrace,
-    /// macOS: the menu-bar item has clicks or a menu choice waiting (`mdshared_ui::tray::Tray::events`).
-    #[cfg(target_os = "macos")]
+    /// macOS and Linux: the menu-bar item or the tray icon has clicks or a menu choice waiting
+    /// (`mdshared_ui::tray::Tray::events`).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     MenuBar,
+    /// Linux on Wayland: the window was let go to hide it (winit can't hide a Wayland window); make it again.
+    #[cfg(target_os = "linux")]
+    Reshow,
     /// macOS: the app was opened again while it runs (its Dock icon, Finder): the window shows.
     #[cfg(target_os = "macos")]
     Reopen,
@@ -177,7 +181,7 @@ const WINDOW_TITLE: &str = crate::APP_NAME;
 
 /// The notification-area icon (a glyph on transparent, hand-tuned at 16 and 32 px). macOS has its own template glyph
 /// (`tray::menu_bar`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const TRAY_ICON: &[u8] = include_bytes!("../../assets/mdmix-tray.ico");
 /// The app's icon: the window's title, the taskbar and Alt+Tab.
 #[cfg(windows)]
@@ -333,6 +337,9 @@ struct App {
     /// no shadow was attached after.
     #[cfg(target_os = "linux")]
     transparent: bool,
+    /// Linux on Wayland: the window was let go to hide it (`tray::let_window_go`); showing makes it again.
+    #[cfg(target_os = "linux")]
+    let_go: bool,
     bmp: Bitmap,
     gfx: Gfx,
     frost: Frost,
@@ -442,6 +449,8 @@ impl App {
             surface_size: (0, 0),
             #[cfg(target_os = "linux")]
             transparent: false,
+            #[cfg(target_os = "linux")]
+            let_go: false,
             bmp: Bitmap::new(1, 1),
             gfx: Gfx::new(),
             frost: Frost::default(),
@@ -567,7 +576,12 @@ impl App {
 
     /// Asks the system for the backdrop when the setting or the focus changed.
     fn sync_frost(&mut self) {
-        let want = self.prefs.backdrop;
+        // Where the system can't show it (Linux without KWin's blur) the chrome stays flat whatever the setting.
+        let want = if self.model.os.backdrop {
+            self.prefs.backdrop
+        } else {
+            mdshared_app::backdrop::Backdrop::Off
+        };
         if !self.frost.concerns(want) {
             return;
         }
@@ -584,6 +598,17 @@ impl App {
         let mut sys = frost::BlurSystem(&window);
         let pal = self.pal();
         let changed = self.frost.sync(want, self.focused, &pal, &mut sys);
+        #[cfg(target_os = "linux")]
+        if changed && std::env::var_os("MDSHARED_SHADOW_LOG").is_some() {
+            crate::log::report(&format!(
+                "backdrop {want:?}: {}",
+                if self.frost.key().is_some() {
+                    "frosted"
+                } else {
+                    "flat"
+                }
+            ));
+        }
         // Linux: the frosted chrome's pixels carry alpha, or KWin blurs behind an opaque rectangle.
         self.sync_alpha();
         if changed {
@@ -1071,6 +1096,9 @@ impl ApplicationHandler<UserEvent> for App {
         #[cfg(target_os = "linux")]
         {
             self.shadow = shadow::attach(&window, self.prefs.corners, prefs::MIN);
+            // the backdrop setting only where KWin's blur is offered (KWin 6.8 offers ext_background_effect_v1
+            // instead, which the toolkit does not speak)
+            self.model.os.backdrop = mdshared_ui::blur::available(&window);
         }
         self.scale = window.scale_factor() as f32;
         self.maximized = window.is_maximized();
@@ -1112,10 +1140,16 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Read(r) => self.read_done(*r),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             UserEvent::Tray(e) => self.tray_event(event_loop, e),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             UserEvent::MenuBar => self.menu_bar_events(event_loop),
+            #[cfg(target_os = "linux")]
+            UserEvent::Reshow => {
+                self.let_go = false;
+                self.resumed(event_loop);
+                self.show_window();
+            }
             #[cfg(target_os = "macos")]
             UserEvent::Reopen => self.show_window(),
             UserEvent::TrayGrace => {

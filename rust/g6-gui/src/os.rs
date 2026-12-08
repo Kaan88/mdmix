@@ -42,6 +42,9 @@ pub struct Os {
     /// transparent under the title row (`mdshared_ui::window::identify`): the traffic lights at the row's left, the
     /// resizing and the shadow are the system's.
     pub own_caption_buttons: bool,
+    /// The "Window backdrop" setting can show: Windows' DWM, macOS; on Linux only where the compositor offers KWin's
+    /// blur (`org_kde_kwin_blur_manager`), which the app finds out when it makes its window (`mdshared_ui::blur`).
+    pub backdrop: bool,
 }
 
 impl Os {
@@ -61,6 +64,7 @@ impl Os {
         menu_bar: false,
         autostart: true,
         own_caption_buttons: true,
+        backdrop: true,
     };
 
     /// macOS: one stereo device each way, its inputs as data sources of which one is selected; no monitoring
@@ -82,12 +86,13 @@ impl Os {
         menu_bar: true,
         autostart: false,
         own_caption_buttons: false,
+        backdrop: true,
     };
 
     /// Linux (`doc/linux.md`): the G6's ALSA mixer controls through `amixer`, so the volumes and mutes of the
     /// playback master and of each input (each has its own capture volume), and the monitoring parts with their dB
-    /// range. The desktop page, with start at sign-in (an XDG autostart entry) and the tray options; the tray icon
-    /// itself is not made on Linux yet, so those options keep the window shown (`App::without_icon`). Not yet: an
+    /// range. The desktop page, with start at sign-in (an XDG autostart entry) and the tray options (a StatusNotifierItem;
+    /// without a host for it the window never hides, `App::without_icon`). Not yet: an
     /// endpoint's gear (the format, balance and defaults belong to the sound server), the speaker setup, the test
     /// sounds and the meter.
     pub const LINUX: Os = Os {
@@ -116,6 +121,7 @@ impl Os {
         menu_bar: false,
         autostart: false,
         own_caption_buttons: true,
+        backdrop: false,
     };
 
     /// This system's.

@@ -1,21 +1,28 @@
 //! The notification-area icon and the one-instance hand-over: starting the icon, showing and hiding the window
 //! from it, and what its menu asks for.
 //!
-//! On Windows (and Linux, where it is not made yet) the icon is `g6_osaudio::desktop::Tray`. On macOS it is the
-//! toolkit's menu-bar item (`mdshared_ui::tray`) with a one-colour template image; its clicks and menu come back as
-//! the same [`TrayEvent`](g6_osaudio::desktop::TrayEvent)s ([`menu_bar::event`]), so what they do is the same.
+//! On Windows the icon is `g6_osaudio::desktop::Tray`. On macOS it is the toolkit's menu-bar item
+//! (`mdshared_ui::tray`) with a one-colour template image, and on Linux the toolkit's StatusNotifierItem
+//! (`mdshared_ui::tray`, KDE Plasma, and GNOME with the AppIndicator extension) in colour; their clicks and menu come
+//! back as the same [`TrayEvent`](g6_osaudio::desktop::TrayEvent)s ([`menu_bar::event`]), so what they do is the
+//! same. A desktop without a StatusNotifierItem host answers an error: there is then no icon, and the window never
+//! hides ([`App::without_icon`]).
+//!
+//! Linux on Wayland: winit can't hide a window there (its `set_visible` does nothing), so hiding lets the window go
+//! and showing makes it again ([`UserEvent::Reshow`]).
 
 use super::*;
 
-/// The icon the window hides into: the notification-area icon of g6-osaudio, or the menu-bar item on macOS.
-#[cfg(not(target_os = "macos"))]
+/// The icon the window hides into: the notification-area icon of g6-osaudio on Windows, the toolkit's tray (the
+/// menu-bar item on macOS, the StatusNotifierItem on Linux) elsewhere.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(super) type TrayIcon = g6_osaudio::desktop::Tray;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) type TrayIcon = mdshared_ui::tray::Tray;
 
 /// The menu-bar item's parts that need no AppKit: its menu, what its clicks ask for, and its picture. Tested on every
-/// system; used on macOS.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// system; used on macOS, and (the menu and the clicks) on Linux's tray.
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub(super) mod menu_bar {
     use g6_osaudio::desktop::TrayEvent;
     use mdshared_text::image::{self, Image, Limits};
@@ -33,7 +40,9 @@ pub(super) mod menu_bar {
     /// The template glyph at 18 and 36 px (one and two pixels a point): the tray artwork's shape, of which the
     /// system reads only the alpha. Made from `assets/mdmix-tray-1024.png` with
     /// `sips -z 18 18` and `sips -z 36 36`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     const GLYPH_18: &[u8] = include_bytes!("../../assets/macos/menu-bar-18.png");
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     const GLYPH_36: &[u8] = include_bytes!("../../assets/macos/menu-bar-36.png");
 
     /// The menu, as the Windows icon's: the two outputs, then Open and Quit.
@@ -62,12 +71,26 @@ pub(super) mod menu_bar {
 
     /// The glyph's pictures, smallest first; empty if they don't decode (they are the build's own, so only a broken
     /// build).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn glyphs() -> Vec<Image> {
         [GLYPH_18, GLYPH_36]
             .into_iter()
             .filter_map(|png| image::decode(png, Limits::new(64, 64 * 64)).ok())
             .collect()
     }
+}
+
+/// Linux: the tray icon, in colour (from `assets/mdmix-tray-1024.png`, 64 px).
+#[cfg(target_os = "linux")]
+const LINUX_TRAY_PNG: &[u8] = include_bytes!("../../assets/linux/tray-64.png");
+
+/// Whether the window is a Wayland one (winit can't hide it).
+#[cfg(target_os = "linux")]
+fn on_wayland(w: &Window) -> bool {
+    matches!(
+        w.window_handle().map(|h| h.as_raw()),
+        Ok(RawWindowHandle::Wayland(_))
+    )
 }
 
 /// How long a hidden start waits for Explorer to take the icon before it shows the window.
@@ -101,9 +124,13 @@ pub(super) fn grace_shows(start_hidden: bool, icon_shown: bool) -> bool {
 impl App {
     /// Whether the icon is in the notification area now: the window may only hide into it then.
     pub(super) fn icon_shown(&self) -> bool {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             self.tray.as_ref().is_some_and(TrayIcon::icon_shown)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.tray.as_ref().is_some_and(TrayIcon::is_shown)
         }
         #[cfg(target_os = "macos")]
         {
@@ -127,6 +154,14 @@ impl App {
     /// Hides the window into the icon. macOS: a full-screen window leaves full screen first (a hidden one would
     /// leave an empty Space behind).
     pub(super) fn hide_window(&mut self) {
+        // Wayland: winit's `set_visible` does nothing, so the window is let go, and made again to show it.
+        #[cfg(target_os = "linux")]
+        if self.window.as_ref().is_some_and(|w| on_wayland(w)) {
+            self.let_window_go();
+            self.hidden = true;
+            self.sync_meter();
+            return;
+        }
         if let Some(w) = &self.window {
             #[cfg(target_os = "macos")]
             if w.fullscreen().is_some() {
@@ -141,9 +176,13 @@ impl App {
 
     /// [`App::icon_shown`] after asking the system again (Windows: Explorer may have taken the icon late).
     fn icon_rechecked(&self) -> bool {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             self.tray.as_ref().is_some_and(TrayIcon::recheck)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.icon_shown()
         }
         #[cfg(target_os = "macos")]
         {
@@ -152,7 +191,7 @@ impl App {
     }
 
     /// Makes the icon: Windows' in the notification area, which reports its own events.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     fn make_tray(proxy: winit::event_loop::EventLoopProxy<UserEvent>) -> Option<TrayIcon> {
         g6_osaudio::desktop::Tray::start(TRAY_ICON, crate::APP_NAME, move |e| {
             let _ = proxy.send_event(UserEvent::Tray(e));
@@ -192,8 +231,53 @@ impl App {
         Some(tray)
     }
 
+    /// Linux: the StatusNotifierItem (`mdshared_ui::tray`), in colour, with the Windows icon's menu. Its clicks wake
+    /// the loop with [`UserEvent::MenuBar`]. `None` (logged) where the desktop has no StatusNotifierItem host: the
+    /// window then never hides.
+    #[cfg(target_os = "linux")]
+    fn make_tray(proxy: winit::event_loop::EventLoopProxy<UserEvent>) -> Option<TrayIcon> {
+        use mdshared_text::image::{self, Limits};
+        use mdshared_ui::tray::{Identity, Tray};
+        let icon = image::decode(LINUX_TRAY_PNG, Limits::new(256, 256 * 256)).ok()?;
+        let made = Tray::new_within(
+            &Identity {
+                name: crate::APP_NAME,
+                id: menu_bar::ID,
+            },
+            &icon,
+            move || {
+                let _ = proxy.send_event(UserEvent::MenuBar);
+            },
+            std::time::Duration::from_secs(3),
+        );
+        let mut tray = match made {
+            Ok(t) => t,
+            Err(e) => {
+                crate::log::append(&format!("no tray icon: {e}"));
+                return None;
+            }
+        };
+        let _ = tray.set_tooltip(crate::APP_NAME);
+        if let Err(e) = tray.set_menu(&menu_bar::items()) {
+            crate::log::append(&format!("the tray icon has no menu: {e}"));
+        }
+        Some(tray)
+    }
+
+    /// Linux on Wayland: lets the window go (with its surface and shadow) to hide it; [`UserEvent::Reshow`] makes
+    /// it again. The backdrop is asked for again on the new window.
+    #[cfg(target_os = "linux")]
+    fn let_window_go(&mut self) {
+        self.surface = None;
+        self.shadow = None;
+        self.window = None;
+        self.drawn_once = false;
+        self.frost = Frost::default();
+        self.let_go = true;
+    }
+
     /// The menu-bar item asked for something: what it asks is done as the Windows icon's events are.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(super) fn menu_bar_events(&mut self, event_loop: &ActiveEventLoop) {
         let events = self.tray.as_ref().map(TrayIcon::events).unwrap_or_default();
         for e in events.into_iter().filter_map(menu_bar::event) {
@@ -256,6 +340,15 @@ impl App {
 
     /// Shows the window (from the tray), in front.
     pub(super) fn show_window(&mut self) {
+        // Wayland: a window let go to hide it is made again first, on the loop.
+        #[cfg(target_os = "linux")]
+        if self.window.is_none()
+            && self.let_go
+            && let Some(p) = &self.jobs
+        {
+            let _ = p.send_event(UserEvent::Reshow);
+            return;
+        }
         self.start_hidden = false;
         self.hidden = false;
         if let Some(w) = &self.window {
