@@ -173,7 +173,7 @@ pub(crate) fn g6_devices(
             all.push((name, container, (f, dev)));
         }
     }
-    let (kept, many) = crate::one_g6(all);
+    let (kept, many) = crate::one_g6(all, |(f, _)| *f);
     if many {
         crate::warn_many_g6();
     }
