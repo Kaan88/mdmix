@@ -349,7 +349,20 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
 /// [`serve`], with every write refused unsent when `blocked` says why (an output switch before it failed). Writes
 /// not yet sent when the window starts closing are refused too.
 fn serve_unless(dev: &mut dyn Device, q: &Queue, blocked: Option<&str>) -> ReadResult {
+    serve_checked(dev, q, blocked).0
+}
+
+/// [`serve_unless`], also giving back why the later parts of the turn are not to be sent: an output switch that
+/// failed, or that went out but after which the G6 still reports another output.
+fn serve_checked(
+    dev: &mut dyn Device,
+    q: &Queue,
+    blocked: Option<&str>,
+) -> (ReadResult, Option<String>) {
     let mut wrote = false;
+    // The output a switch that went out was to enter, and whether its send failed.
+    let mut switched: Option<Output> = None;
+    let mut switch_failed = false;
     let writes = q
         .writes
         .iter()
@@ -363,8 +376,15 @@ fn serve_unless(dev: &mut dyn Device, q: &Queue, blocked: Option<&str>) -> ReadR
                     let before = read_before(dev, action, wrote);
                     wrote = true;
                     let result = reports_with(action, before).and_then(|r| dev.send(w, &r));
-                    if matches!(action, Action::SetOutput(_)) {
-                        dev.switch_sent(result.is_ok());
+                    if let Action::SetOutput(to) = action {
+                        if result.is_ok() {
+                            switched = Some(*to);
+                        } else {
+                            // Its memory is dropped now; one that went out is committed once the read-back agrees.
+                            switched = None;
+                            switch_failed = true;
+                            dev.switch_sent(false);
+                        }
                     }
                     result
                 }
@@ -390,14 +410,43 @@ fn serve_unless(dev: &mut dyn Device, q: &Queue, blocked: Option<&str>) -> ReadR
             status = dev.read();
         }
     }
-    ReadResult {
+    let mut stop = switch_failed.then(|| NOT_SENT_SWITCH.to_string());
+    if let Some(to) = switched {
+        // A switch that went out but that the read-back doesn't show yet is read again a few times; one the G6
+        // still contradicts after that is taken as not made: its memory is not committed and the later parts,
+        // meant for the output it was to enter, are not sent.
+        let other = |st: &Result<DeviceStatus, String>| match st {
+            Ok(s) => s.output.clone().filter(|o| o != to.name()),
+            Err(_) => None,
+        };
+        for _ in 0..SETTLE_TRIES {
+            if other(&status).is_none() || dev.leaving() {
+                break;
+            }
+            thread::sleep(SETTLE_GAP);
+            let again = dev.read();
+            // A read that failed keeps the last answer: it says nothing about the output.
+            if again.as_ref().is_ok_and(|s| s.output.is_some()) || status.is_err() {
+                status = again;
+            }
+        }
+        match other(&status) {
+            Some(o) => {
+                dev.switch_sent(false);
+                stop = Some(format!("{NOT_SENT_STILL}{o}"));
+            }
+            None => dev.switch_sent(true),
+        }
+    }
+    let r = ReadResult {
         user: q.user,
         status,
         mixer: dev.mixer(),
         writes,
         effect_ended: None,
         more: false,
-    }
+    };
+    (r, stop)
 }
 
 /// How often, and how far apart, a read-back that came without the output is read again.
@@ -668,19 +717,18 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
 /// Serves a turn part by part ([`Queue::split`]). Once an output switch fails, the later parts' writes, meant for the
 /// output it was to enter, are refused unsent; once the window starts closing, no further part is served.
 pub fn serve_parts(dev: &mut dyn Device, q: Queue, deliver: &mut dyn FnMut(ReadResult)) {
-    let mut blocked = false;
+    let mut blocked: Option<String> = None;
     let parts = q.split();
     let last = parts.len().saturating_sub(1);
     for (i, part) in parts.into_iter().enumerate() {
         if dev.leaving() {
             return;
         }
-        let mut r = serve_unless(dev, &part, blocked.then_some(NOT_SENT_SWITCH));
+        let (mut r, stop) = serve_checked(dev, &part, blocked.as_deref());
         r.more = i < last;
-        blocked |= r
-            .writes
-            .iter()
-            .any(|w| w.setting == Setting::Output && w.result.is_err());
+        if blocked.is_none() {
+            blocked = stop;
+        }
         deliver(r);
     }
 }
@@ -957,6 +1005,8 @@ const NO_DEVICE: &str = "No G6 could be found. Is it connected to this computer?
 const NO_ANSWER: &str = "The G6 was found but did not answer.";
 /// Why a write after a failed output switch was not sent: it was meant for the output the switch was to enter.
 pub const NOT_SENT_SWITCH: &str = "not sent: the output switch before it failed";
+/// Followed by the output the G6 still reports after a switch that went out but didn't take.
+pub const NOT_SENT_STILL: &str = "not sent: the G6 still reports ";
 const NOT_SENT_LEAVING: &str = "not sent: the window is closing";
 
 /// A read where nothing answered is not a status: the G6 was found but said nothing.

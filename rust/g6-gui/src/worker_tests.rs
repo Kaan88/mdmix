@@ -1116,3 +1116,96 @@ fn a_read_back_that_found_no_g6_is_not_read_again() {
     let _ = serve(&mut dev, &q);
     assert_eq!(dev.reads, 1 + SETTLE_TRIES);
 }
+
+/// A G6 that takes the switches it is sent, but whose read-back keeps showing the old output for `lag` reads after
+/// each one; it records what was sent and every commit of the per-output memory.
+struct Lagging {
+    shown: Output,
+    target: Output,
+    lag: usize,
+    since: usize,
+    sent: Vec<Setting>,
+    commits: Vec<bool>,
+}
+
+impl Device for Lagging {
+    fn send(&mut self, w: &Write, _r: &[HidReport]) -> Result<(), String> {
+        if let Target::Hid(Action::SetOutput(o)) = &w.target {
+            self.target = *o;
+            self.since = 0;
+        }
+        self.sent.push(w.setting);
+        Ok(())
+    }
+    fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<DeviceStatus, String> {
+        self.since += 1;
+        if self.since > self.lag {
+            self.shown = self.target;
+        }
+        let mut s = sample::live_status();
+        s.output = Some(self.shown.name().into());
+        Ok(s)
+    }
+    fn mixer(&mut self) -> Option<MixerView> {
+        None
+    }
+    fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_frames(&mut self) {}
+    fn switch_sent(&mut self, sent: bool) {
+        self.commits.push(sent);
+    }
+}
+
+fn lagging(lag: usize) -> Lagging {
+    Lagging {
+        shown: Output::Speakers,
+        target: Output::Speakers,
+        lag,
+        since: 0,
+        sent: Vec::new(),
+        commits: Vec::new(),
+    }
+}
+
+fn switch_then_eq() -> Queue {
+    let mut q = Queue::default();
+    q.add(output_write(Output::Headphones));
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(Cmd::Read { user: true });
+    q
+}
+
+#[test]
+fn a_switch_the_read_back_contradicts_blocks_the_later_parts() {
+    let mut dev = lagging(usize::MAX);
+    let mut got = Vec::new();
+    serve_parts(&mut dev, switch_then_eq(), &mut |r| got.push(r));
+    assert_eq!(got.len(), 2);
+    // the switch went out, but the EQ meant for Headphones was not sent and the memory was not committed
+    assert_eq!(dev.sent, [Setting::Output]);
+    assert_eq!(dev.commits, [false]);
+    assert_eq!(
+        got[1].writes[0].result,
+        Err(format!("{NOT_SENT_STILL}Speakers"))
+    );
+}
+
+#[test]
+fn a_switch_the_read_back_shows_late_lets_the_later_parts_go() {
+    // the first read and one re-read still show Speakers, then Headphones
+    let mut dev = lagging(2);
+    let mut got = Vec::new();
+    serve_parts(&mut dev, switch_then_eq(), &mut |r| got.push(r));
+    assert_eq!(dev.sent, [Setting::Output, Setting::Eq]);
+    assert_eq!(dev.commits, [true]);
+    assert!(got[1].writes[0].result.is_ok());
+    assert_eq!(
+        got[0].status.as_ref().unwrap().output.as_deref(),
+        Some("Headphones")
+    );
+}
