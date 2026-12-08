@@ -35,7 +35,8 @@ impl ClockSource {
     }
 }
 
-/// The `id` argument amixer takes for the control: by interface and name.
+/// The `id` argument amixer takes for the control: by interface and name (Linux, and the tests).
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn id() -> String {
     format!("iface=MIXER,name={CONTROL}")
 }
