@@ -267,7 +267,11 @@ impl App {
     /// Linux on Wayland: lets the window go (with its surface and shadow) to hide it; [`UserEvent::Reshow`] makes
     /// it again. The backdrop is asked for again on the new window.
     #[cfg(target_os = "linux")]
-    fn let_window_go(&mut self) {
+    pub(super) fn let_window_go(&mut self) {
+        // The window is made again from the prefs: its size, place and maximized state go there first.
+        self.remember_geometry();
+        // The pointer was over this window; the new one starts without one.
+        self.pointer = None;
         self.surface = None;
         self.shadow = None;
         self.window = None;

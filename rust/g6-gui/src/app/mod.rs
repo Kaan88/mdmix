@@ -851,9 +851,19 @@ impl App {
         // A speaker test still playing stops with the window.
         self.sound_stop
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        // A minimised window reports a size of 0 or the icon's: only a normal window's size is kept, and only if it
-        // is one the window can have.
-        // A maximized window keeps the size and place it had before, and opens maximized again.
+        self.remember_geometry();
+        self.prefs.save();
+        // The worker puts a running effect's colour back before it leaves, and the meter's thread is waited for: one
+        // poll interval at most, and the endpoint is let go before the window is.
+        self.worker.stop();
+        self.levels.stop();
+    }
+
+    /// Keeps the window's size, place and maximized state in the prefs, for the next window: at the end, and on
+    /// Wayland before the window is let go to hide it in the tray (it is made again from the prefs). A minimised
+    /// window reports a size of 0 or the icon's: only a normal window's size is kept, and only if it is one the window
+    /// can have. A maximized window keeps the size and place it had before, and opens maximized again.
+    pub(super) fn remember_geometry(&mut self) {
         if let Some(w) = &self.window
             && w.is_minimized() != Some(true)
         {
@@ -875,19 +885,13 @@ impl App {
             #[cfg(not(target_os = "linux"))]
             let kept = w.inner_size();
             let s = kept.to_logical::<f64>(w.scale_factor());
-            let size = (s.width.round() as u32, s.height.round() as u32);
-            if size.0 >= prefs::MIN.0 && size.1 >= prefs::MIN.1 {
+            if let Some(size) = kept_size(s.width, s.height) {
                 self.prefs.size = Some(size);
             }
             if let Ok(p) = w.outer_position() {
                 self.prefs.pos = Some((p.x, p.y));
             }
         }
-        self.prefs.save();
-        // The worker puts a running effect's colour back before it leaves, and the meter's thread is waited for: one
-        // poll interval at most, and the endpoint is let go before the window is.
-        self.worker.stop();
-        self.levels.stop();
     }
 }
 
@@ -1020,6 +1024,12 @@ fn instance_lock(dir: &std::path::Path) -> Result<Result<std::fs::File, String>,
         Err(std::fs::TryLockError::WouldBlock) => Err(()),
         Err(std::fs::TryLockError::Error(e)) => Ok(Err(format!("{}: {e}", path.display()))),
     }
+}
+
+/// A window size (logical px) worth keeping for the next window: rounded, and only one the window can have.
+fn kept_size(w: f64, h: f64) -> Option<(u32, u32)> {
+    let size = (w.round() as u32, h.round() as u32);
+    (size.0 >= prefs::MIN.0 && size.1 >= prefs::MIN.1).then_some(size)
 }
 
 #[cfg(windows)]
