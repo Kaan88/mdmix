@@ -330,8 +330,17 @@ pub(crate) fn apply_speaker_setup<E: SpeakerEndpoint>(
     })
 }
 
-#[cfg(not(windows))]
-const NOT_AVAILABLE: &str = "Windows' sound settings can't be changed on this platform.";
+/// What a sound setting this system's backend does not change says. The CLI says it too, and takes it as "not
+/// here" rather than as a failure.
+pub const NOT_AVAILABLE: &str = if cfg!(windows) {
+    "Windows' sound settings are not available here."
+} else if cfg!(target_os = "macos") {
+    "mdmix does not change this sound setting on macOS."
+} else if cfg!(target_os = "linux") {
+    "mdmix does not change this sound setting on Linux yet."
+} else {
+    "mdmix does not change this system's sound settings."
+};
 
 /// Makes the G6 endpoint with this short name ('Speakers', 'External Mic', 'SPDIF In', 'What U Hear', 'Line In') the
 /// Windows default device and/or default communication device of its direction (`IPolicyConfig::SetDefaultEndpoint`).

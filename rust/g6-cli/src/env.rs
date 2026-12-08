@@ -21,8 +21,9 @@ use g6_proto::wire::HidReport;
 /// The file in the temp directory that remembers the last output chosen by `--toggle-output`.
 pub const TOGGLE_STATE_FILE_NAME: &str = "g6-cli-toggle-state";
 
-/// What an OS setting says where there is none.
-pub const OS_NOT_AVAILABLE: &str = "Windows' sound settings are not available here.";
+/// What an OS setting says where there is none: the same words `g6-osaudio` gives, so a real "not here" is told
+/// from a failure.
+pub const OS_NOT_AVAILABLE: &str = g6_osaudio::settings::NOT_AVAILABLE;
 
 pub trait Env {
     /// The G6, or in a dry run without one, a placeholder.
