@@ -256,6 +256,32 @@ fn a_profile_is_saved_from_the_shown_lighting() {
     assert_eq!(app.model.saved.profiles[0].rgb, Some([10, 20, 30]));
 }
 
+/// An effect at its default speed is saved with that period, so applying the profile while the same effect runs at
+/// another speed starts it again at the default.
+#[test]
+fn a_default_speed_effect_is_saved_with_its_period() {
+    let (mut app, rx) = test_app();
+    // Lit, with no colour known: the profile holds no colour write, which would stop the effect first.
+    app.model.status.rgb_enabled = Some(true);
+    app.model.colour = None;
+    app.model.effect = Some(Effect::Pulsate);
+    app.model.effect_period = None;
+    app.run_job(Job::SaveLighting);
+    let saved = app.model.saved.profiles[0].clone();
+    assert_eq!(saved.period, Some(Effect::Pulsate.default_period()));
+    app.model.effect_period = Some(5.0);
+    while rx.try_recv().is_ok() {}
+    app.run_job(Job::ApplyLighting(0));
+    let runs: Vec<f64> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            Cmd::Effect(r) => Some(r.period),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(runs, [Effect::Pulsate.default_period()]);
+}
+
 /// Applying a profile starts its effect at the saved period, and the prefs remember that period.
 #[test]
 fn applying_a_profile_starts_its_effect_at_the_saved_period() {

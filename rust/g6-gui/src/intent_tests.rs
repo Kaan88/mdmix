@@ -719,4 +719,10 @@ fn a_profile_effect_starts_at_its_saved_period() {
     let cmds = effect_cmds_at(&mut m, Some([1, 2, 3]), pulsate, Some(f64::NAN));
     assert_eq!(period_of(&cmds), Effect::Pulsate.default_period());
     assert_eq!(m.effect_period, None);
+    // No period is the default: the same effect at another speed starts again at it, and at it starts nothing.
+    m.effect_period = Some(3.0);
+    let cmds = effect_cmds_at(&mut m, Some([1, 2, 3]), pulsate, None);
+    assert_eq!(period_of(&cmds), Effect::Pulsate.default_period());
+    assert_eq!(m.effect_period, None);
+    assert!(effect_cmds_at(&mut m, Some([1, 2, 3]), pulsate, None).is_empty());
 }
