@@ -176,34 +176,48 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
 
     check_before_writing(&cli)?;
 
+    // a status with some answers is shown as it is; one with none is a failure, not an all-unknown status. The
+    // other options given with it are still applied, and the run fails at the end
+    let mut unanswered = false;
     if cli.status {
         let status = env.read_status()?;
-        // a status with some answers is shown as it is; one with none is a failure, not an all-unknown status
-        if status.is_unanswered() {
-            return Err(CliError::msg(STATUS_UNANSWERED));
+        unanswered = status.is_unanswered();
+        if !unanswered {
+            let mixer = env.read_mixer();
+            let os = env.read_os_settings();
+            writeln!(
+                io.out,
+                "{}",
+                format_status_full(&status, mixer.as_ref(), os.as_ref(), cli.json)
+            )?;
         }
-        let mixer = env.read_mixer();
-        let os = env.read_os_settings();
-        writeln!(
-            io.out,
-            "{}",
-            format_status_full(&status, mixer.as_ref(), os.as_ref(), cli.json)
-        )?;
         if cli.only_status_requested() {
-            return Ok(());
+            return if unanswered {
+                Err(CliError::msg(STATUS_UNANSWERED))
+            } else {
+                Ok(())
+            };
         }
     }
+    apply_changes(&cli, env, io)?;
+    if unanswered {
+        return Err(CliError::msg(STATUS_UNANSWERED));
+    }
+    Ok(())
+}
 
+/// Everything but the status: the changes the command line asks for, in order.
+fn apply_changes(cli: &Cli, env: &mut dyn Env, io: &mut Io) -> Result<(), CliError> {
     // the Windows settings and speaker layouts need no G6 over HID: a command line with nothing else opens no device
     if !cli.needs_device() {
         for action in cli.to_request().actions() {
             crate::os_settings::apply_speaker_layout(&action, cli.dry_run, env, io)?;
         }
-        return crate::os_settings::apply_os_settings(&cli, env, io);
+        return crate::os_settings::apply_os_settings(cli, env, io);
     }
     let mut device = env.open_device(cli.dry_run, cli.debug, io.out)?;
-    apply_requested_changes(device.as_mut(), &cli, env, io)?;
-    crate::os_settings::apply_os_settings(&cli, env, io)?;
+    apply_requested_changes(device.as_mut(), cli, env, io)?;
+    crate::os_settings::apply_os_settings(cli, env, io)?;
 
     if let Some(name) = &cli.lighting_effect {
         let effect = Effect::from_name(name)?;

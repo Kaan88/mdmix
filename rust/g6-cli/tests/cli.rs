@@ -993,6 +993,17 @@ fn a_status_without_any_answer_fails() {
         assert!(err.contains("answered none"), "{err}");
         assert!(out.is_empty(), "{out}");
     }
+    // the other options are still applied, and the run fails at the end
+    let rec = RecordingTransport::default();
+    env.device = Device::Recording(rec.clone());
+    let (_, err, code) = shown(run(
+        &argv(&["--status", "--playback-volume", "80", "--eq", "Enabled"]),
+        &mut env,
+    ));
+    assert_ne!(code, 0);
+    assert!(err.contains("answered none"), "{err}");
+    assert_eq!(OS_WRITES.with(|w| w.borrow().len()), 1);
+    assert!(!rec.log.borrow().hid.is_empty());
     // one answer is enough: a partial status is shown
     let some: Exchanges = live_exchanges().into_iter().take(1).collect();
     assert!(some[0].1.is_some());
