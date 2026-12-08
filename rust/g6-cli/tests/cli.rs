@@ -723,8 +723,16 @@ fn status_read_failing_part_way_is_shown_and_fails() {
     let o = run(&argv(&["--status"]), &mut env);
     STATUS_READ_ERROR.with(|e| *e.borrow_mut() = None);
     // the status that was read is still shown
-    assert!(o.out.contains("Firmware") || o.out.contains("firmware"), "{}", o.out);
-    assert!(o.err.contains("warning: the status is incomplete"), "{}", o.err);
+    assert!(
+        o.out.contains("Firmware") || o.out.contains("firmware"),
+        "{}",
+        o.out
+    );
+    assert!(
+        o.err.contains("warning: the status is incomplete"),
+        "{}",
+        o.err
+    );
     assert!(o.err.contains("device disconnected"), "{}", o.err);
     let (_, err, code) = shown(o);
     assert_ne!(code, 0);
@@ -850,6 +858,82 @@ fn a_preset_without_an_output_is_refused_when_the_output_cannot_be_read() {
         Vec::new(),
     );
     assert!(!sent.is_empty());
+}
+
+#[test]
+fn a_refused_value_leaves_the_profile_file_alone() {
+    let tmp = TempDir::new("profile-refused");
+    let path = tmp.0.join("x.json");
+    let path_s = path.to_string_lossy().into_owned();
+    for (old, bad) in [
+        (None, ["--eq-band", "1k", "99"]),
+        (Some("kept"), ["--eq-band", "1k", "99"]),
+        (None, ["--eq-preset", "NoSuchPreset", "--eq-preset-output"]),
+    ] {
+        let _ = std::fs::remove_file(&path);
+        if let Some(text) = old {
+            std::fs::write(&path, text).unwrap();
+        }
+        let rec = RecordingTransport::default();
+        let mut env = TestEnv {
+            device: Device::Recording(rec.clone()),
+            status: Some(live_exchanges()),
+            toggle: tmp.0.join("toggle"),
+        };
+        let mut args = vec!["--profile-save".to_string(), path_s.clone()];
+        args.extend(bad.iter().map(|s| s.to_string()));
+        if bad[0] == "--eq-preset" {
+            args.push("Speakers".into());
+        }
+        let o = run(&args, &mut env);
+        assert!(o.result.is_err(), "{args:?}: {}", o.out);
+        assert_eq!(
+            std::fs::read_to_string(&path).ok().as_deref(),
+            old,
+            "{args:?}"
+        );
+        assert!(rec.log.borrow().hid.is_empty(), "{args:?}");
+        assert!(!o.out.contains("wrote"), "{}", o.out);
+    }
+}
+
+#[test]
+fn a_preset_after_a_toggle_goes_to_the_toggle_s_target() {
+    use g6_proto::commands::select_output;
+    use g6_proto::model::Output as Out;
+    let tmp = TempDir::new("toggle-preset");
+    let toggle = tmp.0.join("toggle");
+    // the G6 can't say its output, the state file says the last toggle went to Headphones: Speakers, and the preset
+    // is written for Speakers instead of being refused after the switch went out
+    std::fs::write(&toggle, "Headphones").unwrap();
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: Some(Vec::new()),
+        toggle: toggle.clone(),
+    };
+    let o = run(&argv(&["--toggle-output", "--eq-preset", "Rock"]), &mut env);
+    assert!(o.result.is_ok(), "{:?} {}", o.result, o.out);
+    let hid = rec.log.borrow().hid.clone();
+    assert_eq!(
+        stripped_hex(&hid[0]),
+        stripped_hex(&select_output(Out::Speakers)[0])
+    );
+    assert!(hid.len() > 1, "the preset went too");
+    assert_eq!(std::fs::read_to_string(&toggle).unwrap(), "Speakers");
+
+    // a state file that can't be read stops the run before the switch
+    std::fs::remove_file(&toggle).unwrap();
+    std::fs::create_dir(&toggle).unwrap();
+    let rec = RecordingTransport::default();
+    let mut env = TestEnv {
+        device: Device::Recording(rec.clone()),
+        status: Some(Vec::new()),
+        toggle: toggle.clone(),
+    };
+    let o = run(&argv(&["--toggle-output", "--eq-preset", "Rock"]), &mut env);
+    assert!(o.result.is_err());
+    assert!(rec.log.borrow().hid.is_empty());
 }
 
 /// A clock that moves 1/30 s per sleep and says Ctrl+C was pressed after `interrupt_at` seconds.

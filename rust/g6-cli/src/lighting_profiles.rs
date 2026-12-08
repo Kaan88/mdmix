@@ -4,7 +4,7 @@
 use crate::args::Cli;
 use crate::env::Env;
 use crate::{CliError, Io};
-use g6_device::lighting_store::{LightingProfile, LightingStore};
+use g6_device::lighting_store::{LightingProfile, LightingStore, valid_name};
 
 /// The lighting options a profile stands for.
 pub fn profile_argv(p: &LightingProfile) -> Vec<String> {
@@ -104,6 +104,31 @@ pub fn expand_profile(
     let mut full = profile_argv(&p);
     full.extend(crate::run::without_option(argv, "--lighting-profile"));
     Ok(Some(full))
+}
+
+/// Refuses, before anything is written, a lighting profile name that can't be saved and a delete of a profile that
+/// isn't there (nor saved by the same command line).
+pub fn check_store_changes(cli: &Cli, env: &dyn Env) -> Result<(), CliError> {
+    if let Some(name) = &cli.lighting_profile_save
+        && !valid_name(name)
+    {
+        return Err(CliError::msg(format!(
+            "a lighting profile name must not be empty, start or end with a space or hold a tab: '{name}'"
+        )));
+    }
+    if let Some(name) = &cli.lighting_profile_delete {
+        let saved_now = cli
+            .lighting_profile_save
+            .as_ref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(name));
+        if !saved_now {
+            let store = LightingStore::load(&store_path(env)?).map_err(CliError::Msg)?;
+            if store.profile(name).is_none() {
+                return Err(CliError::msg(format!("no lighting profile named '{name}'")));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Saves, deletes and lists, in that order.
