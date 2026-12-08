@@ -128,6 +128,7 @@ impl App {
         };
         let original = Setting::Colour.current(&self.desk.shown(&self.model));
         let mut pk = ColourPick::open(anchor, pick::rgb_or_fallback(original), original);
+        pk.effect_before = self.effect_before();
         pk.place(popup_area(self.logical()));
         self.fx.pick = Some(pk);
         self.redraw();
@@ -177,7 +178,35 @@ impl App {
         if let Some(v) = write {
             self.write_colour(v, if accept { Phase::Release } else { Phase::Click });
         }
+        // A cancel after a colour went puts back the effect that colour stopped, at its period, and the prefs' record.
+        if !accept
+            && pk.sent.is_some()
+            && let Some(b) = pk.effect_before
+            && self.model.effect.is_none()
+        {
+            self.model.music_wheel = b.wheel;
+            let colour = self.desk.shown(&self.model).colour;
+            let v = Val::Int(intent::effect_index(Some(b.effect)) as i64);
+            for cmd in intent::effect_cmds_at(&mut self.model, colour, v, b.period) {
+                self.send(cmd);
+            }
+            if self.prefs.effect != b.pref {
+                self.prefs.effect = b.pref;
+                self.prefs.save();
+            }
+            self.sync_meter();
+        }
         self.redraw();
+    }
+
+    /// The effect running now, as [`pick::EffectBefore`] keeps it.
+    pub(super) fn effect_before(&self) -> Option<pick::EffectBefore> {
+        self.model.effect.map(|effect| pick::EffectBefore {
+            effect,
+            period: self.model.effect_period,
+            wheel: self.model.music_wheel,
+            pref: self.prefs.effect,
+        })
     }
 
     /// A press with the colour picker open: it is the picker's on its card; anywhere else the picker closes as a

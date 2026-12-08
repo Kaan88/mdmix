@@ -1003,6 +1003,11 @@ fn picker_over_an_effect() -> (App, Receiver<Cmd>) {
         [12, 34, 56],
         original,
     ));
+    app.model.effect_period = Some(0.5);
+    let before = app.effect_before();
+    if let Some(pk) = &mut app.fx.pick {
+        pk.effect_before = before;
+    }
     while rx.try_recv().is_ok() {}
     (app, rx)
 }
@@ -1056,7 +1061,10 @@ fn a_cancel_puts_back_a_colour_the_tick_sent() {
     app.close_picker(false);
     let back: Vec<Cmd> = rx.try_iter().collect();
     assert!(
-        matches!(back.as_slice(), [Cmd::Write(w)] if w.setting == Setting::Colour && w.val == original),
+        matches!(
+            back.as_slice(),
+            [Cmd::Write(w), Cmd::Effect(_)] if w.setting == Setting::Colour && w.val == original
+        ),
         "{back:?}"
     );
 }
@@ -1101,4 +1109,26 @@ fn a_throttled_colour_stops_the_effect_when_it_goes() {
         "{sent:?}"
     );
     assert_eq!(app.prefs.effect, None);
+}
+
+/// A cancel after a colour went restores the colour and starts the effect it stopped again, at its period, with the
+/// prefs' record back.
+#[test]
+fn a_cancel_starts_again_the_effect_the_pick_stopped() {
+    let (mut app, rx) = picker_over_an_effect();
+    app.write_colour(intent::rgb_val([200, 10, 10]), Phase::Drag);
+    app.write_colour(intent::rgb_val([200, 10, 10]), Phase::Release);
+    assert_eq!(app.model.effect, None);
+    while rx.try_recv().is_ok() {}
+    app.close_picker(false);
+    let sent: Vec<Cmd> = rx.try_iter().collect();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Cmd::Write(w), Cmd::Effect(r)] if w.val == intent::rgb_val([12, 34, 56]) && r.period == 0.5
+        ),
+        "{sent:?}"
+    );
+    assert_eq!(app.model.effect, Some(Effect::Pulsate));
+    assert_eq!(app.prefs.effect, Some(remembered()));
 }
