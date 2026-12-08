@@ -228,6 +228,28 @@ impl Control {
         }
     }
 
+    /// Half the largest step between neighbouring raw values, in percent of the mapped volume, rounded up: how far
+    /// a written percent can read back from the asked one. (A capture volume of the G6, 1 dB steps near +9 dB, moves
+    /// about 4 % a step at the top.)
+    pub fn percent_slack(&self) -> Option<i64> {
+        let frac = |v: i64| -> Option<f64> {
+            Some(match self.mapped() {
+                Some(r) => {
+                    let norm = |db: f64| 10f64.powf((db - r.max_db) / 60.0);
+                    let min_norm = norm(r.min_db);
+                    (norm(self.db_of(v)?) - min_norm) / (1.0 - min_norm)
+                }
+                None if self.max > self.min => (v - self.min) as f64 / (self.max - self.min) as f64,
+                None => return None,
+            })
+        };
+        let mut largest: f64 = 0.0;
+        for v in self.min..self.max {
+            largest = largest.max(frac(v + 1)? - frac(v)?);
+        }
+        Some(((largest * 100.0 / 2.0).ceil() as i64).max(1))
+    }
+
     /// The loudest channel's raw value.
     fn loudest(&self) -> Option<i64> {
         self.values.iter().copied().max()
@@ -312,6 +334,7 @@ fn entry(vol: &Control, switch: Option<&Control>) -> Option<EndpointEntry> {
         level_db: round2(vol.db_of(raw)?),
         muted: switch.is_some_and(|s| s.values.first() == Some(&0)),
         default: false,
+        percent_slack: vol.percent_slack(),
     })
 }
 

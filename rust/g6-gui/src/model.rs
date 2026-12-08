@@ -119,6 +119,8 @@ pub struct Strip {
     pub muted: Option<bool>,
     /// `IAudioVolumeLevel::GetLevelRange` of a monitoring part; `None` for endpoints and for parts without one.
     pub db_range: Option<g6_osaudio::LevelRange>,
+    /// How far a written volume may read back from the asked one (`EndpointEntry::percent_slack`); `None`: 1 %.
+    pub slack: Option<u8>,
 }
 
 impl Strip {
@@ -128,6 +130,7 @@ impl Strip {
             db: None,
             muted: Some(muted),
             db_range: None,
+            slack: None,
         }
     }
 }
@@ -214,6 +217,7 @@ impl MixerView {
                     db: e.level_db,
                     muted: e.muted,
                     db_range: e.level_range,
+                    slack: None,
                 })
                 .unwrap_or_default();
         }
@@ -254,7 +258,10 @@ impl MixerView {
 }
 
 fn strip_of(e: &g6_osaudio::EndpointEntry) -> Strip {
-    Strip::percent(e.level_percent.clamp(0, 100) as u8, e.muted)
+    Strip {
+        slack: e.percent_slack.map(|s| s.clamp(1, 100) as u8),
+        ..Strip::percent(e.level_percent.clamp(0, 100) as u8, e.muted)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -497,6 +504,7 @@ mod tests {
             level_db: -10.0,
             muted,
             default,
+            percent_slack: None,
         };
         let os = Mixer {
             playback: vec![

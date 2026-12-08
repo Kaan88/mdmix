@@ -194,6 +194,7 @@ fn entry(hal: &mut dyn Hal, dev: DeviceId, flow: Flow) -> Option<EndpointEntry> 
         level_db: f64::from(hal.volume_db(dev, flow, el)?),
         muted: muted(hal, dev, flow).unwrap_or(false),
         default: hal.default_device(flow) == Some(dev),
+        percent_slack: None,
     })
 }
 

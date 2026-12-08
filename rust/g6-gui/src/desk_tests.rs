@@ -34,6 +34,8 @@ struct Fake {
     memory: Option<std::collections::HashMap<String, Val>>,
     /// Linux's clock source does not follow a Direct mode change: why.
     clock_fail: Option<g6_osaudio::clock::ClockError>,
+    /// A mixer write lands on the system's nearest step: the value it reads back as instead.
+    quantize: Option<Val>,
 }
 
 impl Fake {
@@ -54,6 +56,7 @@ impl Fake {
             silent_eq: 0,
             memory: None,
             clock_fail: None,
+            quantize: None,
         }
     }
 
@@ -108,7 +111,7 @@ impl Device for Fake {
         self.writes.push((w.setting, w.val));
         if !self.stubborn {
             let mut m = Model::with_status(self.status.clone(), self.mixer.clone());
-            w.setting.put(w.val, &mut m);
+            w.setting.put(self.quantize.unwrap_or(w.val), &mut m);
             self.mixer = m.mixer;
         }
         Ok(())
@@ -1531,6 +1534,29 @@ fn a_master_volume_drag_is_throttled_and_the_release_is_sent() {
         rig.toast.as_deref(),
         Some("Master volume set to 99 %. Ctrl+Z undoes it.")
     );
+}
+
+/// A stepped volume that reads back a step away (98 asked, 100 read) is taken, and Undo remembers the 100 it
+/// left, so Ctrl+Z still works.
+#[test]
+fn a_stepped_volume_is_taken_and_undo_keeps_what_was_read() {
+    let mut rig = Rig::new();
+    let s = Setting::RecordingVolume(1);
+    let mx = rig.dev.mixer.as_mut().unwrap();
+    mx.recording[1].slack = Some(3);
+    mx.recording[1].volume = Some(40);
+    rig.m = Model::with_status(rig.dev.status.clone(), rig.dev.mixer.clone());
+    rig.dev.quantize = Some(Val::Int(100));
+    rig.click(s, Val::Int(98));
+    let toast = rig.toast.clone().unwrap_or_default();
+    assert!(!toast.contains("was not set"), "{toast}");
+    assert_eq!(s.current(&rig.m), Some(Val::Int(100)));
+    let u = rig.desk.undo.expect("an undo");
+    assert_eq!((u.before, u.after), (Val::Int(40), Val::Int(100)));
+    rig.dev.quantize = None;
+    let c = rig.desk.undo(&rig.m, rig.t).expect("undoable");
+    rig.run(c.into_iter().collect());
+    assert_eq!(s.current(&rig.m), Some(Val::Int(40)));
 }
 
 /// Linux's clock source not following Direct mode is said as it is: not as "Direct Mode was not changed", and not

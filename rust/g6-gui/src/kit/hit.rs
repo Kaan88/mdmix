@@ -131,7 +131,7 @@ impl Why {
             Why::NoEndpoint => Os::says(
                 "Read only: Windows has no G6 endpoint for this strip on this PC.",
                 "Read only: macOS shows no volume for this on the G6.",
-                "Read only: this system's sound settings aren't read here.",
+                "Read only: this system shows no G6 control for this strip (on Linux: no ALSA control).",
             ),
             Why::NoRange => {
                 "Read only: Windows doesn't report this part's level range, so its level can't be set."

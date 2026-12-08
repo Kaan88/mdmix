@@ -132,6 +132,9 @@ pub struct EndpointEntry {
     pub level_db: f64,
     pub muted: bool,
     pub default: bool,
+    /// How far, in percent, a written volume may read back from the asked one because the scale moves in steps:
+    /// half the largest step, rounded up. `None`: one percent (Windows' and macOS's scalar).
+    pub percent_slack: Option<i64>,
 }
 
 /// A monitoring entry (`level_db`, `muted`).
@@ -338,6 +341,7 @@ pub fn endpoints_by_flow(endpoints: &[EndpointVolume]) -> (Entries, Entries) {
             level_db: ep.level_db,
             muted: ep.muted,
             default: ep.is_default,
+            percent_slack: None,
         };
         let list = match ep.flow {
             Flow::Playback => &mut playback,
@@ -1437,6 +1441,7 @@ mod tests {
             level_db: db,
             muted,
             default,
+            percent_slack: None,
         };
         Mixer {
             playback: vec![("Speakers".into(), ep(37, -26.5, false, true))],

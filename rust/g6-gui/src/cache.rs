@@ -204,6 +204,7 @@ fn strip_of(v: &Value) -> Strip {
         db: o.and_then(|o| o.get("db")).and_then(Value::as_f64),
         muted: o.and_then(|o| boolean(o, "muted")),
         db_range: o.and_then(|o| o.get("db_range")).and_then(level_range_of),
+        slack: None,
     }
 }
 

@@ -177,12 +177,31 @@ fn percents_are_alsas_mapped_volume() {
     assert_eq!(speaker.raw_of_percent(100), Some(128));
     assert_eq!(speaker.raw_of_percent(0), Some(0));
     assert_eq!(speaker.raw_of_percent(-5), Some(0));
-    // every percent goes to a step that reads back within one
-    for p in 0..=100 {
-        let raw = speaker.raw_of_percent(p).unwrap();
-        let back = speaker.percent_of(raw).unwrap();
-        assert!((back - p).abs() <= 1, "{p}% -> {raw} -> {back}%");
+    // every percent goes to a step that reads back within the control's slack
+    for name in [
+        "Speaker Playback Volume",
+        "Line In Capture Volume",
+        "Line In Playback Volume",
+    ] {
+        let c = f.control(name);
+        let slack = c.percent_slack().unwrap();
+        for p in 0..=100 {
+            let raw = c.raw_of_percent(p).unwrap();
+            let back = c.percent_of(raw).unwrap();
+            assert!(
+                (back - p).abs() <= slack,
+                "{name}: {p}% -> {raw} -> {back}% (slack {slack})"
+            );
+        }
     }
+    // a capture volume's 1 dB steps are about 4 % apart at the top: 98 % reads back as 100 %
+    let capture = f.control("Line In Capture Volume");
+    assert_eq!(capture.percent_slack(), Some(3));
+    assert_eq!(
+        capture.percent_of(capture.raw_of_percent(98).unwrap()),
+        Some(100)
+    );
+    assert_eq!(speaker.percent_slack(), Some(2));
 }
 
 #[test]
@@ -198,6 +217,7 @@ fn the_mixer_is_named_as_on_windows() {
                 level_db: -4.0,
                 muted: false,
                 default: true,
+                percent_slack: Some(2),
             }
         )]
     );

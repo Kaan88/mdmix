@@ -794,7 +794,10 @@ impl Desk {
                 // Back where it started (dragged away and back): nothing changed, so nothing to say or undo.
                 if p.before != Some(p.val) {
                     *good = Some(Toast::about(s, confirmation(s, p.val, p.undo, false)));
-                    self.remember(s, p, p.val);
+                    // Undo keeps what was read back (a stepped volume can read 100 for 98), so a later Ctrl+Z
+                    // finds the value it left.
+                    let after = s.current(m).unwrap_or(p.val);
+                    self.remember(s, p, after);
                 }
             }
             None if s.unreadable() => {
@@ -815,9 +818,9 @@ impl Desk {
                     .current(m)
                     .map_or_else(|| "something else".into(), |c| s.text(c));
                 let who = if s.is_mixer() {
-                    "Windows has"
+                    format!("{} has", m.os.name)
                 } else {
-                    "the G6 has"
+                    "the G6 has".to_string()
                 };
                 self.pending.remove(&s);
                 self.settling.remove(&s);
