@@ -13,6 +13,77 @@ use g6_osaudio::clock::ClockSource;
 use g6_proto::commands;
 use g6_proto::status::DeviceStatus;
 
+#[test]
+fn a_clock_source_failure_names_the_options_not_sent() {
+    let mut env = FakeClock::on("DSP Clock");
+    env.fail = Some("busy".into());
+    let e = message(
+        run(
+            &[
+                "--playback-direct-mode",
+                "Enabled",
+                "--eq",
+                "Enabled",
+                "--sbx-surround",
+                "Enabled",
+                "--sbx-surround-value",
+                "40",
+                "--mixer-recording-line-in-volume",
+                "30",
+                "--playback-balance",
+                "10",
+            ],
+            &mut env,
+        )
+        .0,
+    );
+    assert!(
+        e.ends_with(
+            "Not sent: --mixer-recording-line-in-volume, --sbx-surround, --sbx-surround-value, --eq, --playback-balance."
+        ),
+        "{e}"
+    );
+    // only Direct mode went to the G6
+    assert_eq!(env.device.log.borrow().hid, commands::direct_mode(true));
+    let mut env = FakeClock::on("DSP Clock");
+    env.fail = Some("busy".into());
+    let e = message(run(&["--playback-direct-mode", "Enabled"], &mut env).0);
+    assert!(e.ends_with("Nothing after it was left to send."), "{e}");
+}
+
+/// Every action of a broad command line maps to an option `--help` lists.
+#[test]
+fn every_action_names_a_real_option() {
+    let argv: Vec<String> = [
+        "--set-output Speakers --playback-mute Enabled --playback-volume 10 --playback-speakers-to-stereo",
+        "--playback-headphones-to-7-1 --playback-direct-mode Enabled --playback-spdif-out-direct-mode Disabled",
+        "--decoder-mode Normal --lighting-disable --lighting-rgb 1 2 3 --lighting-volume-ring Enabled",
+        "--mixer-playback-mute Enabled --mixer-monitoring-line-in-mute Enabled --mixer-monitoring-spdif-in-volume 10",
+        "--mixer-recording-what-u-hear-volume 10 --recording-mute Enabled --recording-mic-recording-volume 10",
+        "--recording-mic-boost-db 10 --recording-mic-monitoring-mute Enabled --recording-mic-monitoring-volume 10",
+        "--recording-voice-clarity Enabled --recording-voice-clarity-noise-reduction 20",
+        "--recording-voice-clarity-aec Enabled --recording-voice-clarity-smart-volume Enabled",
+        "--recording-voice-clarity-mic-eq Enabled --recording-voice-morph Enabled --sbx-dialog-plus Enabled",
+        "--sbx-smart-volume-value 20 --sbx-smart-volume-special-value Loud --sbx Enabled --scout-mode Disabled",
+        "--eq Enabled --eq-preamp 1 --eq-band 1k 2 --playback-line-out-headphone-virtualization Enabled",
+    ]
+    .join(" ")
+    .split_whitespace()
+    .map(String::from)
+    .collect();
+    let cli = g6_cli::args::parse(&argv).expect("the command line parses");
+    let help = g6_cli::args::render_help();
+    let actions = cli.to_request().actions();
+    assert!(actions.len() > 30, "{}", actions.len());
+    for a in &actions {
+        let flag = g6_cli::run::option_of(a);
+        assert!(
+            help.contains(&format!("{flag} ")) || help.contains(&format!("{flag}\n")),
+            "{a:?} -> {flag}"
+        );
+    }
+}
+
 /// A G6 on ALSA card 3 whose clock source is `item` (`None`: no clock source to follow, as on Windows).
 struct FakeClock {
     item: Option<Result<String, String>>,

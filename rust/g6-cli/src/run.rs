@@ -629,7 +629,8 @@ pub fn apply_requested_changes(
     if !device.is_hid_available_to(io.out, io.err)? {
         return Err(CliError::msg("the G6's HID interface is not available"));
     }
-    for action in actions {
+    let mut actions = actions.into_iter();
+    while let Some(action) = actions.next() {
         if let Some(write) = crate::os_volume::os_volume_of(&action).map_err(CliError::Msg)? {
             if cli.dry_run {
                 writeln!(io.out, "dry run: would set {}", write.describe())?;
@@ -668,8 +669,15 @@ pub fn apply_requested_changes(
             send(device, batch, io.out)?;
         }
         // Linux: the ALSA clock source follows the Direct mode just sent
+        // (a failure ends the run like any failed write, and says what of the command line was not sent)
         if let Some(direct) = action.direct_mode_after(&batches) {
-            follow_clock(direct, cli.dry_run, env, io)?;
+            follow_clock(direct, cli.dry_run, env, io).map_err(|e| match e {
+                CliError::Msg(m) => CliError::Msg(format!(
+                    "{m} {}",
+                    not_sent(&later_options(cli, actions.as_slice()))
+                )),
+                other => other,
+            })?;
         }
         // the switch went out: only now is it recorded
         if let Some(Err(e)) = toggled
@@ -690,6 +698,130 @@ pub fn apply_requested_changes(
         }
     }
     Ok(())
+}
+
+/// The sentence that ends an error which stopped the run part way: which options were not sent.
+pub fn not_sent(later: &[String]) -> String {
+    if later.is_empty() {
+        "Nothing after it was left to send.".into()
+    } else {
+        format!("Not sent: {}.", later.join(", "))
+    }
+}
+
+/// The options still to come after a stop: those of the actions not yet applied, then the computer's settings and
+/// the lighting effect, which run after them. Each once, in order.
+pub fn later_options(cli: &Cli, rest: &[Action]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |o: String| {
+        if !out.contains(&o) {
+            out.push(o);
+        }
+    };
+    for a in rest {
+        add(option_of(a));
+    }
+    if cli.set_default_endpoint.is_some() {
+        add("--set-default-endpoint".into());
+    }
+    for (given, flag) in [
+        (cli.playback_balance.is_some(), "--playback-balance"),
+        (
+            cli.mixer_recording_line_in_balance.is_some(),
+            "--mixer-recording-line-in-balance",
+        ),
+        (
+            cli.mixer_recording_external_mic_balance.is_some(),
+            "--mixer-recording-external-mic-balance",
+        ),
+        (
+            cli.mixer_recording_spdif_in_balance.is_some(),
+            "--mixer-recording-spdif-in-balance",
+        ),
+        (
+            cli.mixer_recording_what_u_hear_balance.is_some(),
+            "--mixer-recording-what-u-hear-balance",
+        ),
+        (
+            cli.playback_speaker_test.is_some(),
+            "--playback-speaker-test",
+        ),
+        (
+            cli.recording_voice_morph_test,
+            "--recording-voice-morph-test",
+        ),
+        (cli.lighting_effect.is_some(), "--lighting-effect"),
+    ] {
+        if given {
+            add(flag.into());
+        }
+    }
+    out
+}
+
+/// The option an action comes from (a profile's setting counts as the option it stands for).
+pub fn option_of(a: &Action) -> String {
+    use g6_proto::model::{AudioUnit as U, ModeSwitch};
+    let unit = |u: &U| match u {
+        U::MonitorLineIn => "monitoring-line-in",
+        U::MonitorMic => "monitoring-external-mic",
+        U::MonitorSpdifIn => "monitoring-spdif-in",
+        U::RecordLineIn => "recording-line-in",
+        U::RecordMic => "recording-external-mic",
+        U::RecordSpdifIn => "recording-spdif-in",
+        U::RecordWhatUHear => "recording-what-u-hear",
+        U::Playback => "playback",
+    };
+    let sbx = |c: &g6_proto::model::SbxControl| c.key().replace('_', "-");
+    let flag = match a {
+        Action::ToggleOutput => "toggle-output".into(),
+        Action::SetOutput(_) => "set-output".into(),
+        Action::PlaybackMute(_) => "playback-mute".into(),
+        Action::PlaybackVolume(_) => "playback-volume".into(),
+        Action::SpeakersToStereo => "playback-speakers-to-stereo".into(),
+        Action::SpeakersTo5_1 => "playback-speakers-to-5-1".into(),
+        Action::SpeakersTo7_1 => "playback-speakers-to-7-1".into(),
+        Action::HeadphonesToStereo => "playback-headphones-to-stereo".into(),
+        Action::HeadphonesTo5_1 => "playback-headphones-to-5-1".into(),
+        Action::HeadphonesTo7_1 => "playback-headphones-to-7-1".into(),
+        Action::DirectMode(_) => "playback-direct-mode".into(),
+        Action::SpdifOutDirectMode(_) => "playback-spdif-out-direct-mode".into(),
+        Action::DacFilter(_) => "playback-filter".into(),
+        Action::DecoderMode(_) => "decoder-mode".into(),
+        Action::LightingDisable => "lighting-disable".into(),
+        Action::LightingRgb(_) => "lighting-rgb".into(),
+        Action::LightingVolumeRing(_) => "lighting-volume-ring".into(),
+        Action::MixerPlaybackMute(_) => "mixer-playback-mute".into(),
+        Action::MixerMute(u, _) => format!("mixer-{}-mute", unit(u)),
+        Action::MixerVolume(u, _) => format!("mixer-{}-volume", unit(u)),
+        Action::RecordingMute(_) => "recording-mute".into(),
+        Action::MicRecordingVolume(_) => "recording-mic-recording-volume".into(),
+        Action::MicBoost(_) => "recording-mic-boost-db".into(),
+        Action::MicMonitoringMute(_) => "recording-mic-monitoring-mute".into(),
+        Action::MicMonitoringVolume(_) => "recording-mic-monitoring-volume".into(),
+        Action::NoiseReduction(_) => "recording-voice-clarity".into(),
+        Action::NoiseReductionLevel(_) => "recording-voice-clarity-noise-reduction".into(),
+        Action::Aec(_) => "recording-voice-clarity-aec".into(),
+        Action::MicSmartVolume(_) => "recording-voice-clarity-smart-volume".into(),
+        Action::MicEq(_) => "recording-voice-clarity-mic-eq".into(),
+        Action::MicEqPreset(_) => "recording-voice-clarity-mic-eq-preset".into(),
+        Action::SbxProfile(..) => "sbx-profile".into(),
+        Action::VoiceMorph(_) => "recording-voice-morph".into(),
+        Action::VoiceMorphVoice(_) => "recording-voice-morph-voice".into(),
+        Action::SbxSwitch(c, _) => format!("sbx-{}", sbx(c)),
+        Action::SbxLevel(c, _) => format!("sbx-{}-value", sbx(c)),
+        Action::SmartVolumeMode(_) => "sbx-smart-volume-special-value".into(),
+        Action::ModeSwitch(ModeSwitch::Sbx, _) => "sbx".into(),
+        Action::ModeSwitch(ModeSwitch::ScoutMode, _) => "scout-mode".into(),
+        Action::Eq(_) => "eq".into(),
+        Action::EqPreset(..) => "eq-preset".into(),
+        Action::EqPreamp(_) => "eq-preamp".into(),
+        Action::EqBand(..) => "eq-band".into(),
+        Action::LineOutHeadphoneVirtualization(_) => {
+            "playback-line-out-headphone-virtualization".into()
+        }
+    };
+    format!("--{flag}")
 }
 
 /// After Direct mode went to `direct` on the G6: sets the G6's ALSA clock source to the item that goes with it
