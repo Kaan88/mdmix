@@ -20,6 +20,7 @@ fn w(setting: Setting, val: Val) -> Cmd {
         setting,
         val,
         target: Target::Hid(Action::Eq(true)),
+        on: None,
     })
 }
 
@@ -102,6 +103,7 @@ fn spdif_direct_on_turns_direct_off_when_it_was_on() {
         setting: Setting::SpdifDirect,
         val: Val::On(true),
         target: Target::Hid(Action::SpdifOutDirectMode(true)),
+        on: None,
     }));
     serve(&mut dev, &q);
     let mut want = g6_proto::commands::spdif_direct(true);
@@ -121,6 +123,7 @@ fn an_output_switch_writes_back_what_was_kept_for_the_output() {
         setting: Setting::Output,
         val: Val::Int(1),
         target: Target::Hid(Action::SetOutput(Output::Headphones)),
+        on: None,
     }));
     serve(&mut dev, &q);
     // the memory was handed the read made before the switch
@@ -146,11 +149,13 @@ fn after_another_write_the_output_left_is_read_again_until_two_reads_agree() {
         setting: Setting::Eq,
         val: Val::On(true),
         target: Target::Hid(Action::Eq(true)),
+        on: None,
     }));
     q.add(Cmd::Write(Write {
         setting: Setting::Output,
         val: Val::Int(1),
         target: Target::Hid(Action::SetOutput(Output::Headphones)),
+        on: None,
     }));
     serve(&mut dev, &q);
     assert_eq!(
@@ -199,6 +204,7 @@ fn switch_to_headphones() -> Queue {
         setting: Setting::Output,
         val: Val::Int(1),
         target: Target::Hid(Action::Eq(true)),
+        on: None,
     }));
     q
 }
@@ -248,6 +254,7 @@ fn a_windows_mixer_write_goes_to_the_os_and_not_to_hid() {
         setting: Setting::MasterVolume,
         val: Val::Int(42),
         target: Target::Os(os.clone()),
+        on: None,
     }));
     let r = serve(&mut dev, &q);
     assert_eq!(dev.os_writes, [os]);
@@ -804,6 +811,7 @@ fn output_write(to: Output) -> Cmd {
         setting: Setting::Output,
         val: Val::Int(i64::from(to == Output::Headphones)),
         target: Target::Hid(Action::SetOutput(to)),
+        on: None,
     })
 }
 
@@ -1263,4 +1271,28 @@ fn a_switch_no_read_back_shows_is_not_committed_as_made() {
     dev.silent_after = true;
     serve_parts(&mut dev, switch_then_eq(), &mut |_| {});
     assert_eq!(dev.commits, ["unsure"]);
+}
+
+#[test]
+fn a_write_for_the_output_a_switch_failed_to_reach_is_refused_in_the_next_turn() {
+    let mut dev = lagging(usize::MAX);
+    let mut seen = None;
+    let mut q = Queue::default();
+    q.add(output_write(Output::Headphones));
+    serve_parts_seen(&mut dev, q, &mut seen, &mut |_| {});
+    assert_eq!(seen, Some(Output::Speakers));
+    let mut q = Queue::default();
+    q.add(Cmd::Write(Write {
+        setting: Setting::Eq,
+        val: Val::On(true),
+        target: Target::Hid(Action::Eq(true)),
+        on: Some(Output::Headphones),
+    }));
+    let mut got = Vec::new();
+    serve_parts_seen(&mut dev, q, &mut seen, &mut |r| got.push(r));
+    assert_eq!(dev.sent, [Setting::Output]);
+    assert_eq!(
+        got[0].writes[0].result,
+        Err(format!("{NOT_SENT_REPORTS}Speakers"))
+    );
 }

@@ -3,7 +3,7 @@
 use super::*;
 use crate::intent::OsWrite;
 use crate::sample::Sample;
-use crate::worker::{Device, Queue, serve, serve_parts};
+use crate::worker::{Device, Queue, serve, serve_parts, serve_parts_seen};
 use std::collections::HashSet;
 
 use g6_proto::wire::HidReport;
@@ -153,6 +153,8 @@ struct Rig {
     dev: Fake,
     t: Instant,
     toast: Option<String>,
+    /// The worker's output from its last read, carried between turns.
+    seen: Option<Output>,
 }
 
 impl Rig {
@@ -164,6 +166,7 @@ impl Rig {
             dev,
             t: Instant::now(),
             toast: None,
+            seen: None,
         }
     }
 
@@ -178,7 +181,7 @@ impl Rig {
         }
         // Part by part, as the worker serves a turn; the last toast made is the one left showing.
         let mut results = Vec::new();
-        serve_parts(&mut self.dev, q, &mut |r| results.push(r));
+        serve_parts_seen(&mut self.dev, q, &mut self.seen, &mut |r| results.push(r));
         self.toast = None;
         for r in results {
             if let Some(t) = self.desk.reconcile(&mut self.m, r, self.t) {
@@ -2171,6 +2174,8 @@ fn an_unconfirmed_eq_edit_is_not_judged_against_the_output_switched_to() {
     m.status.output = Some("Speakers".into());
     d.intent(&m, Setting::Eq, Val::On(false), Phase::Click, rig.t)
         .unwrap();
+    // its write went out on Speakers
+    d.pending.get_mut(&Setting::Eq).unwrap().out = true;
     let r = ReadResult {
         user: false,
         status: Ok(rig.dev.status.clone()),
@@ -2223,7 +2228,12 @@ fn a_value_waiting_for_its_switch_is_not_dropped_by_a_read_from_before_it() {
     let mut results = Vec::new();
     serve_parts(&mut rig.dev, q, &mut |r| results.push(r));
     rig.desk.reconcile(&mut rig.m, results.remove(0), rig.t);
-    assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
+    // the EQ was never sent: it waits for its own outcome, which says it was refused
+    assert!(rig.desk.pending.contains_key(&Setting::Eq));
+    let t = rig.desk.reconcile(&mut rig.m, results.remove(0), rig.t);
+    let t = t.map(|t| t.text).unwrap_or_default();
+    assert!(t.starts_with("Equalizer was not changed"), "{t}");
+    assert!(!rig.desk.pending.contains_key(&Setting::Eq));
 }
 
 #[test]
@@ -2268,5 +2278,33 @@ fn a_waiting_eq_drag_value_goes_before_an_output_switch() {
     assert_eq!(rig.dev.writes[at(s).unwrap()].1, Val::Int(20));
     let toast = rig.toast.clone().unwrap_or_default();
     assert!(!toast.contains("couldn't be confirmed"), "{toast}");
+    assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
+}
+
+#[test]
+fn an_eq_edit_meant_for_a_switch_that_did_not_take_is_refused_in_a_later_turn() {
+    let mut rig = Rig::new();
+    rig.dev.status.output = Some("Speakers".into());
+    rig.m.status.output = Some("Speakers".into());
+    // the G6 takes nothing: the switch goes out but it stays on Speakers
+    rig.dev.stubborn = true;
+    let switch = rig.act(Setting::Output, Val::Int(1), Phase::Click);
+    // the EQ is clicked while the switch's turn still runs: it is meant for Headphones
+    let Some(Val::On(on)) = Setting::Eq.current(&rig.m) else {
+        panic!("a switch")
+    };
+    let eq = rig.act(Setting::Eq, Val::On(!on), Phase::Click);
+    rig.run(switch.into_iter().collect());
+    rig.run(eq.into_iter().collect());
+    assert!(
+        !rig.dev.writes.iter().any(|(s, _)| *s == Setting::Eq),
+        "{:?}",
+        rig.dev.writes
+    );
+    let toast = rig.toast.clone().unwrap_or_default();
+    assert_eq!(
+        toast,
+        "Equalizer was not changed: not sent: the G6 reports Speakers"
+    );
     assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
 }

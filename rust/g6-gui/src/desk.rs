@@ -52,6 +52,9 @@ pub struct Pending {
     /// For a setting the G6 keeps per output (SBX switches, EQ): the output it was sent on, so a read of the other
     /// output never judges it.
     pub on: Option<Output>,
+    /// Its write came back sent: only then can a read of another output leave it unconfirmed. One still on its way
+    /// waits for its own outcome (the worker refuses it if the G6 is on the other output).
+    pub out: bool,
 }
 
 /// The slider in hand.
@@ -247,6 +250,7 @@ impl Desk {
                 undo,
                 displaced: false,
                 on: self.sent_on(m, s),
+                out: false,
             },
         );
         // A new value replaces whatever the last one was waiting for.
@@ -326,6 +330,7 @@ impl Desk {
             setting: s,
             val: v,
             target,
+            on: self.pending.get(&s).and_then(|p| p.on),
         }))
     }
 
@@ -508,17 +513,31 @@ impl Desk {
             self.output_check = Some(now + SETTLE_AT[0]);
         }
         let shown = Self::shown_on(&r);
-        let dropped = self.drop_other_output(shown);
+        for w in r.writes.iter().filter(|w| w.result.is_ok()) {
+            if let Some(p) = self.pending.get_mut(&w.setting)
+                && p.val == w.val
+            {
+                p.out = true;
+            }
+        }
+        // A write the worker refused (meant for the other output, say) is reported as such, not dropped.
+        let refused: Vec<Setting> = r
+            .writes
+            .iter()
+            .filter(|w| w.result.is_err())
+            .map(|w| w.setting)
+            .collect();
+        let dropped = self.drop_other_output(shown, &refused);
         let (bad, good) = self.reconcile_rest(m, r, now);
         // A switch this turn failed (or the G6 contradicted) is no longer pending: what was waiting for it goes now.
-        let dropped = self.drop_other_output(shown).or(dropped);
+        let dropped = self.drop_other_output(shown, &[]).or(dropped);
         // The drop is said over a confirmation (the switch's own, say), an error over both.
         bad.or(dropped).or(good)
     }
 
     /// Drops, unjudged, every value kept per output that was sent on another output than the G6 shows, unless a
     /// switch to that output is still on its way. The neutral notice for the last one dropped.
-    fn drop_other_output(&mut self, shown: Option<Output>) -> Option<Toast> {
+    fn drop_other_output(&mut self, shown: Option<Output>, keep: &[Setting]) -> Option<Toast> {
         let shown = shown?;
         let coming = self
             .pending
@@ -527,7 +546,9 @@ impl Desk {
         let gone: Vec<Setting> = self
             .pending
             .iter()
-            .filter(|(_, p)| p.on.is_some_and(|o| o != shown && Some(o) != coming))
+            .filter(|(s, p)| {
+                p.out && !keep.contains(s) && p.on.is_some_and(|o| o != shown && Some(o) != coming)
+            })
             .map(|(s, _)| *s)
             .collect();
         let mut dropped = None;

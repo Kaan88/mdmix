@@ -46,6 +46,9 @@ pub struct Write {
     pub setting: Setting,
     pub val: Val,
     pub target: Target,
+    /// For a setting the G6 keeps per output: the output the window meant it for. The worker refuses it unsent
+    /// while its last read shows the G6 on the other output.
+    pub on: Option<Output>,
 }
 
 /// What the UI asks of the worker.
@@ -352,7 +355,7 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
 /// [`serve`], with every write refused unsent when `blocked` says why (an output switch before it failed). Writes
 /// not yet sent when the window starts closing are refused too.
 fn serve_unless(dev: &mut dyn Device, q: &Queue, blocked: Option<&str>) -> ReadResult {
-    serve_checked(dev, q, blocked).0
+    serve_checked(dev, q, blocked, None).0
 }
 
 /// [`serve_unless`], also giving back why the later parts of the turn are not to be sent: an output switch that
@@ -361,6 +364,7 @@ fn serve_checked(
     dev: &mut dyn Device,
     q: &Queue,
     blocked: Option<&str>,
+    seen: Option<Output>,
 ) -> (ReadResult, Option<String>) {
     let mut wrote = false;
     // The output a switch that went out was to enter, and whether its send failed.
@@ -375,6 +379,11 @@ fn serve_checked(
             result: match &w.target {
                 _ if blocked.is_some() => Err(blocked.unwrap_or_default().to_string()),
                 _ if dev.leaving() => Err(NOT_SENT_LEAVING.into()),
+                // Meant for the output the G6 was last read not to be on (a switch that didn't take, say).
+                _ if w.on.zip(seen).is_some_and(|(on, at)| on != at) => Err(format!(
+                    "{NOT_SENT_REPORTS}{}",
+                    seen.map_or("", Output::name)
+                )),
                 Target::Hid(action) => {
                     let before = read_before(dev, action, wrote);
                     wrote = true;
@@ -598,6 +607,7 @@ fn put_back(dev: &mut dyn Device, rgb: [u8; 3]) {
         setting: Setting::Colour,
         val: rgb_val(rgb),
         target: Target::Hid(action),
+        on: None,
     };
     let _ = dev.send(&w, &reports);
 }
@@ -634,6 +644,8 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
     let mut running: Option<Effector> = None;
     // Whether the G6 was there at the last read or check; `None` before the first.
     let mut there: Option<bool> = None;
+    // The output the last read showed, carried from turn to turn.
+    let mut seen: Option<Output> = None;
     loop {
         match next_wake(rx, running.as_ref()) {
             Wake::Check => {
@@ -716,7 +728,7 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
                 if q.writes.is_empty() && !q.read {
                     continue;
                 }
-                serve_parts(dev, q, &mut |r| hand(deliver, &mut there, r));
+                serve_parts_seen(dev, q, &mut seen, &mut |r| hand(deliver, &mut there, r));
                 // The first read lists the formats in use alone; their probe follows, in a read of its own.
                 if dev.formats_put_off() {
                     let mut again = Queue::default();
@@ -731,6 +743,17 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
 /// Serves a turn part by part ([`Queue::split`]). Once an output switch fails, the later parts' writes, meant for the
 /// output it was to enter, are refused unsent; once the window starts closing, no further part is served.
 pub fn serve_parts(dev: &mut dyn Device, q: Queue, deliver: &mut dyn FnMut(ReadResult)) {
+    serve_parts_seen(dev, q, &mut None, deliver);
+}
+
+/// [`serve_parts`], with `seen`, the output the worker's last read showed, carried from turn to turn: a write meant
+/// for the other output is refused unsent.
+pub fn serve_parts_seen(
+    dev: &mut dyn Device,
+    q: Queue,
+    seen: &mut Option<Output>,
+    deliver: &mut dyn FnMut(ReadResult),
+) {
     let mut blocked: Option<String> = None;
     let parts = q.split();
     let last = parts.len().saturating_sub(1);
@@ -738,7 +761,14 @@ pub fn serve_parts(dev: &mut dyn Device, q: Queue, deliver: &mut dyn FnMut(ReadR
         if dev.leaving() {
             return;
         }
-        let (mut r, stop) = serve_checked(dev, &part, blocked.as_deref());
+        let (mut r, stop) = serve_checked(dev, &part, blocked.as_deref(), *seen);
+        if let Ok(Some(o)) = r
+            .status
+            .as_ref()
+            .map(|s| s.output.as_deref().and_then(Output::from_name))
+        {
+            *seen = Some(o);
+        }
         r.more = i < last;
         if blocked.is_none() {
             blocked = stop;
@@ -1027,6 +1057,8 @@ const NO_DEVICE: &str = "No G6 could be found. Is it connected to this computer?
 const NO_ANSWER: &str = "The G6 was found but did not answer.";
 /// Why a write after a failed output switch was not sent: it was meant for the output the switch was to enter.
 pub const NOT_SENT_SWITCH: &str = "not sent: the output switch before it failed";
+/// Followed by the output the G6 was last read on, for a write meant for the other one.
+pub const NOT_SENT_REPORTS: &str = "not sent: the G6 reports ";
 /// Followed by the output the G6 still reports after a switch that went out but didn't take.
 pub const NOT_SENT_STILL: &str = "not sent: the G6 still reports ";
 const NOT_SENT_LEAVING: &str = "not sent: the window is closing";
