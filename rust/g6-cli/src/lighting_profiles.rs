@@ -87,11 +87,13 @@ pub fn expand_profile(
         }));
     };
     let mut p = p.clone();
-    // the command line's own light wins: its --lighting-disable over the profile's colour, its colour over the
-    // profile's off
+    // the command line's own light wins: its --lighting-disable over the profile's colour and effect, its colour
+    // over the profile's off
     if cli.lighting_disable {
         p.rgb = None;
         p.on = None;
+        p.effect = None;
+        p.period = None;
     } else if cli.lighting_rgb.is_some() {
         p.on = None;
         p.rgb = None;
