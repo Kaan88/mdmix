@@ -359,3 +359,43 @@ fn a_write_that_does_not_read_back_is_an_error() {
         "ALSA did not mute Line In (amixer: Control hw:3 element write error: Device or resource busy)."
     );
 }
+
+#[test]
+fn a_write_whose_read_back_fails_is_unverified_not_unmade() {
+    let mut f = Fake::g6();
+    f.unreadable_after_write = true;
+    let e = set_endpoint_volume(&mut f, Flow::Playback, None, 50).unwrap_err();
+    assert!(
+        e.starts_with(
+            "50% for Speakers was sent, but could not be verified: amixer: Mixer hw:3 load error"
+        ),
+        "{e}"
+    );
+    let mut f = Fake::g6();
+    f.unreadable_after_write = true;
+    let e = set_endpoint_mute(&mut f, Flow::Playback, None, true).unwrap_err();
+    assert!(
+        e.starts_with("the mute of Speakers was sent, but could not be verified"),
+        "{e}"
+    );
+    let mut f = Fake::g6();
+    f.unreadable_after_write = true;
+    let e = set_monitoring_level(&mut f, "Line In", None, -6.0).unwrap_err();
+    assert!(e.contains("was sent, but could not be verified"), "{e}");
+}
+
+#[test]
+fn a_switch_without_a_value_is_unknown_not_unmuted() {
+    let mut controls = parse_contents(G6_CONTENTS);
+    let sw = controls
+        .iter_mut()
+        .find(|c| c.name == "Speaker Playback Switch")
+        .unwrap();
+    sw.values.clear();
+    let m = mixer_of(&controls, (false, false));
+    assert!(m.playback.is_empty(), "{:?}", m.playback);
+    // no switch at all: never muted
+    controls.retain(|c| c.name != "Speaker Playback Switch");
+    let m = mixer_of(&controls, (false, false));
+    assert!(!m.playback[0].1.muted);
+}

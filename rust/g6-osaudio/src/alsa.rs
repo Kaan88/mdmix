@@ -326,13 +326,19 @@ pub(crate) fn g6_controls(alsa: &mut dyn Alsa) -> Result<(u32, Vec<Control>), St
     Ok((card, controls))
 }
 
-/// An entry of a volume and its switch.
+/// An entry of a volume and its switch. A switch that reads no value makes the mute unknown, and an entry has no
+/// unknown mute, so the entry is left out (unread) rather than shown unmuted; a volume without any switch is
+/// never muted.
 fn entry(vol: &Control, switch: Option<&Control>) -> Option<EndpointEntry> {
     let raw = vol.loudest()?;
+    let muted = match switch {
+        None => false,
+        Some(s) => *s.values.first()? == 0,
+    };
     Some(EndpointEntry {
         level_percent: vol.percent_of(raw)?,
         level_db: round2(vol.db_of(raw)?),
-        muted: switch.is_some_and(|s| s.values.first() == Some(&0)),
+        muted,
         default: false,
         percent_slack: vol.percent_slack(),
     })
@@ -456,13 +462,31 @@ fn write_values(
     card: u32,
     ctl: &Control,
     want: &[i64],
-) -> (Result<(), String>, Option<Control>) {
+) -> (Result<(), String>, Result<Control, String>) {
     let wrote = alsa.cset(card, &ctl.id(), &values_text(want));
-    let after = alsa
-        .contents(card)
-        .ok()
-        .and_then(|t| parse_contents(&t).into_iter().find(|c| c.name == ctl.name));
-    (wrote, after)
+    (wrote, read_back(alsa, card, ctl))
+}
+
+/// The control as the card has it now, or why it can't be read.
+fn read_back(alsa: &mut dyn Alsa, card: u32, ctl: &Control) -> Result<Control, String> {
+    parse_contents(&alsa.contents(card)?)
+        .into_iter()
+        .find(|c| c.name == ctl.name)
+        .ok_or_else(|| format!("'{}' is no longer listed", ctl.name))
+}
+
+/// A write `amixer` took whose read-back failed: not an unmade change, an unconfirmed one.
+fn unverified(
+    wrote: &Result<(), String>,
+    after: &Result<Control, String>,
+    what: &str,
+) -> Option<String> {
+    match (wrote, after) {
+        (Ok(()), Err(why)) => Some(format!(
+            "{what} was sent, but could not be verified: {why}."
+        )),
+        _ => None,
+    }
 }
 
 /// Sets an endpoint's volume (0..100 %, clamped); with two channels they keep their ratio in dB, so the balance
@@ -490,6 +514,10 @@ pub(crate) fn set_endpoint_volume(
         .collect();
     let (wrote, after) = write_values(alsa, card, ctl, &want);
     let percent = percent.clamp(0, 100);
+    if let Some(e) = unverified(&wrote, &after, &format!("{percent}% for {shown}")) {
+        return Err(e);
+    }
+    let after = after.ok();
     if after.as_ref().is_some_and(|a| a.values == want) {
         return Ok(());
     }
@@ -523,6 +551,14 @@ pub(crate) fn set_endpoint_channel_volume(
         .ok_or_else(|| format!("ALSA gives '{vol}' no range."))?;
     let (wrote, after) = write_values(alsa, card, ctl, &want);
     let percent = percent.clamp(0, 100);
+    if let Some(e) = unverified(
+        &wrote,
+        &after,
+        &format!("{percent}% for channel {channel} of {shown}"),
+    ) {
+        return Err(e);
+    }
+    let after = after.ok();
     if after.as_ref().is_some_and(|a| a.values == want) {
         return Ok(());
     }
@@ -543,15 +579,21 @@ fn set_switch(
     muted: bool,
     shown: &str,
 ) -> Result<(), String> {
-    let want: Vec<i64> = ctl.values.iter().map(|_| i64::from(!muted)).collect();
+    // a switch that read no value is written as one channel
+    let want = vec![i64::from(!muted); ctl.values.len().max(1)];
     let one = if muted { "off" } else { "on" };
-    let value = vec![one; ctl.values.len().max(1)].join(",");
+    let value = vec![one; want.len()].join(",");
     let wrote = alsa.cset(card, &ctl.id(), &value);
-    let after = alsa
-        .contents(card)
-        .ok()
-        .and_then(|t| parse_contents(&t).into_iter().find(|c| c.name == ctl.name));
-    if after.is_some_and(|a| !want.is_empty() && a.values == want) {
+    let after = read_back(alsa, card, ctl);
+    let what = if muted {
+        "the mute of"
+    } else {
+        "the unmute of"
+    };
+    if let Some(e) = unverified(&wrote, &after, &format!("{what} {shown}")) {
+        return Err(e);
+    }
+    if after.is_ok_and(|a| a.values == want) {
         return Ok(());
     }
     Err(format!(
@@ -624,6 +666,14 @@ pub(crate) fn set_monitoring_level(
         }
     }
     let (wrote, after) = write_values(alsa, card, ctl, &want);
+    if let Some(e) = unverified(
+        &wrote,
+        &after,
+        &format!("{db} dB for the monitoring of {strip}"),
+    ) {
+        return Err(e);
+    }
+    let after = after.ok();
     if after.as_ref().is_some_and(|a| a.values == want) {
         return Ok(());
     }
