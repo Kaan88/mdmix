@@ -63,6 +63,8 @@ mod device;
 mod keyboard;
 mod pointer;
 mod settings;
+#[cfg(target_os = "linux")]
+mod shadow;
 mod tray;
 
 /// What the pointer holds a setting by.
@@ -295,6 +297,9 @@ struct App {
     worker: Worker,
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
+    /// Linux: the window's drop shadow (KWin's on KDE Wayland), `None` where there is none ([`shadow`]).
+    #[cfg(target_os = "linux")]
+    shadow: Option<mdshared_ui::shadow::Shadow>,
     bmp: Bitmap,
     gfx: Gfx,
     frost: Frost,
@@ -398,6 +403,8 @@ impl App {
             worker,
             window: None,
             surface: None,
+            #[cfg(target_os = "linux")]
+            shadow: None,
             bmp: Bitmap::new(1, 1),
             gfx: Gfx::new(),
             frost: Frost::default(),
@@ -486,6 +493,15 @@ impl App {
         {
             platform::style_window(h, self.pal().dark);
             mdshared_ui::corners::set_window_corners(h, self.prefs.corners);
+        }
+    }
+
+    /// Linux: brings the shadow in line with the window's scale and focus (KWin's tiles are drawn again for a new
+    /// scale or focus look). Every caller redraws after it.
+    #[cfg(target_os = "linux")]
+    fn sync_shadow(&mut self) {
+        if let (Some(s), Some(w)) = (self.shadow.as_mut(), self.window.as_ref()) {
+            s.update(w, w.scale_factor(), self.focused);
         }
     }
 
@@ -897,6 +913,8 @@ impl ApplicationHandler<UserEvent> for App {
             use winit::platform::windows::WindowAttributesExtWindows;
             attributes.with_undecorated_shadow(true)
         };
+        #[cfg(target_os = "linux")]
+        let attributes = shadow::prepare(attributes, event_loop);
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Rc::new(w),
             Err(e) => {
@@ -907,6 +925,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
         };
         window::created(&window);
+        #[cfg(target_os = "linux")]
+        {
+            self.shadow = shadow::attach(&window);
+        }
         self.scale = window.scale_factor() as f32;
         self.maximized = window.is_maximized();
         let s: PhysicalSize<u32> = window.inner_size();
@@ -991,6 +1013,8 @@ impl ApplicationHandler<UserEvent> for App {
                 self.check_minimized();
                 #[cfg(target_os = "macos")]
                 self.refocus();
+                #[cfg(target_os = "linux")]
+                self.sync_shadow();
                 // A minimised window polls no level; a restored one starts again.
                 self.sync_meter();
                 self.redraw();
@@ -1011,6 +1035,8 @@ impl ApplicationHandler<UserEvent> for App {
                     let s = w.inner_size();
                     self.size = (s.width, s.height);
                 }
+                #[cfg(target_os = "linux")]
+                self.sync_shadow();
                 self.redraw();
             }
             WindowEvent::ThemeChanged(t) => {
@@ -1022,6 +1048,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Focused(f) => {
                 self.focused = f;
+                #[cfg(target_os = "linux")]
+                self.sync_shadow();
                 #[cfg(target_os = "macos")]
                 if f {
                     self.want_focus = false;
