@@ -84,10 +84,14 @@ impl Os {
         own_caption_buttons: false,
     };
 
-    /// Linux before its backend (`doc/linux.md`): none of the system's settings yet. A backend turns on here what
-    /// it can do; the pages follow.
+    /// Linux (`doc/linux.md`): the G6's ALSA mixer controls through `amixer`, so the volumes and mutes of the
+    /// playback master and of each input (each has its own capture volume), and the monitoring parts with their dB
+    /// range. Not yet: an endpoint's gear (the format, balance and defaults belong to the sound server), the speaker
+    /// setup, the test sounds, the meter, and the desktop page (tray untried, no start at sign-in).
     pub const LINUX: Os = Os {
         name: "Linux",
+        api: Some("ALSA"),
+        monitoring: true,
         ..Os::OTHER
     };
 

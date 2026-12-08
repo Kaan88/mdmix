@@ -1269,6 +1269,26 @@ fn a_system_without_a_backend_shows_none_of_its_settings() {
     }
 }
 
+/// Linux (ALSA through amixer) has the volumes, mutes and monitoring, and none of the endpoint gear, speaker setup or
+/// Music yet.
+#[test]
+fn linux_shows_monitoring_but_no_gear() {
+    let (live, _) = controls_on(crate::os::Os::LINUX);
+    for s in Setting::all() {
+        let absent = matches!(
+            s,
+            Setting::PlaybackQuality
+                | Setting::RecordingQuality(_)
+                | Setting::SpeakerSetup
+                | Setting::Balance(_)
+                | Setting::DefaultDevice(_)
+                | Setting::DefaultComm(_)
+                | Setting::MusicWheel
+        );
+        assert_eq!(live.contains(&s), !absent, "{s:?}");
+    }
+}
+
 /// On Windows the speaker test has a button per speaker of Windows' setup (5.1 in the busy sample) and one for all
 /// (macOS has none); the Recording page has Voice Morph's Test; the Lighting page saves swatches and profiles and applies saved ones.
 #[test]
