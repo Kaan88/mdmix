@@ -269,8 +269,10 @@ begin
 end;
 
 procedure UpdatePath(const Dir: String);
-var Ours: Boolean;
+var Ours: Boolean; Rec: String;
 begin
+  // An upgrade into another folder: the entry Setup added for the old folder goes.
+  if PathRecord(Rec) and (Rec <> '') and (CompareText(Rec, Dir) <> 0) then RemoveFromPath(Rec);
   Ours := PathIsOurs(Dir, (WizardForm.PrevAppDir <> '') and LegacyPathTask);
   if WizardIsTaskSelected('addtopath') then begin
     if AddToPath(Dir) then SetPathRecord(Dir)
