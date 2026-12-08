@@ -132,6 +132,67 @@ fn saved_lighting_jobs_change_the_store_and_apply_writes_the_light() {
     assert!(!app.sounding);
 }
 
+/// Failures the saved-lighting file gives in a test (the tests write no file): `load` or `save` set makes that step
+/// fail with the text.
+#[derive(Default)]
+pub(super) struct StoreFail {
+    pub load: Option<String>,
+    pub save: Option<String>,
+}
+
+thread_local! {
+    pub(super) static STORE_FAIL: std::cell::RefCell<StoreFail> = std::cell::RefCell::new(StoreFail::default());
+}
+
+/// Runs `job` and gives the toasts it stood.
+fn job_toasts(app: &mut App, job: Job) -> Vec<String> {
+    app.fx = Fx::still();
+    app.run_job(job);
+    app.fx
+        .toasts
+        .current()
+        .map(|(_, t)| t.text.clone())
+        .collect()
+}
+
+/// A store that can't be read aborts the change (the model's stale store is neither changed nor saved), and a save
+/// that fails says so instead of "Saved" or "Deleted".
+#[test]
+fn saved_lighting_errors_abort_the_change_and_never_claim_success() {
+    let (mut app, _rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    app.model.colour = Some([1, 2, 3]);
+    app.model.effect = None;
+    STORE_FAIL.with(|f| f.borrow_mut().load = Some("denied".into()));
+    let read = ["The saved lighting could not be read: denied".to_string()];
+    assert_eq!(job_toasts(&mut app, Job::SaveLighting), read);
+    assert_eq!(job_toasts(&mut app, Job::SaveSwatch), read);
+    assert!(app.model.saved.profiles.is_empty());
+    assert!(app.model.saved.swatches.is_empty());
+    STORE_FAIL.with(|f| *f.borrow_mut() = StoreFail::default());
+    assert_eq!(
+        job_toasts(&mut app, Job::SaveLighting),
+        ["Saved the lighting as Profile 1."]
+    );
+    STORE_FAIL.with(|f| f.borrow_mut().load = Some("denied".into()));
+    assert_eq!(job_toasts(&mut app, Job::DeleteLighting(0)), read);
+    assert_eq!(
+        app.model.saved.profiles.len(),
+        1,
+        "a failed read deletes nothing"
+    );
+    STORE_FAIL.with(|f| {
+        *f.borrow_mut() = StoreFail {
+            load: None,
+            save: Some("disk full".into()),
+        }
+    });
+    let written = ["The saved lighting could not be written: disk full".to_string()];
+    assert_eq!(job_toasts(&mut app, Job::SaveLighting), written);
+    assert_eq!(job_toasts(&mut app, Job::DeleteLighting(0)), written);
+    STORE_FAIL.with(|f| *f.borrow_mut() = StoreFail::default());
+}
+
 #[test]
 fn a_speaker_test_press_while_it_plays_stops_it() {
     use std::sync::atomic::Ordering;

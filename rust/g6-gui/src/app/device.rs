@@ -145,7 +145,10 @@ impl App {
                 }
             }
             Job::SaveSwatch | Job::RemoveSwatch => {
-                self.reload_lighting();
+                if let Err(t) = self.reload_lighting() {
+                    self.say(Toast::plain(t));
+                    return;
+                }
                 let Some(c) = self.model.colour else {
                     self.say(Toast::plain("Pick a colour first."));
                     return;
@@ -155,10 +158,15 @@ impl App {
                 } else {
                     self.model.saved.remove_swatch(c);
                 }
-                self.save_lighting();
+                if let Err(t) = self.save_lighting() {
+                    self.say(Toast::plain(t));
+                }
             }
             Job::SaveLighting => {
-                self.reload_lighting();
+                if let Err(t) = self.reload_lighting() {
+                    self.say(Toast::plain(t));
+                    return;
+                }
                 let m = &self.model;
                 let n = (1..)
                     .map(|i| format!("Profile {i}"))
@@ -173,10 +181,12 @@ impl App {
                     ring: m.status.ring_enabled,
                 };
                 match self.model.saved.save_profile(p) {
-                    Ok(()) => {
-                        self.save_lighting();
-                        self.say(Toast::plain(format!("Saved the lighting as {n}.")));
-                    }
+                    Ok(()) => match self.save_lighting() {
+                        Ok(()) => {
+                            self.say(Toast::plain(format!("Saved the lighting as {n}.")));
+                        }
+                        Err(t) => self.say(Toast::plain(t)),
+                    },
                     Err(e) => self.say(Toast::plain(e)),
                 }
             }
@@ -188,11 +198,16 @@ impl App {
                     .profiles
                     .get(usize::from(i))
                     .map(|p| p.name.clone());
-                self.reload_lighting();
+                if let Err(t) = self.reload_lighting() {
+                    self.say(Toast::plain(t));
+                    return;
+                }
                 if let Some(name) = shown {
                     self.model.saved.delete_profile(&name);
-                    self.save_lighting();
-                    self.say(Toast::plain(format!("Deleted {name}.")));
+                    match self.save_lighting() {
+                        Ok(()) => self.say(Toast::plain(format!("Deleted {name}."))),
+                        Err(t) => self.say(Toast::plain(t)),
+                    }
                 }
             }
             Job::ApplyLighting(i) => {
@@ -207,32 +222,35 @@ impl App {
     }
 
     /// Reads the saved lighting again before a change, so one made meanwhile (by the `g6` command, or another
-    /// window) is kept rather than overwritten.
-    pub(super) fn reload_lighting(&mut self) {
+    /// window) is kept rather than overwritten. An error leaves the model's store as it was and says why: the caller
+    /// must then not change it, as saving that stale store would lose what the file holds.
+    pub(super) fn reload_lighting(&mut self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(e) = tests::STORE_FAIL.with(|f| f.borrow().load.clone()) {
+            return Err(format!("The saved lighting could not be read: {e}"));
+        }
         #[cfg(not(test))]
         if let Some(path) = g6_device::lighting_store::lighting_store_path() {
-            match g6_device::lighting_store::LightingStore::load(&path) {
-                Ok(s) => self.model.saved = s,
-                Err(e) => self.say(Toast::plain(format!(
-                    "The saved lighting could not be read: {e}"
-                ))),
-            }
+            self.model.saved = g6_device::lighting_store::LightingStore::load(&path)
+                .map_err(|e| format!("The saved lighting could not be read: {e}"))?;
         }
+        Ok(())
     }
 
-    /// Writes the saved lighting to the per-user data folder.
-    pub(super) fn save_lighting(&mut self) {
+    /// Writes the saved lighting to the per-user data folder; an error says why.
+    pub(super) fn save_lighting(&mut self) -> Result<(), String> {
         #[cfg(test)]
-        let path: Option<std::path::PathBuf> = None;
-        #[cfg(not(test))]
-        let path = g6_device::lighting_store::lighting_store_path();
-        if let Some(path) = path
-            && let Err(e) = self.model.saved.save(&path)
-        {
-            self.say(Toast::plain(format!(
-                "The saved lighting could not be written: {e}"
-            )));
+        if let Some(e) = tests::STORE_FAIL.with(|f| f.borrow().save.clone()) {
+            return Err(format!("The saved lighting could not be written: {e}"));
         }
+        #[cfg(not(test))]
+        if let Some(path) = g6_device::lighting_store::lighting_store_path() {
+            self.model
+                .saved
+                .save(&path)
+                .map_err(|e| format!("The saved lighting could not be written: {e}"))?;
+        }
+        Ok(())
     }
 
     pub(super) fn intent(&mut self, s: Setting, v: Val, phase: Phase) {
