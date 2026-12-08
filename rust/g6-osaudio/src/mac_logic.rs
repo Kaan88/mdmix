@@ -443,7 +443,20 @@ pub(crate) fn set_default_endpoint_of(
     {
         wrote = Err(e);
     }
-    let is_default = hal.default_device(flow) == Some(dev);
+    let after = hal.default_device(flow);
+    if after.is_none() && wrote.is_ok() {
+        // The set was accepted but the default could not be read back: it may well have taken (or the
+        // default may have changed since), so the selected input is kept rather than rolled back blind.
+        let what = match &want_source {
+            Some((_, name)) => format!(" The G6's selected input was left as {name}."),
+            None => String::new(),
+        };
+        return Err(format!(
+            "macOS accepted the G6 as the default {}, but the default could not be read back.{what}",
+            flow_text(flow)
+        ));
+    }
+    let is_default = after == Some(dev);
     let source_ok = want_source
         .as_ref()
         .is_none_or(|(id, _)| hal.data_source(dev, flow) == Some(*id));
