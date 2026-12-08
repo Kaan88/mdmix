@@ -23,6 +23,9 @@ use g6_proto::plan::{Action, Host};
 use g6_proto::sbx_profiles::find_sbx_profile;
 use g6_proto::wire::{Batch, ProtoError};
 
+/// Why `--status` fails when the G6 answered none of its queries.
+pub const STATUS_UNANSWERED: &str = "the G6 was found but answered none of the status queries";
+
 /// Reads the command line. Help and version go to stdout, a usage error to stderr.
 pub fn parse_cli_args(argv: &[String], io: &mut Io) -> Result<Cli, CliError> {
     let mut cli = match args::parse(argv) {
@@ -173,6 +176,10 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
 
     if cli.status {
         let status = env.read_status()?;
+        // a status with some answers is shown as it is; one with none is a failure, not an all-unknown status
+        if status.is_unanswered() {
+            return Err(CliError::msg(STATUS_UNANSWERED));
+        }
         let mixer = env.read_mixer();
         let os = env.read_os_settings();
         writeln!(

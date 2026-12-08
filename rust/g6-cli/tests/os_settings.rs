@@ -45,8 +45,12 @@ impl Env for FakeOs {
             None => panic!("a Windows setting opens no G6"),
         }
     }
+    /// A G6 that answers only the firmware query: a status with no answer at all fails.
     fn read_status(&mut self) -> Result<DeviceStatus, CliError> {
-        Ok(DeviceStatus::default())
+        Ok(DeviceStatus {
+            firmware: Some("1.0".into()),
+            ..DeviceStatus::default()
+        })
     }
     fn read_os_settings(&mut self) -> Option<OsSettings> {
         Some(OsSettings {

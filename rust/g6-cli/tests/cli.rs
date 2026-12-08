@@ -980,6 +980,29 @@ fn a_profile_save_replaces_the_file_whole() {
 }
 
 #[test]
+fn a_status_without_any_answer_fails() {
+    let tmp = TempDir::new("status-unanswered");
+    let mut env = TestEnv {
+        device: Device::DryRun(Lookup::NoDevice),
+        status: Some(Vec::new()),
+        toggle: tmp.0.join("toggle"),
+    };
+    for args in [&["--status"][..], &["--status", "--json"]] {
+        let (out, err, code) = shown(run(&argv(args), &mut env));
+        assert_ne!(code, 0, "{out}");
+        assert!(err.contains("answered none"), "{err}");
+        assert!(out.is_empty(), "{out}");
+    }
+    // one answer is enough: a partial status is shown
+    let some: Exchanges = live_exchanges().into_iter().take(1).collect();
+    assert!(some[0].1.is_some());
+    env.status = Some(some);
+    let (out, err, code) = shown(run(&argv(&["--status"]), &mut env));
+    assert_eq!(code, 0, "{err}");
+    assert!(!out.is_empty());
+}
+
+#[test]
 fn profile_round_trip() {
     let tmp = TempDir::new("profile");
     let ex = live_exchanges();
