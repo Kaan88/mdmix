@@ -28,6 +28,20 @@ struct Fake {
     fail: Option<&'static str>,
     /// A channel element whose volume writes change nothing.
     stuck: Option<u32>,
+    /// A channel element whose volume can't be read once anything was written.
+    blind_after_write: Option<u32>,
+    /// `set_default_device` fails with this error and changes nothing.
+    fail_default: Option<&'static str>,
+    /// Data source writes after the first are refused.
+    source_once: bool,
+    /// A successful `set_default_device` also moves the selected source here (another app racing).
+    default_moves_source: Option<u32>,
+    /// Channel elements with no volume control.
+    uncontrolled: Vec<u32>,
+    /// A main (element 0) volume control and its value.
+    main: Option<f32>,
+    /// The selected source can't be read until a source is written.
+    source_unread: bool,
     writes: usize,
 }
 
@@ -80,6 +94,13 @@ impl Fake {
             deaf: false,
             fail: None,
             stuck: None,
+            blind_after_write: None,
+            fail_default: None,
+            source_once: false,
+            default_moves_source: None,
+            source_unread: false,
+            uncontrolled: Vec::new(),
+            main: None,
             writes: 0,
         }
     }
@@ -122,8 +143,15 @@ impl Hal for Fake {
         Some(self.default[idx(flow)])
     }
     fn set_default_device(&mut self, flow: Flow, dev: DeviceId) -> Result<(), String> {
+        if let Some(e) = self.fail_default {
+            self.writes += 1;
+            return Err(e.into());
+        }
         if self.write()? {
             self.default[idx(flow)] = dev;
+            if let Some(s) = self.default_moves_source {
+                self.source = s;
+            }
         }
         Ok(())
     }
@@ -134,8 +162,24 @@ impl Hal for Fake {
             0
         }
     }
+    fn has_volume(&mut self, dev: DeviceId, flow: Flow, element: u32) -> bool {
+        // The G6 has channel volumes only, no main one.
+        dev == G6
+            && if element == 0 {
+                self.main.is_some()
+            } else {
+                element as usize <= self.side(flow).volume.len()
+                    && !self.uncontrolled.contains(&element)
+            }
+    }
     fn volume(&mut self, dev: DeviceId, flow: Flow, element: u32) -> Option<f32> {
         // The G6 has channel volumes only, no main one.
+        if self.writes > 0 && self.blind_after_write == Some(element) {
+            return None;
+        }
+        if element == 0 && dev == G6 {
+            return self.main;
+        }
         let el = usize::try_from(element).ok()?.checked_sub(1)?;
         (dev == G6)
             .then(|| self.side(flow).volume.get(el).copied())
@@ -176,11 +220,16 @@ impl Hal for Fake {
         }
     }
     fn data_source(&mut self, dev: DeviceId, flow: Flow) -> Option<u32> {
-        (dev == G6 && flow == Flow::Recording).then_some(self.source)
+        (dev == G6 && flow == Flow::Recording && !self.source_unread).then_some(self.source)
     }
     fn set_data_source(&mut self, dev: DeviceId, flow: Flow, id: u32) -> Result<(), String> {
         assert_eq!((dev, flow), (G6, Flow::Recording));
+        if self.source_once && self.writes > 0 {
+            self.writes += 1;
+            return Err("Core Audio error 'busy'".into());
+        }
         if self.write()? {
+            self.source_unread = false;
             self.source = id;
         }
         Ok(())
@@ -384,6 +433,56 @@ fn the_default_device_and_the_input_it_records_from() {
 }
 
 #[test]
+fn a_failed_default_input_puts_the_old_source_back() {
+    let mut f = Fake::new();
+    f.fail_default = Some("Core Audio error 'nope'");
+    let e = set_default_endpoint(&mut f, "What U Hear", DefaultRole::Device).unwrap_err();
+    assert_eq!(
+        e,
+        "macOS did not make the G6's What U Hear the default input (Core Audio error 'nope'). The G6's selected input was put back to Line In."
+    );
+    assert_eq!((f.default, f.source), ([MAC, 81], 1));
+}
+
+#[test]
+fn a_source_that_can_not_be_put_back_is_named() {
+    let mut f = Fake::new();
+    f.fail_default = Some("Core Audio error 'nope'");
+    f.source_once = true;
+    let e = set_default_endpoint(&mut f, "SPDIF In", DefaultRole::Device).unwrap_err();
+    assert_eq!(
+        e,
+        "macOS did not make the G6's SPDIF In the default input (Core Audio error 'nope'). The G6's selected input is now SPDIF In, not Line In: it could not be put back (Core Audio error 'busy')."
+    );
+    assert_eq!(f.source, 3);
+}
+
+#[test]
+fn a_default_that_took_with_a_moved_source_says_so() {
+    let mut f = Fake::new();
+    f.default_moves_source = Some(1);
+    let e = set_default_endpoint(&mut f, "What U Hear", DefaultRole::Device).unwrap_err();
+    assert_eq!(
+        e,
+        "The G6 is now the default input, but it records from Line In, not What U Hear."
+    );
+    assert_eq!(f.default, [MAC, G6]);
+}
+
+#[test]
+fn an_unknown_old_source_is_not_put_back() {
+    let mut f = Fake::new();
+    f.source_unread = true;
+    f.fail_default = Some("Core Audio error 'nope'");
+    let e = set_default_endpoint(&mut f, "External Mic", DefaultRole::Device).unwrap_err();
+    assert_eq!(
+        e,
+        "macOS did not make the G6's External Mic the default input (Core Audio error 'nope'). The G6's selected input was changed to External Mic; the input selected before is unknown, so it was not put back."
+    );
+    assert_eq!(f.source, 2);
+}
+
+#[test]
 fn a_channel_left_behind_fails_the_volume() {
     let mut f = Fake::new();
     f.out.volume = vec![1.0, 0.5];
@@ -394,6 +493,58 @@ fn a_channel_left_behind_fails_the_volume() {
         "macOS did not take 50% for the G6's output (the value did not change); it is 50%."
     );
     assert_eq!(f.out.volume, vec![0.5, 0.5]);
+}
+
+#[test]
+fn a_channel_that_can_not_be_read_back_fails_the_volume() {
+    // Left takes the write, Right can't be read afterwards: only Left reading back is not success.
+    let mut f = Fake::new();
+    f.blind_after_write = Some(2);
+    let e = set_endpoint_volume(&mut f, Flow::Playback, None, 50).unwrap_err();
+    assert!(
+        e.starts_with("macOS did not take 50% for the G6's output"),
+        "{e}"
+    );
+    assert!(e.ends_with("it is unreadable."), "{e}");
+}
+
+#[test]
+fn a_partly_readable_device_has_no_levels() {
+    let mut f = Fake::new();
+    f.blind_after_write = Some(2);
+    f.writes = 1;
+    assert_eq!(levels(&mut f, G6, Flow::Playback), Vec::new());
+    let e = set_endpoint_volume(&mut f, Flow::Playback, None, 50).unwrap_err();
+    assert_eq!(e, "macOS shows no volume for the G6's output.");
+    assert_eq!(f.writes, 1, "nothing is written");
+    f.blind_after_write = None;
+    assert_eq!(levels(&mut f, G6, Flow::Playback), vec![(1, 1.0), (2, 1.0)]);
+}
+
+#[test]
+fn with_two_g6s_the_first_is_used() {
+    let mut f = Fake::new();
+    f.devices.push((99, "Sound BlasterX G6"));
+    assert_eq!(g6_all(&mut f), Ok(vec![G6, 99]));
+    assert_eq!(g6(&mut f), Ok(G6));
+}
+
+#[test]
+fn levels_count_only_elements_with_a_control() {
+    let mut f = Fake::new();
+    f.out.volume = vec![1.0, 0.4];
+    // channel 1 has no control: skipped, not unreadable
+    f.uncontrolled = vec![1];
+    assert_eq!(levels(&mut f, G6, Flow::Playback), vec![(2, 0.4)]);
+    // no channel control: the main one
+    f.uncontrolled = vec![1, 2];
+    f.main = Some(0.7);
+    assert_eq!(levels(&mut f, G6, Flow::Playback), vec![(0, 0.7)]);
+    // a control that does not read: unreadable
+    f.uncontrolled = vec![];
+    f.blind_after_write = Some(2);
+    f.writes = 1;
+    assert_eq!(levels(&mut f, G6, Flow::Playback), Vec::new());
 }
 
 #[test]

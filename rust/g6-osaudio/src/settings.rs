@@ -101,27 +101,68 @@ pub fn balance_write(levels: &[f32], balance: i64) -> Result<[f32; 2], String> {
     Ok(balance_levels(loud, balance))
 }
 
-/// Whether Windows now holds `want` (an endpoint id) as the default endpoint in every role asked for: `got` has, per
-/// role set, its name and the default endpoint's id read back (`None`: none could be read).
-pub fn check_defaults(
-    short: &str,
-    want: &str,
-    got: &[(&str, Option<String>)],
-) -> Result<(), String> {
-    let missed: Vec<&str> = got
-        .iter()
-        .filter(|(_, id)| id.as_deref() != Some(want))
-        .map(|(role, _)| *role)
-        .collect();
-    if missed.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "Windows took the call but {short} is not the default for the {} role{}.",
-            missed.join(", "),
-            if missed.len() == 1 { "" } else { "s" }
-        ))
+/// One default role as `make_default` saw it: the default endpoint's id before and after (`None`: unreadable) and
+/// the `SetDefaultEndpoint` error, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleOutcome {
+    pub role: &'static str,
+    pub before: Option<String>,
+    pub set_error: Option<String>,
+    pub after: Option<String>,
+}
+
+/// Whether Windows now holds `want` (an endpoint id) as the default endpoint in every role asked for, judged by the
+/// ids read back after every role was tried. The `Err` keeps apart the roles read back as another endpoint, those
+/// that could not be read back, and those that are `want` now, so a partial switch is never hidden behind the first
+/// failing call. It says what holds now, not what changed: a role whose old default was unreadable can't be told
+/// to have changed.
+pub fn check_defaults(short: &str, want: &str, roles: &[RoleOutcome]) -> Result<(), String> {
+    let is = |r: &&RoleOutcome| r.after.as_deref() == Some(want);
+    if roles.iter().all(|r| is(&r)) {
+        return Ok(());
     }
+    let missed: Vec<&RoleOutcome> = roles
+        .iter()
+        .filter(|r| r.after.is_some() && !is(r))
+        .collect();
+    let unread: Vec<&RoleOutcome> = roles.iter().filter(|r| r.after.is_none()).collect();
+    let now: Vec<&RoleOutcome> = roles.iter().filter(is).collect();
+    let names = |v: &[&RoleOutcome]| {
+        let n = v.iter().map(|r| r.role).collect::<Vec<_>>().join(", ");
+        format!("{n} role{}", if v.len() == 1 { "" } else { "s" })
+    };
+    let errors = |v: &[&RoleOutcome]| {
+        let e: Vec<String> = v
+            .iter()
+            .filter_map(|r| r.set_error.as_ref().map(|e| format!("{}: {e}", r.role)))
+            .collect();
+        if e.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", e.join("; "))
+        }
+    };
+    let mut parts = Vec::new();
+    if !missed.is_empty() {
+        parts.push(format!(
+            "Windows did not make {short} the default for the {}{}.",
+            names(&missed),
+            errors(&missed)
+        ));
+    }
+    if !unread.is_empty() {
+        parts.push(format!(
+            "The default for the {} could not be read back{}.",
+            names(&unread),
+            errors(&unread)
+        ));
+    }
+    parts.push(if now.is_empty() {
+        format!("{short} is not the default for any role.")
+    } else {
+        format!("{short} is now the default for the {}.", names(&now))
+    });
+    Err(parts.join(" "))
 }
 
 /// The rows `--status` adds to its Mixer section.
@@ -213,8 +254,9 @@ pub(crate) trait SpeakerEndpoint {
     /// The channel mask of the device format Windows holds now (read back), `None` when unreadable.
     fn format_mask(&mut self) -> Option<u32>;
     fn set_physical_speakers(&mut self, mask: u32) -> Result<(), String>;
-    /// `PKEY_AudioEndpoint_PhysicalSpeakers` now, `None` when the key is missing.
-    fn physical_speakers(&mut self) -> Option<u32>;
+    /// `PKEY_AudioEndpoint_PhysicalSpeakers` now: `Ok(None)` when the key is missing (VT_EMPTY), `Err` when it
+    /// could not be read at all, which is not the same as a missing key.
+    fn physical_speakers(&mut self) -> Result<Option<u32>, String>;
 }
 
 /// What a speaker setup mask reads as, for messages.
@@ -260,13 +302,15 @@ pub(crate) fn apply_speaker_setup<E: SpeakerEndpoint>(
     }
     // The format is in place, whatever SetDeviceFormat returned. The mask key is optional: a refused write is
     // fine when the key already holds the setup or the endpoint has no such key at all.
-    let Err(e) = ep.set_physical_speakers(want) else {
+    let Err(mut e) = ep.set_physical_speakers(want) else {
         return Ok(());
     };
     match ep.physical_speakers() {
-        Some(m) if m == want => return Ok(()),
-        None => return Ok(()),
-        Some(_) => {}
+        Ok(Some(m)) if m == want => return Ok(()),
+        Ok(None) => return Ok(()),
+        Ok(Some(_)) => {}
+        // Unreadable is not "no such key": the key may hold an old mask, so the format goes back as for a refusal.
+        Err(r) => e = format!("{e}; the key could not be read back: {r}"),
     }
     let back = ep.set_formats(&old);
     let after = ep.format_mask();
@@ -521,28 +565,54 @@ mod tests {
         );
     }
 
+    fn role(
+        role: &'static str,
+        before: Option<&str>,
+        err: Option<&str>,
+        after: Option<&str>,
+    ) -> RoleOutcome {
+        RoleOutcome {
+            role,
+            before: before.map(str::to_string),
+            set_error: err.map(str::to_string),
+            after: after.map(str::to_string),
+        }
+    }
+
     #[test]
     fn defaults_are_judged_by_reading_them_back() {
         let id = "{0.0.0.00000000}.{g6}";
         let ok = [
-            ("console", Some(id.to_string())),
-            ("multimedia", Some(id.to_string())),
+            role("console", None, None, Some(id)),
+            role("multimedia", None, Some("refused"), Some(id)),
         ];
         assert_eq!(check_defaults("Speakers", id, &ok), Ok(()));
-        let half = [
-            ("console", Some(id.to_string())),
-            ("communications", Some("{other}".to_string())),
+        let none = [
+            role("console", None, None, None),
+            role("multimedia", None, None, None),
         ];
-        let e = check_defaults("Speakers", id, &half).unwrap_err();
-        assert!(
-            e.contains("communications role") && e.contains("Speakers"),
-            "{e}"
+        assert_eq!(
+            check_defaults("Speakers", id, &none).unwrap_err(),
+            "The default for the console, multimedia roles could not be read back. Speakers is not the default for any role."
         );
-        let none = [("console", None), ("multimedia", None)];
-        assert!(
-            check_defaults("Speakers", id, &none)
-                .unwrap_err()
-                .contains("console, multimedia roles")
+    }
+
+    #[test]
+    fn a_failing_role_still_reports_the_roles_that_are_default_now() {
+        let id = "{g6}";
+        let roles = [
+            role("console", None, None, Some(id)),
+            role("multimedia", Some("{other}"), None, None),
+            role(
+                "communications",
+                Some("{other}"),
+                Some("E_FAIL"),
+                Some("{other}"),
+            ),
+        ];
+        assert_eq!(
+            check_defaults("Speakers", id, &roles).unwrap_err(),
+            "Windows did not make Speakers the default for the communications role (communications: E_FAIL). The default for the multimedia role could not be read back. Speakers is now the default for the console role."
         );
     }
 
@@ -554,6 +624,7 @@ mod tests {
         fail_format: Option<bool>,
         fail_restore: bool,
         fail_phys: bool,
+        fail_phys_read: bool,
         writes: u32,
     }
 
@@ -564,6 +635,7 @@ mod tests {
             fail_format: None,
             fail_restore: false,
             fail_phys: false,
+            fail_phys_read: false,
             writes: 0,
         }
     }
@@ -604,8 +676,11 @@ mod tests {
             self.phys = Some(m);
             Ok(())
         }
-        fn physical_speakers(&mut self) -> Option<u32> {
-            self.phys
+        fn physical_speakers(&mut self) -> Result<Option<u32>, String> {
+            if self.fail_phys_read {
+                return Err("read refused".into());
+            }
+            Ok(self.phys)
         }
     }
 
@@ -652,6 +727,19 @@ mod tests {
             Ok(())
         );
         assert_eq!(f.format, 0x60F);
+    }
+
+    #[test]
+    fn an_unreadable_physical_speakers_key_is_not_a_missing_one() {
+        let mut f = fake(0x3, None);
+        f.fail_phys = true;
+        f.fail_phys_read = true;
+        let e = apply_speaker_setup(&mut f, SpeakerSetup::FivePointOne).unwrap_err();
+        assert!(
+            e.contains("read refused") && e.contains("put back") && e.contains("still Stereo"),
+            "{e}"
+        );
+        assert_eq!(f.format, 0x3);
     }
 
     #[test]

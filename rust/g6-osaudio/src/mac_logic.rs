@@ -49,6 +49,8 @@ pub(crate) trait Hal {
     fn set_default_device(&mut self, flow: Flow, dev: DeviceId) -> Result<(), String>;
     /// The channels of the device's first stream in that direction, 0 when it has none.
     fn channels(&mut self, dev: DeviceId, flow: Flow) -> u32;
+    /// Whether the element has a volume control at all (`AudioObjectHasProperty`), apart from whether it reads.
+    fn has_volume(&mut self, dev: DeviceId, flow: Flow, element: u32) -> bool;
     /// `kAudioDevicePropertyVolumeScalar`, 0..1.
     fn volume(&mut self, dev: DeviceId, flow: Flow, element: u32) -> Option<f32>;
     /// `kAudioDevicePropertyVolumeDecibels`.
@@ -82,14 +84,27 @@ fn flow_text(flow: Flow) -> &'static str {
     }
 }
 
-/// The G6 among Core Audio's devices.
-fn g6(hal: &mut dyn Hal) -> Result<DeviceId, String> {
+/// The G6s among Core Audio's devices, in Core Audio's order.
+fn g6_all(hal: &mut dyn Hal) -> Result<Vec<DeviceId>, String> {
+    let mut out = Vec::new();
     for dev in hal.devices()? {
         if hal.name(dev).is_some_and(|n| is_g6_endpoint(&n)) {
-            return Ok(dev);
+            out.push(dev);
         }
     }
-    Err("The G6 is not among macOS's audio devices.".into())
+    Ok(out)
+}
+
+/// The G6 among Core Audio's devices: the first; with more than one, a warning. (The HID side picks its own first G6;
+/// nothing ties the two to the same unit.)
+fn g6(hal: &mut dyn Hal) -> Result<DeviceId, String> {
+    let all = g6_all(hal)?;
+    if all.len() > 1 {
+        crate::warn_many_g6();
+    }
+    all.first()
+        .copied()
+        .ok_or_else(|| "The G6 is not among macOS's audio devices.".into())
 }
 
 /// The selected input source of the G6: (id, Windows name).
@@ -141,18 +156,22 @@ fn endpoint_device(
     }
 }
 
-/// The channel volumes (elements 1..), or the main volume alone when the channels have none; with the elements read.
+/// The volumes of the channels that have a volume control (elements 1..=n), or the main volume alone when no
+/// channel has one; with the elements read. Empty (unreadable) when an element with a control does not read: a part
+/// of the channels would let a write that moved one channel read back as done.
 fn levels(hal: &mut dyn Hal, dev: DeviceId, flow: Flow) -> Vec<(u32, f32)> {
     let n = hal.channels(dev, flow);
-    let per: Vec<(u32, f32)> = (1..=n)
-        .map_while(|el| hal.volume(dev, flow, el).map(|v| (el, v)))
+    let mut els: Vec<u32> = (1..=n)
+        .filter(|&el| hal.has_volume(dev, flow, el))
         .collect();
-    if !per.is_empty() {
-        return per;
+    if els.is_empty() && hal.has_volume(dev, flow, 0) {
+        els.push(0);
     }
-    hal.volume(dev, flow, 0)
-        .map(|v| vec![(0, v)])
-        .unwrap_or_default()
+    let read: Option<Vec<(u32, f32)>> = els
+        .iter()
+        .map(|&el| hal.volume(dev, flow, el).map(|v| (el, v)))
+        .collect();
+    read.unwrap_or_default()
 }
 
 /// The volume macOS shows, as Windows' master volume: the loudest channel.
@@ -258,12 +277,14 @@ pub(crate) fn set_endpoint_volume(
         .collect();
     let (wrote, after) = write_levels(hal, dev, flow, &want);
     let percent = percent.clamp(0, 100);
-    // Every channel must read back as written, so a channel left behind (and the balance it changes) is an error.
-    let each = want.iter().all(|&(el, v)| {
-        let got = after.iter().find(|(e, _)| *e == el).map(|(_, g)| *g);
-        let pct = |x: f32| percent_of_scalar(f64::from(x));
-        got.is_some_and(|g| pct(v).is_some_and(|p| near(pct(g), p)))
-    });
+    // Every channel must read back as written, so a channel left behind (and the balance it changes) is an error;
+    // so is a read-back that does not cover every channel written.
+    let each = after.len() == want.len()
+        && want.iter().all(|&(el, v)| {
+            let got = after.iter().find(|(e, _)| *e == el).map(|(_, g)| *g);
+            let pct = |x: f32| percent_of_scalar(f64::from(x));
+            got.is_some_and(|g| pct(v).is_some_and(|p| near(pct(g), p)))
+        });
     if each {
         return Ok(());
     }
@@ -399,9 +420,15 @@ pub(crate) fn set_default_endpoint_of(
         (Flow::Recording, None) => None,
     };
     let mut wrote = Ok(());
+    // The source selected before, when this call changes it: put back if the default device does not take.
+    // (`changed_source`: this call selected a new source; `old_source` may still be None when none could be read.)
+    let mut old_source = None;
+    let mut changed_source = false;
     if let Some((id, name)) = &want_source
         && hal.data_source(dev, flow) != Some(*id)
     {
+        old_source = hal.data_source(dev, flow);
+        changed_source = true;
         let set = hal.set_data_source(dev, flow, *id);
         // The input first: a source that did not take leaves the default device alone, so nothing is half done.
         if hal.data_source(dev, flow) != Some(*id) {
@@ -423,15 +450,67 @@ pub(crate) fn set_default_endpoint_of(
     if is_default && source_ok {
         return Ok(());
     }
+    let source_name = |hal: &mut dyn Hal, id: Option<u32>| {
+        id.and_then(|id| {
+            hal.data_sources(dev, flow)
+                .into_iter()
+                .find(|(i, _)| *i == id)
+                .map(|(_, n)| source_key(&n).to_string())
+        })
+    };
+    if is_default {
+        // The default took; the selected input moved since.
+        let now = hal.data_source(dev, flow);
+        let wanted = want_source.as_ref().map_or("", |(_, n)| n.as_str());
+        return Err(match source_name(hal, now) {
+            Some(n) => format!(
+                "The G6 is now the default {}, but it records from {n}, not {wanted}.",
+                flow_text(flow)
+            ),
+            None => format!(
+                "The G6 is now the default {}, but its selected input could not be read back as {wanted}.",
+                flow_text(flow)
+            ),
+        });
+    }
     let what = match &want_source {
         Some((_, name)) => format!("the G6's {name}"),
         None => format!("the G6's {}", flow_text(flow)),
     };
-    Err(format!(
+    let mut msg = format!(
         "macOS did not make {what} the default {} ({}).",
         flow_text(flow),
         why(wrote)
-    ))
+    );
+    if let (Some((id, name)), true) = (&want_source, changed_source) {
+        match old_source {
+            None => {
+                msg += &format!(
+                    " The G6's selected input was changed to {name}; the input selected before is unknown, so it was not put back."
+                );
+            }
+            Some(old) => {
+                let back = hal.set_data_source(dev, flow, old);
+                let now = hal.data_source(dev, flow);
+                let old_name = source_name(hal, Some(old))
+                    .unwrap_or_else(|| "the input selected before".into());
+                if now == Some(old) {
+                    msg += &format!(" The G6's selected input was put back to {old_name}.");
+                } else if now == Some(*id) {
+                    msg += &format!(
+                        " The G6's selected input is now {name}, not {old_name}: it could not be put back ({}).",
+                        why(back)
+                    );
+                } else {
+                    msg += &format!(
+                        " The G6's selected input was changed from {old_name} and could not be put back ({}).",
+                        why(back)
+                    );
+                }
+            }
+        }
+    }
+    Err(msg)
 }
 
 /// As [`set_default_endpoint_of`], by name alone: 'Speakers' is the output, any other name an input.

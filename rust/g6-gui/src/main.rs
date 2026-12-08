@@ -47,6 +47,8 @@ const SHOT_DIR: &str = "target/g6-gui-shots";
 
 fn main() -> ExitCode {
     log::install_panic_hook();
+    // the OS-audio side's warnings (more than one G6) would be lost on stderr in a windowed build
+    g6_osaudio::set_warn_sink(log::append);
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match args::parse(&argv) {
         Err(e) => {
