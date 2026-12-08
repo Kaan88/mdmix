@@ -40,13 +40,16 @@ pub struct ColourPick {
     text_drag: bool,
 }
 
-/// An effect as it ran when the picker opened, and what the prefs remembered of it.
+/// The effect as it ran when the picker opened (if one did), in the colour it ran in, and what the prefs and a resume
+/// still waiting remembered of an effect: a cancel puts all of them back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EffectBefore {
-    pub effect: g6_proto::effects::Effect,
+    pub effect: Option<g6_proto::effects::Effect>,
     pub period: Option<f64>,
     pub wheel: bool,
+    pub colour: Option<[u8; 3]>,
     pub pref: Option<crate::prefs::SavedEffect>,
+    pub resume: Option<crate::prefs::SavedEffect>,
 }
 
 /// What a press on the open picker did.

@@ -1844,7 +1844,7 @@ impl Open {
             accept,
             in_hand,
         );
-        self.rig.desk.abandon(Setting::Colour);
+        self.rig.desk.abandon(Setting::Colour, self.rig.t);
         if let Some(v) = write {
             self.write(v, if accept { Phase::Release } else { Phase::Click });
         }
@@ -2128,4 +2128,30 @@ fn writes_after_a_failed_output_switch_are_not_sent_and_the_switch_is_reported()
         .reconcile(&mut rig.m, first, rig.t)
         .expect("a toast");
     assert!(t.text.starts_with("Output was not changed"), "{}", t.text);
+}
+
+/// A drag abandoned after a write whose read-back already came (and was left for the release) keeps that write
+/// pending, and a follow-up read settles it rather than leaving it pending for good.
+#[test]
+fn an_abandoned_drag_settles_its_last_write() {
+    let mut rig = Rig::new();
+    let v1 = rgb_val([1, 2, 3]);
+    let v2 = rgb_val([4, 5, 6]);
+    let c = rig.act(Setting::Colour, v1, Phase::Drag);
+    rig.run(c.into_iter().collect());
+    assert!(
+        rig.act(Setting::Colour, v2, Phase::Drag).is_none(),
+        "throttled"
+    );
+    rig.desk.abandon(Setting::Colour, rig.t);
+    assert_eq!(
+        rig.desk.pending.get(&Setting::Colour).map(|p| p.val),
+        Some(v1)
+    );
+    for _ in 0..4 {
+        rig.later(5000);
+        rig.follow();
+    }
+    assert!(!rig.desk.pending.contains_key(&Setting::Colour), "settled");
+    assert_eq!(Setting::Colour.current(&rig.m), Some(v1));
 }

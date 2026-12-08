@@ -150,7 +150,8 @@ impl App {
                     self.say(Toast::plain(t));
                     return;
                 }
-                let Some(c) = self.model.colour else {
+                // The colour the page shows, a write still waiting for its read-back included.
+                let Some(c) = self.desk.shown(&self.model).colour else {
                     self.say(Toast::plain("Pick a colour first."));
                     return;
                 };
@@ -178,7 +179,7 @@ impl App {
                     on: m.status.rgb_enabled,
                     rgb: m.colour,
                     effect: m.effect.map(|e| e.name().to_string()),
-                    period: m.effect.and(m.effect_period),
+                    period: m.effect.map(|e| m.period_of(e)),
                     ring: m.status.ring_enabled,
                 };
                 let before = self.model.saved.clone();

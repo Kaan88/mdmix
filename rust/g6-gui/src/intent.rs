@@ -1518,12 +1518,23 @@ pub fn effect_cmds_at(
     v: Val,
     period: Option<f64>,
 ) -> Vec<Cmd> {
-    match (
-        effect_at(v),
-        period.filter(|p| crate::prefs::valid_period(*p)),
-    ) {
-        (Some(effect), Some(p)) => start_effect(m, colour, effect, Some(p)),
-        _ => effect_cmds_in(m, colour, Setting::Effect, v),
+    // No period (a profile saved at the default speed, or by an older version) is the default: the same effect
+    // running at another speed starts again at it.
+    match effect_at(v) {
+        Some(effect) => {
+            let p = period.filter(|p| crate::prefs::valid_period(*p));
+            let cmds = start_effect(
+                m,
+                colour,
+                effect,
+                Some(p.unwrap_or(effect.default_period())),
+            );
+            if p.is_none() {
+                m.effect_period = None;
+            }
+            cmds
+        }
+        None => effect_cmds_in(m, colour, Setting::Effect, v),
     }
 }
 

@@ -256,6 +256,47 @@ fn a_profile_is_saved_from_the_shown_lighting() {
     assert_eq!(app.model.saved.profiles[0].rgb, Some([10, 20, 30]));
 }
 
+/// An effect at its default speed is saved with that period, so applying the profile while the same effect runs at
+/// another speed starts it again at the default.
+#[test]
+fn a_default_speed_effect_is_saved_with_its_period() {
+    let (mut app, rx) = test_app();
+    // Lit, with no colour known: the profile holds no colour write, which would stop the effect first.
+    app.model.status.rgb_enabled = Some(true);
+    app.model.colour = None;
+    app.model.effect = Some(Effect::Pulsate);
+    app.model.effect_period = None;
+    app.run_job(Job::SaveLighting);
+    let saved = app.model.saved.profiles[0].clone();
+    assert_eq!(saved.period, Some(Effect::Pulsate.default_period()));
+    app.model.effect_period = Some(5.0);
+    while rx.try_recv().is_ok() {}
+    app.run_job(Job::ApplyLighting(0));
+    let runs: Vec<f64> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            Cmd::Effect(r) => Some(r.period),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(runs, [Effect::Pulsate.default_period()]);
+}
+
+/// A swatch is saved from the colour the page shows, one still waiting for its read-back included.
+#[test]
+fn a_swatch_is_saved_from_the_shown_colour() {
+    let (mut app, rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    app.model.colour = Some([1, 2, 3]);
+    app.model.effect = None;
+    app.intent(Setting::Colour, intent::rgb_val([10, 20, 30]), Phase::Click);
+    assert!(matches!(rx.try_recv(), Ok(Cmd::Write(_))));
+    app.run_job(Job::SaveSwatch);
+    assert_eq!(app.model.saved.swatches, [[10, 20, 30]]);
+    app.run_job(Job::RemoveSwatch);
+    assert!(app.model.saved.swatches.is_empty());
+}
+
 /// Applying a profile starts its effect at the saved period, and the prefs remember that period.
 #[test]
 fn applying_a_profile_starts_its_effect_at_the_saved_period() {
@@ -1075,6 +1116,16 @@ fn the_instance_lock_admits_one_copy_at_a_time() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A lock that can't be made (the data folder is a file) is not "another copy": the start runs, with the reason.
+#[test]
+fn an_instance_lock_that_cannot_be_made_says_why() {
+    let file = std::env::temp_dir().join(format!("g6-gui-lock-file-{}", std::process::id()));
+    std::fs::write(&file, b"").expect("a file");
+    let got = instance_lock(&file);
+    let _ = std::fs::remove_file(&file);
+    assert!(matches!(&got, Ok(Err(why)) if !why.is_empty()), "{got:?}");
+}
+
 // ---- the colour picker's writes ----
 
 /// The app with a Pulsate running and remembered, and the colour picker open on the colour shown.
@@ -1155,6 +1206,90 @@ fn a_cancel_puts_back_a_colour_the_tick_sent() {
         ),
         "{back:?}"
     );
+}
+
+/// A drag that went out on another colour, then on the colour from before the open, and held a third back: a cancel
+/// drops the held one from the pending values too, so the row shows what went last and nothing waits on the held one.
+#[test]
+fn a_cancel_drops_a_held_colour_from_pending() {
+    let (mut app, rx) = picker_over_an_effect();
+    let original = intent::rgb_val([12, 34, 56]);
+    app.write_colour(intent::rgb_val([1, 1, 1]), Phase::Drag);
+    std::thread::sleep(crate::desk::THROTTLE);
+    app.write_colour(original, Phase::Drag);
+    app.write_colour(intent::rgb_val([200, 10, 10]), Phase::Drag);
+    while rx.try_recv().is_ok() {}
+    app.close_picker(false);
+    assert_eq!(
+        Setting::Colour.current(&app.desk.shown(&app.model)),
+        Some(original)
+    );
+    assert_eq!(
+        app.desk.pending.get(&Setting::Colour).map(|p| p.val),
+        Some(original)
+    );
+    let back: Vec<Cmd> = rx.try_iter().collect();
+    assert!(
+        matches!(back.as_slice(), [Cmd::Effect(r)] if r.rgb == Some((12, 34, 56))),
+        "{back:?}"
+    );
+}
+
+/// A cancel restarts the effect in the colour it ran in when the picker opened, not the colour picked meanwhile: a
+/// Pulsate with no colour known starts again with none (its red), not in the green that was picked.
+#[test]
+fn a_cancel_restarts_the_effect_in_its_own_colour() {
+    let (mut app, rx) = picker_over_an_effect();
+    app.model.colour = None;
+    let before = app.effect_before();
+    if let Some(pk) = &mut app.fx.pick {
+        pk.effect_before = before;
+        pk.original = None;
+    }
+    app.write_colour(intent::rgb_val([0, 200, 0]), Phase::Click);
+    while rx.try_recv().is_ok() {}
+    app.close_picker(false);
+    let back: Vec<Cmd> = rx.try_iter().collect();
+    let red = intent::rgb_val(intent::RESTORE_DEFAULT);
+    assert!(
+        matches!(
+            back.as_slice(),
+            [Cmd::Write(w), Cmd::Effect(r)]
+                if w.setting == Setting::Colour && w.val == red
+                    && r.rgb.is_none() && r.effect == Effect::Pulsate
+        ),
+        "{back:?}"
+    );
+    assert_eq!(
+        Setting::Colour.current(&app.desk.shown(&app.model)),
+        Some(red),
+        "the row shows the red the effect runs in"
+    );
+}
+
+/// An effect the prefs remember but that is not running (a resume still waiting) is not lost to a pick and a
+/// cancel: the prefs' record and the resume come back, and nothing is started.
+#[test]
+fn a_cancel_keeps_a_remembered_effect_that_was_not_running() {
+    let (mut app, rx) = picker_over_an_effect();
+    app.model.effect = None;
+    app.resume = Some(remembered());
+    let before = app.effect_before();
+    if let Some(pk) = &mut app.fx.pick {
+        pk.effect_before = before;
+    }
+    app.write_colour(intent::rgb_val([0, 200, 0]), Phase::Click);
+    assert_eq!(app.prefs.effect, None);
+    assert_eq!(app.resume, None);
+    while rx.try_recv().is_ok() {}
+    app.close_picker(false);
+    assert!(
+        !rx.try_iter().any(|c| matches!(c, Cmd::Effect(_))),
+        "nothing ran, so nothing starts"
+    );
+    assert_eq!(app.model.effect, None);
+    assert_eq!(app.prefs.effect, Some(remembered()));
+    assert_eq!(app.resume, Some(remembered()));
 }
 
 /// Accept, or a press on the marker where it stands, with the colour unchanged writes nothing, so the running effect
