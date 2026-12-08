@@ -798,3 +798,321 @@ fn an_unplug_and_a_replug_are_noticed_without_a_write() {
     thread.join().unwrap();
     assert_eq!(writes.load(Ordering::SeqCst), 0, "the check writes nothing");
 }
+
+fn output_write(to: Output) -> Cmd {
+    Cmd::Write(Write {
+        setting: Setting::Output,
+        val: Val::Int(i64::from(to == Output::Headphones)),
+        target: Target::Hid(Action::SetOutput(to)),
+    })
+}
+
+fn settings(q: &Queue) -> Vec<Setting> {
+    q.writes.iter().map(|w| w.setting).collect()
+}
+
+#[test]
+fn no_write_is_merged_across_an_output_switch() {
+    // Headphones, an EQ edit, then Speakers: the EQ stays between the two switches.
+    let mut q = Queue::default();
+    q.add(output_write(Output::Headphones));
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(output_write(Output::Speakers));
+    assert_eq!(
+        settings(&q),
+        [Setting::Output, Setting::Eq, Setting::Output]
+    );
+    // a write before a switch is not replaced by one after it
+    let mut q = Queue::default();
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(output_write(Output::Headphones));
+    q.add(w(Setting::Eq, Val::On(false)));
+    assert_eq!(settings(&q), [Setting::Eq, Setting::Output, Setting::Eq]);
+    assert_eq!(q.writes[0].val, Val::On(true));
+    // after the last switch writes still merge, and back-to-back switches are one
+    q.add(w(Setting::Eq, Val::On(true)));
+    assert_eq!(settings(&q), [Setting::Eq, Setting::Output, Setting::Eq]);
+    let mut q = Queue::default();
+    q.add(output_write(Output::Headphones));
+    q.add(output_write(Output::Speakers));
+    assert_eq!(settings(&q), [Setting::Output]);
+    assert_eq!(
+        q.writes[0].target,
+        Target::Hid(Action::SetOutput(Output::Speakers))
+    );
+}
+
+#[test]
+fn a_turn_is_split_after_each_output_switch() {
+    let mut q = Queue::default();
+    q.add(output_write(Output::Headphones));
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(output_write(Output::Speakers));
+    q.add(w(Setting::Sbx, Val::On(true)));
+    q.add(Cmd::Read { user: true });
+    let parts = q.split();
+    let got: Vec<Vec<Setting>> = parts.iter().map(settings).collect();
+    assert_eq!(
+        got,
+        [
+            vec![Setting::Output],
+            vec![Setting::Eq],
+            vec![Setting::Output],
+            vec![Setting::Sbx]
+        ]
+    );
+    assert!(parts[3].read && parts[3].user);
+    assert!(parts[..3].iter().all(|p| !p.user && !p.read));
+    // a turn ending on a switch has no empty part after it
+    let mut q = Queue::default();
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(output_write(Output::Speakers));
+    assert_eq!(q.split().len(), 2);
+}
+
+/// A G6 that keeps the output and the EQ it is sent, and records the EQ each switch left behind (the per-output
+/// memory's view).
+struct Outputs {
+    output: Output,
+    eq: bool,
+    kept: Vec<(Output, bool)>,
+}
+
+impl Device for Outputs {
+    fn send(&mut self, w: &Write, _r: &[HidReport]) -> Result<(), String> {
+        match &w.target {
+            Target::Hid(Action::SetOutput(o)) => self.output = *o,
+            Target::Hid(_) => self.eq = w.val == Val::On(true),
+            Target::Os(_) => {}
+        }
+        Ok(())
+    }
+    fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<DeviceStatus, String> {
+        let mut s = sample::live_status();
+        s.output = Some(self.output.name().into());
+        Ok(s)
+    }
+    fn mixer(&mut self) -> Option<MixerView> {
+        None
+    }
+    fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_frames(&mut self) {}
+    fn output_memory(&mut self, _before: &DeviceStatus, _target: Output) -> Option<OutputSettings> {
+        self.kept.push((self.output, self.eq));
+        None
+    }
+}
+
+#[test]
+fn an_eq_edit_between_two_switches_is_kept_for_the_output_it_was_made_on() {
+    let mut dev = Outputs {
+        output: Output::Speakers,
+        eq: false,
+        kept: Vec::new(),
+    };
+    let mut q = Queue::default();
+    q.add(output_write(Output::Headphones));
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(output_write(Output::Speakers));
+    let results: Vec<ReadResult> = q.split().iter().map(|p| serve(&mut dev, p)).collect();
+    assert_eq!(results.len(), 3);
+    // the second switch left Headphones with the EQ on, not Speakers
+    assert_eq!(
+        dev.kept,
+        [(Output::Speakers, false), (Output::Headphones, true)]
+    );
+    assert_eq!(dev.output, Output::Speakers);
+}
+
+/// A G6 that answers nothing for its first reads after a write, as one settling after an output switch can.
+struct Silent {
+    failing: usize,
+    reads: usize,
+}
+
+impl Device for Silent {
+    fn send(&mut self, _w: &Write, _r: &[HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<DeviceStatus, String> {
+        self.reads += 1;
+        if self.reads <= self.failing {
+            status_of(DeviceStatus::default())
+        } else {
+            Ok(sample::live_status())
+        }
+    }
+    fn mixer(&mut self) -> Option<MixerView> {
+        None
+    }
+    fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_frames(&mut self) {}
+}
+
+#[test]
+fn a_read_back_that_failed_after_a_write_is_read_again() {
+    let mut dev = Silent {
+        failing: 2,
+        reads: 0,
+    };
+    let r = serve(&mut dev, &switch_to_headphones());
+    assert_eq!(dev.reads, 3);
+    assert!(r.status.is_ok());
+    // a read alone is not retried
+    let mut dev = Silent {
+        failing: 1,
+        reads: 0,
+    };
+    let mut q = Queue::default();
+    q.add(Cmd::Read { user: false });
+    assert!(serve(&mut dev, &q).status.is_err());
+    assert_eq!(dev.reads, 1);
+}
+
+/// A G6 that stays listed while its reads fail at first, and whose lighting frames fail.
+struct Listed {
+    failing: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Device for Listed {
+    fn send(&mut self, _w: &Write, _r: &[HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<DeviceStatus, String> {
+        let left = self.failing.load(Ordering::SeqCst);
+        if left > 0 {
+            self.failing.store(left - 1, Ordering::SeqCst);
+            Err("no answer".into())
+        } else {
+            Ok(sample::live_status())
+        }
+    }
+    fn mixer(&mut self) -> Option<MixerView> {
+        None
+    }
+    fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+        Err("gone".into())
+    }
+    fn end_frames(&mut self) {}
+    fn present(&mut self) -> Option<bool> {
+        Some(true)
+    }
+}
+
+#[test]
+fn a_listed_g6_whose_read_failed_is_read_again() {
+    let failing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (cmds, rx) = mpsc::channel::<Cmd>();
+    let (res_tx, results) = mpsc::channel::<ReadResult>();
+    let mut dev = Listed {
+        failing: Arc::clone(&failing),
+    };
+    let thread = thread::spawn(move || {
+        run(&mut dev, &rx, &Peak::default(), &mut |r| {
+            let _ = res_tx.send(r);
+        });
+    });
+    cmds.send(Cmd::Read { user: false }).unwrap();
+    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
+    // the effect's frame fails and so does the read with it: the presence state must see that read
+    failing.store(1, Ordering::SeqCst);
+    cmds.send(Cmd::Effect(cycle())).unwrap();
+    let ended = results.recv_timeout(LONG).unwrap();
+    assert!(ended.effect_ended.is_some());
+    assert!(ended.status.is_err());
+    // still listed, so a recovery read follows without being asked
+    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
+    assert!(results.recv_timeout(PRESENCE_EVERY * 5).is_err());
+    drop(cmds);
+    thread.join().unwrap();
+}
+
+/// A G6 that answers nothing (or isn't found), and the window starts closing once `close_after` writes went out.
+struct Closing {
+    sent: Vec<Setting>,
+    reads: usize,
+    close_after: usize,
+    no_device: bool,
+}
+
+impl Device for Closing {
+    fn send(&mut self, w: &Write, _r: &[HidReport]) -> Result<(), String> {
+        self.sent.push(w.setting);
+        Ok(())
+    }
+    fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<DeviceStatus, String> {
+        self.reads += 1;
+        if self.no_device {
+            Err(NO_DEVICE.into())
+        } else {
+            Err(NO_ANSWER.into())
+        }
+    }
+    fn mixer(&mut self) -> Option<MixerView> {
+        None
+    }
+    fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_frames(&mut self) {}
+    fn leaving(&self) -> bool {
+        self.sent.len() >= self.close_after
+    }
+}
+
+#[test]
+fn a_closing_window_stops_the_turn_short() {
+    let mut dev = Closing {
+        sent: Vec::new(),
+        reads: 0,
+        close_after: 1,
+        no_device: false,
+    };
+    let mut q = Queue::default();
+    q.add(w(Setting::Eq, Val::On(true)));
+    q.add(w(Setting::Sbx, Val::On(true)));
+    q.add(output_write(Output::Headphones));
+    q.add(w(Setting::Eq, Val::On(false)));
+    let mut got = Vec::new();
+    serve_parts(&mut dev, q, &mut |r| got.push(r));
+    // the first write went, the second is refused unsent, the read is not retried and no later part is served
+    assert_eq!(dev.sent, [Setting::Eq]);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].writes[1].result, Err(NOT_SENT_LEAVING.into()));
+    assert_eq!(dev.reads, 1);
+}
+
+#[test]
+fn a_read_back_that_found_no_g6_is_not_read_again() {
+    let mut dev = Closing {
+        sent: Vec::new(),
+        reads: 0,
+        close_after: usize::MAX,
+        no_device: true,
+    };
+    let mut q = Queue::default();
+    q.add(w(Setting::Eq, Val::On(true)));
+    assert!(serve(&mut dev, &q).status.is_err());
+    assert_eq!(dev.reads, 1);
+    // one where the G6 said nothing is
+    dev.no_device = false;
+    dev.reads = 0;
+    let _ = serve(&mut dev, &q);
+    assert_eq!(dev.reads, 1 + SETTLE_TRIES);
+}

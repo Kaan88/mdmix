@@ -126,7 +126,7 @@ impl App {
 
     /// Hides the window into the icon. macOS: a full-screen window leaves full screen first (a hidden one would
     /// leave an empty Space behind).
-    pub(super) fn hide_window(&self) {
+    pub(super) fn hide_window(&mut self) {
         if let Some(w) = &self.window {
             #[cfg(target_os = "macos")]
             if w.fullscreen().is_some() {
@@ -134,6 +134,9 @@ impl App {
             }
             w.set_visible(false);
         }
+        // Hidden, the meter stops polling (unless the Music effect follows the level).
+        self.hidden = true;
+        self.sync_meter();
     }
 
     /// [`App::icon_shown`] after asking the system again (Windows: Explorer may have taken the icon late).
@@ -248,6 +251,7 @@ impl App {
     /// Shows the window (from the tray), in front.
     pub(super) fn show_window(&mut self) {
         self.start_hidden = false;
+        self.hidden = false;
         if let Some(w) = &self.window {
             // macOS: out of the Dock before it is shown and focused; a focus the system doesn't give at once is asked
             // again when the window is back (`App::refocus`).
@@ -265,6 +269,7 @@ impl App {
                 w.focus_window();
             }
         }
+        self.sync_meter();
         self.redraw();
     }
 

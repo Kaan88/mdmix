@@ -70,7 +70,11 @@ fn a_drag_follows_the_pointer_and_ends_on_release() {
 fn a_finished_read_clears_an_effect_the_worker_stopped() {
     let mut m = crate::sample::Sample::Busy.model();
     assert_eq!(m.effect, Some(Effect::Music));
-    let t = effect_after_read(&mut m, Some("Music stopped: the G6 went away.".into()));
+    let t = effect_after_read(
+        &mut m,
+        Some("Music stopped: the G6 went away.".into()),
+        true,
+    );
     assert_eq!(m.effect, None);
     assert_eq!(
         t.map(|t| t.text).as_deref(),
@@ -78,12 +82,40 @@ fn a_finished_read_clears_an_effect_the_worker_stopped() {
     );
     // A read that says nothing about the effect leaves it running.
     let mut m = crate::sample::Sample::Busy.model();
-    assert!(effect_after_read(&mut m, None).is_none());
+    assert!(effect_after_read(&mut m, None, true).is_none());
     assert_eq!(m.effect, Some(Effect::Music));
     // The G6 away: the effect goes with it, and no toast is made over the banner.
     m.conn = Conn::Away("No G6 could be found.".into());
-    assert!(effect_after_read(&mut m, None).is_none());
+    // ...but not from a read-back that is not the turn's last, or one after writes the G6 all took
+    assert!(effect_after_read(&mut m, None, false).is_none());
+    assert_eq!(m.effect, Some(Effect::Music));
+    assert!(effect_after_read(&mut m, None, true).is_none());
     assert_eq!(m.effect, None);
+}
+
+#[test]
+fn only_a_last_read_back_with_a_write_unsent_may_end_the_effect() {
+    use crate::worker::WriteOutcome;
+    let out = |result: Result<(), String>| WriteOutcome {
+        setting: Setting::Sbx,
+        val: Val::On(true),
+        result,
+    };
+    let mut r = ReadResult {
+        user: false,
+        status: Err("gone".into()),
+        mixer: None,
+        writes: Vec::new(),
+        effect_ended: None,
+        more: false,
+    };
+    assert!(r.may_end_effect(), "a plain read");
+    r.writes = vec![out(Ok(()))];
+    assert!(!r.may_end_effect(), "every HID write went out");
+    r.writes = vec![out(Err("gone".into()))];
+    assert!(r.may_end_effect());
+    r.more = true;
+    assert!(!r.may_end_effect(), "more of the turn follows");
 }
 
 // ---- a press the window lost ----
@@ -514,6 +546,7 @@ fn first_read(light: Option<bool>) -> ReadResult {
         mixer: None,
         writes: Vec::new(),
         effect_ended: None,
+        more: false,
     }
 }
 
@@ -1002,6 +1035,44 @@ fn a_dropdown_chooses_only_for_a_press_that_began_on_its_list() {
     app.released_at(x, y);
     assert!(app.fx.menu.is_some());
     assert!(rx.try_recv().is_err() && app.desk.pending.is_empty());
+}
+
+/// Hidden into the tray, a window is not on screen and the meter stops polling, unless the Music effect follows the
+/// level; shown again, it is back on screen.
+#[test]
+fn a_window_hidden_in_the_tray_polls_no_level_unless_music_runs() {
+    let (mut app, _rx) = test_app();
+    app.page = Page::Mixer;
+    app.drawn_once = true;
+    assert!(app.on_screen());
+    app.hide_window();
+    assert!(!app.on_screen());
+    assert!(!app.meter_seen());
+    assert!(!app.levels.running());
+    // Music follows the level wherever the window is, hidden too
+    app.model.effect = Some(Effect::Music);
+    app.sync_meter();
+    assert!(app.levels.running());
+    app.model.effect = None;
+    app.sync_meter();
+    assert!(!app.levels.running());
+    app.show_window();
+    assert!(app.on_screen());
+}
+
+/// The macOS one-copy lock: a second claim on the same folder is refused while the first is held, and taken once it
+/// is let go.
+#[test]
+fn the_instance_lock_admits_one_copy_at_a_time() {
+    let dir = std::env::temp_dir().join(format!("g6-gui-lock-test-{}", std::process::id()));
+    let first = instance_lock(&dir)
+        .expect("the first copy")
+        .expect("a lock");
+    assert!(instance_lock(&dir).is_err(), "a second copy is refused");
+    drop(first);
+    let again = instance_lock(&dir).expect("free again").expect("a lock");
+    drop(again);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---- the colour picker's writes ----

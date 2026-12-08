@@ -3,7 +3,7 @@
 use super::*;
 use crate::intent::OsWrite;
 use crate::sample::Sample;
-use crate::worker::{Device, Queue, serve};
+use crate::worker::{Device, Queue, serve, serve_parts};
 use std::collections::HashSet;
 
 use g6_proto::wire::HidReport;
@@ -21,10 +21,15 @@ struct Fake {
     gone: bool,
     /// Reads fail (the HID interface is gone) while Windows' mixer still takes writes.
     read_gone: bool,
+    /// The next reads fail outright, as they can while the G6 settles after a switch.
+    failed_reads: usize,
     /// The next reads leave the output out, as the G6 does while it settles after a switch.
     silent_output: usize,
     /// The next reads answer the other output, as a G6 settling after a write might.
     wrong_output: usize,
+    /// The per-output memory: an output switch keeps the EQ of the output it leaves and puts back the one kept for
+    /// the output it enters, as the real switch does through `output_memory`. Off unless a test turns it on.
+    memory: Option<std::collections::HashMap<String, Val>>,
 }
 
 impl Fake {
@@ -39,8 +44,10 @@ impl Fake {
             stubborn: false,
             gone: false,
             read_gone: false,
+            failed_reads: 0,
             silent_output: 0,
             wrong_output: 0,
+            memory: None,
         }
     }
 
@@ -64,6 +71,21 @@ impl Device for Fake {
         self.writes.push((w.setting, w.val));
         if !self.stubborn {
             let mut m = Model::with_status(self.status.clone(), self.mixer.clone());
+            if w.setting == Setting::Output
+                && let Some(mem) = self.memory.as_mut()
+            {
+                let leaving = m.status.output.clone().unwrap_or_default();
+                if let Some(eq) = Setting::Eq.current(&m) {
+                    mem.insert(leaving, eq);
+                }
+                w.setting.put(w.val, &mut m);
+                let entering = m.status.output.clone().unwrap_or_default();
+                if let Some(eq) = mem.get(&entering).copied() {
+                    Setting::Eq.put(eq, &mut m);
+                }
+                self.status = m.status;
+                return Ok(());
+            }
             w.setting.put(w.val, &mut m);
             self.status = m.status;
         }
@@ -87,7 +109,10 @@ impl Device for Fake {
     }
     fn end_frames(&mut self) {}
     fn read(&mut self) -> Result<DeviceStatus, String> {
-        if self.gone || self.read_gone {
+        if self.failed_reads > 0 {
+            self.failed_reads -= 1;
+            Err("The G6 was found but did not answer.".into())
+        } else if self.gone || self.read_gone {
             Err("No G6 could be found.".into())
         } else {
             let mut s = self.status.clone();
@@ -144,8 +169,15 @@ impl Rig {
         for c in cmds {
             q.add(c);
         }
-        let r = serve(&mut self.dev, &q);
-        self.toast = self.desk.reconcile(&mut self.m, r, self.t).map(|t| t.text);
+        // Part by part, as the worker serves a turn; the last toast made is the one left showing.
+        let mut results = Vec::new();
+        serve_parts(&mut self.dev, q, &mut |r| results.push(r));
+        self.toast = None;
+        for r in results {
+            if let Some(t) = self.desk.reconcile(&mut self.m, r, self.t) {
+                self.toast = Some(t.text);
+            }
+        }
     }
 
     fn act(&mut self, s: Setting, v: Val, phase: Phase) -> Option<Cmd> {
@@ -220,6 +252,7 @@ fn a_read_that_leaves_values_out_is_read_again_quietly() {
         mixer: None,
         writes: Vec::new(),
         effect_ended: None,
+        more: false,
     };
     let full = m.status.clone();
     let partial = DeviceStatus {
@@ -267,6 +300,7 @@ fn follow_up_reads_wait_for_an_effect_and_one_goes_when_it_stops() {
         mixer: None,
         writes: Vec::new(),
         effect_ended: None,
+        more: false,
     };
     // The effect runs, then a read leaves a value out: a refresh is scheduled but never asked for.
     assert_eq!(desk.hold_reads(true), None);
@@ -1975,4 +2009,123 @@ fn a_quick_pick_colour_is_the_cli_write_for_lighting_rgb() {
     );
     assert_eq!(rig.m.colour, Some([12, 34, 56]));
     assert_eq!(Setting::Colour.text(rgb_val([12, 34, 56])), "#0c2238");
+}
+
+#[test]
+fn a_sent_write_whose_read_back_failed_stays_pending_and_settles() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.m.status.sbx_enabled, Some(true));
+    // every read of the turn fails, the worker's retries included
+    rig.dev.failed_reads = 10;
+    rig.click(Setting::Sbx, Val::On(false));
+    assert_eq!(rig.dev.writes, [(Setting::Sbx, Val::On(false))]);
+    assert_eq!(rig.toast, None, "nothing is said yet");
+    assert!(rig.desk.pending.contains_key(&Setting::Sbx));
+    // a follow-up read that fails too keeps it waiting
+    rig.dev.failed_reads = 1;
+    rig.later(1000);
+    assert!(rig.follow());
+    assert_eq!(rig.toast, None);
+    assert!(rig.desk.pending.contains_key(&Setting::Sbx));
+    // the next one answers
+    rig.dev.failed_reads = 0;
+    rig.later(2000);
+    assert!(rig.follow());
+    assert_eq!(
+        rig.toast.as_deref(),
+        Some("SBX turned off. Ctrl+Z undoes it.")
+    );
+    assert!(rig.desk.pending.is_empty());
+    assert!(matches!(rig.m.conn, Conn::Connected));
+}
+
+#[test]
+fn a_sent_write_never_confirmed_is_not_called_unmade() {
+    let mut rig = Rig::new();
+    rig.dev.failed_reads = usize::MAX;
+    rig.click(Setting::Sbx, Val::On(false));
+    for gap in [1000, 2000, 4000] {
+        rig.later(gap);
+        assert!(rig.follow());
+        assert_eq!(rig.toast, None);
+    }
+    rig.later(1000);
+    let t = rig.desk.timed_out(&mut rig.m, rig.t).expect("one toast");
+    assert!(!t.text.contains("not made"), "{}", t.text);
+    assert!(t.text.contains("hasn't confirmed"), "{}", t.text);
+}
+
+#[test]
+fn a_failed_g6_read_still_takes_the_fresh_mixer() {
+    let mut rig = Rig::new();
+    rig.dev.read_gone = true;
+    let s = Setting::MasterVolume;
+    rig.click(s, Val::Int(42));
+    assert_eq!(rig.m.mixer, rig.dev.mixer);
+    assert_eq!(s.current(&rig.m), Some(Val::Int(42)));
+    let mut m = Model::with_status(Sample::Busy.model().status, None);
+    m.apply(Err("gone".into()), Some(crate::sample::busy_mixer()));
+    assert_eq!(m.mixer, Some(crate::sample::busy_mixer()));
+}
+
+#[test]
+fn an_eq_edit_between_two_switches_settles_on_the_output_it_was_made_on() {
+    let mut rig = Rig::new();
+    rig.dev.memory = Some(Default::default());
+    rig.dev.status.output = Some("Speakers".into());
+    rig.m.status.output = Some("Speakers".into());
+    let eq = Setting::Eq.current(&rig.m).expect("the EQ is read");
+    let Val::On(on) = eq else { panic!("a switch") };
+    // Headphones, the EQ flipped there, then Speakers again: one turn
+    let cmds = [
+        rig.act(Setting::Output, Val::Int(1), Phase::Click),
+        rig.act(Setting::Eq, Val::On(!on), Phase::Click),
+        rig.act(Setting::Output, Val::Int(0), Phase::Click),
+    ];
+    rig.run(cmds.into_iter().flatten().collect());
+    let toast = rig.toast.clone().unwrap_or_default();
+    assert!(!toast.contains("not"), "{toast}");
+    assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
+    // Speakers has its own EQ back, and Headphones kept the edit
+    assert_eq!(Setting::Eq.current(&rig.m), Some(eq));
+    let mem = rig.dev.memory.as_ref().unwrap();
+    assert_eq!(mem.get("Headphones"), Some(&Val::On(!on)));
+}
+
+#[test]
+fn writes_after_a_failed_output_switch_are_not_sent_and_the_switch_is_reported() {
+    let mut rig = Rig::new();
+    rig.dev.status.output = Some("Speakers".into());
+    rig.m.status.output = Some("Speakers".into());
+    let Some(Val::On(on)) = Setting::Eq.current(&rig.m) else {
+        panic!("a switch")
+    };
+    let cmds = [
+        rig.act(Setting::Output, Val::Int(1), Phase::Click),
+        rig.act(Setting::Eq, Val::On(!on), Phase::Click),
+        rig.act(Setting::Output, Val::Int(0), Phase::Click),
+    ];
+    // the switch is refused: the EQ meant for Headphones must not go to Speakers
+    rig.dev.refuse = true;
+    let mut results = Vec::new();
+    let mut q = Queue::default();
+    for c in cmds.into_iter().flatten() {
+        q.add(c);
+    }
+    serve_parts(&mut rig.dev, q, &mut |r| results.push(r));
+    assert_eq!(results.len(), 3);
+    for r in &results[1..] {
+        assert_eq!(
+            r.writes[0].result,
+            Err(crate::worker::NOT_SENT_SWITCH.into())
+        );
+    }
+    assert!(rig.dev.writes.is_empty());
+    // the switch's failure is said even though a newer output is already waiting
+    let first = results.remove(0);
+    let t = rig
+        .desk
+        .reconcile(&mut rig.m, first, rig.t)
+        .expect("a toast");
+    assert!(t.text.starts_with("Output was not changed"), "{}", t.text);
 }

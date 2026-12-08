@@ -207,10 +207,11 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     let Some(instance) = claim_single_instance() else {
         return 0;
     };
+    // Held until this function returns: the lock goes with the process.
     #[cfg(target_os = "macos")]
-    if !claim_single_instance_macos() {
+    let Some(_instance_lock) = claim_single_instance_macos() else {
         return 0;
-    }
+    };
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {
@@ -337,6 +338,8 @@ struct App {
     /// The window's state as the meter decides on it: a minimised or occluded window polls no level.
     minimized: bool,
     occluded: bool,
+    /// Hidden into the tray or menu bar (closed or minimised to it): a window nobody can see polls no level either.
+    hidden: bool,
     /// Motion: the animator and what is kept while it leaves (the toasts' texts, the tooltip's last anchor, the closed
     /// dialog, an open dropdown).
     fx: Fx,
@@ -419,6 +422,7 @@ impl App {
             levels,
             meters: Meters::none(),
             minimized: false,
+            hidden: false,
             occluded: false,
             fx: Fx::new(),
             clock: SystemClock,
@@ -506,16 +510,17 @@ impl App {
 
     /// Whether the meter's readings are on screen: the Mixer page of a window there for a person to see.
     fn meter_seen(&self) -> bool {
-        self.page == Page::Mixer
-            && self.window.is_some()
-            && self.drawn_once
-            && !self.minimized
-            && !self.occluded
+        self.page == Page::Mixer && self.window.is_some() && self.on_screen()
+    }
+
+    /// Whether a window there would be on screen: drawn, and neither minimised, covered nor hidden in the tray.
+    fn on_screen(&self) -> bool {
+        self.drawn_once && !self.minimized && !self.occluded && !self.hidden && !self.start_hidden
     }
 
     /// Starts or stops the live playback meter: it runs on the Mixer page of a window that is there for a person to
     /// see, and for as long as the Music effect runs (it follows the level on any page). Called on a page switch, a
-    /// minimise/restore, an occlusion, when the effect changes, and after each frame while the window first appears;
+    /// minimise/restore, an occlusion, a hide into the tray and a show from it, when the effect changes, and after each frame while the window first appears;
     /// it sends nothing when the answer hasn't changed.
     fn sync_meter(&mut self) {
         // The quiet re-reads wait while an effect streams, and the one they skipped goes when it stops.
@@ -708,8 +713,10 @@ impl App {
 /// What a finished read says about the lighting effect: a G6 that went away takes the effect with it (the worker
 /// stops streaming frames it can't send), and the worker may also have stopped the effect itself, with the words for
 /// a toast. `None` leaves the effect as it is.
-fn effect_after_read(model: &mut Model, ended: Option<String>) -> Option<Toast> {
-    if matches!(model.conn, Conn::Away(_)) {
+/// `may_end` is [`ReadResult::may_end_effect`]: a G6 shown away by a read-back that is not the turn's last, or after
+/// writes it all took, leaves the effect running.
+fn effect_after_read(model: &mut Model, ended: Option<String>, may_end: bool) -> Option<Toast> {
+    if may_end && matches!(model.conn, Conn::Away(_)) {
         model.effect = None;
         return None;
     }
@@ -745,14 +752,60 @@ fn claim_single_instance() -> Option<mdshared_app::single_mutex::Guard> {
     None
 }
 
-/// macOS: the hook for one running copy. Opening the bundle again starts no second copy (LaunchServices sends the
-/// running one a reopen, which `open_documents::on_reopen` answers by showing the window); only a start by path, from
-/// a terminal, runs a second one. Until the toolkit's macOS single-instance module lands, every start runs: then this
-/// asks it, hands the running copy its reopen, and answers false to end this start. Not `mdshared_app::single`, which
-/// listens on TCP.
+/// macOS: one running copy per user. Opening the bundle again starts no second copy (LaunchServices sends the
+/// running one a reopen, which `open_documents::on_reopen` answers by showing the window); a start by path, from a
+/// terminal, would run a second one, so the first copy holds a lock on a file in the data folder for as long as it
+/// runs (`flock`, through `File::try_lock`; the system lets it go when the process ends, crash or not). `None` when
+/// another copy holds it: it was handed this start (a bundle is reopened, which shows its window) and this start
+/// ends. A lock that can't be taken for another reason (no data folder) lets the start run without one.
+/// Not `mdshared_app::single`, which listens on TCP.
+///
+/// Untested on a Mac so far: a second start while the first is still starting (before its event loop answers a
+/// reopen), a start from outside a bundle (it just ends), and the first copy quitting while a second waits.
 #[cfg(target_os = "macos")]
-fn claim_single_instance_macos() -> bool {
-    true
+fn claim_single_instance_macos() -> Option<Option<std::fs::File>> {
+    let Some(dir) = g6_device::data_dir() else {
+        return Some(None);
+    };
+    match instance_lock(&dir) {
+        Ok(lock) => Some(lock),
+        Err(()) => {
+            eprintln!("g6-gui: already running; handing over to the running copy");
+            // The bundle this copy runs from, reopened: LaunchServices hands the running copy the reopen.
+            let bundle = std::env::current_exe().ok().and_then(|exe| {
+                exe.ancestors()
+                    .find(|p| p.extension().is_some_and(|e| e == "app"))
+                    .map(std::path::Path::to_path_buf)
+            });
+            if let Some(b) = bundle {
+                // Spawned, not waited for: this start ends at once, and `open` is not held up by it.
+                let _ = std::process::Command::new("/usr/bin/open").arg(b).spawn();
+            }
+            None
+        }
+    }
+}
+
+/// The lock file of [`claim_single_instance_macos`] in `dir`, locked. `Err` when another process holds it; `Ok(None)`
+/// when it could not be made or locked for another reason.
+#[cfg(any(target_os = "macos", test))]
+fn instance_lock(dir: &std::path::Path) -> Result<Option<std::fs::File>, ()> {
+    if std::fs::create_dir_all(dir).is_err() {
+        return Ok(None);
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("instance.lock"))
+    else {
+        return Ok(None);
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(()),
+        Err(std::fs::TryLockError::Error(_)) => Ok(None),
+    }
 }
 
 #[cfg(windows)]
