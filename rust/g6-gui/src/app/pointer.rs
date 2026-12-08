@@ -144,6 +144,18 @@ impl App {
         }
     }
 
+    /// Sends what the desk's tick released (a throttled value that waited out its time). A colour that goes while the
+    /// picker is open is the picker's: it is recorded as sent, so a cancel puts the colour from before the open back.
+    pub(super) fn send_ticked(&mut self, cmd: Cmd) {
+        if let Cmd::Write(w) = &cmd
+            && w.setting == Setting::Colour
+            && let Some(pk) = &mut self.fx.pick
+        {
+            pk.sent = Some(w.val);
+        }
+        self.send(cmd);
+    }
+
     /// Closes the colour picker. Accepting keeps the colour, sending it when the last one did not go; anything else is
     /// a cancel: the colour from before the open is written back, if something was written during this open.
     pub(super) fn close_picker(&mut self, accept: bool) {

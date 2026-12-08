@@ -1026,3 +1026,37 @@ fn a_picked_colour_stops_the_running_effect_and_forgets_it() {
     assert_eq!(app.prefs.effect, None);
     assert_eq!(app.fx.pick.as_ref().and_then(|pk| pk.sent), Some(v));
 }
+
+/// A colour the desk's tick releases while the picker is open counts as sent. A drag that went out on another colour,
+/// then on the colour from before the open, then held a third colour back for the throttle that the tick sent: a
+/// cancel puts the colour from before the open back (it went out last as the picker knew it, but not as the G6 has it).
+#[test]
+fn a_cancel_puts_back_a_colour_the_tick_sent() {
+    let (mut app, rx) = picker_over_an_effect();
+    let original = intent::rgb_val([12, 34, 56]);
+    let a = intent::rgb_val([1, 1, 1]);
+    let b = intent::rgb_val([200, 10, 10]);
+    let sent = |app: &App| app.fx.pick.as_ref().and_then(|pk| pk.sent);
+    app.write_colour(a, Phase::Drag);
+    assert_eq!(sent(&app), Some(a));
+    std::thread::sleep(crate::desk::THROTTLE);
+    app.write_colour(original, Phase::Drag);
+    assert_eq!(sent(&app), Some(original));
+    app.write_colour(b, Phase::Drag);
+    assert_eq!(sent(&app), Some(original), "b waits for the throttle");
+    while rx.try_recv().is_ok() {}
+    let later = Instant::now() + crate::desk::THROTTLE * 2;
+    let cmd = app
+        .desk
+        .tick(&app.model, later)
+        .expect("the waiting colour");
+    app.send_ticked(cmd);
+    assert!(matches!(rx.try_recv(), Ok(Cmd::Write(w)) if w.val == b));
+    assert_eq!(sent(&app), Some(b));
+    app.close_picker(false);
+    let back: Vec<Cmd> = rx.try_iter().collect();
+    assert!(
+        matches!(back.as_slice(), [Cmd::Write(w)] if w.setting == Setting::Colour && w.val == original),
+        "{back:?}"
+    );
+}
