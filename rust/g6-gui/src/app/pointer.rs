@@ -174,7 +174,7 @@ impl App {
         let in_hand = self.desk.dragging() == Some(Setting::Colour);
         let write = pick::on_close(pk.sent, pk.colour(), pk.original, accept, in_hand);
         // A drag left in hand must not send its waiting value after the fact: it would overwrite what goes now.
-        self.desk.abandon(Setting::Colour);
+        self.desk.abandon(Setting::Colour, Instant::now());
         if let Some(v) = write {
             self.write_colour(v, if accept { Phase::Release } else { Phase::Click });
         }
