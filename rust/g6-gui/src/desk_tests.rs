@@ -2220,3 +2220,14 @@ fn a_value_waiting_for_its_switch_is_not_dropped_by_a_read_from_before_it() {
     rig.desk.reconcile(&mut rig.m, results.remove(0), rig.t);
     assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
 }
+
+#[test]
+fn the_eq_preset_and_sbx_profile_are_kept_per_output() {
+    let mut m = Sample::Busy.model();
+    m.status.output = Some("Speakers".into());
+    let d = Desk::default();
+    for s in [Setting::EqPreset, Setting::SbxProfile, Setting::Eq] {
+        assert_eq!(d.sent_on(&m, s), Some(Output::Speakers), "{s:?}");
+    }
+    assert_eq!(d.sent_on(&m, Setting::MicBoost), None);
+}

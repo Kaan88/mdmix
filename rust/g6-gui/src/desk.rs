@@ -878,11 +878,18 @@ impl Desk {
     }
 }
 
-/// The settings the G6 keeps for each output on its own (`g6_proto::memory`): the SBX switches and the EQ.
+/// The settings the G6 keeps for each output on its own (`g6_proto::memory`): the SBX switches and the EQ, and the
+/// EQ preset and SBX profile, which are judged against the read of the output in use.
 fn per_output(s: Setting) -> bool {
     matches!(
         s,
-        Setting::Sbx | Setting::EffectOn(_) | Setting::Eq | Setting::EqPreamp | Setting::EqBand(_)
+        Setting::Sbx
+            | Setting::EffectOn(_)
+            | Setting::Eq
+            | Setting::EqPreset
+            | Setting::EqPreamp
+            | Setting::EqBand(_)
+            | Setting::SbxProfile
     )
 }
 
