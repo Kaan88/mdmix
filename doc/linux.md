@@ -15,7 +15,7 @@ Linux yet: the writes are tested with fakes only.
 | Default device, Audio Quality, balance, speaker setup, test sounds, the music-reactive light | Not yet. They say "mdmix does not change this sound setting on Linux yet." In `g6 --help` their heading reads "Default device and balance (Windows, macOS) and test sounds (Windows): not on Linux yet". The checks before the first write cover the values, not the platform, so G6 settings given earlier on the same command line are sent first. Give these options on their own. The music effect is the exception: on every system but Windows it is refused before any write |
 | The window (`g6-gui`) | Built, not run on Linux. It shows the G6's settings, and the volumes, mutes and monitoring (`Os::LINUX`: ALSA, monitoring on). No endpoint gear (format, balance, defaults), no meter. Settings has a Linux page (start at sign-in, the tray options) |
 | Single instance | A lock file, as on macOS (`instance.lock` in `~/.local/share/g6-gui`). A second start ends with a line in the log; it does not bring the first window forward |
-| Start at sign-in | Settings, Linux page, "Start at sign-in": an XDG autostart entry (`~/.config/autostart/mdmix-g6-gui.desktop`, running `g6-gui --tray`), written and read by `g6_osaudio::desktop`. Tested on the entry's text only; the file write and a real sign-in are untried |
+| Start at sign-in | Settings, Linux page, "Start at sign-in": an XDG autostart entry (`~/.config/autostart/mdmix-g6-gui.desktop`, running `g6-gui --tray`), written and read by `g6_osaudio::desktop`. A program path with a double quote or a line break is refused with a message; the entry's program is compared with this one exactly. Tested on the entry's text only; the file write and a real sign-in are untried |
 | Tray icon | **Untried on a Linux panel.** The window makes no tray icon on Linux yet: `g6_osaudio::desktop::Tray` is Windows only, and the toolkit's StatusNotifierItem tray is not wired in. The tray options are shown, but without an icon they keep the window shown: a `--tray` start (start at sign-in with "Start in the tray") opens the window, closing quits, minimising stays on the taskbar (`App::without_icon`, tested). The same fallback covers a panel with no StatusNotifierItem host once the icon is wired |
 | Packages | The release has a tar.gz with `g6`, `g6-gui` and the udev rule (`tools/release-linux.sh`). No AppImage yet |
 
@@ -123,12 +123,19 @@ needed.
 - **Percent** is ALSA's mapped volume, what `alsamixer` and `amixer -M` show: `10^(dB/60)`, scaled so 0 % is the
   lowest step and 100 % the highest (linear in steps for a range of 24 dB or less). It is not Windows' scale: the same
   percentage is not the same level on both systems. A two-channel volume keeps its balance (each channel keeps its
-  distance in steps below the louder one).
+  distance in steps below the louder one). The steps are uneven in percent: a capture volume's 1 dB steps are about
+  4 % apart near the top, so 98 % can read back as 100 %. A read-back within half the control's largest step
+  (`EndpointEntry::percent_slack`; 2 % for the playback master, 3 % for a capture volume) counts as taken, and the
+  window's Undo keeps the value read back.
 - **Writes** go by `numid` (`amixer -c <card> cset numid=N ...`), and each is read back. A write that does not read
-  back as asked is an error naming what ALSA holds.
+  back as asked is an error naming what ALSA holds. One `amixer` took but whose read-back failed says "was sent,
+  but could not be verified" with the reason. A switch that reads no value makes that volume unread (shown as —)
+  rather than unmuted.
+- **No mixer** says why: the window's mixer note shows the reason (no G6 card, `amixer` not found).
 - **The default flag** asks the sound server: `pactl get-default-sink` / `get-default-source`, then the `alsa.card`
-  of that node in `pactl list sinks` / `sources`. Without `pactl` or a server nothing is default. PipeWire
-  watches the hardware mixer, so its own volume follows a write.
+  of that node in `pactl list sinks` / `sources`. Without `pactl` or a server nothing is default. Each `pactl` call
+  gets 3 s; one that hangs is killed and nothing is default. PipeWire watches the hardware mixer, so its own volume
+  follows a write.
 
 ### The clock source that follows Direct mode
 
@@ -139,9 +146,16 @@ on over HID leaves it on 'DSP Clock', and then ALSA refuses 352.8 kHz and higher
   Direct mode goes off (also when S/PDIF-out Direct turns it off), back to 'DSP Clock'. The write is by control
   name and item name, never by index: `amixer -c <card> cset iface=MIXER,name='Speaker Clock Source' '<item>'`.
   It is read back. A clock source that is already right is left alone.
+- Before the write, the clock source is left alone, with an error saying why, when more than one G6 is connected
+  (two G6 cards in ALSA, or two G6s over HID: nothing tells which card goes with the G6 that got Direct mode), or
+  when the G6, asked once more right after the write, reads the opposite Direct mode (it did not take it). An
+  unanswered ask goes ahead. The Direct mode change itself is sent either way.
 - A missing control or a failed write (a busy device, say) is an error that says Direct mode was set but the clock
-  source was not, with `amixer`'s message. In `g6` it stops the run, as any failed write does, and the error ends
-  with the options that were not sent ("Not sent: --eq, --sbx-surround."). In the window it is that write's error.
+  source was not, with `amixer`'s message. A write `amixer` took that could not be read back says the clock source
+  was sent but could not be verified. In `g6` it stops the run, as any failed write does, and the error ends with
+  the options that were not sent ("Not sent: --eq, --sbx-surround.", the lighting store options and the
+  computer's settings included). In the window it is said as it is, apart from the Direct mode write (which went
+  out), and a read-back that fails after it does not replace it.
 - `--dry-run` prints the `amixer` command it would run (it reads the clock source, which writes nothing).
 - `g6 --status` shows `clock source (ALSA)` after Direct mode (`clock_source` in `--json`), with a note when it does
   not match Direct mode.
@@ -165,4 +179,5 @@ Try it (the owner, with sound playing): `g6 --dry-run --playback-direct-mode Ena
 3. **The desktop:** wire the toolkit's StatusNotifierItem tray in and try it on a real panel (KDE, GNOME with the
    AppIndicator extension), and a panel without a host (the window must stay reachable); start at sign-in tried at
    a real sign-in; a hand-over to the running copy (the lock only stops a second one); an AppImage.
-4. **Two G6s:** the ALSA card and the HID device are each the first one found; nothing matches them.
+4. **Two G6s:** the ALSA card and the HID device are each the first one found; nothing matches them. The clock
+   source refuses to follow with two G6s rather than guess.
