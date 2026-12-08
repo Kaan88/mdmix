@@ -11,6 +11,12 @@ rust-version.workspace = true
 name = "g6-gui"
 path = "src/main.rs"
 
+[features]
+# The Linux shadow on the toolkit's client-drawn margin: calls the patched softbuffer's `set_premultiplied_alpha`, so it
+# goes with the `[patch.crates-io]` of the workspace root and mdshared-ui's `client-margin` (Linux). Off: stock crates,
+# KWin's route only.
+client-margin = []
+
 [dependencies]
 g6-proto = { path = "../g6-proto" }
 g6-device = { path = "../g6-device" }

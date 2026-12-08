@@ -297,9 +297,17 @@ struct App {
     worker: Worker,
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
-    /// Linux: the window's drop shadow (KWin's on KDE Wayland), `None` where there is none ([`shadow`]).
+    /// Linux: the window's drop shadow and rounded corners, `None` where there is none ([`shadow`]).
     #[cfg(target_os = "linux")]
     shadow: Option<mdshared_ui::shadow::Shadow>,
+    /// Linux: the window's surface in device px, which on the shadow's client route is the content (`size`) with the
+    /// margin round it.
+    #[cfg(target_os = "linux")]
+    surface_size: (u32, u32),
+    /// Linux: the window was made transparent for a client route, so its content is written with alpha 0xFF even if
+    /// no shadow was attached after.
+    #[cfg(target_os = "linux")]
+    transparent: bool,
     bmp: Bitmap,
     gfx: Gfx,
     frost: Frost,
@@ -405,6 +413,10 @@ impl App {
             surface: None,
             #[cfg(target_os = "linux")]
             shadow: None,
+            #[cfg(target_os = "linux")]
+            surface_size: (0, 0),
+            #[cfg(target_os = "linux")]
+            transparent: false,
             bmp: Bitmap::new(1, 1),
             gfx: Gfx::new(),
             frost: Frost::default(),
@@ -502,6 +514,29 @@ impl App {
     fn sync_shadow(&mut self) {
         if let (Some(s), Some(w)) = (self.shadow.as_mut(), self.window.as_ref()) {
             s.update(w, w.scale_factor(), self.focused);
+        }
+        // the margin may have changed with it: the content's size follows
+        let surface = self.surface_size;
+        self.size = shadow::content_size(self.margin(), surface);
+    }
+
+    /// Linux: the shadow's margin in force, device px (0 without one, or maximized, fullscreen or tiled).
+    #[cfg(target_os = "linux")]
+    fn margin(&self) -> u32 {
+        shadow::margin(self.shadow.as_ref())
+    }
+
+    /// Takes the window's surface size (what winit reports): the content (`size`, what is drawn) is that less the
+    /// shadow's margin on Linux, the surface itself elsewhere.
+    fn set_surface_size(&mut self, s: PhysicalSize<u32>) {
+        #[cfg(target_os = "linux")]
+        {
+            self.surface_size = (s.width, s.height);
+            self.size = shadow::content_size(self.margin(), self.surface_size);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.size = (s.width, s.height);
         }
     }
 
@@ -661,6 +696,11 @@ impl App {
     }
 
     fn present(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.margin() > 0 || self.transparent {
+            self.present_inset();
+            return;
+        }
         let Some(surface) = self.surface.as_mut() else {
             return;
         };
@@ -682,6 +722,48 @@ impl App {
             for area in &self.frost.areas {
                 frost::key_out(key, &mut buffer, w as usize, *area);
             }
+        }
+        let _ = buffer.present();
+    }
+
+    /// Linux, the shadow's client route: the surface is the content with the margin round it. The content goes to
+    /// `content_origin` with alpha 0xFF, then the shadow paints the margin (when it may be stale) and cuts the
+    /// rounded corners (the toolkit's docs/LINUX.md, checklist 2, 3 and 5).
+    #[cfg(target_os = "linux")]
+    fn present_inset(&mut self) {
+        let m = self.margin();
+        let (sw, sh) = self.surface_size;
+        let (cw, _) = self.size;
+        let Some(surface) = self.surface.as_mut() else {
+            return;
+        };
+        let (Some(nw), Some(nh)) = (NonZeroU32::new(sw), NonZeroU32::new(sh)) else {
+            return;
+        };
+        if surface.resize(nw, nh).is_err() {
+            return;
+        }
+        let Ok(mut buffer) = surface.buffer_mut() else {
+            return;
+        };
+        let age = buffer.age();
+        shadow::copy_content(
+            &self.bmp.pixels,
+            cw as usize,
+            &mut buffer,
+            sw as usize,
+            m as usize,
+            true,
+        );
+        if let Some(key) = self.frost.key() {
+            for &(x, y, w, h) in &self.frost.areas {
+                let at = (x + m as usize, y + m as usize, w, h);
+                frost::key_out(key, &mut buffer, sw as usize, at);
+            }
+        }
+        if let Some(s) = self.shadow.as_mut() {
+            s.paint_frame(&mut buffer, sw, sh, age);
+            s.paint_corners(&mut buffer, sw, sh, &self.bmp.pixels, None);
         }
         let _ = buffer.present();
     }
@@ -713,7 +795,18 @@ impl App {
             && !w.is_maximized()
             && w.is_minimized() != Some(true)
         {
-            let s = w.inner_size().to_logical::<f64>(w.scale_factor());
+            // The size the next start asks for: on Wayland's shadow route the content's (the surface is larger by
+            // the margin, and the next start grows its request by it again), on X11's the window's (the window
+            // manager takes the request as the whole window there, not grown); elsewhere they are one.
+            #[cfg(target_os = "linux")]
+            let kept = if self.shadow.as_ref().map(|s| s.kind()) == Some("client-x11") {
+                w.inner_size()
+            } else {
+                PhysicalSize::new(self.size.0, self.size.1)
+            };
+            #[cfg(not(target_os = "linux"))]
+            let kept = w.inner_size();
+            let s = kept.to_logical::<f64>(w.scale_factor());
             let size = (s.width.round() as u32, s.height.round() as u32);
             if size.0 >= prefs::MIN.0 && size.1 >= prefs::MIN.1 {
                 self.prefs.size = Some(size);
@@ -914,7 +1007,11 @@ impl ApplicationHandler<UserEvent> for App {
             attributes.with_undecorated_shadow(true)
         };
         #[cfg(target_os = "linux")]
-        let attributes = shadow::prepare(attributes, event_loop);
+        let attributes = shadow::prepare(attributes, self.prefs.corners, event_loop);
+        #[cfg(target_os = "linux")]
+        {
+            self.transparent = attributes.transparent;
+        }
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Rc::new(w),
             Err(e) => {
@@ -927,16 +1024,22 @@ impl ApplicationHandler<UserEvent> for App {
         window::created(&window);
         #[cfg(target_os = "linux")]
         {
-            self.shadow = shadow::attach(&window);
+            self.shadow = shadow::attach(&window, self.prefs.corners, prefs::MIN);
         }
         self.scale = window.scale_factor() as f32;
         self.maximized = window.is_maximized();
         let s: PhysicalSize<u32> = window.inner_size();
-        self.size = (s.width, s.height);
+        self.set_surface_size(s);
         let surface = softbuffer::Context::new(window.clone())
             .and_then(|c| softbuffer::Surface::new(&c, window.clone()));
         match surface {
-            Ok(s) => self.surface = Some(s),
+            #[allow(unused_mut)]
+            Ok(mut s) => {
+                // The client routes need an alpha channel: the patched softbuffer's call (the toolkit's docs/LINUX.md).
+                #[cfg(all(target_os = "linux", feature = "client-margin"))]
+                s.set_premultiplied_alpha(self.shadow.as_ref().is_some_and(|sh| sh.wants_alpha()));
+                self.surface = Some(s)
+            }
             Err(e) => {
                 crate::log::report(&format!("no surface: {e}"));
                 self.failed = true;
@@ -1006,15 +1109,16 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CloseRequested => self.close_or_hide(event_loop),
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Resized(s) => {
-                self.size = (s.width, s.height);
                 if let Some(w) = &self.window {
                     self.maximized = w.is_maximized();
                 }
+                // A maximize, restore or tile changes the margin: the shadow first, then the content's size.
+                #[cfg(target_os = "linux")]
+                self.sync_shadow();
+                self.set_surface_size(s);
                 self.check_minimized();
                 #[cfg(target_os = "macos")]
                 self.refocus();
-                #[cfg(target_os = "linux")]
-                self.sync_shadow();
                 // A minimised window polls no level; a restored one starts again.
                 self.sync_meter();
                 self.redraw();
@@ -1031,12 +1135,11 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.scale = scale_factor as f32;
-                if let Some(w) = &self.window {
-                    let s = w.inner_size();
-                    self.size = (s.width, s.height);
-                }
                 #[cfg(target_os = "linux")]
                 self.sync_shadow();
+                if let Some(s) = self.window.as_ref().map(|w| w.inner_size()) {
+                    self.set_surface_size(s);
+                }
                 self.redraw();
             }
             WindowEvent::ThemeChanged(t) => {
@@ -1065,10 +1168,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ModifiersChanged(m) => self.mods = Mods::from_winit(m.state()),
             WindowEvent::CursorMoved { position, .. } => {
-                self.pointer_moved(
-                    position.x as f32 / self.scale,
-                    position.y as f32 / self.scale,
-                );
+                // Surface px to content px: on the shadow's resize band negative or past the content (an edge).
+                #[cfg(target_os = "linux")]
+                let (x, y) = shadow::to_content(self.margin(), position.x, position.y);
+                #[cfg(not(target_os = "linux"))]
+                let (x, y) = (position.x, position.y);
+                self.pointer_moved(x as f32 / self.scale, y as f32 / self.scale);
             }
             WindowEvent::CursorLeft { .. } => {
                 self.pointer = None;

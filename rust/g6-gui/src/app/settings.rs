@@ -37,7 +37,14 @@ impl App {
         match id {
             dialog::THEME => self.prefs.theme = Theme::from_index(*i),
             dialog::BACKDROP => self.prefs.backdrop = Backdrop::from_index(*i),
-            dialog::CORNERS => self.prefs.corners = Corners::from_index(*i),
+            dialog::CORNERS => {
+                self.prefs.corners = Corners::from_index(*i);
+                // Linux: the client margin rounds from now on (KWin's route keeps square until the next start).
+                #[cfg(target_os = "linux")]
+                if let Some(s) = self.shadow.as_mut() {
+                    s.set_corners(self.prefs.corners);
+                }
+            }
             dialog::TRAY => {
                 self.prefs.tray = *i == 1;
                 if self.prefs.tray {
