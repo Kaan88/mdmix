@@ -207,10 +207,11 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     let Some(instance) = claim_single_instance() else {
         return 0;
     };
+    // Held until this function returns: the lock goes with the process.
     #[cfg(target_os = "macos")]
-    if !claim_single_instance_macos() {
+    let Some(_instance_lock) = claim_single_instance_macos() else {
         return 0;
-    }
+    };
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(l) => l,
         Err(e) => {
@@ -749,14 +750,56 @@ fn claim_single_instance() -> Option<mdshared_app::single_mutex::Guard> {
     None
 }
 
-/// macOS: the hook for one running copy. Opening the bundle again starts no second copy (LaunchServices sends the
-/// running one a reopen, which `open_documents::on_reopen` answers by showing the window); only a start by path, from
-/// a terminal, runs a second one. Until the toolkit's macOS single-instance module lands, every start runs: then this
-/// asks it, hands the running copy its reopen, and answers false to end this start. Not `mdshared_app::single`, which
-/// listens on TCP.
+/// macOS: one running copy per user. Opening the bundle again starts no second copy (LaunchServices sends the
+/// running one a reopen, which `open_documents::on_reopen` answers by showing the window); a start by path, from a
+/// terminal, would run a second one, so the first copy holds a lock on a file in the data folder for as long as it
+/// runs (`flock`, through `File::try_lock`; the system lets it go when the process ends, crash or not). `None` when
+/// another copy holds it: it was handed this start (a bundle is reopened, which shows its window) and this start
+/// ends. A lock that can't be taken for another reason (no data folder) lets the start run without one.
+/// Not `mdshared_app::single`, which listens on TCP.
 #[cfg(target_os = "macos")]
-fn claim_single_instance_macos() -> bool {
-    true
+fn claim_single_instance_macos() -> Option<Option<std::fs::File>> {
+    let Some(dir) = g6_device::data_dir() else {
+        return Some(None);
+    };
+    match instance_lock(&dir) {
+        Ok(lock) => Some(lock),
+        Err(()) => {
+            eprintln!("g6-gui: already running; handing over to the running copy");
+            // The bundle this copy runs from, reopened: LaunchServices hands the running copy the reopen.
+            let bundle = std::env::current_exe().ok().and_then(|exe| {
+                exe.ancestors()
+                    .find(|p| p.extension().is_some_and(|e| e == "app"))
+                    .map(std::path::Path::to_path_buf)
+            });
+            if let Some(b) = bundle {
+                let _ = std::process::Command::new("/usr/bin/open").arg(b).status();
+            }
+            None
+        }
+    }
+}
+
+/// The lock file of [`claim_single_instance_macos`] in `dir`, locked. `Err` when another process holds it; `Ok(None)`
+/// when it could not be made or locked for another reason.
+#[cfg(any(target_os = "macos", test))]
+fn instance_lock(dir: &std::path::Path) -> Result<Option<std::fs::File>, ()> {
+    if std::fs::create_dir_all(dir).is_err() {
+        return Ok(None);
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("instance.lock"))
+    else {
+        return Ok(None);
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(()),
+        Err(std::fs::TryLockError::Error(_)) => Ok(None),
+    }
 }
 
 #[cfg(windows)]

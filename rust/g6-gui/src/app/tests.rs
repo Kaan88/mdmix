@@ -905,3 +905,18 @@ fn a_window_hidden_in_the_tray_polls_no_level_unless_music_runs() {
     app.show_window();
     assert!(app.on_screen());
 }
+
+/// The macOS one-copy lock: a second claim on the same folder is refused while the first is held, and taken once it
+/// is let go.
+#[test]
+fn the_instance_lock_admits_one_copy_at_a_time() {
+    let dir = std::env::temp_dir().join(format!("g6-gui-lock-test-{}", std::process::id()));
+    let first = instance_lock(&dir)
+        .expect("the first copy")
+        .expect("a lock");
+    assert!(instance_lock(&dir).is_err(), "a second copy is refused");
+    drop(first);
+    let again = instance_lock(&dir).expect("free again").expect("a lock");
+    drop(again);
+    let _ = std::fs::remove_dir_all(&dir);
+}
