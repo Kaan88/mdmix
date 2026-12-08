@@ -701,3 +701,26 @@ fn without_a_meter_music_is_neither_applied_nor_resumed() {
     assert!(resume_cmds(&mut m, saved).is_empty());
     assert_eq!(m.effect, None);
 }
+
+/// A saved profile's effect starts at its saved period; a period the CLI wouldn't take starts the effect's default,
+/// and the same effect already running at that period starts nothing.
+#[test]
+fn a_profile_effect_starts_at_its_saved_period() {
+    let mut m = Sample::Live.model();
+    m.effect = None;
+    let pulsate = Val::Int(effect_index(Some(Effect::Pulsate)) as i64);
+    let period_of = |cmds: &[Cmd]| match cmds {
+        [Cmd::Effect(r)] => r.period,
+        other => panic!("one run: {other:?}"),
+    };
+    let cmds = effect_cmds_at(&mut m, Some([1, 2, 3]), pulsate, Some(0.75));
+    assert_eq!(period_of(&cmds), 0.75);
+    assert_eq!(m.effect_period, Some(0.75));
+    assert!(effect_cmds_at(&mut m, Some([1, 2, 3]), pulsate, Some(0.75)).is_empty());
+    let cmds = effect_cmds_at(&mut m, Some([1, 2, 3]), pulsate, Some(3.0));
+    assert_eq!(period_of(&cmds), 3.0);
+    m.effect = None;
+    let cmds = effect_cmds_at(&mut m, Some([1, 2, 3]), pulsate, Some(f64::NAN));
+    assert_eq!(period_of(&cmds), Effect::Pulsate.default_period());
+    assert_eq!(m.effect_period, None);
+}

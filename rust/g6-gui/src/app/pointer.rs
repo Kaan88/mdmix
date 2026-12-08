@@ -128,27 +128,41 @@ impl App {
         };
         let original = Setting::Colour.current(&self.desk.shown(&self.model));
         let mut pk = ColourPick::open(anchor, pick::rgb_or_fallback(original), original);
+        pk.effect_before = self.effect_before();
         pk.place(popup_area(self.logical()));
         self.fx.pick = Some(pk);
         self.redraw();
     }
 
     /// Sends a colour through the desk, as a click at once, throttled while the pointer holds a marker, and with the
-    /// last value always on release.
+    /// last value always on release. It goes as the Colour row's own change ([`App::intent_sent`]): a running effect
+    /// stops first, and the prefs forget it, so it can't paint over the colour picked.
     pub(super) fn write_colour(&mut self, v: Val, phase: Phase) {
-        match self
-            .desk
-            .intent(&self.model, Setting::Colour, v, phase, Instant::now())
+        if self.intent_sent(Setting::Colour, v, phase)
+            && let Some(pk) = &mut self.fx.pick
         {
-            Ok(Some(cmd)) => {
-                self.send(cmd);
-                if let Some(pk) = &mut self.fx.pick {
-                    pk.sent = Some(v);
-                }
-            }
-            Ok(None) => {}
-            Err(t) => self.say(t),
+            pk.sent = Some(v);
         }
+    }
+
+    /// Sends what the desk's tick released (a throttled value that waited out its time). A colour that goes while the
+    /// picker is open is the picker's: it is recorded as sent, so a cancel puts the colour from before the open back.
+    /// A colour going now stops a running effect first, as one sent at once does ([`App::intent_sent`]).
+    pub(super) fn send_ticked(&mut self, cmd: Cmd) {
+        if let Cmd::Write(w) = &cmd
+            && w.setting == Setting::Colour
+        {
+            let v = w.val;
+            for stop in self.effect_cmds(Setting::Colour, v) {
+                self.send(stop);
+            }
+            self.remember_effect(Setting::Colour, v);
+            self.sync_meter();
+            if let Some(pk) = &mut self.fx.pick {
+                pk.sent = Some(v);
+            }
+        }
+        self.send(cmd);
     }
 
     /// Closes the colour picker. Accepting keeps the colour, sending it when the last one did not go; anything else is
@@ -164,7 +178,35 @@ impl App {
         if let Some(v) = write {
             self.write_colour(v, if accept { Phase::Release } else { Phase::Click });
         }
+        // A cancel after a colour went puts back the effect that colour stopped, at its period, and the prefs' record.
+        if !accept
+            && pk.sent.is_some()
+            && let Some(b) = pk.effect_before
+            && self.model.effect.is_none()
+        {
+            self.model.music_wheel = b.wheel;
+            let colour = self.desk.shown(&self.model).colour;
+            let v = Val::Int(intent::effect_index(Some(b.effect)) as i64);
+            for cmd in intent::effect_cmds_at(&mut self.model, colour, v, b.period) {
+                self.send(cmd);
+            }
+            if self.prefs.effect != b.pref {
+                self.prefs.effect = b.pref;
+                self.prefs.save();
+            }
+            self.sync_meter();
+        }
         self.redraw();
+    }
+
+    /// The effect running now, as [`pick::EffectBefore`] keeps it.
+    pub(super) fn effect_before(&self) -> Option<pick::EffectBefore> {
+        self.model.effect.map(|effect| pick::EffectBefore {
+            effect,
+            period: self.model.effect_period,
+            wheel: self.model.music_wheel,
+            pref: self.prefs.effect,
+        })
     }
 
     /// A press with the colour picker open: it is the picker's on its card; anywhere else the picker closes as a

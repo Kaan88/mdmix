@@ -32,10 +32,21 @@ pub struct ColourPick {
     pub original: Option<Val>,
     /// The last colour sent to the G6 during this open; `None` when nothing was written.
     pub sent: Option<Val>,
+    /// The effect running when the picker opened: a colour sent stops it, and a cancel starts it again.
+    pub effect_before: Option<EffectBefore>,
     /// A key was used since it opened: the part with the focus is ringed.
     ring: bool,
     /// A press in the hex field is selecting its text.
     text_drag: bool,
+}
+
+/// An effect as it ran when the picker opened, and what the prefs remembered of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectBefore {
+    pub effect: g6_proto::effects::Effect,
+    pub period: Option<f64>,
+    pub wheel: bool,
+    pub pref: Option<crate::prefs::SavedEffect>,
 }
 
 /// What a press on the open picker did.
@@ -59,6 +70,7 @@ impl ColourPick {
             cache: Cache::new(),
             original,
             sent: None,
+            effect_before: None,
             ring: false,
             text_drag: false,
         }
