@@ -1210,6 +1210,10 @@ fn controls_on(os: crate::os::Os) -> (HashSet<Setting>, HashSet<Why>) {
     busy.os = os;
     let mut pulsing = busy.clone();
     pulsing.effect = Some(g6_proto::effects::Effect::Pulsate);
+    // Smart Vol on, so its mode's dropdown is live (the busy sample has it off: inert there).
+    if let Some(sbx) = pulsing.status.sbx.as_mut() {
+        sbx[g6_proto::model::SbxControl::SmartVolume.index()].enabled = Some(true);
+    }
     // An endpoint that is already the default has nothing to write (Why::AlreadyDefault).
     if let Some(mx) = pulsing.mixer.as_mut() {
         mx.defaults = [Some((false, false)); crate::model::OS_ENDPOINTS];

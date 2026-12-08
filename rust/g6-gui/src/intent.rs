@@ -669,6 +669,11 @@ impl Setting {
                 .enumerate()
                 .map(|(i, p)| (facts::mic_eq_name(p.name()), Val::Int(i as i64)))
                 .collect(),
+            Setting::SmartMode => facts::SMART_MODES
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (m.to_string(), Val::Int(i as i64)))
+                .collect(),
             Setting::VoiceMorphVoice => voices()
                 .iter()
                 .enumerate()
