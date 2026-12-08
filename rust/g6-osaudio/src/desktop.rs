@@ -135,7 +135,14 @@ pub fn classify_autostart(value: Option<String>, exe: &std::path::Path) -> Autos
         Some((p, _)) => p.to_string(),
         None => v.split_whitespace().next().unwrap_or_default().to_string(),
     };
-    let norm = |s: &str| s.replace('\\', "/").to_lowercase();
+    // Windows' paths ignore case and slash direction; elsewhere a path is what it says, byte for byte.
+    let norm = |s: &str| {
+        if cfg!(windows) {
+            s.replace('\\', "/").to_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
     if norm(&program) == norm(&exe.to_string_lossy()) {
         Autostart::Ours
     } else {
@@ -286,6 +293,19 @@ pub mod xdg {
         })
     }
 
+    /// Refuses a command whose program path has a double quote or a line break: the entry's `Exec` line could not
+    /// hold it faithfully (a quote would end the program early, a line break would end the line).
+    pub fn refuse_unsafe(command: &str) -> Result<(), String> {
+        let quotes = command.matches('"').count();
+        if command.contains(['\n', '\r']) || quotes > 2 {
+            return Err(
+                "This program's path has a double quote or a line break, which a start-at-sign-in entry can't hold. Move the program to a plain path and try again."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     /// Writes the entry for `command`, or removes it for `None`. The file is written beside its place and renamed
     /// into it, so a session reading it at that moment never sees half an entry.
     pub fn set(command: Option<&str>) -> Result<(), String> {
@@ -298,6 +318,7 @@ pub mod xdg {
                 Err(e) => Err(format!("{}: {e}", path.display())),
             };
         };
+        refuse_unsafe(command)?;
         let dir = path.parent().ok_or("no autostart folder")?;
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let tmp = path.with_extension("desktop.tmp");
@@ -397,10 +418,17 @@ mod tests {
     fn an_entry_for_another_program_is_stale() {
         let exe = std::path::Path::new("C:\\Apps\\g6-gui.exe");
         assert_eq!(classify_autostart(None, exe), Autostart::Off);
-        assert_eq!(
-            classify_autostart(Some("\"c:/apps/G6-GUI.exe\" --tray".into()), exe),
-            Autostart::Ours
-        );
+        // Windows ignores case and slash direction; Linux compares the path exactly
+        let other_case = classify_autostart(Some("\"c:/apps/G6-GUI.exe\" --tray".into()), exe);
+        if cfg!(windows) {
+            assert_eq!(other_case, Autostart::Ours);
+        } else {
+            assert!(matches!(other_case, Autostart::Stale(_)), "{other_case:?}");
+            assert_eq!(
+                classify_autostart(Some("\"C:\\Apps\\g6-gui.exe\" --tray".into()), exe),
+                Autostart::Ours
+            );
+        }
         assert!(matches!(
             classify_autostart(Some("\"D:/old/g6-gui.exe\" --tray".into()), exe),
             Autostart::Stale(_)
@@ -444,6 +472,21 @@ mod tests {
             Autostart::Ours,
             "{entry}"
         );
+    }
+
+    #[test]
+    fn a_path_with_a_quote_or_a_line_break_is_refused() {
+        for exe in [
+            "/a/my \"apps\"/g6-gui",
+            "/a/two\nlines/g6-gui",
+            "/a/cr\r/g6-gui",
+        ] {
+            let cmd = autostart_command(std::path::Path::new(exe), "--tray");
+            let e = xdg::refuse_unsafe(&cmd).unwrap_err();
+            assert!(e.contains("double quote or a line break"), "{e}");
+        }
+        let cmd = autostart_command(std::path::Path::new("/home/u/My Apps/g6-gui"), "--tray");
+        assert_eq!(xdg::refuse_unsafe(&cmd), Ok(()));
     }
 
     #[test]
