@@ -1349,7 +1349,7 @@ fn mixer_close(s: Setting, have: Val, want: Val, m: &Model) -> bool {
 }
 
 /// The writes that apply a saved lighting profile, in order: the light (off, or on in its colour), the effect and
-/// the volume ring. An effect's own period isn't one of the window's choices, so it is left as the effect's. Without a
+/// the volume ring. The effect starts at the profile's saved period ([`effect_cmds_at`]; the window applies it). Without a
 /// playback meter (`meter` false, macOS) Music has nothing to follow, so a profile's Music applies as Off: the colour
 /// stays lit rather than going dark.
 pub fn lighting_profile_intents(
@@ -1444,23 +1444,8 @@ pub fn effect_cmds_in(m: &mut Model, colour: Option<[u8; 3]>, s: Setting, v: Val
                     Vec::new()
                 }
             }
-            Some(effect) => {
-                // The one already running: as with a segment clicked on its own value, nothing goes.
-                if m.effect == Some(effect) {
-                    return Vec::new();
-                }
-                m.effect = Some(effect);
-                // Another effect starts on its own default, as the CLI does without --lighting-effect-period.
-                m.effect_period = None;
-                // The effect lights the LED, so the Lighting switch shows On while it runs.
-                m.status.rgb_enabled = Some(true);
-                vec![Cmd::Effect(run_in(
-                    effect,
-                    effect.default_period(),
-                    colour,
-                    m.music_wheel,
-                ))]
-            }
+            // Another effect starts on its own default, as the CLI does without --lighting-effect-period.
+            Some(effect) => start_effect(m, colour, effect, None),
         },
         // Faster or slower: Pulsate and Cycle only (Music keeps its own period), and only while one runs. The
         // period halves or doubles, so any value the CLI takes (finite, above 0) can be reached and none is cut
@@ -1503,6 +1488,42 @@ pub fn effect_cmds_in(m: &mut Model, colour: Option<[u8; 3]>, s: Setting, v: Val
             }
         }
         _ => Vec::new(),
+    }
+}
+
+/// Starts `effect` at `period` (its own default when `None`), or replaces the run going. The one already running at
+/// that period starts nothing, as a segment clicked on its own value writes nothing.
+fn start_effect(
+    m: &mut Model,
+    colour: Option<[u8; 3]>,
+    effect: Effect,
+    period: Option<f64>,
+) -> Vec<Cmd> {
+    let at = period.unwrap_or_else(|| effect.default_period());
+    if m.effect == Some(effect) && (period.is_none() || m.period_of(effect) == at) {
+        return Vec::new();
+    }
+    m.effect = Some(effect);
+    m.effect_period = period;
+    // The effect lights the LED, so the Lighting switch shows On while it runs.
+    m.status.rgb_enabled = Some(true);
+    vec![Cmd::Effect(run_in(effect, at, colour, m.music_wheel))]
+}
+
+/// [`effect_cmds_in`] for a choice of effect `v` that starts at `period`, as a saved lighting profile's effect does;
+/// a period the CLI wouldn't take (or none) starts the effect on its own default.
+pub fn effect_cmds_at(
+    m: &mut Model,
+    colour: Option<[u8; 3]>,
+    v: Val,
+    period: Option<f64>,
+) -> Vec<Cmd> {
+    match (
+        effect_at(v),
+        period.filter(|p| crate::prefs::valid_period(*p)),
+    ) {
+        (Some(effect), Some(p)) => start_effect(m, colour, effect, Some(p)),
+        _ => effect_cmds_in(m, colour, Setting::Effect, v),
     }
 }
 

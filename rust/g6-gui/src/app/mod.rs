@@ -1071,7 +1071,7 @@ impl ApplicationHandler<UserEvent> for App {
         let now = Instant::now();
         // A dragged slider's value that waited out the throttle goes now.
         if let Some(cmd) = self.desk.tick(&self.model, now) {
-            self.send(cmd);
+            self.send_ticked(cmd);
             self.redraw();
         }
         // A write the G6 didn't answer for is asked again, at 1 s, 3 s and 7 s; at 8 s the desk gives up and says so.

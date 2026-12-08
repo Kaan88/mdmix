@@ -15,6 +15,23 @@ import sys
 
 LICENCE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)", re.IGNORECASE)
 TOOLKIT = "git+https://github.com/Kaan88/markdown-shared-rs"
+# Crates that build bundled code (a native C library, a vendored crate) whose notices live below the crate root:
+# crate name -> folders (relative to the crate root) whose licence files are added to the crate's text.
+# check_native() fails the run if a linked crate has licence files in a folder not listed here.
+# A listed folder covers its subfolders. Keep NATIVE and NOT_LINKED in step with tools/common.ps1.
+NATIVE = {
+    "hidapi": ["etc/hidapi"],  # the HIDAPI C library it compiles
+    "tracing-core": ["src/spin"],  # a vendored copy of the spin crate
+    "wayland-protocols": ["protocols"],  # the protocol XML its code is generated from
+    "wayland-protocols-plasma": ["plasma-wayland-protocols"],  # the KDE protocol XML its code is generated from
+}
+# Folders with licence files for content that is not built into the binaries (petgraph's logo images).
+NOT_LINKED = {"petgraph": ["assets/images"]}
+SKIP_DIRS = {".git", "target", "tests", "benches", "examples"}
+# Below the crate root a licence document counts (LICENSE-bsd.txt, COPYING.LIB), not a source file (copying.rs),
+# and every file in a REUSE-style LICENSES folder counts.
+NESTED_LICENCE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)([-_][^.]*)?(\.[A-Za-z0-9]+)?$", re.IGNORECASE)
+SOURCE_EXT = {".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".py", ".js", ".ts", ".go", ".java", ".swift"}
 
 
 def metadata(rust_dir, target):
@@ -71,6 +88,55 @@ def licence_text(p):
     return None
 
 
+def is_licence_file(d, n):
+    if os.path.basename(os.path.normpath(d)) == "LICENSES":
+        return True
+    return bool(NESTED_LICENCE_FILE.match(n)) and os.path.splitext(n)[1].lower() not in SOURCE_EXT
+
+
+def files_in(d):
+    try:
+        return sorted(os.path.join(d, n) for n in os.listdir(d)
+                      if os.path.isfile(os.path.join(d, n)) and is_licence_file(d, n))
+    except OSError:
+        return []
+
+
+def native_text(p):
+    """Licence texts of the code the crate bundles (NATIVE), or None. Fails if a listed folder has none."""
+    here = os.path.dirname(p["manifest_path"])
+    texts = []
+    for rel in NATIVE.get(p["name"], []):
+        files = []
+        for d, subdirs, _ in os.walk(os.path.join(here, rel)):
+            subdirs[:] = sorted(x for x in subdirs if x not in SKIP_DIRS)
+            files += files_in(d)
+        if not files:
+            sys.exit(f"{p['name']} {p['version']}: no licence file in {rel} (its bundled code)")
+        for f in files:
+            name = os.path.relpath(f, here).replace(os.sep, "/")
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                texts.append(f"--- {name} (bundled code) ---\n" + fh.read())
+    return "\n".join(texts) or None
+
+
+def check_native(p):
+    """Fail if the crate has licence files below its root (bundled code, as a rule) not in NATIVE."""
+    here = os.path.dirname(p["manifest_path"])
+    listed = {os.path.normpath(os.path.join(here, r))
+              for r in NATIVE.get(p["name"], []) + NOT_LINKED.get(p["name"], [])}
+    for d, subdirs, _ in os.walk(here):
+        subdirs[:] = [s for s in subdirs if s not in SKIP_DIRS]
+        if os.path.normpath(d) == os.path.normpath(here):
+            continue
+        if any(os.path.normpath(d) == l or os.path.normpath(d).startswith(l + os.sep) for l in listed):
+            continue
+        if files_in(d):
+            rel = os.path.relpath(d, here).replace(os.sep, "/")
+            sys.exit(f"{p['name']} {p['version']}: licence files in {rel} are not covered; add the folder to NATIVE "
+                     "(or NOT_LINKED) here and in tools/common.ps1")
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -90,7 +156,8 @@ def main():
         repo = p.get("repository") or (re.sub(r"[?#].*$", "", source[4:]) if source.startswith("git+")
                                        else "(no repository given)")
         lines.append(f"{p['name']} {p['version']}\n  license:    {lic}\n  repository: {repo}\n")
-        text = licence_text(p)
+        check_native(p)
+        text = "\n".join(t for t in (licence_text(p), native_text(p)) if t) or None
         if text:
             by_text.setdefault(text.strip(), []).append(f"{p['name']} {p['version']}")
         else:

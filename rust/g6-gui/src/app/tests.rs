@@ -132,6 +132,127 @@ fn saved_lighting_jobs_change_the_store_and_apply_writes_the_light() {
     assert!(!app.sounding);
 }
 
+/// Failures the saved-lighting file gives in a test (the tests write no file): `load` or `save` set makes that step
+/// fail with the text.
+#[derive(Default)]
+pub(super) struct StoreFail {
+    pub load: Option<String>,
+    pub save: Option<String>,
+    /// What the file holds: a reload reads it in.
+    pub file: Option<g6_device::lighting_store::LightingStore>,
+}
+
+thread_local! {
+    pub(super) static STORE_FAIL: std::cell::RefCell<StoreFail> = std::cell::RefCell::new(StoreFail::default());
+}
+
+/// Runs `job` and gives the toasts it stood.
+fn job_toasts(app: &mut App, job: Job) -> Vec<String> {
+    app.fx = Fx::still();
+    app.run_job(job);
+    app.fx
+        .toasts
+        .current()
+        .map(|(_, t)| t.text.clone())
+        .collect()
+}
+
+/// A store that can't be read aborts the change (the model's stale store is neither changed nor saved), and a save
+/// that fails says so instead of "Saved" or "Deleted".
+#[test]
+fn saved_lighting_errors_abort_the_change_and_never_claim_success() {
+    let (mut app, _rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    app.model.colour = Some([1, 2, 3]);
+    app.model.effect = None;
+    STORE_FAIL.with(|f| f.borrow_mut().load = Some("denied".into()));
+    let read = ["The saved lighting could not be read: denied".to_string()];
+    assert_eq!(job_toasts(&mut app, Job::SaveLighting), read);
+    assert_eq!(job_toasts(&mut app, Job::SaveSwatch), read);
+    assert!(app.model.saved.profiles.is_empty());
+    assert!(app.model.saved.swatches.is_empty());
+    STORE_FAIL.with(|f| *f.borrow_mut() = StoreFail::default());
+    assert_eq!(
+        job_toasts(&mut app, Job::SaveLighting),
+        ["Saved the lighting as Profile 1."]
+    );
+    STORE_FAIL.with(|f| f.borrow_mut().load = Some("denied".into()));
+    assert_eq!(job_toasts(&mut app, Job::DeleteLighting(0)), read);
+    assert_eq!(
+        app.model.saved.profiles.len(),
+        1,
+        "a failed read deletes nothing"
+    );
+    STORE_FAIL.with(|f| {
+        *f.borrow_mut() = StoreFail {
+            save: Some("disk full".into()),
+            ..StoreFail::default()
+        }
+    });
+    let written = ["The saved lighting could not be written: disk full".to_string()];
+    assert_eq!(job_toasts(&mut app, Job::SaveLighting), written);
+    assert_eq!(
+        app.model.saved.profiles.len(),
+        1,
+        "a failed save leaves no new profile"
+    );
+    assert_eq!(job_toasts(&mut app, Job::DeleteLighting(0)), written);
+    assert_eq!(
+        app.model.saved.profiles.len(),
+        1,
+        "a failed save deletes nothing"
+    );
+    assert_eq!(job_toasts(&mut app, Job::SaveSwatch), written);
+    assert!(
+        app.model.saved.swatches.is_empty(),
+        "a failed save adds no swatch"
+    );
+    STORE_FAIL.with(|f| *f.borrow_mut() = StoreFail::default());
+}
+
+/// A profile is saved from what the page shows: a colour still waiting for its read-back is the one saved.
+#[test]
+fn a_profile_is_saved_from_the_shown_lighting() {
+    let (mut app, rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    app.model.colour = Some([1, 2, 3]);
+    app.model.effect = None;
+    app.intent(Setting::Colour, intent::rgb_val([10, 20, 30]), Phase::Click);
+    assert!(matches!(rx.try_recv(), Ok(Cmd::Write(_))));
+    assert_eq!(app.model.colour, Some([1, 2, 3]), "no read-back yet");
+    app.run_job(Job::SaveLighting);
+    assert_eq!(app.model.saved.profiles[0].rgb, Some([10, 20, 30]));
+}
+
+/// Applying a profile starts its effect at the saved period, and the prefs remember that period.
+#[test]
+fn applying_a_profile_starts_its_effect_at_the_saved_period() {
+    let (mut app, rx) = test_app();
+    app.model.effect = None;
+    app.model
+        .saved
+        .profiles
+        .push(g6_device::lighting_store::LightingProfile {
+            name: "Slow".into(),
+            rgb: Some([1, 2, 3]),
+            effect: Some("pulsate".into()),
+            period: Some(5.0),
+            ..Default::default()
+        });
+    while rx.try_recv().is_ok() {}
+    app.run_job(Job::ApplyLighting(0));
+    let runs: Vec<f64> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            Cmd::Effect(r) => Some(r.period),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(runs, [5.0]);
+    assert_eq!(app.model.effect_period, Some(5.0));
+    assert_eq!(app.prefs.effect.map(|e| e.period), Some(5.0));
+}
+
 #[test]
 fn a_speaker_test_press_while_it_plays_stops_it() {
     use std::sync::atomic::Ordering;
@@ -919,4 +1040,168 @@ fn the_instance_lock_admits_one_copy_at_a_time() {
     let again = instance_lock(&dir).expect("free again").expect("a lock");
     drop(again);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- the colour picker's writes ----
+
+/// The app with a Pulsate running and remembered, and the colour picker open on the colour shown.
+fn picker_over_an_effect() -> (App, Receiver<Cmd>) {
+    let (mut app, rx) = test_app();
+    app.page = Page::Lighting;
+    app.model.colour = Some([12, 34, 56]);
+    app.model.status.rgb_enabled = Some(true);
+    app.model.effect = Some(Effect::Pulsate);
+    app.prefs.effect = Some(remembered());
+    let original = Setting::Colour.current(&app.desk.shown(&app.model));
+    app.fx.pick = Some(pick::ColourPick::open(
+        Rect::new(40.0, 80.0, 120.0, 28.0),
+        [12, 34, 56],
+        original,
+    ));
+    app.model.effect_period = Some(0.5);
+    let before = app.effect_before();
+    if let Some(pk) = &mut app.fx.pick {
+        pk.effect_before = before;
+    }
+    while rx.try_recv().is_ok() {}
+    (app, rx)
+}
+
+/// A colour picked stops the running effect before its write and the prefs forget the effect, as the Colour row's
+/// own choice does; the picker still records what it sent.
+#[test]
+fn a_picked_colour_stops_the_running_effect_and_forgets_it() {
+    let (mut app, rx) = picker_over_an_effect();
+    let v = intent::rgb_val([200, 10, 10]);
+    app.write_colour(v, Phase::Drag);
+    let sent: Vec<Cmd> = rx.try_iter().collect();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Cmd::StopEffect { restore: false }, Cmd::Write(w)] if w.setting == Setting::Colour && w.val == v
+        ),
+        "{sent:?}"
+    );
+    assert_eq!(app.model.effect, None);
+    assert_eq!(app.prefs.effect, None);
+    assert_eq!(app.fx.pick.as_ref().and_then(|pk| pk.sent), Some(v));
+}
+
+/// A colour the desk's tick releases while the picker is open counts as sent. A drag that went out on another colour,
+/// then on the colour from before the open, then held a third colour back for the throttle that the tick sent: a
+/// cancel puts the colour from before the open back (it went out last as the picker knew it, but not as the G6 has it).
+#[test]
+fn a_cancel_puts_back_a_colour_the_tick_sent() {
+    let (mut app, rx) = picker_over_an_effect();
+    let original = intent::rgb_val([12, 34, 56]);
+    let a = intent::rgb_val([1, 1, 1]);
+    let b = intent::rgb_val([200, 10, 10]);
+    let sent = |app: &App| app.fx.pick.as_ref().and_then(|pk| pk.sent);
+    app.write_colour(a, Phase::Drag);
+    assert_eq!(sent(&app), Some(a));
+    std::thread::sleep(crate::desk::THROTTLE);
+    app.write_colour(original, Phase::Drag);
+    assert_eq!(sent(&app), Some(original));
+    app.write_colour(b, Phase::Drag);
+    assert_eq!(sent(&app), Some(original), "b waits for the throttle");
+    while rx.try_recv().is_ok() {}
+    let later = Instant::now() + crate::desk::THROTTLE * 2;
+    let cmd = app
+        .desk
+        .tick(&app.model, later)
+        .expect("the waiting colour");
+    app.send_ticked(cmd);
+    assert!(matches!(rx.try_recv(), Ok(Cmd::Write(w)) if w.val == b));
+    assert_eq!(sent(&app), Some(b));
+    app.close_picker(false);
+    let back: Vec<Cmd> = rx.try_iter().collect();
+    assert!(
+        matches!(
+            back.as_slice(),
+            [Cmd::Write(w), Cmd::Effect(_)] if w.setting == Setting::Colour && w.val == original
+        ),
+        "{back:?}"
+    );
+}
+
+/// Accept, or a press on the marker where it stands, with the colour unchanged writes nothing, so the running effect
+/// is left running and remembered: stopping it alone would freeze the light on an effect frame.
+#[test]
+fn an_unchanged_pick_leaves_the_effect_running() {
+    let (mut app, rx) = picker_over_an_effect();
+    let same = intent::rgb_val([12, 34, 56]);
+    app.write_colour(same, Phase::Drag);
+    app.write_colour(same, Phase::Release);
+    app.close_picker(true);
+    let sent: Vec<Cmd> = rx.try_iter().collect();
+    assert!(sent.is_empty(), "{sent:?}");
+    assert_eq!(app.model.effect, Some(Effect::Pulsate));
+    assert_eq!(app.prefs.effect, Some(remembered()));
+}
+
+/// A colour the throttle held back leaves the effect running until the tick sends it; the stop then goes first.
+#[test]
+fn a_throttled_colour_stops_the_effect_when_it_goes() {
+    let (mut app, rx) = picker_over_an_effect();
+    let v = intent::rgb_val([200, 10, 10]);
+    // A first drag goes at once and stops the effect; put the effect back to watch the next, throttled one.
+    app.write_colour(intent::rgb_val([1, 1, 1]), Phase::Drag);
+    while rx.try_recv().is_ok() {}
+    app.model.effect = Some(Effect::Pulsate);
+    app.prefs.effect = Some(remembered());
+    app.write_colour(v, Phase::Drag);
+    assert!(rx.try_recv().is_err(), "held back by the throttle");
+    assert_eq!(app.model.effect, Some(Effect::Pulsate));
+    let later = Instant::now() + crate::desk::THROTTLE * 2;
+    let cmd = app
+        .desk
+        .tick(&app.model, later)
+        .expect("the waiting colour");
+    app.send_ticked(cmd);
+    let sent: Vec<Cmd> = rx.try_iter().collect();
+    assert!(
+        matches!(sent.as_slice(), [Cmd::StopEffect { restore: false }, Cmd::Write(w)] if w.val == v),
+        "{sent:?}"
+    );
+    assert_eq!(app.prefs.effect, None);
+}
+
+/// A cancel after a colour went restores the colour and starts the effect it stopped again, at its period, with the
+/// prefs' record back.
+#[test]
+fn a_cancel_starts_again_the_effect_the_pick_stopped() {
+    let (mut app, rx) = picker_over_an_effect();
+    app.write_colour(intent::rgb_val([200, 10, 10]), Phase::Drag);
+    app.write_colour(intent::rgb_val([200, 10, 10]), Phase::Release);
+    assert_eq!(app.model.effect, None);
+    while rx.try_recv().is_ok() {}
+    app.close_picker(false);
+    let sent: Vec<Cmd> = rx.try_iter().collect();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Cmd::Write(w), Cmd::Effect(r)] if w.val == intent::rgb_val([12, 34, 56]) && r.period == 0.5
+        ),
+        "{sent:?}"
+    );
+    assert_eq!(app.model.effect, Some(Effect::Pulsate));
+    assert_eq!(app.prefs.effect, Some(remembered()));
+}
+
+/// A profile deleted elsewhere since the window drew it is not "Deleted" again: the toast says it is gone.
+#[test]
+fn deleting_a_profile_gone_from_the_file_says_so() {
+    let (mut app, _rx) = test_app();
+    app.model
+        .saved
+        .profiles
+        .push(g6_device::lighting_store::LightingProfile {
+            name: "Old".into(),
+            ..Default::default()
+        });
+    STORE_FAIL.with(|f| f.borrow_mut().file = Some(Default::default()));
+    let toasts = job_toasts(&mut app, Job::DeleteLighting(0));
+    STORE_FAIL.with(|f| *f.borrow_mut() = StoreFail::default());
+    assert_eq!(toasts, ["Old is no longer saved."]);
+    assert!(app.model.saved.profiles.is_empty());
 }

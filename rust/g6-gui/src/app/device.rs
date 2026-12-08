@@ -145,24 +145,32 @@ impl App {
                 }
             }
             Job::SaveSwatch | Job::RemoveSwatch => {
-                self.reload_lighting();
+                if let Err(t) = self.reload_lighting() {
+                    self.say(Toast::plain(t));
+                    return;
+                }
                 let Some(c) = self.model.colour else {
                     self.say(Toast::plain("Pick a colour first."));
                     return;
                 };
+                let before = self.model.saved.clone();
                 if job == Job::SaveSwatch {
                     self.model.saved.add_swatch(c);
                 } else {
                     self.model.saved.remove_swatch(c);
                 }
-                self.save_lighting();
+                self.commit_lighting(before);
             }
             Job::SaveLighting => {
-                self.reload_lighting();
-                let m = &self.model;
+                if let Err(t) = self.reload_lighting() {
+                    self.say(Toast::plain(t));
+                    return;
+                }
+                // The lighting as the page shows it, a write still waiting for its read-back included.
+                let m = self.desk.shown(&self.model);
                 let n = (1..)
                     .map(|i| format!("Profile {i}"))
-                    .find(|name| m.saved.profile(name).is_none())
+                    .find(|name| self.model.saved.profile(name).is_none())
                     .unwrap_or_default();
                 let p = LightingProfile {
                     name: n.clone(),
@@ -172,12 +180,17 @@ impl App {
                     period: m.effect.and(m.effect_period),
                     ring: m.status.ring_enabled,
                 };
+                let before = self.model.saved.clone();
                 match self.model.saved.save_profile(p) {
                     Ok(()) => {
-                        self.save_lighting();
-                        self.say(Toast::plain(format!("Saved the lighting as {n}.")));
+                        if self.commit_lighting(before) {
+                            self.say(Toast::plain(format!("Saved the lighting as {n}.")));
+                        }
                     }
-                    Err(e) => self.say(Toast::plain(e)),
+                    Err(e) => {
+                        self.model.saved = before;
+                        self.say(Toast::plain(e));
+                    }
                 }
             }
             Job::DeleteLighting(i) => {
@@ -188,11 +201,18 @@ impl App {
                     .profiles
                     .get(usize::from(i))
                     .map(|p| p.name.clone());
-                self.reload_lighting();
+                if let Err(t) = self.reload_lighting() {
+                    self.say(Toast::plain(t));
+                    return;
+                }
                 if let Some(name) = shown {
-                    self.model.saved.delete_profile(&name);
-                    self.save_lighting();
-                    self.say(Toast::plain(format!("Deleted {name}.")));
+                    let before = self.model.saved.clone();
+                    if !self.model.saved.delete_profile(&name) {
+                        // Gone from the file meanwhile (deleted elsewhere): nothing to delete or write.
+                        self.say(Toast::plain(format!("{name} is no longer saved.")));
+                    } else if self.commit_lighting(before) {
+                        self.say(Toast::plain(format!("Deleted {name}.")));
+                    }
                 }
             }
             Job::ApplyLighting(i) => {
@@ -200,57 +220,102 @@ impl App {
                     return;
                 };
                 for (s, v) in intent::lighting_profile_intents(&p, self.model.os.meter) {
-                    self.intent(s, v, Phase::Click);
+                    if s == Setting::Effect {
+                        // At the period the profile saved, not the effect's default.
+                        let colour = self.desk.shown(&self.model).colour;
+                        for cmd in intent::effect_cmds_at(&mut self.model, colour, v, p.period) {
+                            self.send(cmd);
+                        }
+                        self.remember_effect(s, v);
+                        self.sync_meter();
+                        self.redraw();
+                    } else {
+                        self.intent(s, v, Phase::Click);
+                    }
                 }
             }
         }
     }
 
     /// Reads the saved lighting again before a change, so one made meanwhile (by the `g6` command, or another
-    /// window) is kept rather than overwritten.
-    pub(super) fn reload_lighting(&mut self) {
+    /// window) is kept rather than overwritten. An error leaves the model's store as it was and says why: the caller
+    /// must then not change it, as saving that stale store would lose what the file holds.
+    pub(super) fn reload_lighting(&mut self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(e) = tests::STORE_FAIL.with(|f| f.borrow().load.clone()) {
+            return Err(format!("The saved lighting could not be read: {e}"));
+        }
+        #[cfg(test)]
+        if let Some(file) = tests::STORE_FAIL.with(|f| f.borrow().file.clone()) {
+            self.model.saved = file;
+        }
         #[cfg(not(test))]
         if let Some(path) = g6_device::lighting_store::lighting_store_path() {
-            match g6_device::lighting_store::LightingStore::load(&path) {
-                Ok(s) => self.model.saved = s,
-                Err(e) => self.say(Toast::plain(format!(
-                    "The saved lighting could not be read: {e}"
-                ))),
+            self.model.saved = g6_device::lighting_store::LightingStore::load(&path)
+                .map_err(|e| format!("The saved lighting could not be read: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Saves a change made to the store; if the write fails, says why and puts the store back as `before` (what the
+    /// file still holds), so the window doesn't show a change that isn't saved. True when it was written.
+    fn commit_lighting(&mut self, before: g6_device::lighting_store::LightingStore) -> bool {
+        match self.save_lighting() {
+            Ok(()) => true,
+            Err(t) => {
+                self.model.saved = before;
+                self.say(Toast::plain(t));
+                false
             }
         }
     }
 
-    /// Writes the saved lighting to the per-user data folder.
-    pub(super) fn save_lighting(&mut self) {
+    /// Writes the saved lighting to the per-user data folder; an error says why.
+    pub(super) fn save_lighting(&mut self) -> Result<(), String> {
         #[cfg(test)]
-        let path: Option<std::path::PathBuf> = None;
-        #[cfg(not(test))]
-        let path = g6_device::lighting_store::lighting_store_path();
-        if let Some(path) = path
-            && let Err(e) = self.model.saved.save(&path)
-        {
-            self.say(Toast::plain(format!(
-                "The saved lighting could not be written: {e}"
-            )));
+        if let Some(e) = tests::STORE_FAIL.with(|f| f.borrow().save.clone()) {
+            return Err(format!("The saved lighting could not be written: {e}"));
         }
+        #[cfg(not(test))]
+        if let Some(path) = g6_device::lighting_store::lighting_store_path() {
+            self.model
+                .saved
+                .save(&path)
+                .map_err(|e| format!("The saved lighting could not be written: {e}"))?;
+        }
+        Ok(())
     }
 
     pub(super) fn intent(&mut self, s: Setting, v: Val, phase: Phase) {
+        self.intent_sent(s, v, phase);
+    }
+
+    /// [`App::intent`], true when the desk's write of `v` went to the worker now (not throttled, not refused). The
+    /// colour picker goes through here, so a picked colour stops a running effect and ends the remembered one as the
+    /// Colour row's would.
+    pub(super) fn intent_sent(&mut self, s: Setting, v: Val, phase: Phase) -> bool {
         // An effect is not one write: the worker streams its frames, and choosing one starts or stops that stream.
         if matches!(
             s,
             Setting::Effect | Setting::EffectPeriod | Setting::MusicWheel
         ) {
             self.send_effect(s, v);
-            return;
+            return false;
         }
+        let mut wrote = false;
         match self.desk.intent(&self.model, s, v, phase, Instant::now()) {
             Ok(cmd) => {
                 // A static colour, or the light going off, stops a running effect before the desk writes. A click on
                 // the colour already set writes nothing, so the effect puts that colour back itself: stopped without
-                // it, the light would stay on whatever frame went last.
-                let mut stops = self.effect_cmds(s, v);
-                self.remember_effect(s, v);
+                // it, the light would stay on whatever frame went last. A colour that doesn't go now (held back by
+                // the throttle, or a drag or release that didn't move) leaves the effect running: the stop goes with
+                // the write when the tick sends it ([`App::send_ticked`]), so the light never sits on a frame.
+                let colour_held = s == Setting::Colour && cmd.is_none() && phase != Phase::Click;
+                let mut stops = Vec::new();
+                if !colour_held {
+                    stops = self.effect_cmds(s, v);
+                    self.remember_effect(s, v);
+                }
                 if cmd.is_none() && phase == Phase::Click && s == Setting::Colour {
                     for c in &mut stops {
                         if let Cmd::StopEffect { restore } = c {
@@ -264,12 +329,14 @@ impl App {
                 }
                 if let Some(cmd) = cmd {
                     self.send(cmd);
+                    wrote = true;
                 }
                 self.sync_meter();
             }
             Err(t) => self.say(t),
         }
         self.redraw();
+        wrote
     }
 
     /// The effect commands a change of `s` to `v` asks for, a new run taking the colour the window shows (a pick
