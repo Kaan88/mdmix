@@ -97,13 +97,18 @@ pub fn switch_output_memory(
 /// temporary name is unique to this process and call, and is removed when anything fails. A failed write leaves
 /// the old file as it was.
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    use std::io::Write as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let shown = |e: std::io::Error| format!("{}: {e}", path.display());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(shown)?;
     }
+    replace_file(path, text).map_err(shown)
+}
+
+/// [`write_atomic`] into a folder that must already exist, with the error as the OS gave it.
+pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.{n}.tmp", std::process::id()));
@@ -118,7 +123,7 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    written.map_err(shown)
+    written
 }
 
 /// Why the G6 could not be used over HID: `g6_seen` is whether its USB ids were listed at all.

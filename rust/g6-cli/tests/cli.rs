@@ -977,6 +977,16 @@ fn a_profile_save_replaces_the_file_whole() {
     let mut left = names(&tmp.0);
     left.sort();
     assert_eq!(left, ["blocked", "profile.json"]);
+    // a folder that doesn't exist is not made
+    let missing = tmp.0.join("nope").join("p.json");
+    let missing_s = missing.to_string_lossy().into_owned();
+    let (_, err, code) = shown(run(&["--profile-save".into(), missing_s.clone()], &mut env));
+    assert_ne!(code, 0);
+    assert!(
+        err.contains(&format!("{missing_s}: no such file or directory")),
+        "{err}"
+    );
+    assert!(!tmp.0.join("nope").exists());
 }
 
 #[test]
