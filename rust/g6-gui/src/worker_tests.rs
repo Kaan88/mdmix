@@ -924,3 +924,64 @@ fn an_eq_edit_between_two_switches_is_kept_for_the_output_it_was_made_on() {
     );
     assert_eq!(dev.output, Output::Speakers);
 }
+
+/// A G6 that stays listed while its reads fail at first, and whose lighting frames fail.
+struct Listed {
+    failing: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Device for Listed {
+    fn send(&mut self, _w: &Write, _r: &[HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn os_write(&mut self, _w: &Write, _os: &OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<DeviceStatus, String> {
+        let left = self.failing.load(Ordering::SeqCst);
+        if left > 0 {
+            self.failing.store(left - 1, Ordering::SeqCst);
+            Err("no answer".into())
+        } else {
+            Ok(sample::live_status())
+        }
+    }
+    fn mixer(&mut self) -> Option<MixerView> {
+        None
+    }
+    fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
+        Err("gone".into())
+    }
+    fn end_frames(&mut self) {}
+    fn present(&mut self) -> Option<bool> {
+        Some(true)
+    }
+}
+
+#[test]
+fn a_listed_g6_whose_read_failed_is_read_again() {
+    let failing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (cmds, rx) = mpsc::channel::<Cmd>();
+    let (res_tx, results) = mpsc::channel::<ReadResult>();
+    let mut dev = Listed {
+        failing: Arc::clone(&failing),
+    };
+    let thread = thread::spawn(move || {
+        run(&mut dev, &rx, &Peak::default(), &mut |r| {
+            let _ = res_tx.send(r);
+        });
+    });
+    cmds.send(Cmd::Read { user: false }).unwrap();
+    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
+    // the effect's frame fails and so does the read with it: the presence state must see that read
+    failing.store(1, Ordering::SeqCst);
+    cmds.send(Cmd::Effect(cycle())).unwrap();
+    let ended = results.recv_timeout(LONG).unwrap();
+    assert!(ended.effect_ended.is_some());
+    assert!(ended.status.is_err());
+    // still listed, so a recovery read follows without being asked
+    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
+    assert!(results.recv_timeout(PRESENCE_EVERY * 5).is_err());
+    drop(cmds);
+    thread.join().unwrap();
+}

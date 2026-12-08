@@ -508,6 +508,7 @@ fn stop_without_restore(
     dev: &mut dyn Device,
     running: &mut Option<Effector>,
     deliver: &mut dyn FnMut(ReadResult),
+    there: &mut Option<bool>,
     why: String,
 ) {
     *running = None;
@@ -518,7 +519,7 @@ fn stop_without_restore(
     };
     let mut r = serve(dev, &q);
     r.effect_ended = Some(format!("The lighting effect stopped: {why}"));
-    deliver(r);
+    hand(deliver, there, r);
 }
 
 /// The worker thread: commands are merged into a turn and served, and between turns a running effect's frames go out,
@@ -532,7 +533,7 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
             Wake::Check => {
                 let Some(now) = dev.present() else { continue };
                 match (there, now) {
-                    // plugged back in: read it, as a start would
+                    // plugged back in, or listed while the last read failed: read it, as a start would
                     (Some(false), true) => {
                         let mut q = Queue::default();
                         q.add(Cmd::Read { user: false });
@@ -568,12 +569,12 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
                 let reports = match e.reports(Instant::now(), peak.get()) {
                     Ok(r) => r,
                     Err(why) => {
-                        stop_without_restore(dev, &mut running, deliver, why);
+                        stop_without_restore(dev, &mut running, deliver, &mut there, why);
                         continue;
                     }
                 };
                 if let Err(err) = dev.frame(&reports) {
-                    stop_without_restore(dev, &mut running, deliver, err);
+                    stop_without_restore(dev, &mut running, deliver, &mut there, err);
                 }
             }
             Wake::Cmd(first) => {
