@@ -17,6 +17,7 @@ Linux yet: the writes are tested with fakes only.
 | Single instance | A lock file, as on macOS (`instance.lock` in `~/.local/share/g6-gui`). A second start ends with a line in the log; it does not bring the first window forward |
 | Start at sign-in | Settings, Linux page, "Start at sign-in": an XDG autostart entry (`~/.config/autostart/mdmix-g6-gui.desktop`, running `g6-gui --tray`), written and read by `g6_osaudio::desktop`. A program path with a double quote or a line break is refused with a message; the entry's program is compared with this one exactly. Tested on the entry's text only; the file write and a real sign-in are untried |
 | Tray icon | **Untried on a Linux panel.** The window makes no tray icon on Linux yet: `g6_osaudio::desktop::Tray` is Windows only, and the toolkit's StatusNotifierItem tray is not wired in. The tray options are shown, but without an icon they keep the window shown: a `--tray` start (start at sign-in with "Start in the tray") opens the window, closing quits, minimising stays on the taskbar (`App::without_icon`, tested). The same fallback covers a panel with no StatusNotifierItem host once the icon is wired |
+| Window shadow | The toolkit's `shadow::Shadow`, wired as its window host wires it (`g6-gui/src/app/shadow.rs`). KDE Wayland: KWin's shadow protocol, square corners. GNOME, sway, X11, Xwayland, no compositor: no shadow, the window as before. Rounded corners and a shadow on other desktops need the toolkit's client-drawn margin (feature `client-margin`), which needs the owner's patched winit and softbuffer as `[patch.crates-io]` for the whole workspace: not done (see the plan below). `MD_SHADOW=none` or `MDSHARED_NO_SHADOW=1` turn it off; `MDSHARED_SHADOW_LOG=1` logs the route |
 | Packages | The release has a tar.gz with `g6`, `g6-gui` and the udev rule (`tools/release-linux.sh`). No AppImage yet |
 
 ## Build and test
@@ -195,8 +196,12 @@ Try it (the owner, with sound playing): `g6 --dry-run --playback-direct-mode Ena
    through PipeWire's settings or left out. Then `Os::LINUX.endpoint_settings` can come on (the gear also holds the
    balance, which ALSA can do: the two channels of a volume).
 2. **Writes on a real G6:** each volume, mute, monitoring level and the clock source, once, with sound playing.
-3. **The desktop:** wire the toolkit's StatusNotifierItem tray in and try it on a real panel (KDE, GNOME with the
+3. **The window's shadow beyond KDE, and rounded corners:** the toolkit's client-drawn margin (`client-margin`) with
+   its `[patch.crates-io]` winit and softbuffer forks. The patch applies to every system's build, so it is the
+   owner's call. Then the present copies the content to the margin's offset (alpha 0xFF), the pointer and sizes are
+   mapped back, and `paint_frame`/`paint_corners` draw the margin, as the toolkit's host does (`host/margin.rs`).
+4. **The desktop:** wire the toolkit's StatusNotifierItem tray in and try it on a real panel (KDE, GNOME with the
    AppIndicator extension), and a panel without a host (the window must stay reachable); start at sign-in tried at
    a real sign-in; a hand-over to the running copy (the lock only stops a second one); an AppImage.
-4. **Two G6s:** the ALSA card and the HID device are each the first one found; nothing matches them. The clock
+5. **Two G6s:** the ALSA card and the HID device are each the first one found; nothing matches them. The clock
    source refuses to follow with two G6s rather than guess.
