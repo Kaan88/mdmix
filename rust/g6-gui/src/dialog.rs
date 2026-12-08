@@ -54,6 +54,22 @@ const WINDOWS_WORDS: DesktopWords = DesktopWords {
     needs_icon: "Needs the icon in the notification area.",
 };
 
+/// Linux: start at sign-in is an XDG autostart entry. The tray icon is not made on Linux yet, so the options that
+/// hide the window into it keep it shown; their help says so.
+const LINUX_WORDS: DesktopWords = DesktopWords {
+    page: "Linux",
+    autostart: "Start at sign-in",
+    autostart_help: "Runs the app at sign-in (an entry in ~/.config/autostart).",
+    start_min: "Start in the tray",
+    start_min_help: "At sign-in, stay in the tray instead of opening the window. Linux has no tray icon here yet, so the window opens.",
+    tray: "Icon in the tray",
+    close: "Close to tray",
+    close_help: "Closing the window hides it in the tray; off, closing quits. Without a tray icon (Linux, for now) closing quits.",
+    min: "Minimize to tray",
+    min_help: "Minimizing hides the window in the tray. Without a tray icon (Linux, for now) it stays on the taskbar.",
+    needs_icon: "Needs the tray icon.",
+};
+
 const MACOS_WORDS: DesktopWords = DesktopWords {
     page: "macOS",
     autostart: "Open at login",
@@ -127,6 +143,8 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
         .unwrap_or(Autostart::Off);
     let words = if model.os.menu_bar {
         &MACOS_WORDS
+    } else if model.os.name == crate::os::Os::LINUX.name {
+        &LINUX_WORDS
     } else {
         &WINDOWS_WORDS
     };
@@ -256,8 +274,15 @@ mod tests {
         for id in [TRAY, CLOSE_TRAY, MIN_TRAY] {
             assert_eq!(f.page_of(id), Some(2));
         }
-        // Without its desktop options the dialog has no page for them.
+        // Linux has its page, start at sign-in included.
         m.os = crate::os::Os::LINUX;
+        let f = form(&Prefs::default(), &m);
+        assert_eq!(f.page_names(), ["Appearance", "Device", "Linux"]);
+        for id in [AUTOSTART, START_MIN, TRAY, CLOSE_TRAY, MIN_TRAY] {
+            assert_eq!(f.page_of(id), Some(2));
+        }
+        // Without its desktop options the dialog has no page for them.
+        m.os = crate::os::Os::OTHER;
         let f = form(&Prefs::default(), &m);
         assert_eq!(f.page_names(), ["Appearance", "Device"]);
         assert_eq!(f.page_of(AUTOSTART), None);

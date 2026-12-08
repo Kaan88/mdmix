@@ -1101,6 +1101,41 @@ fn a_window_hidden_in_the_tray_polls_no_level_unless_music_runs() {
     assert!(app.on_screen());
 }
 
+/// Without an icon (Linux has no tray icon in this app yet; a panel may have no StatusNotifierItem host) every tray
+/// option is on, and still the window can't be lost: a `--tray` start shows it, and closing or minimising never
+/// hides it.
+#[test]
+fn without_an_icon_the_window_never_hides() {
+    let (mut app, _rx) = test_app();
+    app.prefs.tray = true;
+    app.prefs.close_to_tray = true;
+    app.prefs.minimize_to_tray = true;
+    app.prefs.start_minimized = true;
+    assert!(app.tray.is_none());
+    assert!(!app.icon_shown());
+    #[cfg(target_os = "macos")]
+    {
+        app.bundled = true;
+    }
+    app.start_hidden = app.prefs.starts_hidden(true) && app.may_hide();
+    assert!(app.start_hidden, "a --tray start asks to stay hidden");
+    app.without_icon();
+    assert!(
+        !app.start_hidden && !app.hidden,
+        "shown, since nothing could bring it back"
+    );
+    assert!(
+        !app.prefs.close_hides(app.icon_shown()),
+        "closing ends the app instead"
+    );
+    assert!(
+        !app.prefs.minimize_hides(app.icon_shown()),
+        "minimising keeps it on the taskbar"
+    );
+    // and the grace period at a hidden start shows it too
+    assert!(super::tray::grace_shows(true, app.icon_shown()));
+}
+
 /// The macOS and Linux one-copy lock: a second claim on the same folder is refused while the first is held, and
 /// taken once it is let go.
 #[test]

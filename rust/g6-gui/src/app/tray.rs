@@ -226,10 +226,16 @@ impl App {
                 "the menu-bar item could not be made",
                 "no notification-area icon on this system",
             ));
-            // Nothing to bring a hidden window back with: show it.
-            if self.start_hidden {
-                self.show_window();
-            }
+            self.without_icon();
+        }
+    }
+
+    /// The icon could not be made (Linux has none in this app yet): nothing could bring a hidden window back, so a
+    /// window kept hidden by `--tray` is shown. Closing and minimising never hide it either, as long as
+    /// [`App::icon_shown`] is false (`Prefs::close_hides`, `Prefs::minimize_hides`).
+    pub(super) fn without_icon(&mut self) {
+        if self.start_hidden {
+            self.show_window();
         }
     }
 

@@ -86,12 +86,16 @@ impl Os {
 
     /// Linux (`doc/linux.md`): the G6's ALSA mixer controls through `amixer`, so the volumes and mutes of the
     /// playback master and of each input (each has its own capture volume), and the monitoring parts with their dB
-    /// range. Not yet: an endpoint's gear (the format, balance and defaults belong to the sound server), the speaker
-    /// setup, the test sounds, the meter, and the desktop page (tray untried, no start at sign-in).
+    /// range. The desktop page, with start at sign-in (an XDG autostart entry) and the tray options; the tray icon
+    /// itself is not made on Linux yet, so those options keep the window shown (`App::without_icon`). Not yet: an
+    /// endpoint's gear (the format, balance and defaults belong to the sound server), the speaker setup, the test
+    /// sounds and the meter.
     pub const LINUX: Os = Os {
         name: "Linux",
         api: Some("ALSA"),
         monitoring: true,
+        desktop_page: true,
+        autostart: true,
         ..Os::OTHER
     };
 
