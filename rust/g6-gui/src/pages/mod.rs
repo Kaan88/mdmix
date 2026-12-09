@@ -85,8 +85,11 @@ pub(crate) fn mixer_mute_bind(present: Option<bool>, s: Setting) -> Bind {
 }
 
 /// What Direct mode does, on its page and on the Signal chain's button.
-pub(crate) const DIRECT_HELP: &str =
-    "The shortest path to the DAC. Turns off SBX, Scout Mode and SPDIF-Out Direct.";
+pub(crate) const DIRECT_HELP: &str = "The shortest path to the DAC. Bypasses SBX, Scout Mode and EQ, and turns off \
+     SPDIF-Out Direct. The G6 reconnects on USB when it changes.";
+
+/// The banner over the SBX and Equalizer pages while Direct mode is on.
+pub(crate) const DIRECT_BYPASS: &str = "Direct mode is on: SBX, Scout Mode and EQ are bypassed.";
 
 pub(crate) fn toggle_row(label: &str, on: Option<bool>, bind: Bind) -> kit::RowSpec {
     row(label, Ctl::Toggle(on, bind))
@@ -100,22 +103,20 @@ pub struct Notice {
 
 pub fn notices(page: Page, m: &Model) -> Vec<Notice> {
     let mut out = Vec::new();
-    if page == Page::Sbx {
-        if m.direct() {
-            out.push(Notice {
-                warn: true,
-                text: "Direct mode is on: SBX and Scout Mode are bypassed.".into(),
-            });
-        } else if m.status.sbx_enabled == Some(false) {
-            out.push(Notice {
-                warn: false,
-                text: if m.status.scout_mode == Some(true) {
-                    "Scout Mode is on, so SBX is off and the effects below are not applied.".into()
-                } else {
-                    "SBX is off: the effects below are not applied.".into()
-                },
-            });
-        }
+    if matches!(page, Page::Sbx | Page::Equalizer) && m.direct() {
+        out.push(Notice {
+            warn: true,
+            text: DIRECT_BYPASS.into(),
+        });
+    } else if page == Page::Sbx && m.status.sbx_enabled == Some(false) {
+        out.push(Notice {
+            warn: false,
+            text: if m.status.scout_mode == Some(true) {
+                "Scout Mode is on, so SBX is off and the effects below are not applied.".into()
+            } else {
+                "SBX is off: the effects below are not applied.".into()
+            },
+        });
     }
     out
 }

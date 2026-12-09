@@ -14,7 +14,9 @@ pub(crate) fn equalizer(m: &Model) -> Vec<Card<'static>> {
     let on = s.eq_enabled;
     let bands = s.eq_bands_db.unwrap_or([None; 10]);
     let pre = s.eq_preamp_db;
-    let off = on == Some(false);
+    // Direct mode bypasses the EQ as it does SBX (heard on the G6), so the card is out of use then too.
+    let bypassed = m.direct();
+    let off = bypassed || on == Some(false);
     let preset_bind = if facts::output_of(s).is_some() {
         live(Setting::EqPreset)
     } else {
@@ -38,14 +40,18 @@ pub(crate) fn equalizer(m: &Model) -> Vec<Card<'static>> {
         f: Box::new(move |p, env, r| tone_sliders(p, env, r, bands, off)),
     });
     vec![
-        Card::new("Equalizer", vec![preset_row])
+        Card::new("Equalizer", vec![Item::Note(EQ_LINK.into()), preset_row])
             .head(on, live(Setting::Eq))
             .span()
+            .off(bypassed)
             .then(curve_part)
             .then(tone_part)
             .then(bands_part),
     ]
 }
+
+/// The G6 turns SBX on itself when the EQ goes on (`doc/protocol.md`, "SBX and the EQ").
+pub(crate) const EQ_LINK: &str = "Turning EQ on also turns SBX on.";
 
 /// SBC's Bass and Treble sliders: views of the 62 Hz and 8 kHz bands (`g6-sbc-mit-d`: Bass writes only band 0x0c,
 /// Treble only 0x13), with their own label and −12/12 ends. They are dragged in whole dB (`App::grab`).

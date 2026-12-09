@@ -22,6 +22,10 @@ pub(crate) const EFFECTS: [(SbxControl, &str, &str); 5] = [
     ),
 ];
 
+/// The G6 turns the EQ off itself when SBX goes off (`doc/protocol.md`, "SBX and the EQ").
+pub(crate) const SBX_LINK: &str =
+    "Turning SBX off also turns EQ off. The G6 runs EQ on the SBX processor.";
+
 pub(crate) fn sbx(m: &Model) -> Vec<Card<'static>> {
     let s = &m.status;
     let bypassed = m.direct();
@@ -60,7 +64,7 @@ pub(crate) fn sbx(m: &Model) -> Vec<Card<'static>> {
         .collect();
     let mode = smart_mode(m);
     out.push(
-        Card::new("Acoustic Engine", vec![])
+        Card::new("Acoustic Engine", vec![Item::Note(SBX_LINK.into())])
             .head(s.sbx_enabled, live(Setting::Sbx))
             .then(Part::Draw(Draw {
                 h: DIALS_H,

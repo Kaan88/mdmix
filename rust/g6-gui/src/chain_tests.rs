@@ -43,11 +43,11 @@ fn the_playback_lane_follows_the_model() {
         titles(&n),
         ["PC audio", "Decoder", "SBX", "Equalizer", "DAC", "Speakers"]
     );
-    // Direct mode is on in the recorded G6: SBX is bypassed and idle, the EQ is off.
+    // Direct mode is on in the recorded G6: SBX and the EQ are bypassed and idle.
     assert_eq!(by(&n, "SBX").sub, "Bypassed");
     assert_eq!(by(&n, "SBX").light, Light::Idle);
-    assert_eq!(by(&n, "Equalizer").sub, "Off");
-    assert_eq!(by(&n, "Equalizer").light, Light::Off);
+    assert_eq!(by(&n, "Equalizer").sub, "Bypassed");
+    assert_eq!(by(&n, "Equalizer").light, Light::Idle);
     assert_eq!(by(&n, "Decoder").sub, "Normal range");
     assert_eq!(by(&n, "SBX").page, Some(Page::Sbx));
     assert_eq!(by(&n, "DAC").page, Some(Page::Playback));
@@ -68,7 +68,14 @@ fn the_playback_lane_follows_the_model() {
     let n = playback_nodes(&busy);
     assert_ne!(by(&n, "SBX").sub, "Bypassed");
     assert_eq!(by(&n, "SBX").light, Light::Live);
+    assert_ne!(by(&n, "Equalizer").sub, "Bypassed");
     assert_eq!(by(&n, "Headphones").page, Some(Page::Playback));
+    // Out of Direct mode the EQ says its own state.
+    let mut out = Sample::Live.model();
+    out.status.direct_mode = Some(false);
+    let n = playback_nodes(&out);
+    assert_eq!(by(&n, "Equalizer").sub, "Off");
+    assert_eq!(by(&n, "Equalizer").light, Light::Off);
 }
 
 #[test]
@@ -145,7 +152,7 @@ fn a_page_under_730_wide_is_columns() {
 #[test]
 fn a_column_stacks_the_stages_inside_the_width() {
     let area = Rect::new(20.0, 100.0, 400.0, 0.0);
-    let a = arrange(Flow::Column, 6, area, &[150.0; 6], 0.0, Some((2, 116.0)));
+    let a = arrange(Flow::Column, 6, area, &[150.0; 6], 0.0, Some((2, 3, 116.0)));
     assert_eq!(a.rects.len(), 6);
     for (i, r) in a.rects.iter().enumerate() {
         assert_eq!(r.x, 20.0);
@@ -155,7 +162,9 @@ fn a_column_stacks_the_stages_inside_the_width() {
         }
     }
     assert_eq!(a.rects[2].w, 400.0 - 116.0);
+    assert_eq!(a.rects[3].w, 400.0 - 116.0);
     assert_eq!(a.rects[1].w, 400.0);
+    assert_eq!(a.rects[4].w, 400.0);
     assert_eq!(a.height, a.rects[5].bottom() - area.y);
 }
 
@@ -194,7 +203,7 @@ fn a_wide_lane_shares_the_width_and_wraps_evenly() {
 }
 
 #[test]
-fn the_bypass_goes_round_sbx_only_where_its_neighbours_are_wired() {
+fn the_bypass_goes_round_sbx_and_the_eq_only_where_they_are_wired_on_one_row() {
     let wide = arrange(
         Flow::Wide,
         6,
@@ -203,10 +212,14 @@ fn the_bypass_goes_round_sbx_only_where_its_neighbours_are_wired() {
         22.0,
         None,
     );
-    let b = bypass(Flow::Wide, &wide.rects, 2, 3, 90.0, 1.5).unwrap();
+    // From before SBX (2) to before the DAC (4): over SBX and the EQ.
+    let b = bypass(Flow::Wide, &wide.rects, 2, 4, 90.0, 1.5).unwrap();
     assert!(b.pill.x >= wide.rects[2].x && b.pill.right() <= wide.rects[3].right());
     assert!(b.pill.y < wide.rects[2].y);
-    // A wrap between SBX and the EQ: no bypass.
+    let left = b.bars.iter().map(|r| r.x).fold(f32::MAX, f32::min);
+    let right = b.bars.iter().map(|r| r.right()).fold(0.0, f32::max);
+    assert!(left < wide.rects[2].x && right > wide.rects[3].right() && right < wide.rects[4].x);
+    // A wrap between SBX and the DAC: no bypass.
     let wrapped = arrange(
         Flow::Wide,
         6,
@@ -216,14 +229,18 @@ fn the_bypass_goes_round_sbx_only_where_its_neighbours_are_wired() {
         None,
     );
     assert!(wrapped.rects[2].y != wrapped.rects[3].y);
-    assert!(bypass(Flow::Wide, &wrapped.rects, 2, 3, 90.0, 1.5).is_none());
-    // A column: the rail and its button are right of SBX, inside the width.
+    assert!(bypass(Flow::Wide, &wrapped.rects, 2, 4, 90.0, 1.5).is_none());
+    // A column: the rail and its button are right of SBX and the EQ, inside the width, from above SBX to below the EQ.
     let area = Rect::new(20.0, 0.0, 400.0, 0.0);
-    let col = arrange(Flow::Column, 6, area, &[140.0; 6], 0.0, Some((2, 106.0)));
-    let b = bypass(Flow::Column, &col.rects, 2, 3, 90.0, 1.5).unwrap();
-    assert!(b.pill.x >= col.rects[2].right());
+    let col = arrange(Flow::Column, 6, area, &[140.0; 6], 0.0, Some((2, 3, 106.0)));
+    let b = bypass(Flow::Column, &col.rects, 2, 4, 90.0, 1.5).unwrap();
+    assert!(b.pill.x >= col.rects[2].right() && b.pill.x >= col.rects[3].right());
     assert!(b.pill.right() <= area.right() + 0.01);
-    assert!((b.pill.cy() - col.rects[2].cy()).abs() < 0.01);
+    let mid = (col.rects[2].y + col.rects[3].bottom()) / 2.0;
+    assert!((b.pill.cy() - mid).abs() < 0.01);
+    let top = b.bars.iter().map(|r| r.y).fold(f32::MAX, f32::min);
+    let bottom = b.bars.iter().map(|r| r.bottom()).fold(0.0, f32::max);
+    assert!(top < col.rects[2].y && bottom > col.rects[3].bottom() && bottom < col.rects[4].y);
     assert!(b.bars.iter().all(|r| r.right() <= area.right() + 2.0));
 }
 
@@ -345,7 +362,7 @@ fn the_direct_mode_button_has_the_pages_help_and_a_size_that_does_not_depend_on_
                 .expect("a live button");
             let tip = hits.tip_at(r.cx(), r.cy()).expect("a tip");
             assert_eq!(tip.1, pages::DIRECT_HELP);
-            assert!(tip.1.contains("Turns off SBX"));
+            assert!(tip.1.contains("Bypasses SBX, Scout Mode and EQ"));
             // The stages did not move either.
             let (_, sbx) = stage(&hits, m, 0, "SBX");
             sizes.push((width, r.w, sbx.x, sbx.w));

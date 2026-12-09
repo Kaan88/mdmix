@@ -425,11 +425,15 @@ fn a_handle_of_a_scrolled_curve_is_taken_by_the_plot_as_drawn() {
     draw_scrolled(&mut app, 0.0);
     let s = Setting::EqBand(4);
     let whole0 = app.hits.whole_of(Hit::Handle(s)).expect("a handle");
-    let scroll = whole0.y + 40.0 - 60.0;
+    // A whole number of pixels, as the frame scrolls.
+    let scroll = (whole0.y + 40.0 - 60.0).round();
     draw_scrolled(&mut app, scroll);
     let whole = app.hits.whole_of(Hit::Handle(s)).expect("still a handle");
     let cut = app.hits.rect_of(Hit::Handle(s)).expect("a region");
-    assert!((whole.y - (whole0.y - scroll)).abs() < 0.01 && whole.h == whole0.h);
+    assert!(
+        (whole.y - (whole0.y - scroll)).abs() < 0.01 && whole.h == whole0.h,
+        "{whole0:?} {whole:?} {scroll}"
+    );
     assert!(cut.y > whole.y, "the region is cut by the view");
     // Pressed on the drawn handle, the band stays.
     let v = s.current(&app.desk.shown(&app.model)).expect("read");

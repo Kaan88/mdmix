@@ -404,7 +404,7 @@ impl Model {
         self.have_status && self.heard.output.is_none()
     }
 
-    /// Direct mode is on: SBX and Scout Mode are bypassed.
+    /// Direct mode is on: SBX, Scout Mode and the EQ are bypassed.
     pub fn direct(&self) -> bool {
         self.status.direct_mode == Some(true)
     }

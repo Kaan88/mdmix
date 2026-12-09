@@ -2,7 +2,7 @@
 //!
 //! Wide, a lane runs left to right and wraps when its stages do not fit; when the page area is narrower than
 //! [`COLUMN_BELOW`] each lane is a column from top to bottom and the Direct mode bypass runs down the right of the SBX
-//! stage. A stage opens its page. The switches on SBX, Equalizer and Lighting, and the Direct mode
+//! and EQ stages. A stage opens its page. The switches on SBX, Equalizer and Lighting, and the Direct mode
 //! button on the bypass, are the pages' own controls: the same [`Setting`]s through the same gate, so they apply
 //! through the desk (80 ms coalescing, read-back, spring-back, Undo) like the ones on the pages. The chain holds
 //! no setting of its own.
@@ -114,6 +114,7 @@ pub fn playback_nodes(m: &Model) -> Vec<Node> {
         Light::Off
     };
     let eq_sub = match (s.eq_enabled, facts::eq_curve(s)) {
+        _ if direct => "Bypassed".into(),
         (Some(true), Some(_)) => facts::eq_preset_name(s).unwrap_or("Custom").to_string(),
         (Some(true), None) => "On".into(),
         (Some(false), _) => "Off".into(),
@@ -146,7 +147,9 @@ pub fn playback_nodes(m: &Model) -> Vec<Node> {
         node(
             "Equalizer",
             eq_sub,
-            if on(s.eq_enabled) {
+            if direct {
+                Light::Idle
+            } else if on(s.eq_enabled) {
                 Light::Live
             } else {
                 Light::Off
@@ -310,14 +313,15 @@ pub struct Arranged {
 
 /// The stages of one lane of `count` in `area` (its `y` is the lane's top, its `w` the page's content width).
 /// `need` is the width a stage wants when wide; `top` is room kept above a wide lane for the bypass's button;
-/// `shrink` narrows one stage of a column (the SBX stage, to leave room beside it for the bypass's button).
+/// `shrink` narrows a run of stages of a column (SBX and the EQ, to leave room beside them for the bypass's rail and
+/// button): the stages from `.0` to `.1`, by `.2`.
 pub fn arrange(
     flow: Flow,
     count: usize,
     area: Rect,
     needs: &[f32],
     top: f32,
-    shrink: Option<(usize, f32)>,
+    shrink: Option<(usize, usize, f32)>,
 ) -> Arranged {
     if count == 0 {
         return Arranged {
@@ -329,7 +333,9 @@ pub fn arrange(
         Flow::Column => {
             let rects = (0..count)
                 .map(|i| {
-                    let cut = shrink.filter(|(k, _)| *k == i).map_or(0.0, |(_, c)| c);
+                    let cut = shrink
+                        .filter(|(a, b, _)| (*a..=*b).contains(&i))
+                        .map_or(0.0, |(_, _, c)| c);
                     Rect::new(
                         area.x,
                         area.y + i as f32 * (COL_H + COL_WIRE),
@@ -398,7 +404,7 @@ pub fn arrange(
     }
 }
 
-/// The rail that takes Direct mode round the SBX stage, and its button.
+/// The rail that takes Direct mode round the SBX and EQ stages, and its button.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bypass {
     /// The rail's strokes, as thin rectangles (`px` thick).
@@ -407,17 +413,18 @@ pub struct Bypass {
     pub pill: Rect,
 }
 
-/// The bypass over stage `sbx` as far as stage `eq` (the one after it), or `None` where the two are not joined by
-/// wires on one row (a wrapped lane). `pill_w` is the button's width; `px` the stroke.
+/// The bypass from stage `first` (SBX) round every stage up to stage `after` (the DAC, the one after the EQ): Direct
+/// mode bypasses SBX and the EQ. `None` where the two are not joined by wires on one row (a wrapped lane). `pill_w`
+/// is the button's width; `px` the stroke.
 pub fn bypass(
     flow: Flow,
     rects: &[Rect],
-    sbx: usize,
-    eq: usize,
+    first: usize,
+    after: usize,
     pill_w: f32,
     px: f32,
 ) -> Option<Bypass> {
-    let (a, b) = (*rects.get(sbx)?, *rects.get(eq)?);
+    let (a, b) = (*rects.get(first)?, *rects.get(after)?);
     match flow {
         Flow::Wide => {
             if (a.y - b.y).abs() > 0.5 || b.x < a.right() {
@@ -439,10 +446,10 @@ pub fn bypass(
             if b.y <= a.y {
                 return None;
             }
-            // The rail runs down the right of the stage; the wires above and below turn into it.
+            // The rail runs down the right of the stages it goes round; the wires above and below turn into it.
             let rail = a.right() + 6.0 + pill_w / 2.0;
             let up = a.y - COL_WIRE / 2.0;
-            let down = a.bottom() + COL_WIRE / 2.0;
+            let down = b.y - COL_WIRE / 2.0;
             let wx = a.x + 26.0;
             Some(Bypass {
                 bars: vec![
@@ -450,7 +457,12 @@ pub fn bypass(
                     Rect::new(rail, up, px, down - up),
                     Rect::new(wx, down, rail - wx + px, px),
                 ],
-                pill: Rect::new(rail - pill_w / 2.0, a.cy() - PILL_H / 2.0, pill_w, PILL_H),
+                pill: Rect::new(
+                    rail - pill_w / 2.0,
+                    (up + down) / 2.0 - PILL_H / 2.0,
+                    pill_w,
+                    PILL_H,
+                ),
             })
         }
     }
@@ -515,13 +527,15 @@ fn draw_lane(
     }
     let sbx = nodes.iter().position(|n| n.title == "SBX");
     let eq = nodes.iter().position(|n| n.title == "Equalizer");
+    // The stage after the EQ (the DAC): where the bypass comes back.
+    let back = eq.map(|i| i + 1).filter(|i| *i < nodes.len());
     let direct_state = env.model.status.direct_mode;
     let direct = env.model.direct();
     // The button is the same size in every state, so nothing moves when Direct mode changes.
     let pill_w =
         (p.measure(Face::Semibold, 11.0, BYPASS_LABEL) + 12.0 + 8.0 + TOGGLE_SMALL.0 + 8.0).ceil();
-    let shrink = match (playback, sbx) {
-        (true, Some(i)) => Some((i, pill_w + 16.0)),
+    let shrink = match (playback, sbx, eq) {
+        (true, Some(i), Some(e)) => Some((i, e, pill_w + 16.0)),
         _ => None,
     };
     let top = if playback && flow == Flow::Wide {
@@ -535,9 +549,13 @@ fn draw_lane(
         let r = laid.rects[i];
         draw_node(p, env, n, r, flow, lane * 8 + i as u8);
         if i > 0 {
-            // The wire between this stage and the one before: cold while Direct mode bypasses SBX.
+            // The wire between this stage and the one before: cold while Direct mode bypasses SBX and the EQ.
             let prev = laid.rects[i - 1];
-            let cold = playback && direct && (n.title == "SBX" || n.title == "Equalizer");
+            let cold = playback
+                && direct
+                && sbx
+                    .zip(back)
+                    .is_some_and(|(first, back)| (first..=back).contains(&i));
             let c = if cold {
                 pal.popup_line
             } else {
@@ -558,9 +576,9 @@ fn draw_lane(
             }
         }
     }
-    if playback && let (Some(si), Some(ei)) = (sbx, eq) {
-        let b = bypass(flow, &laid.rects, si, ei, pill_w, px);
-        // Joined by wires on one row: the rail goes round SBX. A wrapped lane has no rail; the button then sits
+    if playback && let (Some(si), Some(bi)) = (sbx, back) {
+        let b = bypass(flow, &laid.rects, si, bi, pill_w, px);
+        // Joined by wires on one row: the rail goes round SBX and the EQ. A wrapped lane has no rail; the button then sits
         // at the right of the lane's title, still a control.
         let (pill, rail) = match b {
             Some(b) => (b.pill, Some(b.bars)),
