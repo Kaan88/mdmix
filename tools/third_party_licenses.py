@@ -25,8 +25,10 @@ NATIVE = {
     "wayland-protocols": ["protocols"],  # the protocol XML its code is generated from
     "wayland-protocols-plasma": ["plasma-wayland-protocols"],  # the KDE protocol XML its code is generated from
 }
-# Folders with licence files for content that is not built into the binaries (petgraph's logo images).
-NOT_LINKED = {"petgraph": ["assets/images"]}
+# Folders with licence files that are not part of the crate itself: content not built into the binaries
+# (petgraph's logo images), or another crate from the same git checkout that is listed with its own licence
+# (winit's dpi, with winit taken from a git fork).
+NOT_LINKED = {"petgraph": ["assets/images"], "winit": ["dpi"]}
 SKIP_DIRS = {".git", "target", "tests", "benches", "examples"}
 # Below the crate root a licence document counts (LICENSE-bsd.txt, COPYING.LIB), not a source file (copying.rs),
 # and every file in a REUSE-style LICENSES folder counts.
