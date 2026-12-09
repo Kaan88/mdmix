@@ -12,7 +12,7 @@ AudioControl interface (on Linux through the ALSA mixer the kernel driver provid
 | Feature | Set | Read back | Transport | Notes / next step |
 |---|---|---|---|---|
 | Output speakers / headphones | ✅ | ✅ | HID | |
-| Direct mode | ✅ | ✅ | HID | flags byte A bit 0x20 |
+| Direct mode | ✅ | ✅ | HID | flags byte A bit 0x20. Bypasses SBX, Scout Mode and the EQ (owner, by ear); toggling it makes the G6 re-enumerate on USB (see `doc/protocol.md`) |
 | SPDIF-out direct mode | ✅ | ✅ | HID | flags byte B bit 0x20 |
 | DAC filter | ✅ | ✅ | HID | confirmed Fast→Slow min. phase in g6-sbc-startup-a/b (a note that it reads `0x00` while Direct mode is on is unconfirmed: `status_live.json` contradicts it) |
 | Decoder mode (Normal/Full/Night) | ✅ | ✅ | HID | confirmed Normal→Night in g6-sbc-startup-a/b |
@@ -21,7 +21,7 @@ AudioControl interface (on Linux through the ALSA mixer the kernel driver provid
 | SBX Bass on/off + level | ✅ | ✅ | HID | as above. `9617` = 80.0 is the bass crossover in Hz (confirmed): SBC's profiles store `"Bass": {…, "XOver": 80, "SubWooferGain": false}` (all 64 at 80), the G6 DLL has `XBassCrossOverFrequencyEffectParameterId` and custom min/max, and in g6-sbc-session-c SBC writes `5a1207 0196 17 0000a042` (80.0) when it reloads the headphone settings on an output switch. The crossover control only appears for speaker setups with a subwoofer, which the G6 doesn't have, so SBC never sends anything but 80; no setter (any other value would be a guess) |
 | SBX Smart Volume on/off + level + Night/Loud | ✅ | ✅ | HID | mode = `9606` (0 Normal, 1 Loud, 2 Night). A profile saves Normal only with its level, since Normal writes a level of 50 % that the saved level then puts right |
 | SBX Dialog+ on/off + level | ✅ | ✅ | HID | as above |
-| SBX master switch | ✅ | ✅ | HID | write `5a2605 07 01 00 <on>`; mode register `5a260308ffff` → bit 0x01 (g6-sbc-session-c). Excludes Scout Mode |
+| SBX master switch | ✅ | ✅ | HID | write `5a2605 07 01 00 <on>`; mode register `5a260308ffff` → bit 0x01 (g6-sbc-session-c). Excludes Scout Mode. SBX off makes the G6 turn the EQ off itself, EQ on turns SBX on (owner's capture, `doc/protocol.md` "SBX and the EQ") |
 | SBX profiles (Gaming, Music, Movie, ...) | ✅ | via the settings | HID | app-side: `--sbx-profile NAME` (`--sbx-profile-output`) writes the five effects' switches and levels, the Smart Volume mode, Scout Mode and the SBX switch from a built-in copy (`tools/gen_sbc_tables.py`) of SBC's profile files (`%ProgramData%/Creative/SBCommand/Product/G6/Profiles`, 31 profiles without `BaseProfile`, settings type 0 = speakers / 1 = headphones, assumed from the EQ presets' order). Not written: Bass `XOver` (always 80) and `SubWooferGain` (always false). The files hold no EQ; whether SBC also loads the same-named EQ preset is unconfirmed (capture to check) |
 | Mic boost 0/10/20/30 dB | ✅ | ✅ | HID | `5a3c0201` → `5a3c0401 00 02 <dB>` |
 | Voice clarity on/off, noise reduction, AEC, smart volume | ✅ | ✅ | HID | `95 04` NR (what `--recording-voice-clarity` writes), `95 05` NR level, `95 00` AEC, `95 2c` smart volume; Voice Clarity = mode bit 0x04, no own write (SBC turns it off with the last effect) |

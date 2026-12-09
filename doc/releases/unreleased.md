@@ -21,6 +21,8 @@ mdmix, changes since 0.6.0 (not released yet). Mostly fixes. Rename this file to
   - Lighting profiles keep their effect speed. A failed lighting save puts the saved list back and does not say Saved.
   - Swatches save and remove the colour the page shows.
   - A window hidden in the tray stops the level meter (unless the Music effect needs it).
+  - Direct mode bypasses the EQ as well as SBX and Scout Mode: the Equalizer page is greyed with the Direct mode banner, and the signal chain's bypass goes round SBX and the EQ.
+  - The SBX and EQ switches say how the G6 ties them: turning EQ on also turns SBX on, and turning SBX off also turns EQ off. `--sbx`, `--eq` and `--playback-direct-mode` say so in `g6 --help` too.
 - **The computer's sound settings:**
   - With two G6s plugged in, mdmix uses one of them and warns once in the log. Limit: the USB side picks its own first G6, and nothing ties it to the same unit.
   - A default-device switch reports each role. It says "not confirmed as the default" when the roles could not be read back.

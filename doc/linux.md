@@ -197,6 +197,13 @@ on over HID leaves it on 'DSP Clock', and then ALSA refuses 352.8 kHz and higher
   the command line, send Direct mode again: `g6 --playback-direct-mode Enabled` (or `Disabled`) repairs it, and
   the `g6 --status` mismatch note names that command.
 - Not known: whether S/PDIF-out Direct mode needs a clock source of its own. It is left alone.
+- **The G6 re-enumerates on a Direct mode change.** Toggling Direct mode, on or off, makes the G6 drop off USB and
+  come back (owner's G6, 2026-12: the kernel logs a USB disconnect in the same second as the Direct mode write's ack,
+  and a new device number). This is the device's normal behaviour (see `doc/protocol.md`), not a fault. It means the
+  ALSA card, PipeWire's node and the HID device all go away and come back right after the write, which likely
+  explains why a G6 just after the change answers nothing for a moment (the read-back polling above). Not checked
+  yet: whether the clock source write can land on the card before it is gone, or needs the card that comes back.
+- Direct mode bypasses SBX, Scout Mode and the EQ (owner, by ear); the window shows all three as bypassed.
 
 Try it (the owner, with sound playing): `g6 --dry-run --playback-direct-mode Enabled` shows the step, then
 `g6 --playback-direct-mode Enabled && g6 --status`, and play a 352.8 or 384 kHz file. To test the round trip:
