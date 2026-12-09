@@ -15,7 +15,7 @@ use windows::core::{GUID, HSTRING, PCWSTR};
 use crate::Flow;
 use crate::settings::{
     DefaultRole, EndpointDefaults, OsSettings, SpeakerEndpoint, SpeakerSetup, apply_speaker_setup,
-    balance_of, balance_write,
+    balance_of, balance_write, write_balance,
 };
 use crate::win::{ComGuard, core_error, device_id, endpoint_of, enumerator, flow_of, g6_devices};
 use std::ffi::c_void;
@@ -250,13 +250,15 @@ pub fn set_balance(
     let _com = ComGuard::new();
     let dev = endpoint_of(flow_of(flow), short)?;
     let (vol, levels) = channel_volumes(&dev).map_err(core_error)?;
-    for (ch, level) in balance_write(&levels, balance)?.into_iter().enumerate() {
+    let new = balance_write(&levels, balance)?;
+    // A channel refused after another was written puts that one back (`write_balance`).
+    write_balance(&levels, new, |ch, level| {
         // SAFETY: an owned interface pointer used on this thread only; channel 0 and 1 exist (checked above);
-        // the level is 0..1; null event context, as for the other writes.
-        unsafe { vol.SetChannelVolumeLevelScalar(ch as u32, level, std::ptr::null()) }
-            .map_err(|e| format!("Windows did not take the balance: {e}"))?;
-    }
-    Ok(())
+        // the level is 0..1 (a new one, or one read from the endpoint); null event context, as for the other
+        // writes.
+        unsafe { vol.SetChannelVolumeLevelScalar(ch, level, std::ptr::null()) }
+            .map_err(|e| e.to_string())
+    })
 }
 
 /// A copy of `format` with `channels` channels and `mask`, the block size and byte rate to match. Only an

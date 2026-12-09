@@ -101,6 +101,46 @@ pub fn balance_write(levels: &[f32], balance: i64) -> Result<[f32; 2], String> {
     Ok(balance_levels(loud, balance))
 }
 
+/// Writes a balance's two channel levels in order with `set(channel, level)`. When one is refused, every channel
+/// already written is put back to its level in `old`, and the error says whether the balance is as it was or now
+/// partly changed (a write half done is never left unsaid). Windows' `IAudioEndpointVolume` in `win_settings.rs`,
+/// fakes in the tests.
+#[cfg(any(windows, test))]
+pub(crate) fn write_balance(
+    old: &[f32],
+    new: [f32; 2],
+    mut set: impl FnMut(u32, f32) -> Result<(), String>,
+) -> Result<(), String> {
+    for (ch, level) in (0u32..).zip(new) {
+        let Err(e) = set(ch, level) else {
+            continue;
+        };
+        let refused = format!("Windows did not take the balance: {e}.");
+        if ch == 0 {
+            return Err(format!("{refused} Nothing was changed."));
+        }
+        let mut failed = Vec::new();
+        for back in 0..ch {
+            let Some(was) = old.get(back as usize) else {
+                failed.push(format!("channel {back}: its old level is not known"));
+                continue;
+            };
+            if let Err(e) = set(back, *was) {
+                failed.push(format!("channel {back}: {e}"));
+            }
+        }
+        return Err(if failed.is_empty() {
+            format!("{refused} The balance was put back as it was.")
+        } else {
+            format!(
+                "{refused} Putting it back failed too ({}), so the balance is now partly changed.",
+                failed.join("; ")
+            )
+        });
+    }
+    Ok(())
+}
+
 /// One default role as `make_default` saw it: the default endpoint's id before and after (`None`: unreadable) and
 /// the `SetDefaultEndpoint` error, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -481,6 +521,72 @@ pub fn read_settings() -> Option<OsSettings> {
 
 #[cfg(test)]
 mod tests {
+    /// A fake endpoint's channels for [`write_balance`]: the levels, the calls made, and the calls to refuse.
+    struct Channels {
+        levels: Vec<f32>,
+        calls: Vec<(u32, f32)>,
+        refuse: Vec<usize>,
+    }
+
+    impl Channels {
+        fn set(&mut self, ch: u32, level: f32) -> Result<(), String> {
+            let n = self.calls.len();
+            self.calls.push((ch, level));
+            if self.refuse.contains(&n) {
+                return Err(format!("E_FAIL on call {n}"));
+            }
+            self.levels[ch as usize] = level;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_balance_write_refused_half_way_puts_back_what_it_changed() {
+        let old = vec![0.8, 0.8];
+        // Both taken.
+        let mut c = Channels {
+            levels: old.clone(),
+            calls: vec![],
+            refuse: vec![],
+        };
+        assert_eq!(
+            write_balance(&old, [0.8, 0.4], |ch, l| c.set(ch, l)),
+            Ok(())
+        );
+        assert_eq!(c.levels, [0.8, 0.4]);
+        // Channel 0 refused: nothing else is tried.
+        let mut c = Channels {
+            levels: old.clone(),
+            calls: vec![],
+            refuse: vec![0],
+        };
+        let e = write_balance(&old, [0.4, 0.8], |ch, l| c.set(ch, l)).unwrap_err();
+        assert!(e.ends_with("Nothing was changed."), "{e}");
+        assert_eq!(c.calls, [(0, 0.4)]);
+        assert_eq!(c.levels, old);
+        // Channel 0 taken, channel 1 refused: channel 0 is put back.
+        let mut c = Channels {
+            levels: old.clone(),
+            calls: vec![],
+            refuse: vec![1],
+        };
+        let e = write_balance(&old, [0.4, 0.2], |ch, l| c.set(ch, l)).unwrap_err();
+        assert!(e.contains("E_FAIL on call 1"), "{e}");
+        assert!(e.ends_with("The balance was put back as it was."), "{e}");
+        assert_eq!(c.calls, [(0, 0.4), (1, 0.2), (0, 0.8)]);
+        assert_eq!(c.levels, old);
+        // And the putting back refused too: the error says the balance is partly changed.
+        let mut c = Channels {
+            levels: old.clone(),
+            calls: vec![],
+            refuse: vec![1, 2],
+        };
+        let e = write_balance(&old, [0.4, 0.2], |ch, l| c.set(ch, l)).unwrap_err();
+        assert!(e.contains("partly changed"), "{e}");
+        assert!(e.contains("channel 0: E_FAIL on call 2"), "{e}");
+        assert_eq!(c.levels, [0.4, 0.8]);
+    }
+
     use super::*;
 
     #[test]
