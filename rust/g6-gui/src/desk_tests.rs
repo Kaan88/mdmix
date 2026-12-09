@@ -36,6 +36,11 @@ struct Fake {
     clock_fail: Option<g6_osaudio::clock::ClockError>,
     /// A mixer write lands on the system's nearest step: the value it reads back as instead.
     quantize: Option<Val>,
+    /// The G6 ties SBX and the EQ, as the real one does (`doc/protocol.md`, "SBX and the EQ"): the EQ on turns SBX
+    /// on, SBX off turns the EQ off.
+    linked: bool,
+    /// How many status reads were made.
+    reads: usize,
 }
 
 impl Fake {
@@ -57,6 +62,8 @@ impl Fake {
             memory: None,
             clock_fail: None,
             quantize: None,
+            linked: false,
+            reads: 0,
         }
     }
 
@@ -105,6 +112,13 @@ impl Device for Fake {
                 return Ok(());
             }
             w.setting.put(w.val, &mut m);
+            if self.linked {
+                match (w.setting, w.val) {
+                    (Setting::Eq, Val::On(true)) => Setting::Sbx.put(Val::On(true), &mut m),
+                    (Setting::Sbx, Val::On(false)) => Setting::Eq.put(Val::On(false), &mut m),
+                    _ => {}
+                }
+            }
             self.status = m.status;
         }
         Ok(())
@@ -127,6 +141,7 @@ impl Device for Fake {
     }
     fn end_frames(&mut self) {}
     fn read(&mut self) -> Result<DeviceStatus, String> {
+        self.reads += 1;
         if self.failed_reads > 0 {
             self.failed_reads -= 1;
             Err("The G6 was found but did not answer.".into())
@@ -405,6 +420,31 @@ fn a_click_sends_exactly_the_cli_reports() {
         rig.toast.as_deref(),
         Some("Mic boost set to 30 dB. Ctrl+Z undoes it.")
     );
+}
+
+#[test]
+fn the_switch_the_g6_changes_with_sbx_or_the_eq_shows_with_the_write_s_own_read_back() {
+    let mut rig = Rig::new();
+    rig.dev.linked = true;
+    rig.dev.status.sbx_enabled = Some(true);
+    rig.dev.status.eq_enabled = Some(true);
+    rig.m = Model::with_status(rig.dev.status.clone(), rig.dev.mixer.clone());
+    // SBX off: the G6 turns the EQ off, and the turn's read-back shows it with no read of its own.
+    rig.click(Setting::Sbx, Val::On(false));
+    assert_eq!(rig.dev.reads, 1);
+    assert_eq!(rig.dev.writes, [(Setting::Sbx, Val::On(false))]);
+    assert_eq!(rig.m.status.sbx_enabled, Some(false));
+    assert_eq!(rig.m.status.eq_enabled, Some(false));
+    assert!(rig.desk.pending.is_empty());
+    assert_eq!(rig.desk.follow_up(rig.t + Duration::from_secs(10)), None);
+    let shown = rig.desk.shown(&rig.m);
+    assert_eq!(shown.status.eq_enabled, Some(false));
+    // EQ on: the G6 turns SBX on, shown the same way.
+    rig.click(Setting::Eq, Val::On(true));
+    assert_eq!(rig.dev.reads, 2);
+    assert_eq!(rig.m.status.eq_enabled, Some(true));
+    assert_eq!(rig.m.status.sbx_enabled, Some(true));
+    assert!(rig.desk.pending.is_empty());
 }
 
 #[test]
