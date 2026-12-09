@@ -574,9 +574,17 @@ impl App {
         }
     }
 
-    /// Asks the system for the backdrop when the setting or the focus changed.
+    /// Asks the system for the backdrop when the setting or the focus changed. Linux asks for none: the chrome stays
+    /// flat whatever the settings file says, and only the shadow's alpha is kept in step.
+    #[cfg(target_os = "linux")]
     fn sync_frost(&mut self) {
-        // Where the system can't show it (Linux without KWin's blur) the chrome stays flat whatever the setting.
+        self.sync_alpha();
+    }
+
+    /// Asks the system for the backdrop when the setting or the focus changed.
+    #[cfg(not(target_os = "linux"))]
+    fn sync_frost(&mut self) {
+        // Where the system can't show it the chrome stays flat whatever the setting.
         let want = if self.model.os.backdrop {
             self.prefs.backdrop
         } else {
@@ -598,31 +606,17 @@ impl App {
         let mut sys = frost::BlurSystem(&window);
         let pal = self.pal();
         let changed = self.frost.sync(want, self.focused, &pal, &mut sys);
-        #[cfg(target_os = "linux")]
-        if changed && std::env::var_os("MDSHARED_SHADOW_LOG").is_some() {
-            crate::log::report(&format!(
-                "backdrop {want:?}: {}",
-                if self.frost.key().is_some() {
-                    "frosted"
-                } else {
-                    "flat"
-                }
-            ));
-        }
-        // Linux: the frosted chrome's pixels carry alpha, or KWin blurs behind an opaque rectangle.
-        self.sync_alpha();
         if changed {
             self.redraw();
         }
     }
 
-    /// Linux: the window's pixels carry premultiplied alpha while the chrome is frosted (KWin's blur behind it) or the
-    /// shadow's client margin is round it (the patched softbuffer's call, as mdview makes it). Nothing elsewhere.
+    /// Linux: the window's pixels carry premultiplied alpha while the shadow's client margin is round it (the patched
+    /// softbuffer's call, as mdview makes it). Nothing elsewhere.
     fn sync_alpha(&mut self) {
         #[cfg(all(target_os = "linux", feature = "client-margin"))]
         {
-            let alpha =
-                self.frost.wants_alpha() || self.shadow.as_ref().is_some_and(|s| s.wants_alpha());
+            let alpha = self.shadow.as_ref().is_some_and(|s| s.wants_alpha());
             if let Some(surface) = self.surface.as_mut() {
                 surface.set_premultiplied_alpha(alpha);
             }
@@ -1105,10 +1099,8 @@ impl ApplicationHandler<UserEvent> for App {
         window::created(&window);
         #[cfg(target_os = "linux")]
         {
+            // No backdrop on Linux (`Os::backdrop`): KWin's blur is neither offered nor asked for.
             self.shadow = shadow::attach(&window, self.prefs.corners, prefs::MIN);
-            // the backdrop setting only where KWin's blur is offered (KWin 6.8 offers ext_background_effect_v1
-            // instead, which the toolkit does not speak)
-            self.model.os.backdrop = mdshared_ui::blur::available(&window);
         }
         self.scale = window.scale_factor() as f32;
         self.maximized = window.is_maximized();

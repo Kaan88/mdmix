@@ -42,8 +42,8 @@ pub struct Os {
     /// transparent under the title row (`mdshared_ui::window::identify`): the traffic lights at the row's left, the
     /// resizing and the shadow are the system's.
     pub own_caption_buttons: bool,
-    /// The "Window backdrop" setting can show: Windows' DWM, macOS; on Linux only where the compositor offers KWin's
-    /// blur (`org_kde_kwin_blur_manager`), which the app finds out when it makes its window (`mdshared_ui::blur`).
+    /// The "Window backdrop" setting can show, and the window asks for one: Windows' DWM, macOS. Never on Linux (the
+    /// owner's decision, 2026-12-09): neither the setting nor KWin's blur behind the chrome.
     pub backdrop: bool,
 }
 

@@ -108,7 +108,7 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
             prefs.theme.index(),
         ))]
         .into_iter()
-        // Only where the system can show it (Linux: KWin's blur; KWin 6.8 offers another protocol, so not there).
+        // Only where the system can show it: Windows and macOS, never Linux (`Os::backdrop`).
         .chain(model.os.backdrop.then(|| {
             Item::new(
                 Row::choice(
