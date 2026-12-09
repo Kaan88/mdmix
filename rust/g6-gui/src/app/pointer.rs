@@ -559,9 +559,6 @@ impl App {
                 }
             }
             Hit::Close => return true,
-            Hit::Theme(i) => self.apply_setting(dialog::THEME, &Value::Choice(i)),
-            Hit::Backdrop(i) => self.apply_setting(dialog::BACKDROP, &Value::Choice(i)),
-            Hit::Corners(i) => self.apply_setting(dialog::CORNERS, &Value::Choice(i)),
             Hit::Set(s, v) => self.intent(s, v, Phase::Click),
             Hit::Open(Setting::Colour) => self.open_picker(),
             Hit::Open(s) => self.open_menu(s),

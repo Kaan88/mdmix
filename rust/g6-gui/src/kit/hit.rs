@@ -24,9 +24,6 @@ pub enum Hit {
     Min,
     Max,
     Close,
-    Theme(usize),
-    Backdrop(usize),
-    Corners(usize),
     /// The empty part of the title row: drags the window.
     Drag,
     /// A click writes this value of this setting to the G6.
@@ -54,7 +51,8 @@ pub enum Hit {
 }
 
 /// What a [`Hit::Run`] does. None of it is a G6 setting: the tests play sound through Windows, the saved lighting
-/// lives in the per-user data folder (`g6_device::lighting_store`).
+/// lives in the per-user data folder (`g6_device::lighting_store`), and a settings profile is a file the person
+/// chooses (its writes then go as the settings' own).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Job {
     /// Noise on one speaker (an index into `g6_osaudio::signal::SPEAKER_BITS`) of the G6 playback endpoint, or on
@@ -72,6 +70,8 @@ pub enum Job {
     ApplyLighting(u8),
     /// Delete saved lighting profile `n`.
     DeleteLighting(u8),
+    /// Save the settings to a file, or load them from one: `g6 --profile-save` / `--profile-load`.
+    Profile(crate::intent::ProfileFile),
 }
 
 /// [`Job::SpeakerTest`] on every speaker of the setup.
@@ -196,6 +196,8 @@ pub enum Focus {
     Stage(Page, u8),
     Switch(Setting),
     Back,
+    /// A row's push button that runs a job (a profile's Save… or Load…): Enter or Space runs it.
+    Run(Job),
 }
 
 impl Focus {
@@ -207,6 +209,7 @@ impl Focus {
             Hit::Stage(p, i) => Some(Focus::Stage(p, i)),
             Hit::Set(s, _) => Some(Focus::Switch(s)),
             Hit::Back => Some(Focus::Back),
+            Hit::Run(j) => Some(Focus::Run(j)),
             _ => None,
         }
     }

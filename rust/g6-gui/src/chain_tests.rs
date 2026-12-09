@@ -124,7 +124,7 @@ fn the_other_lanes_follow_the_model() {
     let d = device_nodes(&m);
     assert_eq!(titles(&d), ["Lighting", "G6"]);
     assert_eq!(by(&d, "G6").sub, "2.1.250903.1324");
-    assert_eq!(by(&d, "G6").page, Some(Page::Settings));
+    assert_eq!(by(&d, "G6").page, Some(Page::Profiles));
     // The light can't be turned on from here until a colour is known, as on its page.
     assert_eq!(
         by(&d, "Lighting").switch,

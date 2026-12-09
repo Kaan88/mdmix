@@ -181,16 +181,6 @@ pub fn seg(labels: &[&str], sel: Option<usize>, bind: Bind) -> Ctl {
     }
 }
 
-/// A segmented choice of the app's own settings: each segment is the hit `hit` makes of its index.
-pub fn live_seg(labels: &[&str], sel: Option<usize>, hit: fn(usize) -> Hit) -> Ctl {
-    Ctl::Seg {
-        labels: labels.iter().map(|s| s.to_string()).collect(),
-        sel,
-        live: Some(hit),
-        bind: Bind::Off(Why::NoWrite),
-    }
-}
-
 /// A dropdown showing `text` that is wide enough for the longest of `options` (and `text`), up to
 /// [`DROPDOWN_MAX_W`]; a longer text is elided.
 pub fn dd(text: impl Into<String>, options: &[&str], bind: Bind) -> Ctl {
@@ -588,7 +578,8 @@ pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rec
             let b = place(widgets::button_w(p, label), CTL_H);
             let live = env.pal;
             widgets::button(p, env, &live, b, label, Kind::Secondary, *hit);
-            env.hits.add(*hit, b);
+            // Tab reaches a button that runs a job, as it does a switch.
+            env.hits.add_focusable(*hit, b);
         }
     }
 }

@@ -11,8 +11,9 @@
 //!
 //! This file has the window's state ([`App`]), its drawing and presenting, and the event loop. What the events do is
 //! in files of their own, each a part of `impl App`: [`pointer`] (presses, drags, the menu and the picker),
-//! [`keyboard`] (Tab, the arrow keys, shortcuts), [`device`] (reads, writes, jobs), [`settings`] (the dialog) and
-//! [`tray`] (the notification-area icon and the one-instance hand-over).
+//! [`keyboard`] (Tab, the arrow keys, shortcuts), [`device`] (reads, writes, jobs), [`profiles`] (settings profiles
+//! saved and loaded), [`settings`] (the dialog) and [`tray`] (the notification-area icon and the one-instance
+//! hand-over).
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -62,6 +63,7 @@ use crate::worker::{Cmd, Peak, ReadResult, Worker};
 mod device;
 mod keyboard;
 mod pointer;
+mod profiles;
 mod settings;
 #[cfg(target_os = "linux")]
 mod shadow;
@@ -157,6 +159,8 @@ pub enum UserEvent {
     Levels(MeterEvent),
     /// A test sound's thread is done: what to say.
     Job(String),
+    /// The file chooser of a profile's Save… or Load… closed: the file chosen, or `None`.
+    ProfileChosen(Option<std::path::PathBuf>),
     /// A click on the notification-area icon or its menu, or the icon entering the notification area.
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Tray(g6_osaudio::desktop::TrayEvent),
@@ -406,6 +410,8 @@ struct App {
     jobs: Option<winit::event_loop::EventLoopProxy<UserEvent>>,
     /// A test sound is playing: another waits for it.
     sounding: bool,
+    /// A profile's file chooser is open: for which button, and since when.
+    choosing: Option<(crate::intent::ProfileFile, Instant)>,
     /// The sound playing is the speaker test, which a second press of a speaker test stops.
     speaker_testing: bool,
     /// Asks the running speaker test to stop; a fresh flag for each test.
@@ -487,6 +493,7 @@ impl App {
             drawn_once: false,
             jobs: None,
             sounding: false,
+            choosing: None,
             speaker_testing: false,
             sound_stop: Default::default(),
             tray: None,
@@ -697,7 +704,6 @@ impl App {
         let input = FrameIn {
             gear: self.gear,
             model: &shown,
-            prefs: &self.prefs,
             pal,
             page: self.page,
             size: logical,
@@ -1162,6 +1168,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.show_window();
                 }
             }
+            UserEvent::ProfileChosen(path) => self.profile_chosen(path),
             UserEvent::Job(text) => {
                 self.sounding = false;
                 self.speaker_testing = false;

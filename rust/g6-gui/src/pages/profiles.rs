@@ -1,4 +1,4 @@
-//! The Settings page: what the G6 says about itself, and the app's own appearance settings.
+//! The Profiles page: saving and loading every sound setting to a file, and what the G6 says about itself.
 
 use super::prelude::*;
 
@@ -38,7 +38,9 @@ pub fn device_rows(s: &DeviceStatus) -> Vec<(&'static str, String)> {
     ]
 }
 
-pub(crate) fn settings(m: &Model, prefs: &Prefs) -> Vec<Card<'static>> {
+/// The Profiles page: saving and loading every sound setting, and what the G6 says about itself. The app's own
+/// settings (theme, corners) are the settings dialog's.
+pub(crate) fn profiles(m: &Model) -> Vec<Card<'static>> {
     let s = &m.status;
     let mut status: Vec<Item> = device_rows(s)
         .into_iter()
@@ -72,43 +74,41 @@ pub(crate) fn settings(m: &Model, prefs: &Prefs) -> Vec<Card<'static>> {
         .item(),
     );
     vec![
-        Card::new(
-            "Profiles",
-            vec![Item::Note(
-                "A profile loads many settings onto the G6 at once, so profiles come with the write path. The command line has them today: g6 --profile-save and --profile-load.".into(),
-            )],
-        ),
+        Card::new("Profiles", profile_rows()),
         Card::new("Device status", status),
-        Card::new("Appearance", appearance_rows(prefs)).span(),
     ]
 }
 
-pub fn appearance_rows(prefs: &Prefs) -> Vec<Item> {
-    vec![
-        row(
-            "Theme",
-            live_seg(&Theme::LABELS, Some(prefs.theme.index()), Hit::Theme),
-        )
-        .item(),
-        row(
-            "Window backdrop",
-            live_seg(
-                &Backdrop::LABELS,
-                Some(prefs.backdrop.index()),
-                Hit::Backdrop,
-            ),
-        )
-        .help(Backdrop::HELP)
-        .item(),
-        row(
-            "Window corners",
-            live_seg(&Corners::LABELS, Some(prefs.corners.index()), Hit::Corners),
-        )
-        .help(corners_help())
-        .item(),
-    ]
+/// The label and help of each profile button, on this page and on the settings dialog's Profiles page.
+pub fn profile_words(f: intent::ProfileFile) -> (&'static str, &'static str) {
+    match f {
+        intent::ProfileFile::Save => (
+            "Save to a file",
+            "Every setting the G6 reports, as g6 --profile-save writes it.",
+        ),
+        intent::ProfileFile::Load => (
+            "Load from a file",
+            "Every value is checked before the first is written: a file that is refused changes nothing. The same \
+             files as g6 --profile-load.",
+        ),
+    }
 }
 
-pub(crate) fn corners_help() -> &'static str {
-    mdshared_ui::corners::setting_help()
+/// The Profiles card: a button for each of [`intent::ProfileFile`].
+fn profile_rows() -> Vec<Item> {
+    intent::ProfileFile::ALL
+        .into_iter()
+        .map(|f| {
+            let (label, help) = profile_words(f);
+            row(
+                label,
+                Ctl::Button {
+                    label: f.label().into(),
+                    hit: Hit::Run(Job::Profile(f)),
+                },
+            )
+            .help(help)
+            .item()
+        })
+        .collect()
 }

@@ -217,6 +217,7 @@ impl App {
                     }
                 }
             }
+            Job::Profile(f) => self.profile_file(f),
             Job::ApplyLighting(i) => {
                 let Some(p) = self.model.saved.profiles.get(usize::from(i)).cloned() else {
                     return;

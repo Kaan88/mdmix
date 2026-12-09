@@ -165,3 +165,27 @@ impl Os {
         }
     }
 }
+
+/// Said when a profile's file chooser closed at once, having never opened.
+pub const NO_CHOOSER: &str = Os::says(
+    "The file chooser did not open.",
+    "The file chooser did not open.",
+    "The file chooser did not open: it needs the desktop's file chooser portal (xdg-desktop-portal) or zenity.",
+);
+
+/// Why no file chooser can open here, before trying: on Linux the chooser is the desktop portal, reached over the
+/// session bus, or zenity, rfd's stand-in. `None` where one may open (Windows and macOS always have theirs).
+pub fn chooser_missing() -> Option<&'static str> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
+        || std::env::var_os("XDG_RUNTIME_DIR")
+            .is_some_and(|d| std::path::Path::new(&d).join("bus").exists());
+    let zenity = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("zenity").is_file()));
+    (!bus && !zenity).then_some(
+        "No file chooser is available: it needs a desktop session bus with the file chooser portal \
+         (xdg-desktop-portal), or zenity.",
+    )
+}

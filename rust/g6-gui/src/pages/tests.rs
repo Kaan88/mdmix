@@ -3,7 +3,7 @@
 use mdshared_ui::slider::Slider;
 
 use super::equalizer::{HANDLE_INSET, handle_x, smooth_curve};
-use super::settings::device_rows;
+use super::profiles::device_rows;
 use super::*;
 use crate::sample::Sample;
 
@@ -134,15 +134,7 @@ fn every_page_has_cards_but_the_chain() {
     let m = Sample::Live.model();
     for page in Page::ALL {
         assert_eq!(
-            cards(
-                page,
-                &m,
-                &Prefs::default(),
-                &Meters::none(),
-                Instant::now(),
-                None
-            )
-            .is_empty(),
+            cards(page, &m, &Meters::none(), Instant::now(), None).is_empty(),
             page == Page::Chain,
             "{page:?}"
         );
@@ -163,23 +155,9 @@ fn direct_mode_is_the_first_notice_on_the_sbx_and_equalizer_pages() {
     }
     assert!(notices(Page::Playback, &m).is_empty());
     // Direct mode bypasses the EQ: its card is out of use, as SBX's are.
-    let eq = cards(
-        Page::Equalizer,
-        &m,
-        &Prefs::default(),
-        &Meters::none(),
-        Instant::now(),
-        None,
-    );
+    let eq = cards(Page::Equalizer, &m, &Meters::none(), Instant::now(), None);
     assert!(eq[0].off);
-    let sbx = cards(
-        Page::Sbx,
-        &m,
-        &Prefs::default(),
-        &Meters::none(),
-        Instant::now(),
-        None,
-    );
+    let sbx = cards(Page::Sbx, &m, &Meters::none(), Instant::now(), None);
     assert!(sbx.iter().all(|c| c.off));
     let mut busy = Sample::Busy.model();
     assert!(notices(Page::Sbx, &busy).is_empty());
@@ -187,7 +165,6 @@ fn direct_mode_is_the_first_notice_on_the_sbx_and_equalizer_pages() {
     let eq = cards(
         Page::Equalizer,
         &busy,
-        &Prefs::default(),
         &Meters::none(),
         Instant::now(),
         None,
@@ -201,26 +178,19 @@ fn direct_mode_is_the_first_notice_on_the_sbx_and_equalizer_pages() {
 fn the_sbx_and_eq_cards_say_how_the_g6_ties_them() {
     let m = Sample::Busy.model();
     let notes = |page| -> Vec<String> {
-        cards(
-            page,
-            &m,
-            &Prefs::default(),
-            &Meters::none(),
-            Instant::now(),
-            None,
-        )
-        .iter()
-        .flat_map(|c| c.parts.iter())
-        .filter_map(|p| match p {
-            Part::Items(items) => Some(items.iter()),
-            Part::Draw(_) => None,
-        })
-        .flatten()
-        .filter_map(|i| match i {
-            Item::Note(t) => Some(t.clone()),
-            _ => None,
-        })
-        .collect()
+        cards(page, &m, &Meters::none(), Instant::now(), None)
+            .iter()
+            .flat_map(|c| c.parts.iter())
+            .filter_map(|p| match p {
+                Part::Items(items) => Some(items.iter()),
+                Part::Draw(_) => None,
+            })
+            .flatten()
+            .filter_map(|i| match i {
+                Item::Note(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
     };
     assert!(notes(Page::Equalizer).contains(&"Turning EQ on also turns SBX on.".to_string()));
     assert!(notes(Page::Sbx).contains(
@@ -234,4 +204,64 @@ fn the_device_rows_show_a_dash_for_what_was_not_read() {
     assert!(rows.iter().all(|(_, v)| v == DASH), "{rows:?}");
     let live = device_rows(&crate::sample::live_status());
     assert_eq!(live[0].1, "2.1.250903.1324");
+}
+
+/// The Profiles page holds only what the settings dialog lacks: its Profiles card (Save… and Load…) and the device
+/// status. No Appearance card, and no backdrop, theme or corners row on any system.
+#[test]
+fn the_profiles_page_has_no_appearance_card() {
+    for os in [
+        crate::os::Os::WINDOWS,
+        crate::os::Os::MACOS,
+        crate::os::Os::LINUX,
+    ] {
+        let mut m = Sample::Live.model();
+        m.os = os;
+        let c = cards(Page::Profiles, &m, &Meters::none(), Instant::now(), None);
+        let titles: Vec<&str> = c.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["Profiles", "Device status"], "{}", os.name);
+        let rows: Vec<(String, Option<Hit>)> = c
+            .iter()
+            .flat_map(|c| c.parts.iter())
+            .filter_map(|p| match p {
+                Part::Items(items) => Some(items.iter()),
+                Part::Draw(_) => None,
+            })
+            .flatten()
+            .filter_map(|i| match i {
+                Item::Row(r) => Some((
+                    r.label.clone(),
+                    match &r.ctl {
+                        Ctl::Button { hit, .. } => Some(*hit),
+                        _ => None,
+                    },
+                )),
+                _ => None,
+            })
+            .collect();
+        for (label, _) in &rows {
+            for appearance in ["Theme", "backdrop", "Backdrop", "corners", "Corners"] {
+                assert!(!label.contains(appearance), "{}: {label}", os.name);
+            }
+        }
+        for f in intent::ProfileFile::ALL {
+            assert!(
+                rows.iter()
+                    .any(|(_, h)| *h == Some(Hit::Run(kit::Job::Profile(f)))),
+                "{}: {f:?}",
+                os.name
+            );
+        }
+        assert!(rows.iter().any(|(_, h)| *h == Some(Hit::Refresh)));
+    }
+}
+
+/// The page's old names still open it.
+#[test]
+fn the_profiles_page_answers_to_its_old_names() {
+    for name in ["profiles", "system", "settings", "Settings"] {
+        assert_eq!(Page::from_key(name), Some(Page::Profiles), "{name}");
+    }
+    assert_eq!(Page::Profiles.key(), "profiles");
+    assert_eq!(Page::Profiles.title(), "Profiles");
 }

@@ -13,7 +13,7 @@ g6-gui: the Sound BlasterX G6 control panel (steps G2 to G4: reads the device an
 
 USAGE
   g6-gui [--page <page>] [--tray]
-      Open the window. --page picks the page to start on (sbx, eq, playback, mixer, mic, lighting, chain, system).
+      Open the window. --page picks the page to start on (sbx, eq, playback, mixer, mic, lighting, chain, profiles).
       --tray starts in the notification area with the window hidden (what \"Start with Windows\" runs).
 
   g6-gui --shot <page> <light|dark> [options]
@@ -22,8 +22,8 @@ USAGE
                                                      reading: before the first read; cached: the last status, inert
         --backdrop <off|mica|acrylic> the frosted chrome over a sample wallpaper (default mica, the app's default)
         --desk                       the desktop round the window, with its corners and shadow
-        --dialog <appearance|device|windows|macos> the settings dialog over the page (windows and macos: the
-                                     desktop page, in this system's words)
+        --dialog <appearance|device|profiles|windows|macos> the settings dialog over the page (windows and
+                                     macos: the desktop page, in this system's words)
         --picker                     the Lighting page's colour picker open over it
         --gear <0-5>                 the Windows settings of that endpoint open (0 playback, then Line In,
                                      External Mic, SPDIF In, What U Hear, Mic)
@@ -114,6 +114,7 @@ impl ShotArgs {
             s += match d {
                 0 => "dialog-appearance-",
                 1 => "dialog-device-",
+                2 => "dialog-profiles-",
                 _ => "dialog-windows-",
             };
         }
@@ -206,7 +207,8 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                         s.dialog = Some(match v.to_ascii_lowercase().as_str() {
                             "appearance" => 0,
                             "device" => 1,
-                            "windows" | "macos" => 2,
+                            "profiles" => 2,
+                            "windows" | "macos" => 3,
                             _ => return Err(format!("unknown dialog page {v:?}")),
                         })
                     }
@@ -314,7 +316,7 @@ mod tests {
     fn bad_input_is_said_plainly() {
         for bad in [
             "--shot nope dark",
-            "--shot sbx system",
+            "--shot sbx profiles",
             "--backdrop mica",
             "--shot sbx dark --size 5x5",
             "--shot sbx dark --scale 9",
@@ -329,8 +331,8 @@ mod tests {
     #[test]
     fn the_default_name_is_the_page_and_the_theme() {
         assert_eq!(
-            ShotArgs::new(Page::Settings, false).file_name(),
-            "system-light.png"
+            ShotArgs::new(Page::Profiles, false).file_name(),
+            "profiles-light.png"
         );
     }
 }

@@ -30,7 +30,6 @@ use crate::kit::{self, Bind, Env, Focus, Hit, Hits, SliderKind, Tone, Why, chrom
 use crate::levels::Meters;
 use crate::model::{Conn, Model, Page};
 use crate::pages;
-use crate::prefs::Prefs;
 
 pub const SIDE_W: f32 = 236.0;
 pub(crate) const PAD: f32 = 20.0;
@@ -71,7 +70,6 @@ pub fn tip_over(hits: &Hits, x: f32, y: f32) -> Option<Over<Rect>> {
 /// What a frame is drawn from.
 pub struct FrameIn<'a> {
     pub model: &'a Model,
-    pub prefs: &'a Prefs,
     /// The endpoint whose gear is open (its Windows settings shown under its row).
     pub gear: Option<u8>,
     pub pal: mdshared_ui::theme::Palette,
@@ -669,14 +667,7 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
     let used = if page == Page::Chain {
         crate::chain::draw_chain(p, env, Rect::new(x, y, w, 0.0))
     } else {
-        let cards = pages::cards(
-            page,
-            input.model,
-            input.prefs,
-            input.meters,
-            input.now,
-            input.gear,
-        );
+        let cards = pages::cards(page, input.model, input.meters, input.now, input.gear);
         kit::flow(p, env, Rect::new(x, y, w, 0.0), &cards)
     };
     let content = (start + used + 24.0) - (view.y - input.scroll);
