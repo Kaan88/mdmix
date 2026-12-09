@@ -305,6 +305,53 @@ pub fn load_profile_argv(path: &str) -> Result<Vec<String>, CliError> {
     profile_to_argv(&profile).map_err(CliError::Msg)
 }
 
+/// Both Direct modes on in one profile: the G6 can't have had both, so the S/PDIF one is kept and Direct mode, which
+/// it turns off, is left alone (as `g6 --profile-load` does when neither came from the command line).
+pub fn settle_direct_modes(cli: &mut crate::args::Cli) {
+    if cli.to_request().conflict().is_some() {
+        cli.playback_direct_mode = None;
+    }
+}
+
+/// The writes `g6 --profile-load FILE` makes, in its order, each value checked as the command line checks it (the
+/// file, the settings a profile may hold, the option parser, then every action's own values). Nothing is sent. For
+/// the window, which sends them through its own write path; an error says why the file is refused.
+pub fn load_profile_actions(path: &str) -> Result<Vec<g6_proto::plan::Action>, String> {
+    let argv = load_profile_argv(path).map_err(|e| e.to_string())?;
+    profile_argv_actions(&argv)
+}
+
+/// [`load_profile_actions`] after the file is read: the profile's command-line arguments to checked actions.
+pub fn profile_argv_actions(argv: &[String]) -> Result<Vec<g6_proto::plan::Action>, String> {
+    if argv.is_empty() {
+        return Err("the profile holds no settings".into());
+    }
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let parsed = crate::run::parse_cli_args(
+        argv,
+        &mut crate::Io {
+            out: &mut out,
+            err: &mut err,
+        },
+    );
+    let mut cli = match parsed {
+        Ok(cli) => cli,
+        Err(CliError::Msg(m)) => return Err(m),
+        // A usage error was written as the command line says it: its first line, without "error: ".
+        Err(CliError::Exit(_)) => {
+            let text = String::from_utf8_lossy(&err);
+            let line = text.lines().next().unwrap_or("the profile was refused");
+            return Err(line.strip_prefix("error: ").unwrap_or(line).to_string());
+        }
+    };
+    settle_direct_modes(&mut cli);
+    let actions = cli.to_request().actions();
+    for a in &actions {
+        a.check().map_err(|e| e.0)?;
+    }
+    Ok(actions)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,5 +433,29 @@ mod tests {
             Some(&PyVal::str("Disabled"))
         );
         assert_eq!(get(&s, "recording-voice-morph-voice"), None);
+    }
+
+    /// The window's loader: every value checked as the command line checks it, nothing sent; both Direct modes on
+    /// keep the S/PDIF one, as `g6 --profile-load` does.
+    #[test]
+    fn profile_actions_are_checked_and_ordered_as_the_command_line_s() {
+        use g6_proto::plan::Action;
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let a = profile_argv_actions(&argv(&[
+            "--sbx",
+            "Enabled",
+            "--playback-direct-mode",
+            "Enabled",
+            "--playback-spdif-out-direct-mode",
+            "Enabled",
+        ]))
+        .unwrap();
+        assert!(a.contains(&Action::SpdifOutDirectMode(true)));
+        assert!(!a.iter().any(|x| matches!(x, Action::DirectMode(_))));
+        assert!(profile_argv_actions(&[]).is_err());
+        let e = profile_argv_actions(&argv(&["--sbx-surround-value", "500"])).unwrap_err();
+        assert!(e.contains("500"), "{e}");
+        let e = profile_argv_actions(&argv(&["--eq-band", "3k", "2"])).unwrap_err();
+        assert!(e.contains("3k"), "{e}");
     }
 }
