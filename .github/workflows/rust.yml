@@ -5,6 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# The checks only read the repository.
+permissions:
+  contents: read
+
 concurrency:
   group: rust-${{ github.ref }}
   # A newer push to the same branch makes the older run moot.
