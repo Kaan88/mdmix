@@ -15,7 +15,7 @@ General:
 Playback device settings:
       --toggle-output                                                                                                                      Flip between Speakers and Headphones, away from the output the G6 reports now (when the G6 can't be read, away from the one the previous --toggle-output chose). Like --set-output, it writes back the SBX switches and EQ kept for that output.
       --set-output <{Speakers|Headphones}>                                                                                                 Select the sound output. As SBC does, the SBX switches and EQ of the output left are kept (in the per-user data folder, shared with g6-gui) and those kept for the output selected are written back after the switch; a dry run reads nothing and writes nothing back.
-      --playback-direct-mode <{Enabled|Disabled}>                                                                                          Turn Direct mode on or off.
+      --playback-direct-mode <{Enabled|Disabled}>                                                                                          Turn Direct mode on or off. It bypasses SBX, Scout mode and the equalizer. The G6 reconnects on USB when it changes.
       --playback-spdif-out-direct-mode <{Enabled|Disabled}>                                                                                Turn Direct mode for the S/PDIF output on or off.
       --playback-filter <{FAST_ROLL_OFF_MINIMUM_PHASE|SLOW_ROLL_OFF_MINIMUM_PHASE|FAST_ROLL_OFF_LINEAR_PHASE|SLOW_ROLL_OFF_LINEAR_PHASE}>  Choose the DAC filter.
       --playback-line-out-headphone-virtualization <{Enabled|Disabled}>                                                                    Let headphone virtualization also act on the line output.
@@ -160,7 +160,7 @@ SBX effects:
       --sbx-dialog-plus-value <{0..100}>
           Strength of the Dialog+ effect, 0 to 100.
       --sbx <{Enabled|Disabled}>
-          Main SBX switch. Cannot be on together with Scout mode.
+          Main SBX switch. Cannot be on together with Scout mode. Turning SBX off also turns the equalizer off: the G6 runs the equalizer on the SBX processor.
       --scout-mode <{Enabled|Disabled}>
           Turn Scout mode on or off. Cannot be on together with SBX.
       --sbx-profile <NAME>
@@ -170,7 +170,7 @@ SBX effects:
 
 Equalizer:
       --eq <{Enabled|Disabled}>
-          Turn the equalizer on or off.
+          Turn the equalizer on or off. Turning it on also turns SBX on. Direct mode bypasses it.
       --eq-preamp <DB>
           Equalizer preamp gain in dB.
       --eq-band <FREQ> <DB>
