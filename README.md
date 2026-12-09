@@ -39,7 +39,7 @@ refuses a change, the control springs back and says why.
 | **Microphone** | Voice Clarity, noise reduction, echo cancellation, mic Smart Volume, mic EQ and its presets, Voice Morph |
 | **Lighting** | Logo light on/off and colour, volume-ring light, pulsate and colour cycle effects, saved colours and lighting profiles |
 | **Signal chain** | The whole audio path on one page, from the computer through the decoder, SBX, EQ and DAC to the output, plus the mic path. Each stage switches on or off and opens its own page |
-| **Settings** | Profiles (save and load every sound setting), firmware version, light or dark theme |
+| **Profiles** | Save every sound setting to a file and load it back (the same files as `g6 --profile-save` / `--profile-load`), and what the G6 reports (firmware, output, modes). The theme and the window's look are in the ⚙ settings dialog, which has Save and Load too |
 
 How the G6 ties some of these together (seen on the device, not something mdmix adds):
 
