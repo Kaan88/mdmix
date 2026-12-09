@@ -5,14 +5,16 @@ Goal: everything SoundBlaster Command (SBC) can set or show on the G6, this proj
 Key: ✅ done · 🟡 partly / evidence exists · ❌ missing · ❓ check whether SBC has it
 
 Transport: **HID** = 64-byte reports on interface 4. **UAC** = standard USB Audio Class requests to the
-AudioControl interface (on Linux through the ALSA mixer the kernel driver provides; not built yet, see `doc/linux.md`).
+AudioControl interface (Windows and macOS through Core Audio; Linux through the ALSA mixer the kernel driver provides, with `amixer`, see
+`doc/linux.md`). **Windows** = a setting of the computer, not the G6, built for Windows first; which systems have it is in the
+README's "What each system gets" table.
 
 ## Checklist
 
 | Feature | Set | Read back | Transport | Notes / next step |
 |---|---|---|---|---|
 | Output speakers / headphones | ✅ | ✅ | HID | |
-| Direct mode | ✅ | ✅ | HID | flags byte A bit 0x20. Bypasses SBX, Scout Mode and the EQ (owner, by ear); toggling it makes the G6 re-enumerate on USB (see `doc/protocol.md`) |
+| Direct mode | ✅ | ✅ | HID | flags byte A bit 0x20. Bypasses SBX, Scout Mode and the EQ (owner, by ear); toggling it makes the G6 re-enumerate on USB (see `doc/protocol.md`). Linux: the ALSA control 'Speaker Clock Source' follows it (Stereo Direct / DSP Clock), so 352.8 and 384 kHz play; changed only after Direct mode reads back and with exactly one G6, repaired when a read finds it apart (owner's G6) |
 | SPDIF-out direct mode | ✅ | ✅ | HID | flags byte B bit 0x20 |
 | DAC filter | ✅ | ✅ | HID | confirmed Fast→Slow min. phase in g6-sbc-startup-a/b (a note that it reads `0x00` while Direct mode is on is unconfirmed: `status_live.json` contradicts it) |
 | Decoder mode (Normal/Full/Night) | ✅ | ✅ | HID | confirmed Normal→Night in g6-sbc-startup-a/b |
@@ -33,7 +35,7 @@ AudioControl interface (on Linux through the ALSA mixer the kernel driver provid
 | RGB effect solo | ✅ | – | HID | = static colour (`--lighting-rgb`) |
 | Lighting profiles and colour swatches | ✅ | – | app-side | ours, like SBC's (which keeps them on the computer): `g6_device::lighting_store` keeps swatches and named profiles (RGB on/off + colour, effect, period, volume ring) in `lighting.txt` in the per-user data folder. CLI: `--lighting-profile NAME`, `--lighting-profile-save NAME` (saves the lighting options of the same command), `--lighting-profile-delete NAME`, `--lighting-profile-list`; the command line's own `--lighting-disable` turns off the profile's colour and effect, and its `--lighting-rgb` replaces the profile's colour and on/off; swatches are library only (GUI). SBC's own `Profiles/Lighting/*.json` are only its four effect templates (Solo `#FFFF0000`, Pulsate `#FF0000FF` speed 30, Cycle speed 30, MusicReactive `#FFFF0000`; colour likely `#AARRGGBB`, speed unit unknown), so nothing is read from them |
 | Volume ring light (SBC: LED indicator) | ✅ | ✅ | HID | write `5a3903 00 0e <00 on / 01 off>` |
-| Playback volume L/R | ✅ | 🟡 | UAC | Windows: read through Core Audio (`g6_os_audio`), since libusb can't GET_CUR an interface the audio driver owns. Linux: not built yet; through the ALSA mixer, the G6's control names to be recorded first (`doc/linux.md`) |
+| Playback volume L/R | ✅ | 🟡 | UAC | Windows: read through Core Audio (`g6_os_audio`), since libusb can't GET_CUR an interface the audio driver owns. macOS: Core Audio, every channel read back. Linux: the G6's ALSA mixer controls through `amixer`, every write read back (control names from a fixture recorded on a real G6, `doc/linux.md`) |
 | Playback mute | ✅ | 🟡 | UAC | as above |
 | Mic recording volume / mute | ✅ | 🟡 | UAC | as above (recording endpoints) |
 | Mic monitoring volume / mute | ✅ | 🟡 | UAC | as above (playback-path topology parts: Microphone = External Mic) |
@@ -45,7 +47,7 @@ AudioControl interface (on Linux through the ALSA mixer the kernel driver provid
 | Voice Morph Test | ✅ | – | Windows | host-side like SBC's Test button (mit-d ~71.5 s: capture and render streams at 48 kHz, no G6 write): `--recording-voice-morph-test` records 3 s from External Mic (WASAPI shared mode, `IAudioCaptureClient`), mixes to mono, resamples to the render rate if needed and plays it on front L/R of the G6 playback endpoint. Untested on a real G6. Linux: ❌ |
 | Speaker type (desktop / bookshelf) | – | – | – | app-side only: no write at all between the Bookshelf and Desktop clicks in g6-sbc-session-c (the next write is the Line Out checkbox), and SBC stores it in none of its files. It's a label in SBC's speaker dialog, nothing reaches the G6 |
 | Headphone virtualization to Line Out | ✅ | ✅ | HID | `5a3903 00 0a <01/00>` (Direct-mode family); readback = flags byte B bit 0x04 (snapshot diff: `5a39050120400004` off, `…20440004` on) |
-| Graphic equalizer on/off, preamp, 10 bands | ✅ | ✅ | HID | `5a1207 0196 <09 / 0a / 0b–14> <float32>` + commit, confirmed in g6-sbc-session-c |
+| Graphic equalizer on/off, preamp, 10 bands | ✅ | ✅ | HID | `5a1207 0196 <09 / 0a / 0b–14> <float32>` + commit, confirmed in g6-sbc-session-c. EQ on makes the G6 turn SBX on, SBX off turns the EQ off (owner's capture); the window shows the other switch from the write's own read-back. Bypassed in Direct mode |
 | EQ presets | ✅ | via the bands | HID | app-side: `--eq-preset NAME` writes preamp + 10 bands from a built-in copy of SBC's own preset files (`%ProgramData%/Creative/SBCommand/Product/G6/Presets/EQ`, regenerated with `tools/gen_sbc_tables.py`; nothing is read at run time, so it works without SBC installed; 43 presets, separate speaker/headphone curves; Rock and Hip Hop match g6-sbc-session-c). The G6 stores no preset name |
 | Scout Mode | ✅ | ✅ | HID | write `5a2605 07 02 00 <on>`; mode register bit 0x02 |
 | Headphone gain / impedance | – | – | – | hardware switch only; SBC's headphone dialog has no gain setting |

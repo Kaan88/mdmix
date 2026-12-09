@@ -22,7 +22,7 @@ Out of scope, as in the Python version: firmware updates, the Speaker Type and B
 
 ## Where it stands
 
-This section is the port's history. For later changes see `doc/releases/` (`unreleased.md` for those since 0.6.0).
+This section is the port's history. For later changes see `doc/releases/` (one file per release).
 
 Phases 1 and 2 are done (step G0 of `doc/gui-plan.md`), and the HID half of phase 3: the `rust/` workspace has
 `g6-proto`, `g6-device` (HID through `hidapi`), `g6-cli` (binary `g6`) and `g6-testui`, a throwaway egui test

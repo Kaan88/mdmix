@@ -5,19 +5,24 @@ runs on Windows, macOS and Linux and replaces Sound Blaster Command. Use it to s
 Direct mode, the DAC filter, the mixer, the microphone and the lighting from one small native app. It needs no
 account, runs no background service and sends no telemetry. It comes with a `g6` command line tool for scripts.
 
-> **Status: in development. The latest release is 0.6.0.** Windows is the main target. On macOS the window and the
+> **Status: in development. The latest release is 0.7.0.** Windows is the main target. On macOS the window and the
 > `g6` command line set the G6 and the Mac's sound settings, with a menu-bar icon; start at login is still to do. On
-> Linux the window and `g6` set the G6 and the ALSA volumes and mutes, with a tray icon and start at sign-in (on this branch; see doc/linux.md). The fixes on `main` since
-> 0.6.0 are listed in [doc/releases/unreleased.md](doc/releases/unreleased.md) and have not been tried on a real G6.
+> Linux the window and `g6` set the G6 and the ALSA volumes and mutes, with a tray icon, start at sign-in and an
+> AppImage, and Direct mode switches the ALSA clock so 352.8 and 384 kHz play (see [doc/linux.md](doc/linux.md)).
+> What changed is in [doc/releases](doc/releases).
 > mdmix is unofficial and is not affiliated with, endorsed by or supported by Creative Technology Ltd.
 
 ![mdmix showing the SBX Acoustic Engine page in the dark theme](doc/screenshots/sbx-dark.png)
 
-| Equalizer | Signal chain |
+| Playback | Equalizer |
 |---|---|
-| ![The equalizer page: preset, curve and ten band sliders](doc/screenshots/equalizer-light.png) | ![The signal chain page: every stage of the playback and mic paths](doc/screenshots/signal-chain-dark.png) |
+| ![The playback page: output, Direct mode, DAC filter and decoder](doc/screenshots/playback-dark.png) | ![The equalizer page: preset, curve and ten band sliders](doc/screenshots/equalizer-light.png) |
 
-The pictures are drawn by the app itself from a sample device state (`g6-gui --shots <dir>`).
+| Recording | Signal chain |
+|---|---|
+| ![The recording page: microphone, Voice Clarity, Voice Morph and the other inputs](doc/screenshots/recording-light.png) | ![The signal chain page: every stage of the playback and mic paths, with the Direct mode switch that bypasses SBX and the EQ](doc/screenshots/signal-chain-dark.png) |
+
+The pictures are drawn by the app itself from a sample device state (`g6-gui --shot <page> <theme> --sample busy`).
 
 ## What it does
 
@@ -35,6 +40,13 @@ refuses a change, the control springs back and says why.
 | **Lighting** | Logo light on/off and colour, volume-ring light, pulsate and colour cycle effects, saved colours and lighting profiles |
 | **Signal chain** | The whole audio path on one page, from the computer through the decoder, SBX, EQ and DAC to the output, plus the mic path. Each stage switches on or off and opens its own page |
 | **Settings** | Profiles (save and load every sound setting), firmware version, light or dark theme |
+
+How the G6 ties some of these together (seen on the device, not something mdmix adds):
+
+- **SBX and the EQ:** the G6 runs the EQ on the SBX processor. Turning the EQ on also turns SBX on, and turning SBX
+  off also turns the EQ off. mdmix shows the other switch change straight away.
+- **Direct mode** sends the sound past the processor, so SBX, Scout Mode and the EQ are bypassed while it is on.
+  Switching Direct mode makes the G6 reconnect over USB for a moment.
 
 Ctrl+Z (⌘Z on a Mac) undoes the last change. Unplug the G6 and mdmix says so; plug it back in and mdmix reads it
 again.

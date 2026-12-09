@@ -5,7 +5,7 @@ members = ["g6-proto", "g6-device", "g6-osaudio", "g6-cli", "g6-testui", "g6-gui
 default-members = ["g6-proto", "g6-device", "g6-osaudio", "g6-cli"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 publish = false
