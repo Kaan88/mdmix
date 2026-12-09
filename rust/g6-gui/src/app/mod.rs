@@ -63,6 +63,8 @@ mod device;
 mod keyboard;
 mod pointer;
 mod settings;
+#[cfg(target_os = "linux")]
+mod shadow;
 mod tray;
 
 /// What the pointer holds a setting by.
@@ -156,13 +158,17 @@ pub enum UserEvent {
     /// A test sound's thread is done: what to say.
     Job(String),
     /// A click on the notification-area icon or its menu, or the icon entering the notification area.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Tray(g6_osaudio::desktop::TrayEvent),
     /// The grace period of a hidden start is over: without the icon in the tray yet, the window shows.
     TrayGrace,
-    /// macOS: the menu-bar item has clicks or a menu choice waiting (`mdshared_ui::tray::Tray::events`).
-    #[cfg(target_os = "macos")]
+    /// macOS and Linux: the menu-bar item or the tray icon has clicks or a menu choice waiting
+    /// (`mdshared_ui::tray::Tray::events`).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     MenuBar,
+    /// Linux on Wayland: the window was let go to hide it (winit can't hide a Wayland window); make it again.
+    #[cfg(target_os = "linux")]
+    Reshow,
     /// macOS: the app was opened again while it runs (its Dock icon, Finder): the window shows.
     #[cfg(target_os = "macos")]
     Reopen,
@@ -175,11 +181,31 @@ const WINDOW_TITLE: &str = crate::APP_NAME;
 
 /// The notification-area icon (a glyph on transparent, hand-tuned at 16 and 32 px). macOS has its own template glyph
 /// (`tray::menu_bar`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const TRAY_ICON: &[u8] = include_bytes!("../../assets/mdmix-tray.ico");
 /// The app's icon: the window's title, the taskbar and Alt+Tab.
 #[cfg(windows)]
 const APP_ICON: &[u8] = include_bytes!("../../assets/mdmix.ico");
+
+/// Linux: the app id the window is identified with (Wayland's app id, X11's `WM_CLASS`), which is also the name of
+/// its launcher entry and icon.
+const APP_ID: &str = "g6-gui";
+
+/// Linux: the app's icon at 256 px (from `assets/mdmix-icon-1024.png`): X11's window icon, and the launcher's.
+#[cfg(target_os = "linux")]
+const APP_PNG: &[u8] = include_bytes!("../../assets/linux/g6-gui.png");
+
+/// Linux: the launcher entry the desktop finds the window's icon through (`g6_osaudio::desktop::xdg::launcher`).
+#[cfg(target_os = "linux")]
+pub const LAUNCHER: g6_osaudio::desktop::xdg::launcher::Spec =
+    g6_osaudio::desktop::xdg::launcher::Spec {
+        name: APP_ID,
+        display_name: "mdmix",
+        comment: "Sound BlasterX G6 control panel",
+        categories: &["AudioVideo", "Audio", "Mixer"],
+        icon_png: APP_PNG,
+        version: env!("CARGO_PKG_VERSION"),
+    };
 
 /// Adds or removes the "Start with Windows" entry, which runs this program with `--tray`. The tests write nothing.
 fn set_autostart(on: bool) -> Result<(), String> {
@@ -191,7 +217,7 @@ fn set_autostart(on: bool) -> Result<(), String> {
     #[cfg(not(test))]
     {
         let cmd = if on {
-            let exe = std::env::current_exe()
+            let exe = crate::program_path()
                 .map_err(|e| format!("This program's path isn't known: {e}"))?;
             Some(g6_osaudio::desktop::autostart_command(&exe, "--tray"))
         } else {
@@ -202,6 +228,11 @@ fn set_autostart(on: bool) -> Result<(), String> {
 }
 
 pub fn run(page: Option<Page>, tray: bool) -> i32 {
+    // Linux: the launcher entry and icon, so the taskbar shows the app's icon (written when missing or out of date).
+    #[cfg(target_os = "linux")]
+    if let Ok(exe) = crate::program_path() {
+        g6_osaudio::desktop::xdg::launcher::ensure(LAUNCHER, exe, crate::log::append);
+    }
     // One window at a time: a second start brings the first to the front and ends.
     #[cfg(windows)]
     let Some(instance) = claim_single_instance() else {
@@ -210,6 +241,10 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     // Held until this function returns: the lock goes with the process.
     #[cfg(target_os = "macos")]
     let Some(_instance_lock) = claim_single_instance_macos() else {
+        return 0;
+    };
+    #[cfg(target_os = "linux")]
+    let Some(_instance_lock) = claim_single_instance_linux() else {
         return 0;
     };
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
@@ -291,6 +326,20 @@ struct App {
     worker: Worker,
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
+    /// Linux: the window's drop shadow and rounded corners, `None` where there is none ([`shadow`]).
+    #[cfg(target_os = "linux")]
+    shadow: Option<mdshared_ui::shadow::Shadow>,
+    /// Linux: the window's surface in device px, which on the shadow's client route is the content (`size`) with the
+    /// margin round it.
+    #[cfg(target_os = "linux")]
+    surface_size: (u32, u32),
+    /// Linux: the window was made transparent for a client route, so its content is written with alpha 0xFF even if
+    /// no shadow was attached after.
+    #[cfg(target_os = "linux")]
+    transparent: bool,
+    /// Linux on Wayland: the window was let go to hide it (`tray::let_window_go`); showing makes it again.
+    #[cfg(target_os = "linux")]
+    let_go: bool,
     bmp: Bitmap,
     gfx: Gfx,
     frost: Frost,
@@ -394,6 +443,14 @@ impl App {
             worker,
             window: None,
             surface: None,
+            #[cfg(target_os = "linux")]
+            shadow: None,
+            #[cfg(target_os = "linux")]
+            surface_size: (0, 0),
+            #[cfg(target_os = "linux")]
+            transparent: false,
+            #[cfg(target_os = "linux")]
+            let_go: false,
             bmp: Bitmap::new(1, 1),
             gfx: Gfx::new(),
             frost: Frost::default(),
@@ -485,9 +542,46 @@ impl App {
         }
     }
 
+    /// Linux: brings the shadow in line with the window's scale and focus (KWin's tiles are drawn again for a new
+    /// scale or focus look). Every caller redraws after it.
+    #[cfg(target_os = "linux")]
+    fn sync_shadow(&mut self) {
+        if let (Some(s), Some(w)) = (self.shadow.as_mut(), self.window.as_ref()) {
+            s.update(w, w.scale_factor(), self.focused);
+        }
+        // the margin may have changed with it: the content's size follows
+        let surface = self.surface_size;
+        self.size = shadow::content_size(self.margin(), surface);
+    }
+
+    /// Linux: the shadow's margin in force, device px (0 without one, or maximized, fullscreen or tiled).
+    #[cfg(target_os = "linux")]
+    fn margin(&self) -> u32 {
+        shadow::margin(self.shadow.as_ref())
+    }
+
+    /// Takes the window's surface size (what winit reports): the content (`size`, what is drawn) is that less the
+    /// shadow's margin on Linux, the surface itself elsewhere.
+    fn set_surface_size(&mut self, s: PhysicalSize<u32>) {
+        #[cfg(target_os = "linux")]
+        {
+            self.surface_size = (s.width, s.height);
+            self.size = shadow::content_size(self.margin(), self.surface_size);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.size = (s.width, s.height);
+        }
+    }
+
     /// Asks the system for the backdrop when the setting or the focus changed.
     fn sync_frost(&mut self) {
-        let want = self.prefs.backdrop;
+        // Where the system can't show it (Linux without KWin's blur) the chrome stays flat whatever the setting.
+        let want = if self.model.os.backdrop {
+            self.prefs.backdrop
+        } else {
+            mdshared_app::backdrop::Backdrop::Off
+        };
         if !self.frost.concerns(want) {
             return;
         }
@@ -503,8 +597,35 @@ impl App {
         #[cfg(not(windows))]
         let mut sys = frost::BlurSystem(&window);
         let pal = self.pal();
-        if self.frost.sync(want, self.focused, &pal, &mut sys) {
+        let changed = self.frost.sync(want, self.focused, &pal, &mut sys);
+        #[cfg(target_os = "linux")]
+        if changed && std::env::var_os("MDSHARED_SHADOW_LOG").is_some() {
+            crate::log::report(&format!(
+                "backdrop {want:?}: {}",
+                if self.frost.key().is_some() {
+                    "frosted"
+                } else {
+                    "flat"
+                }
+            ));
+        }
+        // Linux: the frosted chrome's pixels carry alpha, or KWin blurs behind an opaque rectangle.
+        self.sync_alpha();
+        if changed {
             self.redraw();
+        }
+    }
+
+    /// Linux: the window's pixels carry premultiplied alpha while the chrome is frosted (KWin's blur behind it) or the
+    /// shadow's client margin is round it (the patched softbuffer's call, as mdview makes it). Nothing elsewhere.
+    fn sync_alpha(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "client-margin"))]
+        {
+            let alpha =
+                self.frost.wants_alpha() || self.shadow.as_ref().is_some_and(|s| s.wants_alpha());
+            if let Some(surface) = self.surface.as_mut() {
+                surface.set_premultiplied_alpha(alpha);
+            }
         }
     }
 
@@ -641,6 +762,11 @@ impl App {
     }
 
     fn present(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.margin() > 0 || self.transparent {
+            self.present_inset();
+            return;
+        }
         let Some(surface) = self.surface.as_mut() else {
             return;
         };
@@ -666,6 +792,50 @@ impl App {
         let _ = buffer.present();
     }
 
+    /// Linux, the shadow's client route: the surface is the content with the margin round it. The content goes to
+    /// `content_origin` with alpha 0xFF, then the shadow paints the margin (when it may be stale) and cuts the
+    /// rounded corners (the toolkit's docs/LINUX.md, checklist 2, 3 and 5).
+    #[cfg(target_os = "linux")]
+    fn present_inset(&mut self) {
+        let m = self.margin();
+        let (sw, sh) = self.surface_size;
+        let (cw, _) = self.size;
+        let Some(surface) = self.surface.as_mut() else {
+            return;
+        };
+        let (Some(nw), Some(nh)) = (NonZeroU32::new(sw), NonZeroU32::new(sh)) else {
+            return;
+        };
+        if surface.resize(nw, nh).is_err() {
+            return;
+        }
+        let Ok(mut buffer) = surface.buffer_mut() else {
+            return;
+        };
+        let age = buffer.age();
+        // The painter writes the content opaque (alpha 255) but for the frosted chrome's mark, which the keying
+        // below needs, so the bytes are copied as they are (mdview's present does the same).
+        shadow::copy_content(
+            &self.bmp.pixels,
+            cw as usize,
+            &mut buffer,
+            sw as usize,
+            m as usize,
+            false,
+        );
+        if let Some(key) = self.frost.key() {
+            for &(x, y, w, h) in &self.frost.areas {
+                let at = (x + m as usize, y + m as usize, w, h);
+                frost::key_out(key, &mut buffer, sw as usize, at);
+            }
+        }
+        if let Some(s) = self.shadow.as_mut() {
+            s.paint_frame(&mut buffer, sw, sh, age);
+            s.paint_corners(&mut buffer, sw, sh, &self.bmp.pixels, None);
+        }
+        let _ = buffer.present();
+    }
+
     fn quit(&mut self, event_loop: &ActiveEventLoop) {
         self.tear_down();
         event_loop.exit();
@@ -681,9 +851,19 @@ impl App {
         // A speaker test still playing stops with the window.
         self.sound_stop
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        // A minimised window reports a size of 0 or the icon's: only a normal window's size is kept, and only if it
-        // is one the window can have.
-        // A maximized window keeps the size and place it had before, and opens maximized again.
+        self.remember_geometry();
+        self.prefs.save();
+        // The worker puts a running effect's colour back before it leaves, and the meter's thread is waited for: one
+        // poll interval at most, and the endpoint is let go before the window is.
+        self.worker.stop();
+        self.levels.stop();
+    }
+
+    /// Keeps the window's size, place and maximized state in the prefs, for the next window: at the end, and on
+    /// Wayland before the window is let go to hide it in the tray (it is made again from the prefs). A minimised
+    /// window reports a size of 0 or the icon's: only a normal window's size is kept, and only if it is one the window
+    /// can have. A maximized window keeps the size and place it had before, and opens maximized again.
+    pub(super) fn remember_geometry(&mut self) {
         if let Some(w) = &self.window
             && w.is_minimized() != Some(true)
         {
@@ -693,20 +873,25 @@ impl App {
             && !w.is_maximized()
             && w.is_minimized() != Some(true)
         {
-            let s = w.inner_size().to_logical::<f64>(w.scale_factor());
-            let size = (s.width.round() as u32, s.height.round() as u32);
-            if size.0 >= prefs::MIN.0 && size.1 >= prefs::MIN.1 {
+            // The size the next start asks for: on Wayland's shadow route the content's (the surface is larger by
+            // the margin, and the next start grows its request by it again), on X11's the window's (the window
+            // manager takes the request as the whole window there, not grown); elsewhere they are one.
+            #[cfg(target_os = "linux")]
+            let kept = if self.shadow.as_ref().map(|s| s.kind()) == Some("client-x11") {
+                w.inner_size()
+            } else {
+                PhysicalSize::new(self.size.0, self.size.1)
+            };
+            #[cfg(not(target_os = "linux"))]
+            let kept = w.inner_size();
+            let s = kept.to_logical::<f64>(w.scale_factor());
+            if let Some(size) = kept_size(s.width, s.height) {
                 self.prefs.size = Some(size);
             }
             if let Ok(p) = w.outer_position() {
                 self.prefs.pos = Some((p.x, p.y));
             }
         }
-        self.prefs.save();
-        // The worker puts a running effect's colour back before it leaves, and the meter's thread is waited for: one
-        // poll interval at most, and the endpoint is let go before the window is.
-        self.worker.stop();
-        self.levels.stop();
     }
 }
 
@@ -792,9 +977,34 @@ fn claim_single_instance_macos() -> Option<Option<std::fs::File>> {
     }
 }
 
-/// The lock file of [`claim_single_instance_macos`] in `dir`, locked. `Err` when another process holds it;
-/// `Ok(Err(why))` when it could not be made or locked for another reason.
-#[cfg(any(target_os = "macos", test))]
+/// Linux: one running copy per user, by the same lock file as on macOS (`instance.lock` in the data folder,
+/// `$XDG_DATA_HOME/g6-gui`, held with `flock` while the copy runs). A second start says so on stderr and in the log
+/// and ends; there is no hand-over yet, so the first copy's window is not brought forward (a hidden one stays in
+/// the tray, or out of sight where there is no tray). A lock that can't be taken for another reason lets the start
+/// run without one, and says so in the log.
+#[cfg(target_os = "linux")]
+fn claim_single_instance_linux() -> Option<Option<std::fs::File>> {
+    let Some(dir) = g6_device::data_dir() else {
+        crate::log::report("instance lock unavailable: no data folder");
+        return Some(None);
+    };
+    match instance_lock(&dir) {
+        Ok(Ok(lock)) => Some(Some(lock)),
+        Ok(Err(why)) => {
+            crate::log::report(&format!("instance lock unavailable: {why}"));
+            Some(None)
+        }
+        Err(()) => {
+            let msg = "already running: another copy holds the instance lock; this start ends";
+            crate::log::report(msg);
+            None
+        }
+    }
+}
+
+/// The lock file of [`claim_single_instance_macos`] (and the Linux one) in `dir`, locked. `Err` when another process
+/// holds it; `Ok(Err(why))` when it could not be made or locked for another reason.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn instance_lock(dir: &std::path::Path) -> Result<Result<std::fs::File, String>, ()> {
     if let Err(e) = std::fs::create_dir_all(dir) {
         return Ok(Err(format!("{}: {e}", dir.display())));
@@ -814,6 +1024,12 @@ fn instance_lock(dir: &std::path::Path) -> Result<Result<std::fs::File, String>,
         Err(std::fs::TryLockError::WouldBlock) => Err(()),
         Err(std::fs::TryLockError::Error(e)) => Ok(Err(format!("{}: {e}", path.display()))),
     }
+}
+
+/// A window size (logical px) worth keeping for the next window: rounded, and only one the window can have.
+fn kept_size(w: f64, h: f64) -> Option<(u32, u32)> {
+    let size = (w.round() as u32, h.round() as u32);
+    (size.0 >= prefs::MIN.0 && size.1 >= prefs::MIN.1).then_some(size)
 }
 
 #[cfg(windows)]
@@ -862,12 +1078,21 @@ impl ApplicationHandler<UserEvent> for App {
             Some((x, y)) => attributes.with_position(PhysicalPosition::new(x, y)),
             None => attributes,
         };
-        let attributes = window::identify(attributes, "g6-gui", None);
+        #[cfg(target_os = "linux")]
+        let attributes = window::identify(attributes, APP_ID, Some(APP_PNG));
+        #[cfg(not(target_os = "linux"))]
+        let attributes = window::identify(attributes, APP_ID, None);
         #[cfg(windows)]
         let attributes = {
             use winit::platform::windows::WindowAttributesExtWindows;
             attributes.with_undecorated_shadow(true)
         };
+        #[cfg(target_os = "linux")]
+        let attributes = shadow::prepare(attributes, self.prefs.corners, event_loop);
+        #[cfg(target_os = "linux")]
+        {
+            self.transparent = attributes.transparent;
+        }
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Rc::new(w),
             Err(e) => {
@@ -878,14 +1103,25 @@ impl ApplicationHandler<UserEvent> for App {
             }
         };
         window::created(&window);
+        #[cfg(target_os = "linux")]
+        {
+            self.shadow = shadow::attach(&window, self.prefs.corners, prefs::MIN);
+            // the backdrop setting only where KWin's blur is offered (KWin 6.8 offers ext_background_effect_v1
+            // instead, which the toolkit does not speak)
+            self.model.os.backdrop = mdshared_ui::blur::available(&window);
+        }
         self.scale = window.scale_factor() as f32;
         self.maximized = window.is_maximized();
         let s: PhysicalSize<u32> = window.inner_size();
-        self.size = (s.width, s.height);
+        self.set_surface_size(s);
         let surface = softbuffer::Context::new(window.clone())
             .and_then(|c| softbuffer::Surface::new(&c, window.clone()));
         match surface {
-            Ok(s) => self.surface = Some(s),
+            #[allow(unused_mut)]
+            Ok(s) => {
+                self.surface = Some(s);
+                self.sync_alpha();
+            }
             Err(e) => {
                 crate::log::report(&format!("no surface: {e}"));
                 self.failed = true;
@@ -914,10 +1150,16 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Read(r) => self.read_done(*r),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             UserEvent::Tray(e) => self.tray_event(event_loop, e),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             UserEvent::MenuBar => self.menu_bar_events(event_loop),
+            #[cfg(target_os = "linux")]
+            UserEvent::Reshow => {
+                self.let_go = false;
+                self.resumed(event_loop);
+                self.show_window();
+            }
             #[cfg(target_os = "macos")]
             UserEvent::Reopen => self.show_window(),
             UserEvent::TrayGrace => {
@@ -955,10 +1197,13 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CloseRequested => self.close_or_hide(event_loop),
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Resized(s) => {
-                self.size = (s.width, s.height);
                 if let Some(w) = &self.window {
                     self.maximized = w.is_maximized();
                 }
+                // A maximize, restore or tile changes the margin: the shadow first, then the content's size.
+                #[cfg(target_os = "linux")]
+                self.sync_shadow();
+                self.set_surface_size(s);
                 self.check_minimized();
                 #[cfg(target_os = "macos")]
                 self.refocus();
@@ -978,9 +1223,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.scale = scale_factor as f32;
-                if let Some(w) = &self.window {
-                    let s = w.inner_size();
-                    self.size = (s.width, s.height);
+                #[cfg(target_os = "linux")]
+                self.sync_shadow();
+                if let Some(s) = self.window.as_ref().map(|w| w.inner_size()) {
+                    self.set_surface_size(s);
                 }
                 self.redraw();
             }
@@ -993,6 +1239,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Focused(f) => {
                 self.focused = f;
+                #[cfg(target_os = "linux")]
+                self.sync_shadow();
                 #[cfg(target_os = "macos")]
                 if f {
                     self.want_focus = false;
@@ -1008,10 +1256,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ModifiersChanged(m) => self.mods = Mods::from_winit(m.state()),
             WindowEvent::CursorMoved { position, .. } => {
-                self.pointer_moved(
-                    position.x as f32 / self.scale,
-                    position.y as f32 / self.scale,
-                );
+                // Surface px to content px: on the shadow's resize band negative or past the content (an edge).
+                #[cfg(target_os = "linux")]
+                let (x, y) = shadow::to_content(self.margin(), position.x, position.y);
+                #[cfg(not(target_os = "linux"))]
+                let (x, y) = (position.x, position.y);
+                self.pointer_moved(x as f32 / self.scale, y as f32 / self.scale);
             }
             WindowEvent::CursorLeft { .. } => {
                 self.pointer = None;

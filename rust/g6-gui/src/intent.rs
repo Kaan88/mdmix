@@ -669,6 +669,11 @@ impl Setting {
                 .enumerate()
                 .map(|(i, p)| (facts::mic_eq_name(p.name()), Val::Int(i as i64)))
                 .collect(),
+            Setting::SmartMode => facts::SMART_MODES
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (m.to_string(), Val::Int(i as i64)))
+                .collect(),
             Setting::VoiceMorphVoice => voices()
                 .iter()
                 .enumerate()
@@ -1323,8 +1328,9 @@ impl Setting {
 
 use Action as A;
 
-/// Whether the mixer reads back `have` for the asked `want`. Windows quantises: a volume of 37% can read 36%, and a
-/// monitoring level snaps to its dB step, so one percent (half a step, in tenths of dB) off still counts as taken.
+/// Whether the mixer reads back `have` for the asked `want`. The system quantises: a volume of 37% can read 36% on
+/// Windows, a Linux capture volume moves in 1 dB steps (98% can read 100%), and a monitoring level snaps to its dB
+/// step, so half a step off (at least one percent, or one tenth of a dB) still counts as taken.
 fn mixer_close(s: Setting, have: Val, want: Val, m: &Model) -> bool {
     let (Val::Int(h), Val::Int(w)) = (have, want) else {
         return have == want;
@@ -1343,6 +1349,17 @@ fn mixer_close(s: Setting, have: Val, want: Val, m: &Model) -> bool {
             // Tenths of dB; at least one tenth so rounding of the reading itself is allowed for.
             ((step * 10.0 / 2.0).ceil() as i64).max(1)
         }
+        Setting::MasterVolume => m
+            .mixer
+            .as_ref()
+            .and_then(|mx| mx.master.slack)
+            .map_or(1, i64::from),
+        Setting::RecordingVolume(i) => m
+            .mixer
+            .as_ref()
+            .and_then(|mx| mx.recording.get(usize::from(i)))
+            .and_then(|st| st.slack)
+            .map_or(1, i64::from),
         _ => 1,
     };
     (h - w).abs() <= tol

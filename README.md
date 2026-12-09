@@ -5,19 +5,24 @@ runs on Windows, macOS and Linux and replaces Sound Blaster Command. Use it to s
 Direct mode, the DAC filter, the mixer, the microphone and the lighting from one small native app. It needs no
 account, runs no background service and sends no telemetry. It comes with a `g6` command line tool for scripts.
 
-> **Status: in development. The latest release is 0.6.0.** Windows is the main target. On macOS the window and the
+> **Status: in development. The latest release is 0.7.0.** Windows is the main target. On macOS the window and the
 > `g6` command line set the G6 and the Mac's sound settings, with a menu-bar icon; start at login is still to do. On
-> Linux the `g6` command line sets the G6's own settings; the system mixer comes later. The fixes on `main` since
-> 0.6.0 are listed in [doc/releases/unreleased.md](doc/releases/unreleased.md) and have not been tried on a real G6.
+> Linux the window and `g6` set the G6 and the ALSA volumes and mutes, with a tray icon, start at sign-in and an
+> AppImage, and Direct mode switches the ALSA clock so 352.8 and 384 kHz play (see [doc/linux.md](doc/linux.md)).
+> What changed is in [doc/releases](doc/releases).
 > mdmix is unofficial and is not affiliated with, endorsed by or supported by Creative Technology Ltd.
 
 ![mdmix showing the SBX Acoustic Engine page in the dark theme](doc/screenshots/sbx-dark.png)
 
-| Equalizer | Signal chain |
+| Playback | Equalizer |
 |---|---|
-| ![The equalizer page: preset, curve and ten band sliders](doc/screenshots/equalizer-light.png) | ![The signal chain page: every stage of the playback and mic paths](doc/screenshots/signal-chain-dark.png) |
+| ![The playback page: output, Direct mode, DAC filter and decoder](doc/screenshots/playback-dark.png) | ![The equalizer page: preset, curve and ten band sliders](doc/screenshots/equalizer-light.png) |
 
-The pictures are drawn by the app itself from a sample device state (`g6-gui --shots <dir>`).
+| Recording | Signal chain |
+|---|---|
+| ![The recording page: microphone, Voice Clarity, Voice Morph and the other inputs](doc/screenshots/recording-light.png) | ![The signal chain page: every stage of the playback and mic paths, with the Direct mode switch that bypasses SBX and the EQ](doc/screenshots/signal-chain-dark.png) |
+
+The pictures are drawn by the app itself from a sample device state (`g6-gui --shot <page> <theme> --sample busy`).
 
 ## What it does
 
@@ -36,6 +41,13 @@ refuses a change, the control springs back and says why.
 | **Signal chain** | The whole audio path on one page, from the computer through the decoder, SBX, EQ and DAC to the output, plus the mic path. Each stage switches on or off and opens its own page |
 | **Settings** | Profiles (save and load every sound setting), firmware version, light or dark theme |
 
+How the G6 ties some of these together (seen on the device, not something mdmix adds):
+
+- **SBX and the EQ:** the G6 runs the EQ on the SBX processor. Turning the EQ on also turns SBX on, and turning SBX
+  off also turns the EQ off. mdmix shows the other switch change straight away.
+- **Direct mode** sends the sound past the processor, so SBX, Scout Mode and the EQ are bypassed while it is on.
+  Switching Direct mode makes the G6 reconnect over USB for a moment.
+
 Ctrl+Z (⌘Z on a Mac) undoes the last change. Unplug the G6 and mdmix says so; plug it back in and mdmix reads it
 again.
 
@@ -46,15 +58,15 @@ computer's sound settings depend on the system:
 
 | | Windows 10 and 11 | macOS 13 and later | Linux |
 |---|---|---|---|
-| G6 settings (SBX, EQ, Direct mode, DAC filter, mic, lighting, profiles) | yes | yes | `g6` command line; the window is built but not tried yet |
-| Volumes and mutes | every endpoint and input | playback, and the selected input | later |
-| Monitoring levels (Line In, mic, SPDIF In to the output) | yes | no (macOS doesn't show them) | later |
+| G6 settings (SBX, EQ, Direct mode, DAC filter, mic, lighting, profiles) | yes | yes | yes |
+| Volumes and mutes | every endpoint and input | playback, and the selected input | playback and every input (ALSA) |
+| Monitoring levels (Line In, mic, SPDIF In to the output) | yes | no (macOS doesn't show them) | yes (ALSA) |
 | Audio Quality, balance, default device | yes | yes | later |
 | Default communication device | yes | no (macOS has none) | later |
 | Speaker setup (stereo, 5.1, 7.1) and speaker test | yes | no (the G6 is a stereo device on macOS) | later |
 | Live level meter and the music-reactive light | yes | no | later |
-| Tray or menu-bar icon | yes | yes | to do |
-| Start at sign-in | yes | to do | to do |
+| Tray or menu-bar icon | yes | yes | yes, where the desktop has a StatusNotifierItem host (KDE; GNOME with AppIndicator) |
+| Start at sign-in | yes | to do | yes |
 
 The window shows only the controls that work on the system it runs on, so nothing in it is greyed out because of the
 system.
@@ -63,7 +75,7 @@ Tested on G6 firmware **2.1.250903.1324**. Firmware updates are out of scope; us
 
 ## Get it
 
-Releases, with a Windows installer and zip, a macOS DMG and a Linux tar.gz, are on the
+Releases, with a Windows installer and zip, a macOS DMG, and a Linux AppImage and tar.gz, are on the
 [releases page](https://github.com/Kaan88/mdmix/releases). Or build it from source with Rust 1.99 or later (`rustup`
 from [rustup.rs](https://rustup.rs)); the code is in [`rust/`](rust/).
 
@@ -89,8 +101,13 @@ cargo run --release -p g6-cli -- --status
 
 The release DMG isn't signed or notarized, so macOS blocks it at first; the release notes say how to open it.
 
-**Linux**: give your user access to the G6 with a udev rule and build the command line. See
-[doc/linux.md](doc/linux.md).
+**Linux**: the AppImage (`tools/release-appimage.sh` builds it) is one file: make it executable and start it.
+On its first start it adds mdmix to your launcher (`~/.local/share/applications/g6-gui.desktop` and its icon, running
+the AppImage where it is; moved or updated, it writes it again); `mdmix-<version>-linux-x86_64.AppImage
+--remove-launcher` takes it away. `ln -s` the AppImage to a file named `g6` on your PATH for the command line (or start
+it with `--cli` first). Your user needs a udev rule to open the G6, once: the AppImage can't install it, so follow
+`INSTALL-udev.txt` next to it (the rule is `50-soundblaster-x-g6.rules`). The tar.gz (`tools/release-linux.sh`) has the
+two programs, the rule, and the launcher entry and icon. See [doc/linux.md](doc/linux.md).
 
 ## The `g6` command line
 

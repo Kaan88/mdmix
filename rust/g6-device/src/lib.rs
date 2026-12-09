@@ -61,11 +61,15 @@ pub fn output_memory_path() -> Option<PathBuf> {
 }
 
 /// The memory as it is after a switch, not yet on disk: [`PendingMemory::commit`] writes it once the switch has been
-/// sent, so a switch that failed leaves the file (and its last target) as it was.
+/// sent, so a switch that failed leaves the file (and its last target) as it was. It holds the memory's lock
+/// ([`lock_memory`]) from the read in [`switch_output_memory`] until it is committed or dropped, so a switch made by
+/// the other program at the same time waits for it instead of overwriting it.
 #[derive(Debug)]
 pub struct PendingMemory {
     path: PathBuf,
     text: String,
+    /// The lock file, locked; `None` when no lock could be taken (the switch then goes on without one).
+    _lock: Option<std::fs::File>,
 }
 
 impl PendingMemory {
@@ -82,14 +86,50 @@ impl PendingMemory {
     }
 }
 
-/// Before a switch to `target`: reads the memory at `path`, keeps the settings `before` shows for the output in
-/// use, and returns what is kept for `target` with the memory to write once the switch went out. A file that can't
-/// be read is an empty memory.
+/// How long a switch waits for another program's switch to be done with the memory before it goes on without the
+/// lock. A switch holds it for well under a second; this only keeps a holder that hangs from stopping every switch.
+const MEMORY_LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// The lock of the memory at `path`: `<file>.lock` next to it, locked exclusively (`File::lock`: `flock` on Linux and
+/// macOS, `LockFileEx` on Windows), waiting while the other program holds it. The `g6` CLI and the window each read
+/// the memory, change it and write it back around a switch; without the lock two switches at once could lose one's
+/// change. Like the window's single-instance lock it fails open: a folder that can't be made, a file that can't be
+/// opened or locked, or a holder that keeps it longer than [`MEMORY_LOCK_WAIT`] gives `None`, and the switch goes on
+/// unlocked, as before the lock existed. One process must not ask twice while it holds it (the second waits).
+fn lock_memory(path: &Path) -> Option<std::fs::File> {
+    let mut name = path.file_name()?.to_os_string();
+    name.push(".lock");
+    let lock = path.with_file_name(name);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).ok()?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)
+        .ok()?;
+    let until = Instant::now() + MEMORY_LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Before a switch to `target`: takes the memory's lock ([`lock_memory`]), reads the memory at `path`, keeps the
+/// settings `before` shows for the output in use, and returns what is kept for `target` with the memory to write
+/// once the switch went out (which holds the lock until then). A file that can't be read is an empty memory.
 pub fn switch_output_memory(
     path: &Path,
     before: &DeviceStatus,
     target: Output,
 ) -> (Option<OutputSettings>, PendingMemory) {
+    let lock = lock_memory(path);
     let mut memory = std::fs::read_to_string(path)
         .map(|t| Memory::from_text(&t))
         .unwrap_or_default();
@@ -97,6 +137,7 @@ pub fn switch_output_memory(
     let pending = PendingMemory {
         path: path.to_path_buf(),
         text: memory.to_text(),
+        _lock: lock,
     };
     (restore, pending)
 }
@@ -208,6 +249,22 @@ impl Hid {
         })
     }
 
+    /// How many G6s are connected: their interface 4 entries, listed afresh (by enumeration alone; nothing is
+    /// opened).
+    pub fn count(&mut self) -> Result<usize, DeviceError> {
+        self.api.reset_devices()?;
+        self.api.add_devices(VENDOR_ID, PRODUCT_ID)?;
+        Ok(self
+            .api
+            .device_list()
+            .filter(|i| {
+                i.vendor_id() == VENDOR_ID
+                    && i.product_id() == PRODUCT_ID
+                    && i.interface_number() == HID_INTERFACE
+            })
+            .count())
+    }
+
     /// The path of interface 4, if the G6 is there.
     pub fn find_path(&mut self) -> Result<Option<CString>, DeviceError> {
         Ok(match self.lookup()? {
@@ -235,10 +292,26 @@ impl Hid {
                 payload.len()
             )));
         }
-        let mut report = [0u8; REPORT_LEN];
-        report[..payload.len()].copy_from_slice(payload);
         let h = self.open(path)?;
         h.0.set_blocking_mode(true)?;
+        Self::query_on(&h, payload, accept)
+    }
+
+    /// [`Hid::query`] on a handle already open (in blocking mode). Opening the G6's hidraw node costs about 50 ms
+    /// and a query on an open handle well under a millisecond, so a status read of some 50 queries opens it once.
+    fn query_on(
+        h: &Handle,
+        payload: &[u8],
+        accept: impl Fn(&HidReport) -> bool,
+    ) -> Result<Option<HidReport>, DeviceError> {
+        if payload.len() > REPORT_LEN {
+            return Err(DeviceError(format!(
+                "HID query payload too long: {} > {REPORT_LEN}",
+                payload.len()
+            )));
+        }
+        let mut report = [0u8; REPORT_LEN];
+        report[..payload.len()].copy_from_slice(payload);
         h.write_report(&report)?;
         let deadline = Instant::now() + Duration::from_millis(HID_READ_TIMEOUT_MS as u64);
         first_accepted(deadline, &accept, |wait_ms| {
@@ -263,8 +336,16 @@ impl Hid {
     /// [`Hid::read_status`] that also gives the first error a query met (an open or read that failed), so a caller
     /// can tell a status with gaps from one the G6 answered whole.
     pub fn read_status_checked(&self, path: &CStr) -> (DeviceStatus, Option<DeviceError>) {
+        // one open for the whole read (see `query_on`)
+        let h = match self
+            .open(path)
+            .and_then(|h| h.0.set_blocking_mode(true).map(|()| h).map_err(Into::into))
+        {
+            Ok(h) => h,
+            Err(e) => return (DeviceStatus::default(), Some(e)),
+        };
         let mut first: Option<DeviceError> = None;
-        let status = collect_status(|p| match self.query(path, p, |r| answers(p, r)) {
+        let status = collect_status(|p| match Self::query_on(&h, p, |r| answers(p, r)) {
             Ok(r) => r,
             Err(e) => {
                 first.get_or_insert(e);
@@ -277,7 +358,18 @@ impl Hid {
     /// [`Hid::read_status`] that stops asking once `abort` says so: each remaining query counts as no answer and
     /// goes unsent, so a caller that is leaving is not held up by the rest of the read.
     pub fn read_status_unless(&self, path: &CStr, abort: impl Fn() -> bool) -> DeviceStatus {
-        collect_status(|p| unless(&abort, || self.ask(path, p)))
+        // one open for the whole read (see `query_on`); a G6 that won't open answers nothing
+        let Ok(h) = self
+            .open(path)
+            .and_then(|h| h.0.set_blocking_mode(true).map(|()| h).map_err(Into::into))
+        else {
+            return DeviceStatus::default();
+        };
+        collect_status(|p| {
+            unless(&abort, || {
+                Self::query_on(&h, p, |r| answers(p, r)).ok().flatten()
+            })
+        })
     }
 }
 
@@ -453,6 +545,70 @@ mod tests {
         // the G6 did reach Headphones; the next switch back finds Speakers' settings, not dropped as stale
         let (restore, _) = switch_output_memory(&path, &on("Headphones", false), Output::Speakers);
         assert_eq!(restore.and_then(|r| r.eq), Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_switch_waits_for_the_first_to_commit_and_keeps_its_change() {
+        let dir = std::env::temp_dir().join(format!("g6-device-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(OUTPUT_MEMORY_FILE);
+        let on = |o: &str, eq: bool| DeviceStatus {
+            output: Some(o.into()),
+            eq_enabled: Some(eq),
+            ..DeviceStatus::default()
+        };
+        // The first switch (Speakers -> Headphones) has read the memory and not yet written it.
+        let (_, first) = switch_output_memory(&path, &on("Speakers", true), Output::Headphones);
+        assert!(dir.join("output-memory.txt.lock").exists());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let second = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                // Headphones -> Speakers, from the other program at the same time
+                let (restore, pending) =
+                    switch_output_memory(&path, &on("Headphones", false), Output::Speakers);
+                tx.send(()).unwrap();
+                pending.commit().unwrap();
+                restore
+            })
+        };
+        // It waits while the first holds the lock.
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        first.commit().unwrap();
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("goes once the first committed");
+        // It read the first's memory: Speakers' EQ on is what it puts back, and both outputs are kept.
+        let restore = second.join().unwrap();
+        assert_eq!(restore.and_then(|r| r.eq), Some(true));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("last Speakers"), "{text}");
+        // A dropped one (a switch that failed) lets the next go too.
+        let (_, failed) = switch_output_memory(&path, &on("Speakers", true), Output::Headphones);
+        drop(failed);
+        let (_, next) = switch_output_memory(&path, &on("Speakers", true), Output::Headphones);
+        next.commit_unsure().unwrap();
+        let (_, after) = switch_output_memory(&path, &on("Speakers", true), Output::Headphones);
+        drop(after);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_memory_whose_lock_cannot_be_taken_still_switches() {
+        let dir = std::env::temp_dir().join(format!("g6-device-nolock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A folder where the lock file should be: it can't be opened, so the switch goes on unlocked.
+        std::fs::create_dir_all(dir.join("output-memory.txt.lock")).unwrap();
+        let path = dir.join(OUTPUT_MEMORY_FILE);
+        let before = DeviceStatus {
+            output: Some("Speakers".into()),
+            eq_enabled: Some(true),
+            ..DeviceStatus::default()
+        };
+        let (_, pending) = switch_output_memory(&path, &before, Output::Headphones);
+        assert!(pending._lock.is_none());
+        pending.commit().unwrap();
+        assert!(path.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -8,11 +8,14 @@ phases 1 and 2 (the protocol and the command line) and the HID half of phase 3 (
   reports, and runs the status queries (500 ms read timeout, as in Python). USB Audio Control isn't in it yet.
 - `g6-osaudio`: the computer's own sound settings of the G6: volumes, mutes, formats, balance and default devices
   through Windows Core Audio (plus the speaker setup and the output peak meter) and macOS Core Audio (`mac.rs`, with
-  the logic in `mac_logic.rs` tested on a fake). Linux has none yet. The only crate with `unsafe`.
+  the logic in `mac_logic.rs` tested on a fake) and, on Linux, the G6's ALSA mixer controls through `amixer` (`alsa.rs`,
+  tested on a fixture of a real G6; `clock.rs`, the clock source that follows Direct mode). The only crate with
+  `unsafe`.
 - `g6-cli`: the `g6` binary. Same flags as the Python CLI. Without `--dry-run` it uses the G6 over HID; settings
-  that went over USB Audio Control are written through Windows instead: the volume and mute options set the G6
+  that went over USB Audio Control are written through the computer instead: the volume and mute options set the G6
   endpoints' Windows volumes and the monitoring parts' levels (as the window does), the speaker layout options the
-  Windows speaker setup; other platforms refuse them. `--claim-and-release` and `--reload-audio-services` were removed.
+  Windows speaker setup (macOS: Core Audio; Linux: ALSA, volumes, mutes and monitoring only); other platforms refuse
+  them. On Linux a Direct mode change also sets the ALSA clock source. `--claim-and-release` and `--reload-audio-services` were removed.
 - `g6-gui`: the real GUI, drawn with the user's `mdshared-ui` toolkit (steps G2 to G4 of `doc/gui-plan.md`). It reads the G6 (HID and the Windows
   mixer) on a worker thread and shows every page. Its device controls write the HID settings the `g6` CLI writes, with the same reports, and
   read them back; Windows' volumes and mutes, the speaker setup and the lighting effects stay read only. Not yet tried on the G6 (see
@@ -56,4 +59,5 @@ safe:
 cargo run --release -- --status          # or --status --json
 ```
 
-On Windows `--status` also shows the mixer (volumes, monitoring, speaker setup) from `g6-osaudio`; elsewhere `mixer` is `null`.
+On Windows `--status` also shows the mixer (volumes, monitoring, speaker setup) from `g6-osaudio`, on macOS and Linux
+the volumes (Linux: and monitoring, and the ALSA clock source); elsewhere `mixer` is `null`.

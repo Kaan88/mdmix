@@ -11,6 +11,13 @@ rust-version.workspace = true
 name = "g6-gui"
 path = "src/main.rs"
 
+[features]
+# The Linux shadow on the toolkit's client-drawn margin: calls the patched softbuffer's `set_premultiplied_alpha`, so it
+# goes with the `[patch.crates-io]` of the workspace root and mdshared-ui's `client-margin` (Linux). Off: stock crates,
+# KWin's route only.
+default = ["client-margin"]
+client-margin = []
+
 [dependencies]
 g6-proto = { path = "../g6-proto" }
 g6-device = { path = "../g6-device" }
@@ -18,15 +25,17 @@ g6-osaudio = { path = "../g6-osaudio" }
 serde_json = { workspace = true }
 # The toolkit (markdown-shared-rs), pinned to one commit like mdview and mdedit pin it. For work on both
 # sides at once, a local [patch] goes in `.cargo/config.local.toml`, which git ignores.
-mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1d016345213b85696718d893a09be1c9d362d3f7" }
-mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1d016345213b85696718d893a09be1c9d362d3f7" }
-mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1d016345213b85696718d893a09be1c9d362d3f7" }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9" }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9" }
 
 [target.'cfg(windows)'.dependencies]
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 softbuffer = { version = "=0.4.8", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Linux only: the shadow's client-drawn margin and rounded corners (needs the [patch.crates-io] of the workspace root).
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9", features = ["client-margin"] }
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
 

@@ -100,11 +100,15 @@ fn only_a_last_read_back_with_a_write_unsent_may_end_the_effect() {
         setting: Setting::Sbx,
         val: Val::On(true),
         result,
+        follow_up: None,
+        recheck: false,
     };
     let mut r = ReadResult {
         user: false,
         status: Err("gone".into()),
         mixer: None,
+        mixer_why: None,
+        notice: None,
         writes: Vec::new(),
         effect_ended: None,
         more: false,
@@ -421,11 +425,15 @@ fn a_handle_of_a_scrolled_curve_is_taken_by_the_plot_as_drawn() {
     draw_scrolled(&mut app, 0.0);
     let s = Setting::EqBand(4);
     let whole0 = app.hits.whole_of(Hit::Handle(s)).expect("a handle");
-    let scroll = whole0.y + 40.0 - 60.0;
+    // A whole number of pixels, as the frame scrolls.
+    let scroll = (whole0.y + 40.0 - 60.0).round();
     draw_scrolled(&mut app, scroll);
     let whole = app.hits.whole_of(Hit::Handle(s)).expect("still a handle");
     let cut = app.hits.rect_of(Hit::Handle(s)).expect("a region");
-    assert!((whole.y - (whole0.y - scroll)).abs() < 0.01 && whole.h == whole0.h);
+    assert!(
+        (whole.y - (whole0.y - scroll)).abs() < 0.01 && whole.h == whole0.h,
+        "{whole0:?} {whole:?} {scroll}"
+    );
     assert!(cut.y > whole.y, "the region is cut by the view");
     // Pressed on the drawn handle, the band stays.
     let v = s.current(&app.desk.shown(&app.model)).expect("read");
@@ -585,6 +593,8 @@ fn first_read(light: Option<bool>) -> ReadResult {
         user: false,
         status: Ok(status),
         mixer: None,
+        mixer_why: None,
+        notice: None,
         writes: Vec::new(),
         effect_ended: None,
         more: false,
@@ -1101,8 +1111,43 @@ fn a_window_hidden_in_the_tray_polls_no_level_unless_music_runs() {
     assert!(app.on_screen());
 }
 
-/// The macOS one-copy lock: a second claim on the same folder is refused while the first is held, and taken once it
-/// is let go.
+/// Without an icon (Linux has no tray icon in this app yet; a panel may have no StatusNotifierItem host) every tray
+/// option is on, and still the window can't be lost: a `--tray` start shows it, and closing or minimising never
+/// hides it.
+#[test]
+fn without_an_icon_the_window_never_hides() {
+    let (mut app, _rx) = test_app();
+    app.prefs.tray = true;
+    app.prefs.close_to_tray = true;
+    app.prefs.minimize_to_tray = true;
+    app.prefs.start_minimized = true;
+    assert!(app.tray.is_none());
+    assert!(!app.icon_shown());
+    #[cfg(target_os = "macos")]
+    {
+        app.bundled = true;
+    }
+    app.start_hidden = app.prefs.starts_hidden(true) && app.may_hide();
+    assert!(app.start_hidden, "a --tray start asks to stay hidden");
+    app.without_icon();
+    assert!(
+        !app.start_hidden && !app.hidden,
+        "shown, since nothing could bring it back"
+    );
+    assert!(
+        !app.prefs.close_hides(app.icon_shown()),
+        "closing ends the app instead"
+    );
+    assert!(
+        !app.prefs.minimize_hides(app.icon_shown()),
+        "minimising keeps it on the taskbar"
+    );
+    // and the grace period at a hidden start shows it too
+    assert!(super::tray::grace_shows(true, app.icon_shown()));
+}
+
+/// The macOS and Linux one-copy lock: a second claim on the same folder is refused while the first is held, and
+/// taken once it is let go.
 #[test]
 fn the_instance_lock_admits_one_copy_at_a_time() {
     let dir = std::env::temp_dir().join(format!("g6-gui-lock-test-{}", std::process::id()));
@@ -1372,4 +1417,28 @@ fn deleting_a_profile_gone_from_the_file_says_so() {
     STORE_FAIL.with(|f| *f.borrow_mut() = StoreFail::default());
     assert_eq!(toasts, ["Old is no longer saved."]);
     assert!(app.model.saved.profiles.is_empty());
+}
+
+/// A size is kept only when the window can have it; rounded.
+#[test]
+fn only_a_size_the_window_can_have_is_kept() {
+    assert_eq!(super::kept_size(1180.4, 779.6), Some((1180, 780)));
+    assert_eq!(super::kept_size(100.0, 100.0), None);
+    assert_eq!(super::kept_size(0.0, 0.0), None);
+}
+
+/// Linux on Wayland: hiding in the tray lets the window go; the pointer goes with it, and what the next window is
+/// made from (the prefs) is kept (here without a window: nothing changes).
+#[cfg(target_os = "linux")]
+#[test]
+fn letting_the_window_go_forgets_the_pointer_and_keeps_the_geometry() {
+    let (mut app, _rx) = test_app();
+    app.pointer = Some((10.0, 20.0));
+    app.prefs.size = Some((900, 700));
+    app.prefs.maximized = true;
+    app.let_window_go();
+    assert_eq!(app.pointer, None);
+    assert!(app.window.is_none() && app.let_go);
+    assert_eq!(app.prefs.size, Some((900, 700)));
+    assert!(app.prefs.maximized);
 }

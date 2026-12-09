@@ -2,12 +2,12 @@
 //! ([`RowSpec`], [`Item`]) and laid out with the toolkit's `layout::Flex`.
 //!
 //! The rows of a card are a grid of four columns: the labels, a leading icon (a mute), the controls and a trailing
-//! icon (the gear). The label column is as wide as the longest label of the card and no wider, so every control
-//! starts on one line and sits right after its label; nothing is a fixed number of pixels from the card's edge. A
-//! label that would take more than its share of the row ([`LABEL_SHARE`], [`LABEL_MAX`]) is left out of the column
-//! and has its control after itself. The
-//! rows set in under another row (an endpoint's settings behind its gear) are a grid of their own, so opening them
-//! does not move the rows above. A control that does not fit beside the column goes under its label.
+//! icon (the gear). The label column is as wide as the longest label of the card and no wider, so every control of
+//! the card starts on one line; nothing is a fixed number of pixels from the card's edge. The column takes at most
+//! its share of the row ([`LABEL_SHARE`], [`LABEL_MAX`]): a longer label is elided there, and its control stays in
+//! the column. The rows set in under another row (a sub-option, an endpoint's settings behind its gear) share the
+//! card's control column (their labels set in by the indent), and do not widen it, so opening them does not move the
+//! rows above. A control that does not fit beside the column goes under its label.
 
 use crate::os::Os;
 use mdshared_ui::controls::button::Kind;
@@ -93,6 +93,8 @@ pub struct Inline {
     pub ctl: Ctl,
 }
 
+// Built by `Item::inline` in the app; these two are the tests' (a pair with tips of their own).
+#[cfg(test)]
 impl Inline {
     pub fn new(label: &str, ctl: Ctl) -> Inline {
         Inline {
@@ -100,10 +102,6 @@ impl Inline {
             help: String::new(),
             ctl,
         }
-    }
-    pub fn help(mut self, h: &str) -> Inline {
-        self.help = h.into();
-        self
     }
 }
 
@@ -311,29 +309,43 @@ impl Grids {
     /// Measures the labels of `items` for a card `inner_w` wide inside.
     pub fn of(p: &mut Painter, items: &[Item], inner_w: f32) -> Grids {
         let mut g = Grids::default();
+        // The widest a main row's control (with its mute and gear) is at its natural size.
+        let mut need = 0.0f32;
         for it in items {
             let Item::Row(r) = it else { continue };
-            let (cols, indent) = if r.child {
-                (&mut g.child, CHILD_INDENT)
-            } else {
-                (&mut g.main, 0.0)
-            };
+            let cols = if r.child { &mut g.child } else { &mut g.main };
             cols.lead |= r.mute.is_some();
+            if !r.child {
+                let extra = if r.mute.is_some() { LEAD_W } else { 0.0 }
+                    + if r.gear.is_some() { GEAR_W } else { 0.0 };
+                need = need.max(ctl_size(p, &r.ctl).0 + extra);
+            }
             if r.label.is_empty() {
                 continue;
             }
-            // A label too long for its share of the row does not widen the column: its control follows it.
-            let w = label_w(p, r) + LABEL_GAP;
-            if w <= ((inner_w - indent) * LABEL_SHARE).min(LABEL_MAX) {
-                cols.label = cols.label.max(w);
-            }
+            cols.label = cols.label.max(label_w(p, r) + LABEL_GAP);
         }
+        // The column is the longest label's, up to its share of the row or what the widest control leaves, whichever
+        // is more (a card of switches gives its labels the room); a longer label is elided there.
+        let room = (inner_w - need).min(LABEL_MAX);
+        g.main.label = g.main.label.min(label_cap(inner_w).max(room));
+        g.child.label = if g.main.label > 0.0 {
+            // the sub-rows' controls start with the card's
+            (g.main.label - CHILD_INDENT).max(0.0)
+        } else {
+            g.child.label.min(label_cap(inner_w - CHILD_INDENT))
+        };
         g
     }
 
     fn for_row(&self, r: &RowSpec) -> Columns {
         if r.child { self.child } else { self.main }
     }
+}
+
+/// The widest a label column may be in a row `w` wide: its share, and never more than [`LABEL_MAX`].
+pub fn label_cap(w: f32) -> f32 {
+    (w * LABEL_SHARE).clamp(0.0, LABEL_MAX)
 }
 
 /// Where a row puts its parts.
@@ -359,15 +371,13 @@ fn layout_row(p: &mut Painter, r: &RowSpec, cols: Columns, x: f32, y: f32, inner
     };
     let gear_w = if r.gear.is_some() { GEAR_W } else { 0.0 };
     let ctl = ctl_cell(p, &r.ctl);
-    let own = if r.label.is_empty() {
-        0.0
-    } else {
-        label_w(p, r) + LABEL_GAP
-    };
+    // The card's column, or (a row drawn alone) the label's own width up to its share; a longer label is elided.
     let label_col = if r.label.is_empty() {
         0.0
+    } else if cols.label > 0.0 {
+        cols.label
     } else {
-        cols.label.max(own)
+        (label_w(p, r) + LABEL_GAP).min(label_cap(w))
     };
     let line = Flex::row().align(Align::Center);
     let cells = [
@@ -682,7 +692,16 @@ pub fn draw_items(
                 if let Some((muted, bind)) = r.mute {
                     draw_mute(p, env, lay.lead, muted, bind);
                 }
+                let from = env.hits.len();
                 draw_ctl(p, env, pal, &r.ctl, lay.ctl);
+                // A switch says what it switches by its row's tip too (the label can sit a column away).
+                if matches!(r.ctl, Ctl::Toggle(..))
+                    && !r.help.is_empty()
+                    && let Some((hit, cr)) = env.hits.last_from(from)
+                    && hit.acts()
+                {
+                    env.hits.add_tip(cr, r.help.as_str());
+                }
                 if let Some((i, open)) = r.gear {
                     draw_gear(p, env, lay.gear, i, open);
                 }
@@ -812,21 +831,30 @@ mod tests {
     }
 
     #[test]
-    fn a_label_too_long_for_its_share_does_not_widen_the_column() {
+    fn every_control_of_a_card_starts_on_one_column_up_to_its_share() {
         with_painter(|p| {
             let long = "Headphone virtualization to Line Out";
             let items = vec![
                 row("Filters", dd("Fast", &[], Bind::Live(Setting::DacFilter))).item(),
                 row(long, Ctl::Toggle(Some(false), Bind::Off(Why::NoWrite))).item(),
             ];
+            let longest = p.measure(Face::Ui, SIZE_LABEL, long).ceil() + LABEL_GAP;
+            // Room for the longest label: the column is it, for both rows.
             let (short, own) = (lay(p, &items, 0, 600.0), lay(p, &items, 1, 600.0));
-            let filters = p.measure(Face::Ui, SIZE_LABEL, "Filters").ceil();
-            assert_eq!(short.ctl.x, filters + LABEL_GAP);
-            // The long label's switch follows the long label.
-            assert_eq!(
-                own.ctl.x,
-                p.measure(Face::Ui, SIZE_LABEL, long).ceil() + LABEL_GAP
-            );
+            assert_eq!(short.ctl.x, longest);
+            assert_eq!(own.ctl.x, longest);
+            // A narrow card: the column stops short of the long label (elided), still one column, and leaves the
+            // dropdown its room.
+            let (short, own) = (lay(p, &items, 0, 200.0), lay(p, &items, 1, 200.0));
+            assert_eq!(short.ctl.x, own.ctl.x);
+            assert!(own.ctl.x < longest && own.ctl.x >= label_cap(200.0));
+            assert!(short.ctl.right() <= 200.0 + 0.5, "{short:?}");
+            // A card of switches gives its labels the room: the long label fits at 300.
+            let switches = vec![
+                row("Filters", Ctl::Toggle(Some(true), Bind::Off(Why::NoWrite))).item(),
+                row(long, Ctl::Toggle(Some(false), Bind::Off(Why::NoWrite))).item(),
+            ];
+            assert_eq!(lay(p, &switches, 0, 300.0).ctl.x, longest);
         });
     }
 

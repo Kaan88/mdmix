@@ -94,6 +94,15 @@ After Direct mode goes off SBC writes again `96 09`, `95 00`, `95 04`, `95 2c`, 
 `95 0a` (the Voice Morph switch, see Recording) = 0.0; mdmix does not, because the only values it could send come from a read taken while Direct mode was on
 (open question below).
 
+What Direct mode bypasses (owner, on the real G6, by ear, 2026-12): SBX, Scout Mode **and the graphic EQ**. This answers
+the old question whether it bypasses more than SBX. Whether it also bypasses the decoder or the DAC filter is not
+known. mdmix shows SBX, Scout Mode and the EQ as bypassed while Direct mode is on.
+
+Toggling Direct mode, on or off, makes the G6 drop off USB and enumerate again (owner's G6, 2026-12: the kernel logs a
+USB disconnect in the same second as the Direct mode write's ack, and the G6 comes back with a new device number).
+Presumably its USB audio descriptors and rates change with the mode. This is the device's normal behaviour, not a
+fault: audio streams and HID handles opened before the toggle are gone after it.
+
 DAC filter: write `5a 6c03 00 <code> 00...` then `5a 6c01 01 00`. Read: query `5a 6c01 01`, answer
 `5a 6c03 01 <code>`. Codes: `01` Fast roll-off / minimum phase and `02` Slow roll-off / minimum phase were seen only in readback
 (`g6-sbc-startup-a` and `g6-sbc-startup-b`); all four writes, including the linear-phase codes `04` and `05`, are in
@@ -128,9 +137,25 @@ SBX master switch and Scout Mode share a mode register: write `5a 2605 07 <which
 `0x01` = SBX, `0x02` = Scout Mode, `0x04` = Voice Clarity (no write of its own; it follows the recording effects).
 SBX and Scout Mode exclude each other. SBC also re-sends the stored effect values right after a switch.
 
+#### SBX and the EQ
+
+The SBX switch is in effect the sound processor's master switch, and the G6 runs the graphic EQ on it. Both of these
+were seen on the owner's G6 with a HID capture of mdmix (2026-12); mdmix sent only the one write each time:
+
+1. **EQ on turns SBX on.** After mdmix's EQ write (`96 09` = 1.0, the data report `5a 12 07 01 96 09 0000803f`),
+   the G6 pushes the mode register unasked, `5a 26 0b 08 ff ff 01` (SBX bit on), and only then
+   acks the `0x12` write and dumps its settings.
+2. **SBX off turns the EQ off.** After the SBX-off write (`5a 26 05 07 01 00 00`, then the register read
+   `5a 26 03 08 ff ff`, as `commands::mode_switch` sends it), the register reads `00`, and the G6 announces
+   `5a 02 0a 12` and `5a 11 0e 02 00 96 09 00 00 00 00 ...`: the EQ switch `96 09` = 0.0.
+
+Whether SBX on turns the EQ back on is **not** confirmed. mdmix writes neither side effect itself: the read-back
+after a write is a whole status read (`96 09` and the mode register both), so the window shows the other switch's new
+state with the write's own read-back. The SBX and Equalizer cards and `--sbx` / `--eq` say how the two are tied.
+
 ### Graphic equalizer
 
-Same parameter scheme, group `01 96`: `09` enable (1.0 / 0.0), `0a` preamp, `0b`..`14` the ten bands at 31, 62, 125,
+Same parameter scheme, group `01 96` (the EQ runs on the SBX processor: see "SBX and the EQ" above): `09` enable (1.0 / 0.0), `0a` preamp, `0b`..`14` the ten bands at 31, 62, 125,
 250, 500 Hz and 1, 2, 4, 8, 16 kHz. Gains are F32 in dB, limited to -12..+12. Presets are an SBC-side idea: SBC
 writes the preamp and all ten bands, and the G6 stores no preset name (`g6-sbc-session-c` shows Rock and Hip Hop as
 eleven writes; startup-b shows SBC re-sending the stored curve). mdmix's presets are in `g6-proto::eq_presets`.

@@ -726,3 +726,26 @@ fn a_profile_effect_starts_at_its_saved_period() {
     assert_eq!(m.effect_period, None);
     assert!(effect_cmds_at(&mut m, Some([1, 2, 3]), pulsate, None).is_empty());
 }
+
+/// A stepped volume (Linux's capture volume: 1 dB steps, about 4 % apart at the top) that reads back a step's
+/// half away still counts as taken; elsewhere one percent does.
+#[test]
+fn a_stepped_volume_is_judged_by_its_slack() {
+    let mut m = Sample::Busy.model();
+    let mx = m.mixer.as_mut().unwrap();
+    mx.recording[0].slack = None;
+    mx.master.slack = Some(2);
+    let s = Setting::RecordingVolume(0);
+    assert!(mixer_close(s, Val::Int(99), Val::Int(98), &m));
+    assert!(!mixer_close(s, Val::Int(100), Val::Int(98), &m));
+    m.mixer.as_mut().unwrap().recording[0].slack = Some(3);
+    assert!(mixer_close(s, Val::Int(100), Val::Int(98), &m));
+    assert!(mixer_close(s, Val::Int(92), Val::Int(90), &m));
+    assert!(!mixer_close(s, Val::Int(94), Val::Int(90), &m));
+    assert!(mixer_close(
+        Setting::MasterVolume,
+        Val::Int(52),
+        Val::Int(50),
+        &m
+    ));
+}

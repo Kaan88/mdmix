@@ -99,6 +99,12 @@ pub struct WriteOutcome {
     pub setting: Setting,
     pub val: Val,
     pub result: Result<(), String>,
+    /// The write went out, but a step after it failed: Linux's ALSA clock source after a Direct mode change. Said as
+    /// it is, apart from the write's own result (which settles through the read-back).
+    pub follow_up: Option<String>,
+    /// The G6 did not confirm the Direct mode it was sent, so the clock source was left alone: read again in a turn
+    /// of its own, whose heal sets it once Direct mode reads back.
+    pub recheck: bool,
 }
 
 /// What a turn of the worker gave: the writes it sent, then the status read after them (or why there isn't one), and
@@ -109,6 +115,10 @@ pub struct ReadResult {
     pub user: bool,
     pub status: Result<DeviceStatus, String>,
     pub mixer: Option<MixerView>,
+    /// Why `mixer` is `None`, where the system says (`g6_osaudio::read_mixer_checked`).
+    pub mixer_why: Option<String>,
+    /// Something the worker did on its own to say once: Linux's clock source fix that failed.
+    pub notice: Option<String>,
     pub writes: Vec<WriteOutcome>,
     /// The effect stopped by itself (a frame failed: the G6 went away), and why. The window drops its effect.
     pub effect_ended: Option<String>,
@@ -234,6 +244,10 @@ pub trait Device {
     fn os_write(&mut self, w: &Write, os: &OsWrite) -> Result<(), String>;
     fn read(&mut self) -> Result<DeviceStatus, String>;
     fn mixer(&mut self) -> Option<MixerView>;
+    /// Why the last [`Device::mixer`] gave none, where the system said.
+    fn mixer_why(&mut self) -> Option<String> {
+        None
+    }
     /// Writes one effect frame's reports on a handle held open between frames (the CLI's `hold_hid_open`).
     fn frame(&mut self, reports: &[HidReport]) -> Result<(), String>;
     /// Lets the held handle go (the CLI's `end_hid_hold`).
@@ -243,6 +257,31 @@ pub trait Device {
     /// like the tests' fakes, gives nothing back and the switch goes alone.
     fn output_memory(&mut self, before: &DeviceStatus, target: Output) -> Option<OutputSettings> {
         let _ = (before, target);
+        None
+    }
+    /// After a write that changed Direct mode: makes the G6's ALSA clock source follow it (Linux,
+    /// `g6_osaudio::clock::follow`; nothing elsewhere and in the tests' fakes).
+    fn follow_clock(&mut self, direct: bool) -> Result<(), g6_osaudio::clock::ClockError> {
+        let _ = direct;
+        Ok(())
+    }
+    /// Before the clock source follows: how many G6s HID lists; `None` where not told (`g6_osaudio::clock::guard`).
+    fn hid_g6_count(&mut self) -> Option<usize> {
+        None
+    }
+    /// The Direct mode the G6 reads now, from one query; `None` where not told.
+    fn direct_mode_now(&mut self) -> Option<bool> {
+        None
+    }
+    /// Linux: the clock source's item now, for a message (`g6_osaudio::clock::read`); `None` where not told.
+    fn clock_item(&mut self) -> Option<String> {
+        None
+    }
+    /// After a read: Linux's clock source set to match the Direct mode read, when they disagree, once per
+    /// mismatch (`g6_osaudio::clock::Healer`). Nothing elsewhere and in the tests' fakes.
+    /// Returns what to tell the person: a fix that failed, once per mismatch (`None` otherwise).
+    fn heal_clock(&mut self, direct: Option<bool>) -> Option<String> {
+        let _ = direct;
         None
     }
     /// Whether the last read put off probing a format list: the worker reads again once that read was delivered.
@@ -370,13 +409,15 @@ fn serve_checked(
     // The output a switch that went out was to enter, and whether its send failed.
     let mut switched: Option<Output> = None;
     let mut switch_failed = false;
+    // This turn sent a Direct mode change (and the clock followed it).
+    let mut followed = false;
     let writes = q
         .writes
         .iter()
-        .map(|w| WriteOutcome {
-            setting: w.setting,
-            val: w.val,
-            result: match &w.target {
+        .map(|w| {
+            let mut follow_up = None;
+            let mut recheck = false;
+            let result = match &w.target {
                 _ if blocked.is_some() => Err(blocked.unwrap_or_default().to_string()),
                 _ if dev.leaving() => Err(NOT_SENT_LEAVING.into()),
                 // Meant for the output the G6 was last read not to be on (a switch that didn't take, say).
@@ -387,7 +428,33 @@ fn serve_checked(
                 Target::Hid(action) => {
                     let before = read_before(dev, action, wrote);
                     wrote = true;
-                    let result = reports_with(action, before).and_then(|r| dev.send(w, &r));
+                    let result = reports_with(action, before).and_then(|r| {
+                        dev.send(w, &r)?;
+                        // Linux: the ALSA clock source follows the Direct mode just sent. One that doesn't is said
+                        // apart: the Direct mode write itself went out.
+                        if let Some(direct) = action.direct_mode_after(&[Batch::Hid(r)]) {
+                            followed = true;
+                            let g6s = dev.hid_g6_count();
+                            // a G6 still settling can answer the old Direct mode, or nothing, for a moment: asked
+                            // again until it reads what was sent
+                            let mut now = dev.direct_mode_now();
+                            for _ in 1..g6_osaudio::clock::POLL_TRIES {
+                                if now == Some(direct) {
+                                    break;
+                                }
+                                thread::sleep(CLOCK_POLL_GAP);
+                                now = dev.direct_mode_now();
+                            }
+                            let current = dev.clock_item();
+                            let err =
+                                g6_osaudio::clock::guard(direct, g6s, now, current.as_deref())
+                                    .and_then(|()| dev.follow_clock(direct))
+                                    .err();
+                            recheck = err.as_ref().is_some_and(|e| e.unconfirmed.is_some());
+                            follow_up = err.map(|e| g6_osaudio::clock::failure(direct, &e));
+                        }
+                        Ok(())
+                    });
                     if let Action::SetOutput(to) = action {
                         if result.is_ok() {
                             switched = Some(*to);
@@ -402,10 +469,20 @@ fn serve_checked(
                     result
                 }
                 Target::Os(os) => dev.os_write(w, os),
-            },
+            };
+            WriteOutcome {
+                setting: w.setting,
+                val: w.val,
+                result,
+                follow_up,
+                recheck,
+            }
         })
         .collect::<Vec<_>>();
     let mut status = dev.read();
+    // A turn that sent a Direct mode change has had the clock follow it already: a read right after could still
+    // show the old Direct mode, and healing from it would turn the clock back.
+    let notice = if followed { None } else { heal(dev, &status) };
     // Right after a write, an output switch above all, the G6 can leave a query unanswered while it settles. A
     // read-back without the output is read again, a little later, a few times.
     if !writes.is_empty() {
@@ -465,6 +542,8 @@ fn serve_checked(
         user: q.user,
         status,
         mixer: dev.mixer(),
+        mixer_why: dev.mixer_why(),
+        notice,
         writes,
         effect_ended: None,
         more: false,
@@ -472,12 +551,26 @@ fn serve_checked(
     (r, stop)
 }
 
+/// How far apart the G6 is asked for its Direct mode before the clock follows (`g6_osaudio::clock::POLL_GAP`).
+#[cfg(not(test))]
+const CLOCK_POLL_GAP: Duration = g6_osaudio::clock::POLL_GAP;
+#[cfg(test)]
+const CLOCK_POLL_GAP: Duration = Duration::from_millis(1);
+
 /// How often, and how far apart, a read-back that came without the output is read again.
 const SETTLE_TRIES: usize = 3;
 #[cfg(not(test))]
 const SETTLE_GAP: Duration = Duration::from_millis(400);
 #[cfg(test)]
 const SETTLE_GAP: Duration = Duration::from_millis(1);
+
+/// After a read of the G6: Linux's clock source follows the Direct mode read when they disagree (once).
+fn heal(dev: &mut dyn Device, status: &Result<DeviceStatus, String>) -> Option<String> {
+    match status {
+        Ok(s) => dev.heal_clock(s.direct_mode),
+        Err(_) => None,
+    }
+}
 
 /// One running lighting effect: the frame timing and, for Music, the level follower, so a frame's reports can be
 /// worked out from a clock reading and a peak alone.
@@ -665,6 +758,8 @@ fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn 
                             user: false,
                             status: Err(NO_DEVICE.into()),
                             mixer: dev.mixer(),
+                            mixer_why: dev.mixer_why(),
+                            notice: None,
                             writes: Vec::new(),
                             effect_ended: None,
                             more: false,
@@ -811,6 +906,8 @@ impl Worker {
                     formats: Default::default(),
                     probe_ok: false,
                     probe_put_off: false,
+                    mixer_why: None,
+                    healer: g6_osaudio::clock::Healer::default(),
                 };
                 run(&mut dev, &rx, &peak, &mut deliver);
                 let _ = done_tx.send(());
@@ -870,6 +967,10 @@ struct RealDevice {
     probe_ok: bool,
     /// A read listed an endpoint's current format alone, its probe put off.
     probe_put_off: bool,
+    /// Why the last mixer read gave none.
+    mixer_why: Option<String>,
+    /// Linux: a clock source that disagrees with Direct mode is set to match once per mismatch.
+    healer: g6_osaudio::clock::Healer,
 }
 
 impl RealDevice {
@@ -920,6 +1021,8 @@ impl Device for RealDevice {
 
     fn output_memory(&mut self, before: &DeviceStatus, target: Output) -> Option<OutputSettings> {
         let path = g6_device::output_memory_path()?;
+        // A memory still held (a switch never settled) lets go of its lock first: asking again while holding it waits.
+        self.pending = None;
         let (restore, pending) = g6_device::switch_output_memory(&path, before, target);
         self.pending = Some(pending);
         restore
@@ -1003,8 +1106,64 @@ impl Device for RealDevice {
         std::mem::take(&mut self.probe_put_off)
     }
 
+    fn mixer_why(&mut self) -> Option<String> {
+        self.mixer_why.clone()
+    }
+
+    fn follow_clock(&mut self, direct: bool) -> Result<(), g6_osaudio::clock::ClockError> {
+        g6_osaudio::clock::follow(direct).map(|_| ())
+    }
+
+    fn hid_g6_count(&mut self) -> Option<usize> {
+        self.hid().ok().and_then(|h| h.count().ok())
+    }
+
+    fn direct_mode_now(&mut self) -> Option<bool> {
+        let path = self.path().ok()?;
+        let r = self.hid().ok()?.ask(&path, g6_proto::status::Q_FLAGS)?;
+        g6_proto::status::parse_mode_flags(&r).map(|f| f.direct_mode)
+    }
+
+    fn clock_item(&mut self) -> Option<String> {
+        g6_osaudio::clock::read()?.ok().map(|c| c.item)
+    }
+
+    fn heal_clock(&mut self, direct: Option<bool>) -> Option<String> {
+        // Direct mode unknown: nothing to match the clock to, and no amixer run for it.
+        direct?;
+        let Some(Ok(now)) = g6_osaudio::clock::read() else {
+            return None;
+        };
+        let d = self.healer.after_read(direct, Some(&now.item))?;
+        let g6s = self.hid_g6_count();
+        let done = g6_osaudio::clock::guard(d, g6s, Some(d), Some(&now.item))
+            .and_then(|()| g6_osaudio::clock::follow(d));
+        let on = if d { "on" } else { "off" };
+        let want = g6_osaudio::clock::item_for(d);
+        match done {
+            Ok(_) => {
+                crate::log::append(&format!(
+                    "the clock source was '{}' with Direct mode {on}: set to '{want}'",
+                    now.item
+                ));
+                None
+            }
+            Err(e) => {
+                let text = format!(
+                    "The clock source is '{}' with Direct mode {on}, and it could not be set to '{want}' ({}).",
+                    now.item, e.why
+                );
+                crate::log::append(&format!("{text} Not tried again until it changes."));
+                // said once: the healer asks again only after the state changed
+                Some(text)
+            }
+        }
+    }
+
     fn mixer(&mut self) -> Option<MixerView> {
-        let Some(mut v) = g6_osaudio::read_mixer().as_ref().map(MixerView::from_os) else {
+        let read = g6_osaudio::read_mixer_checked();
+        self.mixer_why = read.as_ref().err().cloned();
+        let Ok(mut v) = read.as_ref().map(MixerView::from_os) else {
             // Gone (or Core Audio failing): the lists are probed again when it is back.
             self.formats.clear();
             return None;

@@ -32,11 +32,16 @@ const RECORDING_AUDIO: &str = "Recording volume";
 const SBX: &str = "SBX effects";
 const EQUALIZER: &str = "Equalizer";
 const PROFILES: &str = "Saved settings";
-#[cfg(not(target_os = "macos"))]
-const WINDOWS: &str = "Windows sound settings (Windows only)";
-/// The same options on macOS, where the Core Audio backend takes them.
-#[cfg(target_os = "macos")]
-const WINDOWS: &str = "macOS sound settings";
+/// The heading of the default-device, balance and test-sound options, in this system's words. The volumes and mutes
+/// are under their own headings and work on Windows, macOS and Linux; these options do not all work everywhere, and
+/// the heading says where they do.
+pub const WINDOWS: &str = if cfg!(target_os = "macos") {
+    "macOS sound settings (the test sounds: Windows only)"
+} else if cfg!(target_os = "linux") {
+    "Default device and balance (Windows, macOS) and test sounds (Windows): not on Linux yet"
+} else {
+    "Windows sound settings (default device and balance also on macOS; not on Linux yet)"
+};
 
 const ED: [&str; 2] = ["Enabled", "Disabled"];
 const CHANNELS: [&str; 3] = ["Both", "Left", "Right"];
@@ -195,7 +200,7 @@ pub struct Cli {
           help = "Select the sound output. As SBC does, the SBX switches and EQ of the output left are kept (in the per-user data folder, shared with g6-gui) and those kept for the output selected are written back after the switch; a dry run reads nothing and writes nothing back.")]
     pub set_output: Option<String>,
     #[arg(long, help_heading = PLAYBACK_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Turn Direct mode on or off.")]
+          hide_possible_values = true, help = "Turn Direct mode on or off. It bypasses SBX, Scout mode and the equalizer. The G6 reconnects on USB when it changes.")]
     pub playback_direct_mode: Option<String>,
     #[arg(long, help_heading = PLAYBACK_HID, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true, help = "Turn Direct mode for the S/PDIF output on or off.")]
@@ -455,7 +460,7 @@ pub struct Cli {
     pub sbx_dialog_plus_value: Option<i64>,
     #[arg(long, help_heading = SBX, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true,
-          help = "Main SBX switch. Cannot be on together with Scout mode.")]
+          help = "Main SBX switch. Cannot be on together with Scout mode. Turning SBX off also turns the equalizer off: the G6 runs the equalizer on the SBX processor.")]
     pub sbx: Option<String>,
     #[arg(long, help_heading = SBX, value_name = "{Enabled|Disabled}", value_parser = ED,
           hide_possible_values = true, help = "Turn Scout mode on or off. Cannot be on together with SBX.")]
@@ -469,7 +474,7 @@ pub struct Cli {
 
     // Equalizer
     #[arg(long, help_heading = EQUALIZER, value_name = "{Enabled|Disabled}", value_parser = ED,
-          hide_possible_values = true, help = "Turn the equalizer on or off.")]
+          hide_possible_values = true, help = "Turn the equalizer on or off. Turning it on also turns SBX on. Direct mode bypasses it.")]
     pub eq: Option<String>,
     #[arg(long, help_heading = EQUALIZER, value_name = "DB", value_parser = any_float,
           help = "Equalizer preamp gain in dB.")]

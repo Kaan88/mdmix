@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mdmix mockups: aligned toggles and the Smart Volume mode</title>
+<style>
+/* Tokens: mdshared-ui theme.rs DARK and g6-gui kit/metrics.rs. Measured from `g6-gui --shot` renders where the code
+   derives a colour (the off switch's edge, a slider's track, the dimmed palette of an effect that is off). */
+:root{
+  --page:#202020;--popup:#2c2c2c;--pane:#262626;--pline:#424242;--line:#383838;--field:#1d1d1d;
+  --text:#e6e6e6;--muted:#a3a3a3;--faint:#767676;--accent:#60cdff;--onacc:#0b1a24;--hover:#3a3a3a;--on:#333a48;
+  --tgedge:#797979;--quiet:#575757;--kedge:#646464;--warn:#fcb54a;--warnbg:#3a3020;
+  --ui:"Segoe UI Variable Text","Segoe UI",Inter,"Noto Sans",Cantarell,"DejaVu Sans",sans-serif;
+  --mono:"Cascadia Mono",Consolas,"DejaVu Sans Mono",monospace;
+}
+/* kit::widgets::dimmed: an effect or card that is off but still works, mixed toward the popup ground. */
+.dim{--text:#898989;--muted:#686868;--accent:#43748b;--onacc:#151f26;--field:#212121;--line:#353535;--pline:#3c3c3c;--tgedge:#535353;--quiet:#444444;--kedge:#4a4a4a}
+/* The toolkit's disabled look (cannot be changed): washed with the popup colour. */
+.dis{opacity:.38;filter:saturate(.2)}
+*{box-sizing:border-box}
+html{background:#141414}
+body{margin:0;color:var(--text);font:13px/1.35 var(--ui);-webkit-font-smoothing:antialiased}
+
+/* ---------- the comparison page ---------- */
+.doc{max-width:1150px;margin:0 auto;padding:28px 24px 60px}
+.doc h1{font-size:22px;font-weight:600;margin:0 0 6px}
+.doc > p, .vhead p{color:var(--muted);max-width:92ch;margin:0 0 8px;font-size:13.5px;line-height:1.5}
+.doc code{font-family:var(--mono);font-size:12px;color:var(--text)}
+nav.jump{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 6px}
+nav.jump a{color:var(--text);text-decoration:none;border:1px solid var(--pline);background:var(--popup);border-radius:6px;padding:4px 10px;font-size:12.5px}
+nav.jump a b{color:var(--accent);margin-right:6px}
+table.sum{border-collapse:collapse;margin:14px 0 8px;font-size:12.5px;width:100%}
+table.sum th,table.sum td{border-top:1px solid var(--line);padding:6px 10px 6px 0;text-align:left;vertical-align:top}
+table.sum th{color:var(--muted);font-weight:600}
+table.sum td:first-child{font-weight:600;white-space:nowrap;color:var(--accent)}
+section.v{margin-top:44px;padding-top:20px;border-top:2px solid #2a2a2a}
+.vhead h2{font-size:19px;font-weight:600;margin:0 0 4px}
+.vhead h2 .tag{display:inline-block;background:var(--accent);color:var(--onacc);border-radius:5px;padding:0 8px;margin-right:10px;font-size:15px}
+.vhead .why{color:var(--text);font-size:14px;margin:0 0 10px}
+.pros{display:grid;grid-template-columns:1fr 1fr;gap:6px 28px;margin:6px 0 14px;font-size:12.5px;color:var(--muted)}
+.pros h4{margin:0 0 2px;font-size:12px;font-weight:600;color:var(--text);text-transform:uppercase;letter-spacing:.04em}
+.pros ul{margin:0;padding-left:18px}.pros li{margin-bottom:3px}
+.cap{font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:18px 0 6px}
+.cap span{text-transform:none;letter-spacing:0;font-weight:400;color:var(--faint);margin-left:8px}
+.pair{display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap}
+.now img{display:block;border:1px solid #333;border-radius:4px}
+.only-note{display:none}
+
+/* ---------- a page area of the window ---------- */
+.pg{position:relative;background:var(--page);outline:1px solid #333;padding:0 20px 20px;flex:none;overflow:hidden}
+.ph{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:10px;padding:21px 0 10px;min-height:56px;position:relative}
+.ph h3{margin:0;font-size:17px;font-weight:600;line-height:26px}
+.ph .sub{font-size:12px;color:var(--muted);line-height:16px;flex:1 1 auto;min-width:0}
+.pg.narrow .ph .sub{flex-basis:100%;padding-right:60px}
+.ph .badge{position:absolute;right:0;top:22px}
+.badge{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:10px;background:var(--accent);color:var(--onacc);font-size:11px;font-weight:600;letter-spacing:.02em}
+.badge.q{background:#3a3a3a;color:var(--muted);font-weight:600}
+.fold{position:absolute;left:0;right:0;border-top:1px dashed #d9534f;z-index:5;pointer-events:none}
+.fold span{position:absolute;right:4px;top:-17px;font-size:10.5px;color:#e07a76;background:var(--page);padding:0 4px}
+.cards{display:flex;flex-direction:column;gap:12px}
+.cols{display:flex;gap:12px;align-items:stretch}
+.ctx{opacity:.4}
+
+/* ---------- toolkit pieces ---------- */
+.card{background:var(--popup);border:1px solid var(--pline);border-radius:10px;position:relative}
+.ch{height:46px;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line)}
+.ct{flex:1;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cb{padding:4px 16px 8px}
+.lab{font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.note{font-size:12px;line-height:16px;color:var(--muted);padding:2px 0 10px}
+.tg{display:inline-block;position:relative;width:40px;height:20px;border-radius:10px;background:var(--field);border:1px solid var(--tgedge);flex:none;vertical-align:middle}
+.tg i{position:absolute;top:3px;left:3px;width:12px;height:12px;border-radius:6px;background:var(--muted)}
+.tg.on{background:var(--accent);border-color:var(--accent)}
+.tg.on i{left:auto;right:3px;background:var(--onacc)}
+.seg{display:inline-flex;height:28px;border:1px solid var(--line);border-radius:6px;background:var(--field);flex:none;vertical-align:middle}
+.seg b{font-weight:400;padding:0 14px;display:flex;align-items:center;font-size:13px;color:var(--text);border-radius:5px;white-space:nowrap}
+.seg b.sel{background:var(--accent);color:var(--onacc);font-weight:600}
+.seg.sm b{padding:0 9px;font-size:12px}
+.seg.full{display:flex;width:100%}.seg.full b{flex:1;justify-content:center;padding:0 4px}
+.dd{display:inline-flex;align-items:center;height:28px;border:1px solid var(--line);border-radius:6px;background:var(--field);padding:0 26px 0 10px;position:relative;font-size:13px;color:var(--text);max-width:100%;min-width:0;flex:none;vertical-align:middle}
+.dd span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dd svg{position:absolute;right:10px;top:12px}
+.sl{display:flex;align-items:center;gap:10px;width:100%;min-width:0}
+.sl .trk{position:relative;height:18px;flex:1 1 240px;min-width:96px;max-width:240px}
+.sl .trk::before{content:'';position:absolute;left:0;right:0;top:7px;height:4px;border-radius:2px;background:var(--quiet)}
+.sl .trk .f{position:absolute;left:0;top:7px;height:4px;border-radius:2px;background:var(--accent)}
+.sl .trk .th{position:absolute;top:0;width:18px;height:18px;margin-left:-9px;border-radius:9px;border:1px solid #636363;background:radial-gradient(circle,var(--accent) 0 5px,var(--popup) 5.6px)}
+.sl .rd{font-size:12px;color:var(--muted);width:34px;text-align:right;flex:none}
+.ib{display:inline-flex;width:28px;height:28px;align-items:center;justify-content:center;color:var(--muted);flex:none}
+.knob{display:block;overflow:visible}
+.hl{height:1px;background:var(--line)}
+
+/* ---------- A: one control column ---------- */
+.ag{display:grid;grid-template-columns:max-content minmax(0,1fr);column-gap:20px;grid-auto-rows:minmax(40px,auto);align-items:center}
+.ag .ctl{display:flex;align-items:center;min-width:0}
+.kid{position:relative;padding-left:16px;align-self:stretch;display:flex;align-items:center}
+.kid::before{content:'';position:absolute;left:5px;top:4px;bottom:4px;width:1px;background:var(--line)}
+.span{grid-column:1/-1}
+.kid.stack{flex-direction:column;align-items:stretch;padding-bottom:10px}
+.kid.stack .lab{line-height:28px}
+.kid.stack .ctl{height:28px;min-width:0}
+
+/* ---------- B: settings list ---------- */
+.li{position:relative;display:flex;align-items:center;gap:16px;min-height:40px;padding:5px 0}
+.li .lab,.li .lt{flex:1 1 auto;min-width:0}
+.li .lt .lab{display:block}
+.li small{display:block;font-size:12px;line-height:15px;color:var(--muted);white-space:normal}
+.li .ctl{flex:0 0 auto;max-width:62%;display:flex;justify-content:flex-end;align-items:center;min-width:0}
+.li:not(.stk) .ctl .sl{width:220px}
+.li.stk .ctl{max-width:100%}
+.li.stk{flex-direction:column;align-items:stretch;gap:4px;padding-bottom:10px}
+.li.stk .ctl{justify-content:flex-start}
+.li + .li.top, .grp + .grp{border-top:1px solid var(--line)}
+.li.kid2{margin-left:5px;padding-left:15px}
+.li.kid2::before{content:'';position:absolute;left:0;top:-6px;height:26px;width:9px;border-left:1px solid var(--pline);border-bottom:1px solid var(--pline);border-bottom-left-radius:5px}
+.foot{display:flex;gap:8px;align-items:flex-start;margin:4px -16px -8px;padding:9px 16px 10px;border-top:1px solid var(--line);font-size:12px;line-height:16px;color:var(--muted)}
+.foot svg{flex:none;margin-top:1px}
+
+/* ---------- dial rows ---------- */
+.dials{display:flex}
+.dcol{flex:1 1 0;display:flex;flex-direction:column;align-items:center;min-width:0;position:relative}
+.dname{font-size:13px;line-height:18px;margin-top:6px;white-space:nowrap}
+.dextra{margin-top:8px;display:flex;justify-content:center;width:100%;position:relative}
+.dextra .spill{position:absolute;left:50%;transform:translateX(-50%)}
+.hint{font-size:11.5px;color:var(--faint);margin-top:4px;text-align:center;white-space:nowrap}
+
+/* ---------- C: tiles ---------- */
+.tiles{display:grid;gap:8px;padding:8px 0 10px}
+.tile{background:var(--pane);border:1px solid var(--line);border-radius:8px;padding:10px 12px 12px;display:flex;flex-direction:column;align-items:center;min-width:0}
+.tile .th2{display:flex;align-items:center;width:100%;gap:8px;height:22px}
+.tile .th2 .lab{flex:1}
+.tile .desc{font-size:12px;line-height:15px;color:var(--muted);text-align:center;min-height:30px;margin-top:8px;display:flex;align-items:center}
+.tile .slot{margin-top:8px;width:100%;min-height:30px;display:flex;flex-direction:column;align-items:center}
+
+/* ---------- D: effect rows ---------- */
+.fx{display:flex;align-items:center;gap:14px;padding:8px 0}
+.fx + .fx{border-top:1px solid var(--line)}
+.fx .tx{flex:1;min-width:0}
+.fx .tx small{display:block;font-size:12px;color:var(--muted);line-height:16px}
+.fx .sub2{display:flex;align-items:center;gap:10px;margin-top:8px}
+.fx .sub2 .lab{color:var(--muted);font-size:12px}
+
+/* ---------- E: modules and chains ---------- */
+.rack{display:flex;flex-wrap:wrap;gap:8px;padding:10px 0 12px}
+.mod{background:var(--pane);border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;flex-direction:column;align-items:center;gap:8px;flex:1 1 0;min-width:0}
+.mod.wide{flex:1.75 1 0}
+.mod .mh{display:flex;align-items:center;gap:8px;width:100%}
+.mod .mh .lab{flex:1;font-weight:600}
+.pw{width:26px;height:26px;border-radius:13px;border:1.5px solid var(--tgedge);display:inline-flex;align-items:center;justify-content:center;color:var(--muted);flex:none;background:var(--field)}
+.pw.on{border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 3px rgba(96,205,255,.12)}
+.radio{display:flex;flex-direction:column;gap:2px;min-width:86px}
+.radio b{font-weight:400;font-size:12.5px;display:flex;align-items:center;gap:8px;height:24px;padding:0 8px;border-radius:5px;color:var(--text)}
+.radio b i{width:8px;height:8px;border-radius:4px;border:1.5px solid var(--muted)}
+.radio b.sel{background:var(--on)}.radio b.sel i{background:var(--accent);border-color:var(--accent)}
+.lamp{display:inline-block;width:7px;height:7px;border-radius:4px;background:var(--faint);flex:none}
+.lamp.on{background:var(--accent);box-shadow:0 0 6px var(--accent)}
+.stage{background:var(--pane);border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-width:0}
+.stage .sh{display:flex;align-items:center;gap:8px;min-height:24px}
+.stage .sh .lab{flex:1}
+.stage .sb{margin-top:6px}
+.end{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+.vchain{display:flex;flex-direction:column;align-items:stretch;padding:8px 0 10px}
+.wire-v{width:2px;height:12px;background:var(--pline);margin-left:20px}
+.wire-h{height:2px;background:var(--pline);flex:1 1 14px;min-width:14px;align-self:center}
+.lane{display:flex;align-items:stretch;gap:0}
+.lane > .stage{flex:none}
+.byp{position:relative;margin:0 0 6px;height:34px}
+.byp .arc{position:absolute;top:16px;height:18px;border:2px solid var(--accent);border-bottom:0;border-radius:8px 8px 0 0}
+.byp .bl{position:absolute;top:0;display:flex;align-items:center;gap:8px;background:var(--popup);padding:0 8px;transform:translateX(-50%)}
+.bypassed{opacity:.45}
+.vbyp{position:absolute;right:-2px;width:22px;border:2px solid var(--accent);border-left:0;border-radius:0 8px 8px 0}
+</style>
+</head>
+<body>
+<div class="doc" id="doc">
+<h1>Aligned toggles and the Smart Volume mode: five variants</h1>
+<p>Mockups for two pieces of the owner's feedback, drawn in the app's own tokens (the toolkit's dark palette, <code>kit/metrics.rs</code> sizes: 40 × 20 switches, 28 px segmented choices and dropdowns, 40 px rows, 16 px card padding, 46 px card headers, a 16 px child indent with its line at 5 px). Nothing here changes the app's code.</p>
+<p><b style="color:var(--text)">1. Toggles are staggered.</b> The rows of a card share a label column, but a label longer than a third of the card (<code>LABEL_SHARE</code>, <code>LABEL_MAX</code>) leaves the column and its control follows it, and Signal path puts two toggles on one inline line. <b style="color:var(--text)">2. Smart Volume mode belongs under the Smart Vol knob</b>, as in Sound Blaster Command, and greys out while Smart Vol is off.</p>
+<p>Each variant shows the three cards at the default window (1180 × 780, page area 944 px, cards 904 px; the Recording page has three columns of 293 px) and at the minimum window (760 × 600: sidebar 236, page area 524 px, cards 484 px, one column). The red dashed line in the 760 frames is the bottom of a 600 px window (the page area is 560 px high under the 40 px title row). The SBX page is drawn live (as with Direct mode off) so the knobs' states read; sample switch states: Surround, Crystalizer, Bass and Smart Vol on, Dialog+ off. Values as in the screenshots: Surround 47, the others 50; Direct Mode on; filter "Fast Roll-off / Minimum Phase"; Mic EQ preset "Preset 1 - Reduc…" (elided by its width); Voice Clarity switches off, noise reduction 0 %.</p>
+<nav class="jump" id="jump"></nav>
+<table class="sum" id="sum"><tr><th>Variant</th><th>In one line</th><th>Toggles</th><th>Smart Volume mode</th><th>Footnote</th><th>Size of the change</th></tr></table>
+<div id="variants"></div>
+</div>
+
+<script>
+"use strict";
+/* ============ pieces (the toolkit's widgets as HTML) ============ */
+const tog = (on, o = {}) => `<span class="tg${on ? " on" : ""}${o.dis ? " dis" : ""}"><i></i></span>`;
+const seg = (labels, sel, o = {}) =>
+  `<span class="seg${o.sm ? " sm" : ""}${o.full ? " full" : ""}${o.dis ? " dis" : ""}">` +
+  labels.map((l, i) => `<b class="${i === sel ? "sel" : ""}">${l}</b>`).join("") + `</span>`;
+const chev = `<svg width="8" height="5" viewBox="0 0 8 5"><path d="M.5.5 4 4 7.5.5" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const dd = (text, o = {}) => `<span class="dd${o.dis ? " dis" : ""}" style="${o.w ? `width:${o.w}px;` : ""}${o.max ? `max-width:min(${o.max}px,100%);` : ""}"><span>${text}</span>${chev}</span>`;
+const slider = (frac, reading, o = {}) =>
+  `<span class="sl${o.dis ? " dis" : ""}"${o.w ? ` style="max-width:${o.w}px"` : ""}><span class="trk"><span class="f" style="width:${frac * 100}%"></span><span class="th" style="left:calc(9px + (100% - 18px) * ${frac})"></span></span><span class="rd">${reading}</span></span>`;
+const spk = `<span class="ib"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6h2.5l3.5-3v10l-3.5-3h-2.5z"/><path d="M11 6c.8.8.8 3.2 0 4"/></svg></span>`;
+const info = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4"/><circle cx="8" cy="4.9" r=".4" fill="currentColor"/></svg>`;
+const power = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 1.8v6"/><path d="M4.4 4.2a5.4 5.4 0 1 0 7.2 0"/></svg>`;
+
+/* dial::draw over knob::draw_knob: 270° track open at the bottom, the arc to the value, the pointer kept clear of the
+   number. */
+function knob(d, v, lit = true) {
+  const r = d / 2, ar = r - 3, body = ar - 6, f = v / 100;
+  const ang = t => (-0.375 + 0.75 * t) * 2 * Math.PI;
+  const pt = (rad, a) => [r + rad * Math.sin(a), r - rad * Math.cos(a)];
+  const arc = (a, b) => {
+    const [x0, y0] = pt(ar, ang(a)), [x1, y1] = pt(ar, ang(b));
+    return `M${x0.toFixed(2)} ${y0.toFixed(2)}A${ar} ${ar} 0 ${(b - a) * 270 > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+  };
+  const [ix, iy] = pt(body * 0.35, ang(f)), [ox, oy] = pt(body - 2, ang(f));
+  const clear = Math.min(d >= 60 ? 14.5 : 12.5, body - 6);
+  const fs = d >= 60 ? 14 : 12.5;
+  const svg = `<svg class="knob" width="${d}" height="${d}" viewBox="0 0 ${d} ${d}">
+<path d="${arc(0, 1)}" fill="none" style="stroke:var(--quiet)" stroke-width="4"/>
+${f > 0 ? `<path d="${arc(0, f)}" fill="none" style="stroke:var(--accent)" stroke-width="4"/>` : ""}
+<circle cx="${r}" cy="${r}" r="${body - 0.5}" style="fill:var(--popup);stroke:var(--kedge)" stroke-width="1"/>
+<path d="M${ix.toFixed(2)} ${iy.toFixed(2)}L${ox.toFixed(2)} ${oy.toFixed(2)}" style="stroke:var(--accent)" stroke-width="2.5" stroke-linecap="butt"/>
+<circle cx="${r}" cy="${r}" r="${clear}" style="fill:var(--popup)"/>
+<text x="${r}" y="${r}" text-anchor="middle" dominant-baseline="central" font-size="${fs}" font-weight="600" style="fill:${lit ? "var(--text)" : "var(--muted)"};font-family:var(--ui)">${v}</text></svg>`;
+  return lit ? svg : `<span class="dim" style="display:block">${svg}</span>`;
+}
+
+const card = (title, body, o = {}) =>
+  `<div class="card${o.dim ? " dim" : ""}${o.ctx ? " ctx" : ""}" style="${o.w ? `width:${o.w}px;` : ""}${o.flex ? "flex:1 1 0;min-width:0;" : ""}">` +
+  `<div class="ch"><span class="ct">${title}</span>${o.extra || ""}${o.head != null ? tog(o.head) : ""}</div>` +
+  `<div class="cb">${body}</div></div>`;
+
+/* ============ the sample state ============ */
+const FX = [
+  { name: "Surround", short: "Surround", v: 47, on: true, help: "Widens the sound stage." },
+  { name: "Crystalizer", short: "Crystalizer", v: 50, on: true, help: "Brings back detail in compressed music." },
+  { name: "Bass", short: "Bass", v: 50, on: true, help: "Adds weight to low notes." },
+  { name: "Smart Volume", short: "Smart Vol", v: 50, on: true, help: "Evens out loud and quiet parts." },
+  { name: "Dialog+", short: "Dialog+", v: 50, on: false, help: "Lifts voices over the background." },
+];
+const MODES = ["Normal", "Loud", "Night"];
+const FILTER = "Fast Roll-off / Minimum Phase";
+const PRESET = "Preset 1 - Reduce Bass, harshness, improve";
+const NOTE = "Voice Clarity, as the G6 reports it: off. It has no switch of its own; in the SBC captures it went off with the last of these effects.";
+const DIRECT_HELP = "The shortest path to the DAC. Turns off SBX, Scout Mode and SPDIF-Out Direct.";
+const SPDIF_HELP = "Passes the stream to the optical output untouched. Turns off Direct Mode.";
+const fxs = smartOn => FX.map(e => e.short === "Smart Vol" ? { ...e, on: smartOn } : e);
+
+/* Geometry of the window: card widths per frame. */
+const WIDE = { name: "wide", card: 904, inner: 872, rec: 293, recInner: 261, page: 944 };
+const NARROW = { name: "narrow", card: 484, inner: 452, rec: 484, recInner: 452, page: 524 };
+
+/* The kit's dial row, with what a variant puts under Smart Vol's name. */
+function dialRow(g, fx, under) {
+  const col = g.inner / 5, d = Math.round(Math.max(48, Math.min(96, col - 16)));
+  return `<div class="dials" style="padding-top:4px">` + fx.map(e => {
+    const lit = e.on;
+    return `<div class="dcol${lit ? "" : " dim"}">${knob(d, e.v, true)}
+      <div style="margin-top:10px">${tog(e.on)}</div><div class="dname" style="color:${lit ? "var(--text)" : "var(--muted)"}">${e.short}</div>
+      ${under ? `<div class="dextra" style="min-height:${under.h}px">${e.short === "Smart Vol" ? under.f(e, g) : ""}</div>` : ""}</div>`;
+  }).join("") + `</div><div style="height:14px"></div>`;
+}
+/* A knob drawn dim when its effect is off: dcol carries .dim, which already re-tints the knob through the vars. */
+
+/* ============ context cards (drawn faint: they are not part of the change) ============ */
+const ctxOutput = g => card("Output",
+  `<div class="ag"><div class="lab">Output</div><div class="ctl">${seg(["Speakers", "Headphones"], 0)}</div>
+   <div class="lab">Volume</div><div class="ctl">${spk}${slider(0.34, "34")}</div></div>`, { w: g.card, ctx: true });
+const ctxScout = g => card("Scout Mode", `<div class="note" style="padding-top:12px">Makes footsteps and quiet cues easier to hear. Turns SBX off.</div>`, { w: g.card, head: false, ctx: true });
+const ctxMic = (g, o = {}) => card("Microphone", g.name === "wide"
+  ? `<div class="kid stack" style="padding-left:0"><div class="lab">Mic recording volume</div><div class="ctl">${spk}${slider(0, "—")}</div></div>
+     <div class="kid stack" style="padding-left:0"><div class="lab">Microphone boost (dB)</div><div class="ctl">${seg(["0", "10", "20", "30"], 0)}</div></div>
+     <div class="kid stack" style="padding-left:0"><div class="lab">Mic monitoring volume</div><div class="ctl">${spk}${slider(0, "—")}</div></div>`
+  : `<div class="ag"><div class="lab">Mic recording volume</div><div class="ctl">${spk}${slider(0, "—")}</div>
+     <div class="lab">Microphone boost (dB)</div><div class="ctl">${seg(["0", "10", "20", "30"], 0)}</div>
+     <div class="lab">Mic monitoring volume</div><div class="ctl">${spk}${slider(0, "—")}</div></div>`,
+  { ctx: true, ...(g.name === "wide" ? { flex: true } : { w: g.card }) });
+const ctxMorph = g => card("Voice Morph",
+  `<div class="ag"><div class="lab">Voice</div><div class="ctl">${dd("—", { w: 126 })}</div></div><div class="note">A running Sound Blaster Command can turn Voice Morph back on.</div>`,
+  { ctx: true, extra: `<span style="color:var(--muted)">—</span>`, ...(g.name === "wide" ? { flex: true } : { w: g.card }) });
+
+/* ============ page frames ============ */
+function frame(g, page, cards, o = {}) {
+  const heads = {
+    playback: ["Playback", "Output, Direct mode, DAC filter and decoder.", `<span class="badge">DIRECT</span>`],
+    sbx: ["SBX Acoustic Engine", "Surround, Crystalizer, Bass, Smart Volume and Dialog+, and Scout Mode.", `<span class="badge">SBX</span>`],
+    mic: ["Recording", "The microphone (volume, boost, monitoring, Voice Clarity) and the other inputs.", ""],
+  };
+  const [t, s, b] = heads[page];
+  const fold = g.name === "narrow" ? `<div class="fold" style="top:560px"><span>bottom of a 760 × 600 window</span></div>` : "";
+  return `<div class="pg ${g.name}" style="width:${g.page}px${o.h ? `;min-height:${o.h}px` : ""}">${fold}
+    <div class="ph"><h3>${t}</h3><span class="sub">${s}</span>${b ? `<span class="badge">${b.replace(/<[^>]+>/g, "")}</span>` : ""}</div>
+    <div class="cards">${cards}</div></div>`;
+}
+function recPage(g, vc) {
+  return g.name === "wide"
+    ? frame(g, "mic", `<div class="cols">${ctxMic(g)}<div style="width:${g.rec}px;flex:none;display:flex">${vc}</div>${ctxMorph(g)}</div>`)
+    : frame(g, "mic", ctxMic(g) + vc + ctxMorph(g), { h: 640 });
+}
+const pbPage = (g, sp) => frame(g, "playback", ctxOutput(g) + sp, g.name === "narrow" ? { h: 600 } : {});
+const sbxPage = (g, ae) => frame(g, "sbx", ctxScout(g) + ae, g.name === "narrow" ? { h: 600 } : {});
+
+/* ============ variant A: one control column ============ */
+const A = {
+  key: "a", title: "Aligned column", size: "Small: a layout rule in kit/row.rs, Signal path's inline line split, one slot under a dial.",
+  why: "Same cards and order; every control of a card starts on one column after its longest label, and the mode's segmented choice sits under Smart Vol.",
+  summary: ["Same layout, one control column", "Left, in one column after the longest label", "Segmented, centred under Smart Vol", "Unchanged, under the rows"],
+  pros: ["Closest to today: the same row grid, only the rule for long labels changes (a label column is as wide as the card's longest label while the controls still fit; else the row stacks).",
+    "Signal path's two inline toggles become two rows, so all four controls share x.",
+    "The full-size segmented control, identical to the one in the toolkit's settings dialog."],
+  cons: ["One long label (Headphone virtualization to Line Out) sets the column for the whole card: short labels such as Filters sit 200 px from their controls.",
+    "The segmented control (about 190 px) is wider than a dial column (174 px wide, 90 px at 760): it reaches under Bass and Dialog+.",
+    "In the 293 px Recording column the child rows (slider, preset) still stack under their labels."],
+  w760: "Signal path keeps its one column (about 230 px); the filter dropdown still fits beside it, and would be elided first if it did not. The dial row grows 36 px; the segmented control overhangs its column.",
+  foot: "Unchanged: a note under the rows.",
+  signal(g) {
+    const rows = [["Direct Mode", tog(true)], ["SPDIF-Out Direct Mode", tog(false)], ["Filters", dd(FILTER)], ["Headphone virtualization to Line Out", tog(false)]];
+    return card("Signal path", `<div class="ag">${rows.map(([l, c]) => `<div class="lab">${l}</div><div class="ctl">${c}</div>`).join("")}</div>`, { w: g.card });
+  },
+  engine(g, smartOn) {
+    const under = { h: 28, f: (e) => `<span class="spill">${seg(MODES, 0, { dis: !e.on })}</span>` };
+    return card("Acoustic Engine", dialRow(g, fxs(smartOn), under) +
+      `<div class="ag"><div class="lab">Profile</div><div class="ctl">${dd("Custom")}</div></div>`, { w: g.card, head: true });
+  },
+  voice(g) {
+    const stack = g.name === "wide";
+    const kid = (l, c) => stack ? `<div class="kid stack span"><div class="lab">${l}</div><div class="ctl">${c}</div></div>`
+      : `<div class="kid"><span class="lab">${l}</span></div><div class="ctl">${c}</div>`;
+    const top = (l, c) => `<div class="lab">${l}</div><div class="ctl">${c}</div>`;
+    return card("Voice Clarity", `<div class="ag">${top("Noise reduction", tog(false))}${kid("Noise reduction level", slider(0, "0 %"))}
+      ${top("Acoustic echo cancellation", tog(false))}${top("Smart Volume", tog(false))}${top("Mic EQ", tog(false))}
+      ${kid("Mic EQ preset", dd(PRESET, { max: 300 }))}</div><div class="note">${NOTE}</div>`, stack ? { flex: true } : { w: g.card });
+  },
+};
+
+/* ============ variant B: settings list ============ */
+const li = (label, ctl, o = {}) =>
+  `<div class="li${o.kid ? " kid2" : ""}${o.stk ? " stk" : ""}${o.top ? " top" : ""}"><div class="lt"><span class="lab">${label}</span>${o.help ? `<small>${o.help}</small>` : ""}</div><div class="ctl">${ctl}</div></div>`;
+const B = {
+  key: "b", title: "Settings list", size: "Medium: a right-aligned row kind beside today's grid, the help line shown, an elbow line for child rows, a footer.",
+  why: "Windows 11 Settings rows: label (and its help) at the left, the control at the row's right end; sub-options set in under their parent with an elbow line.",
+  summary: ["Settings-list rows", "Right-aligned at the row end", "Compact dropdown under Smart Vol", "Footer strip with an info icon"],
+  pros: ["Toggles line up at the card's right edge whatever the label length, in every column width.",
+    "The help that is only a tooltip today is readable on the row; the elbow says which row a sub-option belongs to.",
+    "A small dropdown (Normal ▾, about 84 px) fits under Smart Vol even at 760 px, where a dial column is 90 px."],
+  cons: ["On a 904 px card the eye travels far from a short label (Filters) to its control at the right edge.",
+    "Rows with a help line are 50 px instead of 40: Signal path grows about 60 px.",
+    "A dropdown hides the three modes behind a click (Sound Blaster Command shows them the same way)."],
+  w760: "Unchanged behaviour: rows are as wide as the card; the dropdown under Smart Vol fits its 90 px column.",
+  foot: "A footer strip under a hairline, with an info icon, like the toolkit's notice; the text is the same.",
+  signal(g) {
+    return card("Signal path",
+      li("Direct Mode", tog(true), { help: DIRECT_HELP }) + li("SPDIF-Out Direct Mode", tog(false), { help: SPDIF_HELP, top: true }) +
+      li("Filters", dd(FILTER, { max: g.name === "wide" ? 300 : 230 }), { help: "The DAC's reconstruction filter.", top: true }) +
+      li("Headphone virtualization to Line Out", tog(false), { help: "For Line Out: the Speakers output.", top: true }), { w: g.card });
+  },
+  engine(g, smartOn) {
+    const under = { h: 44, f: e => `<div style="display:flex;flex-direction:column;align-items:center">${dd("Normal", { dis: !e.on })}${e.on ? "" : `<div class="hint">Needs Smart Vol</div>`}</div>` };
+    return card("Acoustic Engine", dialRow(g, fxs(smartOn), under) +
+      `<div class="hl"></div>` + li("Profile", dd("Custom"), { help: "Sets the five effects, the Smart Volume mode, Scout Mode and SBX as the profile has them for the output in use." }), { w: g.card, head: true });
+  },
+  voice(g) {
+    const narrowCol = g.name === "wide";
+    return card("Voice Clarity",
+      li("Noise reduction", tog(false)) +
+      li("Noise reduction level", slider(0, "0 %", { w: 284 }), { kid: true, stk: narrowCol, help: "Needs Noise reduction." }) +
+      li("Acoustic echo cancellation", tog(false), { top: true }) + li("Smart Volume", tog(false), { top: true }) + li("Mic EQ", tog(false), { top: true }) +
+      li("Mic EQ preset", dd(PRESET, { max: narrowCol ? 214 : 260 }), { kid: true, stk: narrowCol, help: "Needs Mic EQ." }) +
+      `<div class="foot">${info}<span>${NOTE}</span></div>`, narrowCol ? { flex: true } : { w: g.card });
+  },
+};
+
+/* ============ variant C: effect tiles ============ */
+const C = {
+  key: "c", title: "Effect tiles", size: "Medium: a tile part for the SBX card; rows as B without help lines; children greyed while their parent is off.",
+  why: "Each effect is a small card (name and switch on top, knob, what it does); Smart Vol's tile holds its mode, enabled only while Smart Vol is on.",
+  summary: ["Knob tiles; right-aligned rows", "Right-aligned, rows 40 px", "Segmented inside the Smart Vol tile", "A header badge; the sentence moves to its tip"],
+  pros: ["The switch sits with the name it controls (no column of five unlabeled switches under the knobs).",
+    "The one-line description of each effect, a tooltip today, gets a place; the Smart Vol tile uses that place for the mode.",
+    "Sub-options are visibly unusable while their parent is off, instead of a help text in a tooltip."],
+  cons: ["At 760 the tiles wrap three and two: the card grows by about 110 px and Dialog+ is the only knob in the right half of line two.",
+    "Tiles on a card are a nesting the app has not used (cards in cards).",
+    "The footnote's wording is hidden in a tooltip; only the state stays on the card."],
+  w760: "Tiles wrap 3 + 2; Smart Vol and Dialog+ get 222 px each, so the full-size segmented control fits.",
+  foot: "A quiet badge in the card header (\"Reported: off\"); the explanation becomes the badge's tooltip (drawn here).",
+  signal(g) {
+    return card("Signal path", li("Direct Mode", tog(true)) + li("SPDIF-Out Direct Mode", tog(false)) +
+      li("Filters", dd(FILTER, { max: g.name === "wide" ? 300 : 230 })) + li("Headphone virtualization to Line Out", tog(false)), { w: g.card });
+  },
+  engine(g, smartOn) {
+    const fx = fxs(smartOn);
+    const wide = g.name === "wide";
+    const tile = (e, i) => {
+      const d = 80;
+      const slot = e.short === "Smart Vol"
+        ? `<div class="slot">${seg(MODES, 0, { sm: wide, full: true, dis: !e.on })}${e.on ? "" : `<div class="hint">Turn on Smart Vol to choose</div>`}</div>`
+        : `<div class="desc">${e.help}</div>`;
+      const span = wide ? "" : (i < 3 ? "grid-column:span 2" : "grid-column:span 3");
+      return `<div class="tile${e.on ? "" : " dim"}" style="${span}"><div class="th2"><span class="lab">${e.short}</span>${tog(e.on)}</div><div style="margin-top:10px">${knob(d, e.v)}</div>${slot}</div>`;
+    };
+    return card("Acoustic Engine", `<div class="tiles" style="grid-template-columns:repeat(${wide ? 5 : 6},minmax(0,1fr))">${fx.map(tile).join("")}</div>` +
+      `<div class="ag"><div class="lab">Profile</div><div class="ctl">${dd("Custom")}</div></div>`, { w: g.card, head: true });
+  },
+  voice(g) {
+    const narrowCol = g.name === "wide";
+    const tip = `<div style="font-size:10.5px;color:var(--faint);margin:6px 0 4px">The badge's tooltip, on hover:</div><div style="background:var(--popup);border:1px solid var(--pline);border-radius:6px;padding:7px 10px;font-size:12px;line-height:16px;color:var(--text);box-shadow:0 6px 18px rgba(0,0,0,.5);margin-bottom:6px">${NOTE}</div>`;
+    return card("Voice Clarity",
+      li("Noise reduction", tog(false)) +
+      `<div class="dis">${li("Noise reduction level", slider(0, "0 %", { w: 284 }), { kid: true, stk: narrowCol })}</div>` +
+      li("Acoustic echo cancellation", tog(false)) + li("Smart Volume", tog(false)) + li("Mic EQ", tog(false)) +
+      `<div class="dis">${li("Mic EQ preset", dd(PRESET, { max: narrowCol ? 214 : 260 }), { kid: true, stk: narrowCol })}</div>` + tip,
+      { extra: `<span class="badge q">Reported: off</span>`, ...(narrowCol ? { flex: true } : { w: g.card }) });
+  },
+};
+
+/* ============ variant D: effect rows, exclusive choices, progressive disclosure ============ */
+const D = {
+  key: "d", title: "Effect list", size: "Large: the SBX card becomes a list, Direct and SPDIF-Out Direct one choice, sub-options shown only while needed.",
+  why: "The page reads top to bottom: one row per effect (small knob, name and what it does, switch at the right); Smart Volume's row opens its mode under it.",
+  summary: ["Effect rows with small knobs", "Right-aligned", "Indented under the Smart Volume row", "A status lamp in the header; the sentence is its tip"],
+  pros: ["Every switch lines up at the right in every card, and the page is the same shape at 1180 and at 760 (no wrapping knobs).",
+    "Direct Mode and SPDIF-Out Direct Mode already turn each other off: one three-way choice says so, and cannot be misread as both on.",
+    "With all Voice Clarity effects off the card is four rows; a sub-option appears under its switch when it is turned on."],
+  cons: ["Loses the Sound Blaster Command look of five big knobs in a row; 56 px knobs are harder to drag finely.",
+    "The Direct choice writes two CLI flags (--direct-mode, --spdif-out-direct): it breaks \"one control, one flag\" (intent_tests).",
+    "Showing and hiding rows moves what is under them, a thing the app avoids today (Item::child keeps rows in place)."],
+  w760: "No change of shape: rows are as wide as the card. Signal path's three-way choice is about 280 px and still fits beside its label.",
+  foot: "A lamp and \"Reported off\" in the header, the sentence as its tooltip; nothing under the rows.",
+  signal(g) {
+    return card("Signal path",
+      li("Direct", seg(["Off", "Direct Mode", "SPDIF-Out Direct"], 1), { help: g.name === "wide" ? "Direct Mode: the shortest path to the DAC, SBX and Scout Mode off. SPDIF-Out Direct: the stream to the optical output untouched." : "The shortest path to the DAC, or the stream to the optical output untouched." }) +
+      li("Filters", dd(FILTER, { max: 260 }), { top: true }) + li("Headphone virtualization to Line Out", tog(false), { top: true }), { w: g.card });
+  },
+  engine(g, smartOn) {
+    const fx = fxs(smartOn);
+    const rows = fx.map(e => {
+      const sub = e.short === "Smart Vol"
+        ? `<div class="sub2${e.on ? "" : " dis"}"><span class="lab">Mode</span>${seg(MODES, 0)}</div>` : "";
+      return `<div class="fx${e.on ? "" : " dim"}">${knob(56, e.v)}<div class="tx"><span class="lab" style="color:var(--text)">${e.name}</span><small>${e.help}</small>${sub}</div>${tog(e.on)}</div>`;
+    }).join("");
+    return card("Acoustic Engine", `<div style="padding:4px 0 4px">${rows}</div>`,
+      { w: g.card, head: true, extra: `<span class="lab" style="color:var(--muted);font-size:12px">Profile</span>${dd("Custom")}<span style="width:6px"></span>` });
+  },
+  voice(g) {
+    const narrowCol = g.name === "wide";
+    // State 1: all off, so no sub-options. State 2 (narrow only): noise reduction and Mic EQ on, their options open.
+    const lamp = `<span class="lamp"></span><span style="font-size:12px;color:var(--muted);font-weight:400">Reported off</span>`;
+    const closed = li("Noise reduction", tog(false)) + li("Acoustic echo cancellation", tog(false), { top: true }) +
+      li("Smart Volume", tog(false), { top: true }) + li("Mic EQ", tog(false), { top: true });
+    const o = { extra: lamp, ...(narrowCol ? { flex: true } : { w: g.card }) };
+    return card("Voice Clarity", closed, o);
+  },
+  voiceOpen(g) {
+    const lamp = `<span class="lamp on"></span><span style="font-size:12px;color:var(--muted);font-weight:400">Reported on</span>`;
+    return card("Voice Clarity", li("Noise reduction", tog(true)) +
+      li("Level", slider(0.4, "40 %", { w: 284 }), { kid: true }) +
+      li("Acoustic echo cancellation", tog(false), { top: true }) + li("Smart Volume", tog(false), { top: true }) + li("Mic EQ", tog(true), { top: true }) +
+      li("Preset", dd(PRESET, { max: 260 }), { kid: true }), { extra: lamp, w: g.card });
+  },
+};
+
+/* ============ variant E: processing chain ============ */
+const E = {
+  key: "e", title: "Processing chain", size: "Largest: new module, lane and chain parts; borrows the Signal chain page's stage boxes and wires.",
+  why: "Each card draws the path the sound takes: SBX as a rack of modules with power buttons, Signal path as a lane with Direct Mode as a bypass, Voice Clarity as a chain of stages ending in its reported state.",
+  summary: ["Rack, lane and chain", "Power buttons and in-stage switches", "A radio list beside the Smart Vol knob, in a wider module", "The chain's end lamp: \"Voice Clarity: off (as reported)\""],
+  pros: ["Explains what the switches do: Direct Mode is visibly a bypass around SBX, Voice Clarity is visibly the sum of its stages.",
+    "The Smart Vol module is wider and shows all three modes with their names at once, as a hardware selector.",
+    "The footnote's meaning (no switch of its own) is drawn instead of written: a lamp at the end of the chain."],
+  cons: ["Power buttons and radio lists are not the toolkit's switches and segmented choices: new widgets, new keyboard and focus work (#25).",
+    "Repeats the Signal chain page inside three pages; two drawings of one state to keep in step.",
+    "Tallest at 760: the lane turns into a column and the rack wraps 3 + 2; Signal path alone is about 330 px there."],
+  w760: "The lane turns vertical (as the Signal chain page does under 730 px); the rack wraps 3 + 2 with Smart Vol's module spanning the wider half.",
+  foot: "Drawn as the chain's output lamp; the sentence shortened to a caption under it.",
+  signal(g) {
+    const wide = g.name === "wide";
+    const st = (name, body, o = {}) => `<div class="stage${o.cls ? " " + o.cls : ""}" style="${o.w ? `width:${o.w}px;` : ""}${o.style || ""}"><div class="sh"><span class="lamp${o.lamp ? " on" : ""}"></span><span class="lab">${name}</span>${o.sw != null ? tog(o.sw) : ""}</div>${body ? `<div class="sb">${body}</div>` : ""}</div>`;
+    if (wide) {
+      // Columns: PC audio 120 | wire | SBX·EQ 150 | wire | DAC 280 | wire | Outputs 250
+      return card("Signal path", `<div style="padding:8px 0 10px">
+        <div class="byp"><div class="arc" style="left:150px;width:236px"></div><div class="bl" style="left:268px"><span class="lab">Direct Mode</span>${tog(true)}</div></div>
+        <div class="lane">
+          ${st("PC audio", `<span style="font-size:12px;color:var(--muted)">USB</span>`, { w: 120, lamp: true })}<span class="wire-h"></span>
+          ${st("SBX · EQ", `<span style="font-size:12px;color:var(--muted)">Bypassed</span>`, { w: 150, cls: "bypassed" })}<span class="wire-h"></span>
+          ${st("DAC", `<div style="display:flex;align-items:center;gap:8px"><span class="lab" style="color:var(--muted);font-size:12px">Filter</span>${dd(FILTER)}</div>`, { w: 300, lamp: true })}<span class="wire-h"></span>
+          ${st("Line Out", `<div style="display:flex;align-items:center;gap:8px"><span style="font-size:12px;color:var(--muted);flex:1">Headphone virtualization</span>${tog(false)}</div>`, { w: 236, lamp: true })}
+        </div>
+        <div style="display:flex;align-items:center;margin-top:10px;padding-left:20px">
+          <span style="width:2px;height:22px;background:var(--pline);margin-top:-22px;align-self:flex-start"></span><span class="wire-h" style="flex:0 0 40px"></span>
+          ${st("Optical out", `<span style="font-size:12px;color:var(--muted)">SPDIF-Out Direct Mode: the stream untouched</span>`, { sw: false, w: 360 })}
+        </div></div>`, { w: g.card });
+    }
+    return card("Signal path", `<div class="vchain" style="position:relative;padding-right:34px">
+      ${st("PC audio", "", { lamp: true })}<span class="wire-v"></span>
+      <div style="position:relative">${st("SBX · EQ", `<span style="font-size:12px;color:var(--muted)">Bypassed</span>`, { cls: "bypassed" })}
+        <div class="vbyp" style="top:-26px;bottom:-26px;right:-30px"></div>
+        <div style="position:absolute;right:-34px;top:50%;transform:translate(0,-50%);background:var(--popup);padding:4px 0;display:flex;flex-direction:column;align-items:center;gap:4px">${tog(true)}<span style="font-size:11px;color:var(--text);writing-mode:vertical-rl">Direct</span></div></div><span class="wire-v"></span>
+      ${st("DAC", `<div style="display:flex;align-items:center;gap:8px"><span class="lab" style="color:var(--muted);font-size:12px">Filter</span>${dd(FILTER)}</div>`, { lamp: true })}<span class="wire-v"></span>
+      ${st("Line Out", `<div style="display:flex;align-items:center;gap:8px"><span style="font-size:12px;color:var(--muted);flex:1">Headphone virtualization</span>${tog(false)}</div>`, { lamp: true })}
+      <div style="height:10px"></div>
+      ${st("Optical out", `<span style="font-size:12px;color:var(--muted)">SPDIF-Out Direct Mode: the stream untouched</span>`, { sw: false })}
+      </div>`, { w: g.card });
+  },
+  engine(g, smartOn) {
+    const fx = fxs(smartOn), wide = g.name === "wide";
+    const mod = e => {
+      const sv = e.short === "Smart Vol";
+      const radio = `<div class="radio${e.on ? "" : " dis"}">${MODES.map((m, i) => `<b class="${i === 0 ? "sel" : ""}"><i></i>${m}</b>`).join("")}</div>`;
+      return `<div class="mod${sv ? " wide" : ""}${e.on ? "" : " dim"}" style="${!wide ? (sv ? "flex:1 1 55%" : "flex:1 1 28%") : ""}">
+        <div class="mh"><span class="pw${e.on ? " on" : ""}">${power}</span><span class="lab">${e.short}</span></div>
+        <div style="display:flex;align-items:center;gap:12px">${knob(wide ? 84 : 76, e.v)}${sv ? radio : ""}</div></div>`;
+    };
+    const order = wide ? fx : [fx[0], fx[1], fx[2], fx[3], fx[4]];
+    return card("Acoustic Engine", `<div class="rack">${order.map(mod).join("")}</div>` +
+      `<div class="ag"><div class="lab">Profile</div><div class="ctl">${dd("Custom")}</div></div>`, { w: g.card, head: true });
+  },
+  voice(g) {
+    const narrowCol = g.name === "wide";
+    const st = (name, on, body) => `<div class="stage${on ? "" : " dim"}"><div class="sh"><span class="lamp${on ? " on" : ""}"></span><span class="lab" style="color:var(--text)">${name}</span>${tog(on)}</div>${body ? `<div class="sb">${body}</div>` : ""}</div>`;
+    return card("Voice Clarity", `<div class="vchain">
+      <div class="end"><span class="lamp on"></span>External Mic</div><span class="wire-v" style="margin-left:3px"></span>
+      ${st("Noise reduction", false, slider(0, "0 %"))}<span class="wire-v"></span>
+      ${st("Acoustic echo cancellation", false)}<span class="wire-v"></span>
+      ${st("Smart Volume", false)}<span class="wire-v"></span>
+      ${st("Mic EQ", false, dd(PRESET, { max: narrowCol ? 233 : 300 }))}<span class="wire-v" style="margin-left:3px"></span>
+      <div class="end"><span class="lamp"></span><span><b style="color:var(--text);font-weight:600">Voice Clarity: off</b> (as the G6 reports it)<br><span style="color:var(--faint)">No switch of its own: on while any stage is on.</span></span></div>
+      </div>`, narrowCol ? { flex: true } : { w: g.card });
+  },
+};
+
+/* ============ the page ============ */
+const VARIANTS = [A, B, C, D, E];
+function nowBlock() {
+  return `<section class="v" id="v-now"><div class="vhead"><h2><span class="tag" style="background:#555;color:#eee">Now</span>The app today (for reference)</h2>
+    <p class="why">Rendered by <code>g6-gui --shot</code> (sbx with <code>--sample busy</code>; playback and mic with the recorded G6). Note the toggles at different x, Signal path's inline pair, and the Smart Volume mode at the bottom of the card.</p></div>
+    <div class="cap">1180 × 780 window</div><div class="pair now"><img src="now-signal-path-1180.png" alt="Signal path today"><img src="now-voice-clarity-1180.png" alt="Voice Clarity today"></div>
+    <div class="pair now" style="margin-top:12px"><img src="now-acoustic-engine-1180.png" alt="Acoustic Engine today"></div>
+    <div class="cap">760 × 600 window</div><div class="pair now"><img src="now-acoustic-engine-760.png" alt="Acoustic Engine today at 760"><img src="now-voice-clarity-760.png" alt="Voice Clarity today at 760, footnote below the fold"></div></section>`;
+}
+function section(V) {
+  const extra = V.voiceOpen ? `<div class="cap">Voice Clarity with Noise reduction and Mic EQ on <span>(D shows a sub-option only while its switch is on)</span></div>
+    <div class="pair">${frame(NARROW, "mic", V.voiceOpen(NARROW))}</div>` : "";
+  return `<section class="v" id="v-${V.key}"><div class="vhead"><h2><span class="tag">${V.key.toUpperCase()}</span>${V.title}</h2>
+    <p class="why">${V.why}</p>
+    <div class="pros"><div><h4>For</h4><ul>${V.pros.map(x => `<li>${x}</li>`).join("")}</ul></div><div><h4>Against</h4><ul>${V.cons.map(x => `<li>${x}</li>`).join("")}</ul></div>
+    <div><h4>At 760 px</h4><ul><li>${V.w760}</li></ul></div><div><h4>The Voice Clarity footnote</h4><ul><li>${V.foot}</li></ul></div></div></div>
+    <div class="cap">1180 × 780 window <span>page area 944 px · cards 904 px · Recording columns 293 px</span></div>
+    <div class="cards" style="gap:16px">${pbPage(WIDE, V.signal(WIDE))}${sbxPage(WIDE, V.engine(WIDE, true))}${recPage(WIDE, V.voice(WIDE))}</div>
+    <div class="cap">Smart Vol off <span>the mode is disabled until Smart Vol is turned on (1180 window)</span></div>
+    ${V.engine(WIDE, false)}
+    <div class="cap">760 × 600 window <span>page area 524 px · cards 484 px · one column</span></div>
+    <div class="pair">${pbPage(NARROW, V.signal(NARROW))}${sbxPage(NARROW, V.engine(NARROW, true))}</div>
+    <div class="pair" style="margin-top:20px">${recPage(NARROW, V.voice(NARROW))}${sbxPage(NARROW, V.engine(NARROW, false)).replace('class="pg narrow"', 'class="pg narrow" title="Smart Vol off"')}</div>
+    ${extra}</section>`;
+}
+document.getElementById("variants").innerHTML = nowBlock() + VARIANTS.map(section).join("");
+document.getElementById("jump").innerHTML = `<a href="#v-now"><b>Now</b>today</a>` + VARIANTS.map(V => `<a href="#v-${V.key}"><b>${V.key.toUpperCase()}</b>${V.title}</a>`).join("");
+document.getElementById("sum").innerHTML += VARIANTS.map(V => `<tr><td>${V.key.toUpperCase()} · ${V.title}</td>${V.summary.map(s => `<td>${s}</td>`).join("")}<td>${V.size}</td></tr>`).join("");
+/* Label the second narrow SBX frame (Smart Vol off). */
+document.querySelectorAll('.pg[title="Smart Vol off"] .ph h3').forEach(h => h.insertAdjacentHTML("afterend", `<span class="badge q" style="position:absolute;right:46px;top:22px">Smart Vol off</span>`));
+/* #only=a renders one variant alone (for the PNGs); #only=now the reference. */
+const m = location.hash.match(/only=(\w+)/);
+if (m) {
+  document.querySelectorAll("section.v").forEach(s => { if (s.id !== "v-" + m[1]) s.remove(); });
+  document.querySelectorAll(".doc > p, .doc > h1, #jump, #sum").forEach(e => e.remove());
+  document.querySelector("section.v").style.marginTop = "0";
+}
+</script>
+</body>
+</html>

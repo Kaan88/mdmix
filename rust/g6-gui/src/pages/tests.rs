@@ -150,16 +150,82 @@ fn every_page_has_cards_but_the_chain() {
 }
 
 #[test]
-fn direct_mode_is_the_first_notice_on_the_sbx_page() {
+fn direct_mode_is_the_first_notice_on_the_sbx_and_equalizer_pages() {
     let m = Sample::Live.model();
-    let n = notices(Page::Sbx, &m);
-    assert_eq!(n.len(), 1);
-    assert!(n[0].text.starts_with("Direct mode is on"));
-    assert!(notices(Page::Equalizer, &m).is_empty());
+    for page in [Page::Sbx, Page::Equalizer] {
+        let n = notices(page, &m);
+        assert_eq!(n.len(), 1, "{page:?}");
+        assert!(n[0].warn);
+        assert_eq!(
+            n[0].text,
+            "Direct mode is on: SBX, Scout Mode and EQ are bypassed."
+        );
+    }
+    assert!(notices(Page::Playback, &m).is_empty());
+    // Direct mode bypasses the EQ: its card is out of use, as SBX's are.
+    let eq = cards(
+        Page::Equalizer,
+        &m,
+        &Prefs::default(),
+        &Meters::none(),
+        Instant::now(),
+        None,
+    );
+    assert!(eq[0].off);
+    let sbx = cards(
+        Page::Sbx,
+        &m,
+        &Prefs::default(),
+        &Meters::none(),
+        Instant::now(),
+        None,
+    );
+    assert!(sbx.iter().all(|c| c.off));
     let mut busy = Sample::Busy.model();
     assert!(notices(Page::Sbx, &busy).is_empty());
+    assert!(notices(Page::Equalizer, &busy).is_empty());
+    let eq = cards(
+        Page::Equalizer,
+        &busy,
+        &Prefs::default(),
+        &Meters::none(),
+        Instant::now(),
+        None,
+    );
+    assert!(!eq[0].off);
     busy.status.sbx_enabled = Some(false);
     assert!(notices(Page::Sbx, &busy)[0].text.starts_with("SBX is off"));
+}
+
+#[test]
+fn the_sbx_and_eq_cards_say_how_the_g6_ties_them() {
+    let m = Sample::Busy.model();
+    let notes = |page| -> Vec<String> {
+        cards(
+            page,
+            &m,
+            &Prefs::default(),
+            &Meters::none(),
+            Instant::now(),
+            None,
+        )
+        .iter()
+        .flat_map(|c| c.parts.iter())
+        .filter_map(|p| match p {
+            Part::Items(items) => Some(items.iter()),
+            Part::Draw(_) => None,
+        })
+        .flatten()
+        .filter_map(|i| match i {
+            Item::Note(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+    };
+    assert!(notes(Page::Equalizer).contains(&"Turning EQ on also turns SBX on.".to_string()));
+    assert!(notes(Page::Sbx).contains(
+        &"Turning SBX off also turns EQ off. The G6 runs EQ on the SBX processor.".to_string()
+    ));
 }
 
 #[test]

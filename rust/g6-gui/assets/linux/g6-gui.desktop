@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=mdmix
+Comment=Sound BlasterX G6 control panel
+Exec=g6-gui
+Icon=g6-gui
+StartupWMClass=g6-gui
+Categories=AudioVideo;Audio;Mixer;
+Terminal=false

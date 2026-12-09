@@ -119,6 +119,8 @@ pub struct Strip {
     pub muted: Option<bool>,
     /// `IAudioVolumeLevel::GetLevelRange` of a monitoring part; `None` for endpoints and for parts without one.
     pub db_range: Option<g6_osaudio::LevelRange>,
+    /// How far a written volume may read back from the asked one (`EndpointEntry::percent_slack`); `None`: 1 %.
+    pub slack: Option<u8>,
 }
 
 impl Strip {
@@ -128,6 +130,7 @@ impl Strip {
             db: None,
             muted: Some(muted),
             db_range: None,
+            slack: None,
         }
     }
 }
@@ -214,6 +217,7 @@ impl MixerView {
                     db: e.level_db,
                     muted: e.muted,
                     db_range: e.level_range,
+                    slack: None,
                 })
                 .unwrap_or_default();
         }
@@ -254,7 +258,10 @@ impl MixerView {
 }
 
 fn strip_of(e: &g6_osaudio::EndpointEntry) -> Strip {
-    Strip::percent(e.level_percent.clamp(0, 100) as u8, e.muted)
+    Strip {
+        slack: e.percent_slack.map(|s| s.clamp(1, 100) as u8),
+        ..Strip::percent(e.level_percent.clamp(0, 100) as u8, e.muted)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -264,6 +271,8 @@ pub struct Model {
     pub have_status: bool,
     pub conn: Conn,
     pub mixer: Option<MixerView>,
+    /// Why there is no mixer, where the system said (Linux: no G6 card, `amixer` missing, ...).
+    pub mixer_why: Option<String>,
     /// What the last read actually answered. A read can leave queries out (the G6 settling after a write, an output
     /// switch above all); `status` keeps the value known before for each of them, so nothing blanks, but a kept
     /// value is not an answer: `Setting::confirmed` looks here and says "unanswered" rather than "the device has
@@ -312,6 +321,7 @@ impl Model {
             have_status: false,
             conn: Conn::Reading,
             mixer: None,
+            mixer_why: None,
             heard: DeviceStatus::default(),
             stale: false,
             colour: None,
@@ -333,6 +343,7 @@ impl Model {
             have_status: true,
             conn: Conn::Cached,
             mixer,
+            mixer_why: None,
             stale: false,
             colour: None,
             effect: None,
@@ -351,6 +362,7 @@ impl Model {
             have_status: true,
             conn: Conn::Connected,
             mixer,
+            mixer_why: None,
             stale: false,
             colour: None,
             effect: None,
@@ -392,7 +404,7 @@ impl Model {
         self.have_status && self.heard.output.is_none()
     }
 
-    /// Direct mode is on: SBX and Scout Mode are bypassed.
+    /// Direct mode is on: SBX, Scout Mode and the EQ are bypassed.
     pub fn direct(&self) -> bool {
         self.status.direct_mode == Some(true)
     }
@@ -497,6 +509,7 @@ mod tests {
             level_db: -10.0,
             muted,
             default,
+            percent_slack: None,
         };
         let os = Mixer {
             playback: vec![

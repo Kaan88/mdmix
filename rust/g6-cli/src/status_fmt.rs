@@ -4,6 +4,7 @@
 //! left out.
 
 use crate::pyval::{PyVal, dumps_indent2};
+use g6_osaudio::clock::{self, ClockSource};
 use g6_osaudio::settings::{OsSettings, format_settings_rows};
 use g6_osaudio::{EndpointEntry, Mixer, format_mixer_rows};
 use g6_proto::model::{DacFilter, SbxControl};
@@ -196,6 +197,8 @@ pub fn status_to_pyval_with_mixer(st: &DeviceStatus, mixer: Option<&Mixer>) -> P
 
 /// A row value: unknown, a switch, or text.
 enum Cell {
+    /// No row at all.
+    Skip,
     Unknown,
     Switch(bool),
     Text(String),
@@ -204,7 +207,7 @@ enum Cell {
 impl Cell {
     fn render(&self) -> String {
         match self {
-            Cell::Unknown => "unknown".into(),
+            Cell::Skip | Cell::Unknown => "unknown".into(),
             Cell::Switch(true) => "on".into(),
             Cell::Switch(false) => "off".into(),
             Cell::Text(t) => t.clone(),
@@ -247,10 +250,49 @@ pub fn format_status_full(
     os: Option<&OsSettings>,
     as_json: bool,
 ) -> String {
+    format_status_clock(st, mixer, os, None, as_json)
+}
+
+/// The clock source row's text: the item, and a note when it does not go with Direct mode.
+pub fn clock_text(clock: &Result<ClockSource, String>, direct: Option<bool>) -> String {
+    match clock {
+        Ok(c) => match c.matches(direct) {
+            Some(false) => format!(
+                "{} (does not match direct mode {}: ALSA should say '{}'; `g6 --playback-direct-mode {}` sets it)",
+                c.item,
+                on_off(direct),
+                clock::item_for(direct == Some(true)),
+                if direct == Some(true) {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                }
+            ),
+            _ => c.item.clone(),
+        },
+        Err(e) => format!("unknown ({e})"),
+    }
+}
+
+/// As [`format_status_full`], plus Linux's ALSA clock source (`g6_osaudio::clock`): a row after Direct mode, and
+/// a `clock_source` key at the end of the JSON (`null` when it can't be read); left out where there is none.
+pub fn format_status_clock(
+    st: &DeviceStatus,
+    mixer: Option<&Mixer>,
+    os: Option<&OsSettings>,
+    clock: Option<&Result<ClockSource, String>>,
+    as_json: bool,
+) -> String {
     if as_json {
         let mut v = status_to_pyval_with_mixer(st, mixer);
         if let (Some(os), PyVal::Dict(items)) = (os, &mut v) {
             items.push(("windows".to_string(), os_settings_to_pyval(os)));
+        }
+        if let (Some(c), PyVal::Dict(items)) = (clock, &mut v) {
+            let item = c
+                .as_ref()
+                .map_or(PyVal::None, |c| PyVal::Str(c.item.clone()));
+            items.push(("clock_source".to_string(), item));
         }
         return dumps_indent2(&v);
     }
@@ -262,6 +304,7 @@ pub fn format_status_full(
     let mut section = |title: &'static str, rows: Vec<(&str, Cell)>| {
         let rows = rows
             .into_iter()
+            .filter(|(_, cell)| !matches!(cell, Cell::Skip))
             .map(|(label, cell)| (label.to_string(), cell.render()))
             .collect();
         sections.push((title, rows));
@@ -280,6 +323,10 @@ pub fn format_status_full(
             ("decoder mode", text(&st.decoder_mode)),
             ("DAC filter", text(&dac)),
             ("direct mode", switch(st.direct_mode)),
+            (
+                "clock source (ALSA)",
+                clock.map_or(Cell::Skip, |c| Cell::Text(clock_text(c, st.direct_mode))),
+            ),
             ("S/PDIF direct mode", switch(st.spdif_direct)),
             (
                 "line-out virtualization",

@@ -140,9 +140,14 @@ fn mixer_note(m: &Model) -> String {
         (true, false, true) => format!(
             "Levels and mutes are {own} and are written from here. {os} sets the volume of the selected input only, so Recording shows that one."
         ),
-        (false, ..) => {
-            format!("{os} gave no mixer, so every strip shows —. Levels and mutes are {own}.")
-        }
+        (false, ..) => match &m.mixer_why {
+            Some(why) => format!(
+                "{os} gave no mixer ({why}), so every strip shows —. Levels and mutes are {own}."
+            ),
+            None => {
+                format!("{os} gave no mixer, so every strip shows —. Levels and mutes are {own}.")
+            }
+        },
     }
 }
 
@@ -290,5 +295,28 @@ pub(crate) fn db_slider(st: Option<Strip>, bind: Bind) -> Ctl {
         reading: st.and_then(|s| s.db).map_or(DASH.into(), facts::db),
         from_middle: false,
         bind,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No mixer: the note says why where the system told (Linux: amixer missing, no G6 card).
+    #[test]
+    fn no_mixer_says_why() {
+        let mut m = crate::sample::Sample::Busy.model();
+        m.os = crate::os::Os::LINUX;
+        m.mixer = None;
+        m.mixer_why = Some("`amixer` was not found (install alsa-utils)".into());
+        let note = mixer_note(&m);
+        assert!(
+            note.starts_with(
+                "Linux gave no mixer (`amixer` was not found (install alsa-utils)), so every strip shows —."
+            ),
+            "{note}"
+        );
+        m.mixer_why = None;
+        assert!(mixer_note(&m).starts_with("Linux gave no mixer, so"));
     }
 }

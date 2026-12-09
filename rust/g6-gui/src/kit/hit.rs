@@ -115,6 +115,8 @@ pub enum Why {
     DeviceInUse,
     /// A Voice Morph voice is picked only while Voice Morph is on.
     NeedsVoiceMorph,
+    /// The Smart Volume mode is picked only while Smart Volume is on.
+    NeedsSmartVolume,
     /// Already Windows' default: Windows has no "not default", another device is made the default instead.
     AlreadyDefault,
     /// A Windows sound setting on a platform that has none.
@@ -131,7 +133,7 @@ impl Why {
             Why::NoEndpoint => Os::says(
                 "Read only: Windows has no G6 endpoint for this strip on this PC.",
                 "Read only: macOS shows no volume for this on the G6.",
-                "Read only: this system's sound settings aren't read here.",
+                "Read only: this system shows no G6 control for this strip (on Linux: no ALSA control).",
             ),
             Why::NoRange => {
                 "Read only: Windows doesn't report this part's level range, so its level can't be set."
@@ -166,6 +168,7 @@ impl Why {
                 "Windows won't list this endpoint's formats: another application is using it in exclusive mode."
             }
             Why::NeedsVoiceMorph => "Needs Voice Morph.",
+            Why::NeedsSmartVolume => "Needs Smart Vol on.",
             Why::AlreadyDefault => Os::says(
                 "Already the default. Windows has no \"not default\": make another device the default to change it.",
                 "Already the default. macOS has no \"not default\": make another device the default to change it.",

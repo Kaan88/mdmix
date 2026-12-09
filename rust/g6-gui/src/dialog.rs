@@ -54,6 +54,22 @@ const WINDOWS_WORDS: DesktopWords = DesktopWords {
     needs_icon: "Needs the icon in the notification area.",
 };
 
+/// Linux: start at sign-in is an XDG autostart entry; the tray icon is a StatusNotifierItem (KDE, GNOME with the
+/// AppIndicator extension). Without a host for it there is no icon and the window never hides; the help says so.
+const LINUX_WORDS: DesktopWords = DesktopWords {
+    page: "Desktop",
+    autostart: "Start at sign-in",
+    autostart_help: "Runs the app at sign-in (an entry in ~/.config/autostart).",
+    start_min: "Start in the tray",
+    start_min_help: "At sign-in, stay in the tray instead of opening the window. Where the desktop shows no tray icon, the window opens.",
+    tray: "Icon in the tray",
+    close: "Close to tray",
+    close_help: "Closing the window hides it in the tray; off, closing quits. Where the desktop shows no tray icon, closing quits.",
+    min: "Minimize to tray",
+    min_help: "Minimizing hides the window in the tray. On Wayland a minimized window can't be told apart, so it stays on the taskbar there.",
+    needs_icon: "Needs the tray icon.",
+};
+
 const MACOS_WORDS: DesktopWords = DesktopWords {
     page: "macOS",
     autostart: "Open at login",
@@ -68,16 +84,32 @@ const MACOS_WORDS: DesktopWords = DesktopWords {
     needs_icon: "Needs the menu-bar item.",
 };
 
+/// The file name of the program a start-at-sign-in entry runs (its command: the program quoted, then arguments), so
+/// the help stays short; the whole command when it has none.
+fn stale_program(cmd: &str) -> &str {
+    let program = match cmd.strip_prefix('"').and_then(|r| r.split_once('"')) {
+        Some((p, _)) => p,
+        None => cmd.split_whitespace().next().unwrap_or(cmd),
+    };
+    program
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(cmd)
+}
+
 pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
     let appearance = Page::new(
         "Appearance",
-        vec![
-            Item::new(Row::choice(
-                THEME,
-                "Theme",
-                &Theme::LABELS,
-                prefs.theme.index(),
-            )),
+        vec![Item::new(Row::choice(
+            THEME,
+            "Theme",
+            &Theme::LABELS,
+            prefs.theme.index(),
+        ))]
+        .into_iter()
+        // Only where the system can show it (Linux: KWin's blur; KWin 6.8 offers another protocol, so not there).
+        .chain(model.os.backdrop.then(|| {
             Item::new(
                 Row::choice(
                     BACKDROP,
@@ -86,17 +118,18 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
                     prefs.backdrop.index(),
                 )
                 .help(Backdrop::HELP),
-            ),
-            Item::new(
-                Row::choice(
-                    CORNERS,
-                    Corners::SETTING_LABEL,
-                    &Corners::LABELS,
-                    prefs.corners.index(),
-                )
-                .help(corners::setting_help()),
-            ),
-        ],
+            )
+        }))
+        .chain([Item::new(
+            Row::choice(
+                CORNERS,
+                Corners::SETTING_LABEL,
+                &Corners::LABELS,
+                prefs.corners.index(),
+            )
+            .help(corners::setting_help()),
+        )])
+        .collect(),
     );
     let connection = match &model.conn {
         Conn::Connected => "Connected".to_string(),
@@ -122,18 +155,26 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
         ],
     );
     use g6_osaudio::desktop::Autostart;
-    let autostart = std::env::current_exe()
-        .map(|exe| g6_osaudio::desktop::autostart_state(&exe))
-        .unwrap_or(Autostart::Off);
+    // The tests read no entry of this machine's.
+    let autostart = if cfg!(test) {
+        Autostart::Off
+    } else {
+        crate::program_path()
+            .map(|exe| g6_osaudio::desktop::autostart_state(&exe))
+            .unwrap_or(Autostart::Off)
+    };
     let words = if model.os.menu_bar {
         &MACOS_WORDS
+    } else if model.os.name == crate::os::Os::LINUX.name {
+        &LINUX_WORDS
     } else {
         &WINDOWS_WORDS
     };
     let autostart_help = match &autostart {
-        Autostart::Stale(cmd) => {
-            format!("Another copy starts at sign-in ({cmd}). Turn on to start this one.")
-        }
+        Autostart::Stale(cmd) => format!(
+            "Another copy starts at sign-in ({}). Turn on to start this one.",
+            stale_program(cmd)
+        ),
         _ => words.autostart_help.to_string(),
     };
     let needs_icon = |item: Item| {
@@ -235,6 +276,19 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_entry_names_its_program_only() {
+        assert_eq!(
+            stale_program("\"/home/u/Applications/mdmix-0.6.0.AppImage\" --tray"),
+            "mdmix-0.6.0.AppImage"
+        );
+        assert_eq!(
+            stale_program("\"C:\\Apps\\g6-gui.exe\" --tray"),
+            "g6-gui.exe"
+        );
+        assert_eq!(stale_program("g6-gui --tray"), "g6-gui");
+    }
+
+    #[test]
     fn a_choice_comes_back_with_its_id() {
         let mut m = Sample::Live.model();
         m.os = crate::os::Os::WINDOWS;
@@ -256,8 +310,20 @@ mod tests {
         for id in [TRAY, CLOSE_TRAY, MIN_TRAY] {
             assert_eq!(f.page_of(id), Some(2));
         }
-        // Without its desktop options the dialog has no page for them.
+        // Linux has its page, start at sign-in included.
         m.os = crate::os::Os::LINUX;
+        let f = form(&Prefs::default(), &m);
+        assert_eq!(f.page_names(), ["Appearance", "Device", "Desktop"]);
+        for id in [AUTOSTART, START_MIN, TRAY, CLOSE_TRAY, MIN_TRAY] {
+            assert_eq!(f.page_of(id), Some(2));
+        }
+        // the backdrop only where the compositor offers KWin's blur (found when the window is made)
+        assert_eq!(f.page_of(BACKDROP), None);
+        m.os.backdrop = true;
+        let f = form(&Prefs::default(), &m);
+        assert_eq!(f.page_of(BACKDROP), Some(0));
+        // Without its desktop options the dialog has no page for them.
+        m.os = crate::os::Os::OTHER;
         let f = form(&Prefs::default(), &m);
         assert_eq!(f.page_names(), ["Appearance", "Device"]);
         assert_eq!(f.page_of(AUTOSTART), None);

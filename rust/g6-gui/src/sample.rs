@@ -101,6 +101,7 @@ pub fn busy_mixer() -> MixerView {
             max_db: 0.0,
             step_db: 0.5,
         }),
+        slack: None,
     };
     MixerView {
         master: s(34, false),

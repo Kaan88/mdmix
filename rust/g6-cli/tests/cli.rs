@@ -72,9 +72,10 @@ fn snapshot(name: &str, actual: &str) {
                 if l.starts_with("dry run: would") || l.starts_with("Windows: ") {
                     l.replace("Windows", OS_NAME)
                 } else {
+                    // the heading of the default-device options, in this system's words
                     l.replace(
-                        "Windows sound settings (Windows only)",
-                        "macOS sound settings",
+                        "Windows sound settings (default device and balance also on macOS; not on Linux yet)",
+                        args::WINDOWS,
                     )
                 }
             })
@@ -1960,7 +1961,7 @@ fn a_speaker_layout_says_it_sends_nothing() {
             && out.contains(if cfg!(target_os = "macos") {
                 g6_cli::os_settings::MAC_NO_SPEAKER_SETUP
             } else {
-                "Windows' sound settings are not available here."
+                g6_cli::env::OS_NOT_AVAILABLE
             }),
         "{out}"
     );

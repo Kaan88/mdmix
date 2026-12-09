@@ -12,6 +12,7 @@ use crate::hid_transport::HidTransport;
 use crate::os_volume::OsVolume;
 use crate::transport::{DryRunTransport, Transport};
 use g6_device::{Hid, Lookup, STATUS_NOT_FOUND, detect_error};
+use g6_osaudio::clock::{ClockError, ClockSource};
 use g6_osaudio::settings::{DefaultRole, OsSettings, SpeakerSetup};
 use g6_osaudio::{Flow, Mixer};
 use g6_proto::model::Output;
@@ -21,8 +22,9 @@ use g6_proto::wire::HidReport;
 /// The file in the temp directory that remembers the last output chosen by `--toggle-output`.
 pub const TOGGLE_STATE_FILE_NAME: &str = "g6-cli-toggle-state";
 
-/// What an OS setting says where there is none.
-pub const OS_NOT_AVAILABLE: &str = "Windows' sound settings are not available here.";
+/// What an OS setting says where there is none: the same words `g6-osaudio` gives, so a real "not here" is told
+/// from a failure.
+pub const OS_NOT_AVAILABLE: &str = g6_osaudio::settings::NOT_AVAILABLE;
 
 pub trait Env {
     /// The G6, or in a dry run without one, a placeholder.
@@ -78,6 +80,20 @@ pub trait Env {
     fn os_volume(&mut self, write: &OsVolume) -> Result<(), String> {
         let _ = write;
         Err(OS_NOT_AVAILABLE.into())
+    }
+    /// The G6's ALSA clock source (Linux), which follows Direct mode; `None` where there is none
+    /// (`g6_osaudio::clock::read`).
+    fn read_clock_source(&mut self) -> Option<Result<ClockSource, String>> {
+        None
+    }
+    /// Sets the clock source to go with Direct mode `direct` (`g6_osaudio::clock::follow`).
+    fn follow_clock_source(&mut self, direct: bool) -> Result<Option<u32>, ClockError> {
+        let _ = direct;
+        Ok(None)
+    }
+    /// How many G6s are connected over HID, by enumeration alone; `None` when not told.
+    fn hid_g6_count(&mut self) -> Option<usize> {
+        None
     }
     /// The speaker layout options: the Windows speaker setup of the G6 playback endpoint.
     fn set_speaker_setup(&mut self, setup: SpeakerSetup) -> Result<(), String> {
@@ -262,6 +278,18 @@ impl Env for SystemEnv {
 
     fn set_speaker_setup(&mut self, setup: SpeakerSetup) -> Result<(), String> {
         g6_osaudio::settings::set_speaker_setup(setup)
+    }
+
+    fn read_clock_source(&mut self) -> Option<Result<ClockSource, String>> {
+        g6_osaudio::clock::read()
+    }
+
+    fn follow_clock_source(&mut self, direct: bool) -> Result<Option<u32>, ClockError> {
+        g6_osaudio::clock::follow(direct)
+    }
+
+    fn hid_g6_count(&mut self) -> Option<usize> {
+        Hid::new().and_then(|mut h| h.count()).ok()
     }
 
     fn os_volume(&mut self, write: &OsVolume) -> Result<(), String> {

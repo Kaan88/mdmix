@@ -32,6 +32,15 @@ struct Fake {
     /// The per-output memory: an output switch keeps the EQ of the output it leaves and puts back the one kept for
     /// the output it enters, as the real switch does through `output_memory`. Off unless a test turns it on.
     memory: Option<std::collections::HashMap<String, Val>>,
+    /// Linux's clock source does not follow a Direct mode change: why.
+    clock_fail: Option<g6_osaudio::clock::ClockError>,
+    /// A mixer write lands on the system's nearest step: the value it reads back as instead.
+    quantize: Option<Val>,
+    /// The G6 ties SBX and the EQ, as the real one does (`doc/protocol.md`, "SBX and the EQ"): the EQ on turns SBX
+    /// on, SBX off turns the EQ off.
+    linked: bool,
+    /// How many status reads were made.
+    reads: usize,
 }
 
 impl Fake {
@@ -51,6 +60,10 @@ impl Fake {
             wrong_output: 0,
             silent_eq: 0,
             memory: None,
+            clock_fail: None,
+            quantize: None,
+            linked: false,
+            reads: 0,
         }
     }
 
@@ -66,6 +79,15 @@ impl Fake {
 }
 
 impl Device for Fake {
+    fn hid_g6_count(&mut self) -> Option<usize> {
+        Some(1)
+    }
+    fn direct_mode_now(&mut self) -> Option<bool> {
+        self.status.direct_mode
+    }
+    fn follow_clock(&mut self, _direct: bool) -> Result<(), g6_osaudio::clock::ClockError> {
+        self.clock_fail.clone().map_or(Ok(()), Err)
+    }
     fn send(&mut self, w: &Write, reports: &[HidReport]) -> Result<(), String> {
         if let Some(e) = self.fail() {
             return Err(e);
@@ -90,6 +112,13 @@ impl Device for Fake {
                 return Ok(());
             }
             w.setting.put(w.val, &mut m);
+            if self.linked {
+                match (w.setting, w.val) {
+                    (Setting::Eq, Val::On(true)) => Setting::Sbx.put(Val::On(true), &mut m),
+                    (Setting::Sbx, Val::On(false)) => Setting::Eq.put(Val::On(false), &mut m),
+                    _ => {}
+                }
+            }
             self.status = m.status;
         }
         Ok(())
@@ -102,7 +131,7 @@ impl Device for Fake {
         self.writes.push((w.setting, w.val));
         if !self.stubborn {
             let mut m = Model::with_status(self.status.clone(), self.mixer.clone());
-            w.setting.put(w.val, &mut m);
+            w.setting.put(self.quantize.unwrap_or(w.val), &mut m);
             self.mixer = m.mixer;
         }
         Ok(())
@@ -112,6 +141,7 @@ impl Device for Fake {
     }
     fn end_frames(&mut self) {}
     fn read(&mut self) -> Result<DeviceStatus, String> {
+        self.reads += 1;
         if self.failed_reads > 0 {
             self.failed_reads -= 1;
             Err("The G6 was found but did not answer.".into())
@@ -260,6 +290,8 @@ fn a_read_that_leaves_values_out_is_read_again_quietly() {
         user: false,
         status: Ok(status),
         mixer: None,
+        mixer_why: None,
+        notice: None,
         writes: Vec::new(),
         effect_ended: None,
         more: false,
@@ -308,6 +340,8 @@ fn follow_up_reads_wait_for_an_effect_and_one_goes_when_it_stops() {
         user: false,
         status: Ok(status),
         mixer: None,
+        mixer_why: None,
+        notice: None,
         writes: Vec::new(),
         effect_ended: None,
         more: false,
@@ -386,6 +420,31 @@ fn a_click_sends_exactly_the_cli_reports() {
         rig.toast.as_deref(),
         Some("Mic boost set to 30 dB. Ctrl+Z undoes it.")
     );
+}
+
+#[test]
+fn the_switch_the_g6_changes_with_sbx_or_the_eq_shows_with_the_write_s_own_read_back() {
+    let mut rig = Rig::new();
+    rig.dev.linked = true;
+    rig.dev.status.sbx_enabled = Some(true);
+    rig.dev.status.eq_enabled = Some(true);
+    rig.m = Model::with_status(rig.dev.status.clone(), rig.dev.mixer.clone());
+    // SBX off: the G6 turns the EQ off, and the turn's read-back shows it with no read of its own.
+    rig.click(Setting::Sbx, Val::On(false));
+    assert_eq!(rig.dev.reads, 1);
+    assert_eq!(rig.dev.writes, [(Setting::Sbx, Val::On(false))]);
+    assert_eq!(rig.m.status.sbx_enabled, Some(false));
+    assert_eq!(rig.m.status.eq_enabled, Some(false));
+    assert!(rig.desk.pending.is_empty());
+    assert_eq!(rig.desk.follow_up(rig.t + Duration::from_secs(10)), None);
+    let shown = rig.desk.shown(&rig.m);
+    assert_eq!(shown.status.eq_enabled, Some(false));
+    // EQ on: the G6 turns SBX on, shown the same way.
+    rig.click(Setting::Eq, Val::On(true));
+    assert_eq!(rig.dev.reads, 2);
+    assert_eq!(rig.m.status.eq_enabled, Some(true));
+    assert_eq!(rig.m.status.sbx_enabled, Some(true));
+    assert!(rig.desk.pending.is_empty());
 }
 
 #[test]
@@ -1191,6 +1250,10 @@ fn controls_on(os: crate::os::Os) -> (HashSet<Setting>, HashSet<Why>) {
     busy.os = os;
     let mut pulsing = busy.clone();
     pulsing.effect = Some(g6_proto::effects::Effect::Pulsate);
+    // Smart Vol on, so its mode's dropdown is live (the busy sample has it off: inert there).
+    if let Some(sbx) = pulsing.status.sbx.as_mut() {
+        sbx[g6_proto::model::SbxControl::SmartVolume.index()].enabled = Some(true);
+    }
     // An endpoint that is already the default has nothing to write (Why::AlreadyDefault).
     if let Some(mx) = pulsing.mixer.as_mut() {
         mx.defaults = [Some((false, false)); crate::model::OS_ENDPOINTS];
@@ -1266,6 +1329,26 @@ fn a_system_without_a_backend_shows_none_of_its_settings() {
                 | Setting::MonitoringLevel(_)
         );
         assert_eq!(live.contains(&s), !system, "{s:?}");
+    }
+}
+
+/// Linux (ALSA through amixer) has the volumes, mutes and monitoring, and none of the endpoint gear, speaker setup or
+/// Music yet.
+#[test]
+fn linux_shows_monitoring_but_no_gear() {
+    let (live, _) = controls_on(crate::os::Os::LINUX);
+    for s in Setting::all() {
+        let absent = matches!(
+            s,
+            Setting::PlaybackQuality
+                | Setting::RecordingQuality(_)
+                | Setting::SpeakerSetup
+                | Setting::Balance(_)
+                | Setting::DefaultDevice(_)
+                | Setting::DefaultComm(_)
+                | Setting::MusicWheel
+        );
+        assert_eq!(live.contains(&s), !absent, "{s:?}");
     }
 }
 
@@ -1505,6 +1588,64 @@ fn a_master_volume_drag_is_throttled_and_the_release_is_sent() {
         rig.toast.as_deref(),
         Some("Master volume set to 99 %. Ctrl+Z undoes it.")
     );
+}
+
+/// A stepped volume that reads back a step away (98 asked, 100 read) is taken, and Undo remembers the 100 it
+/// left, so Ctrl+Z still works.
+#[test]
+fn a_stepped_volume_is_taken_and_undo_keeps_what_was_read() {
+    let mut rig = Rig::new();
+    let s = Setting::RecordingVolume(1);
+    let mx = rig.dev.mixer.as_mut().unwrap();
+    mx.recording[1].slack = Some(3);
+    mx.recording[1].volume = Some(40);
+    rig.m = Model::with_status(rig.dev.status.clone(), rig.dev.mixer.clone());
+    rig.dev.quantize = Some(Val::Int(100));
+    rig.click(s, Val::Int(98));
+    let toast = rig.toast.clone().unwrap_or_default();
+    assert!(!toast.contains("was not set"), "{toast}");
+    assert_eq!(s.current(&rig.m), Some(Val::Int(100)));
+    let u = rig.desk.undo.expect("an undo");
+    assert_eq!((u.before, u.after), (Val::Int(40), Val::Int(100)));
+    rig.dev.quantize = None;
+    let c = rig.desk.undo(&rig.m, rig.t).expect("undoable");
+    rig.run(c.into_iter().collect());
+    assert_eq!(s.current(&rig.m), Some(Val::Int(40)));
+}
+
+/// Linux's clock source not following Direct mode is said as it is: not as "Direct Mode was not changed", and not
+/// replaced by the read-back's failure.
+#[test]
+fn a_clock_source_failure_is_said_as_it_is() {
+    use g6_osaudio::clock::ClockError;
+    let mut rig = Rig::new();
+    rig.dev.status.direct_mode = Some(false);
+    rig.m = Model::with_status(rig.dev.status.clone(), rig.dev.mixer.clone());
+    rig.dev.clock_fail = Some(ClockError::not_set("amixer: busy"));
+    rig.click(Setting::DirectMode, Val::On(true));
+    let toast = rig.toast.clone().unwrap_or_default();
+    assert!(
+        toast.starts_with("Direct mode was turned on on the G6, but the clock source was not set to 'Stereo Direct' (amixer: busy)."),
+        "{toast}"
+    );
+    assert!(!toast.contains("was not changed"), "{toast}");
+    // the read after the write fails: the clock error stays
+    let mut rig = Rig::new();
+    rig.dev.status.direct_mode = Some(true);
+    rig.m = Model::with_status(rig.dev.status.clone(), rig.dev.mixer.clone());
+    rig.dev.clock_fail = Some(ClockError {
+        why: "read back failed".into(),
+        unverified: true,
+        unconfirmed: None,
+    });
+    rig.dev.failed_reads = 5;
+    rig.click(Setting::DirectMode, Val::On(false));
+    let toast = rig.toast.clone().unwrap_or_default();
+    assert!(
+        toast.starts_with("Direct mode was turned off on the G6 and the clock source was sent 'DSP Clock', but it could not be verified"),
+        "{toast}"
+    );
+    assert!(!toast.contains("not connected"), "{toast}");
 }
 
 #[test]
@@ -2206,6 +2347,8 @@ fn an_unconfirmed_eq_edit_is_not_judged_against_the_output_switched_to() {
         user: false,
         status: Ok(rig.dev.status.clone()),
         mixer: None,
+        mixer_why: None,
+        notice: None,
         writes: Vec::new(),
         effect_ended: None,
         more: false,
@@ -2225,6 +2368,8 @@ fn plain_read(status: DeviceStatus, writes: Vec<WriteOutcome>) -> ReadResult {
         user: false,
         status: Ok(status),
         mixer: None,
+        mixer_why: None,
+        notice: None,
         writes,
         effect_ended: None,
         more: false,
@@ -2363,4 +2508,77 @@ fn an_eq_edit_between_two_queued_switches_survives_a_read_from_before_them() {
     assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
     let mem = rig.dev.memory.as_ref().unwrap();
     assert_eq!(mem.get("Headphones"), Some(&Val::On(!on)));
+}
+
+/// A clock source fix the worker made on its own and that failed is said; another write's failure is said first,
+/// with the clock's after it, so neither hides the other.
+#[test]
+fn a_failed_heal_is_said_and_a_follow_up_does_not_hide_another_failure() {
+    let mut rig = Rig::new();
+    let r = ReadResult {
+        user: false,
+        status: Ok(rig.dev.status.clone()),
+        mixer: rig.dev.mixer.clone(),
+        mixer_why: None,
+        notice: Some(
+            "The clock source is 'DSP Clock' with Direct mode on, and it could not be set.".into(),
+        ),
+        writes: Vec::new(),
+        effect_ended: None,
+        more: false,
+    };
+    let t = rig.desk.reconcile(&mut rig.m, r, rig.t).expect("a toast");
+    assert!(
+        t.text.starts_with("The clock source is 'DSP Clock'"),
+        "{}",
+        t.text
+    );
+    let joined = super::join_toasts(
+        Some(Toast::plain("EQ was not changed: busy.")),
+        Some(Toast::plain(
+            "Direct mode was turned on on the G6, but the clock source was not set.",
+        )),
+    )
+    .unwrap();
+    assert_eq!(
+        joined.text,
+        "EQ was not changed: busy. Direct mode was turned on on the G6, but the clock source was not set."
+    );
+    assert_eq!(
+        super::join_toasts(None, Some(Toast::plain("x")))
+            .unwrap()
+            .text,
+        "x"
+    );
+}
+
+/// An unconfirmed Direct mode change asks for a read of its own, so the worker's heal can set the clock source.
+#[test]
+fn an_unconfirmed_direct_mode_asks_for_a_read_of_its_own() {
+    let mut rig = Rig::new();
+    let r = ReadResult {
+        user: false,
+        status: Ok(rig.dev.status.clone()),
+        mixer: rig.dev.mixer.clone(),
+        mixer_why: None,
+        notice: None,
+        writes: vec![WriteOutcome {
+            setting: Setting::DirectMode,
+            val: Val::On(true),
+            result: Ok(()),
+            follow_up: Some(
+                "Direct mode on was sent to the G6, but it could not be confirmed.".into(),
+            ),
+            recheck: true,
+        }],
+        effect_ended: None,
+        more: false,
+    };
+    rig.desk.reconcile(&mut rig.m, r, rig.t);
+    let due = rig.desk.settle_due().expect("a read is due");
+    assert!(rig.desk.follow_up(rig.t).is_none(), "not before its time");
+    assert!(matches!(
+        rig.desk.follow_up(due),
+        Some(Cmd::Read { user: false })
+    ));
 }

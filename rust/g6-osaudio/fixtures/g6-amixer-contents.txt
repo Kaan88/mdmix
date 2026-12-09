@@ -1,0 +1,93 @@
+numid=3,iface=MIXER,name='PCM Volume'
+  ; type=INTEGER,access=rw------,values=1,min=0,max=0,step=0
+  : values=0
+numid=25,iface=MIXER,name='PCM Capture Source'
+  ; type=ENUMERATED,access=rw------,values=1,items=4
+  ; Item #0 'Line In'
+  ; Item #1 'External Mic'
+  ; Item #2 'S/PDIF In'
+  ; Item #3 'What U Hear'
+  : values=0
+numid=16,iface=MIXER,name='Line In Capture Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=on
+numid=17,iface=MIXER,name='Line In Capture Volume'
+  ; type=INTEGER,access=rw---R--,values=2,min=0,max=57,step=0
+  : values=48,48
+  | dBminmax-min=-48.00dB,max=9.00dB
+numid=4,iface=MIXER,name='Line In Playback Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=on
+numid=5,iface=MIXER,name='Line In Playback Volume'
+  ; type=INTEGER,access=rw---R--,values=2,min=0,max=146,step=0
+  : values=128,128
+  | dBminmax-min=-64.00dB,max=9.00dB
+numid=6,iface=MIXER,name='Line In Volume'
+  ; type=INTEGER,access=rw------,values=1,min=0,max=0,step=0
+  : values=0
+numid=18,iface=MIXER,name='External Mic Capture Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=on
+numid=19,iface=MIXER,name='External Mic Capture Volume'
+  ; type=INTEGER,access=rw---R--,values=2,min=0,max=57,step=0
+  : values=48,48
+  | dBminmax-min=-48.00dB,max=9.00dB
+numid=7,iface=MIXER,name='External Mic Playback Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=off
+numid=8,iface=MIXER,name='External Mic Playback Volume'
+  ; type=INTEGER,access=rw---R--,values=2,min=0,max=146,step=0
+  : values=146,146
+  | dBminmax-min=-64.00dB,max=9.00dB
+numid=9,iface=MIXER,name='External Mic Volume'
+  ; type=INTEGER,access=rw------,values=1,min=0,max=0,step=0
+  : values=0
+numid=20,iface=MIXER,name='Input Gain Control'
+  ; type=INTEGER,access=rw------,values=1,min=0,max=3,step=0
+  : values=0
+numid=21,iface=MIXER,name='S/PDIF In Capture Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=on
+numid=22,iface=MIXER,name='S/PDIF In Capture Volume'
+  ; type=INTEGER,access=rw---R--,values=2,min=0,max=57,step=0
+  : values=48,48
+  | dBminmax-min=-48.00dB,max=9.00dB
+numid=10,iface=MIXER,name='S/PDIF In Playback Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=on
+numid=11,iface=MIXER,name='S/PDIF In Playback Volume'
+  ; type=INTEGER,access=rw---R--,values=2,min=0,max=146,step=0
+  : values=128,128
+  | dBminmax-min=-64.00dB,max=9.00dB
+numid=12,iface=MIXER,name='S/PDIF In Volume'
+  ; type=INTEGER,access=rw------,values=1,min=0,max=0,step=0
+  : values=0
+numid=15,iface=MIXER,name='Speaker Clock Source'
+  ; type=ENUMERATED,access=rw------,values=1,items=2
+  ; Item #0 'DSP Clock'
+  ; Item #1 'Stereo Direct'
+  : values=1
+numid=13,iface=MIXER,name='Speaker Playback Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=on
+numid=14,iface=MIXER,name='Speaker Playback Volume'
+  ; type=INTEGER,access=rw---R--,values=2,min=0,max=128,step=0
+  : values=120,120
+  | dBminmax-min=-64.00dB,max=0.00dB
+numid=23,iface=MIXER,name='What U Hear Capture Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=on
+numid=24,iface=MIXER,name='What U Hear Capture Volume'
+  ; type=INTEGER,access=rw---R--,values=2,min=0,max=57,step=0
+  : values=52,52
+  | dBminmax-min=-48.00dB,max=9.00dB
+numid=2,iface=PCM,name='Capture Channel Map'
+  ; type=INTEGER,access=r--v-R--,values=2,min=0,max=36,step=0
+  : values=0,0
+  | container
+    | chmap-fixed=FL,FR
+numid=1,iface=PCM,name='Playback Channel Map'
+  ; type=INTEGER,access=r--v-R--,values=2,min=0,max=36,step=0
+  : values=3,4
+  | container
+    | chmap-fixed=FL,FR

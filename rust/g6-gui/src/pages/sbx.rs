@@ -22,6 +22,10 @@ pub(crate) const EFFECTS: [(SbxControl, &str, &str); 5] = [
     ),
 ];
 
+/// The G6 turns the EQ off itself when SBX goes off (`doc/protocol.md`, "SBX and the EQ").
+pub(crate) const SBX_LINK: &str =
+    "Turning SBX off also turns EQ off. The G6 runs EQ on the SBX processor.";
+
 pub(crate) fn sbx(m: &Model) -> Vec<Card<'static>> {
     let s = &m.status;
     let bypassed = m.direct();
@@ -58,27 +62,39 @@ pub(crate) fn sbx(m: &Model) -> Vec<Card<'static>> {
             )
         })
         .collect();
-    let sel = facts::index_of(&facts::SMART_MODES, s.smart_volume_mode.as_deref());
+    let mode = smart_mode(m);
     out.push(
-        Card::new("Acoustic Engine", vec![])
+        Card::new("Acoustic Engine", vec![Item::Note(SBX_LINK.into())])
             .head(s.sbx_enabled, live(Setting::Sbx))
             .then(Part::Draw(Draw {
                 h: DIALS_H,
-                f: Box::new(move |p, env, r| sbx_dials(p, env, r, &dials, effects_off)),
+                f: Box::new(move |p, env, r| sbx_dials(p, env, r, &dials, effects_off, &mode)),
             }))
-            .then(Part::Items(vec![
-                profile_row(m),
-                row(
-                    "Smart Volume mode",
-                    seg(&facts::SMART_MODES, sel, live(Setting::SmartMode)),
-                )
-                .help("The command line writes Loud and Night; Normal is read only.")
-                .item(),
-            ]))
+            .then(Part::Items(vec![profile_row(m)]))
             .span()
             .off(bypassed),
     );
     out
+}
+
+/// The Smart Volume mode's dropdown under the Smart Vol dial, as SoundBlaster Command has it: what it shows and
+/// what a click does (out of use while Smart Vol is off).
+pub(crate) fn smart_mode(m: &Model) -> (String, Bind) {
+    let s = &m.status;
+    let text = s
+        .smart_volume_mode
+        .clone()
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| DASH.to_string());
+    let on = s
+        .sbx_control(SbxControl::SmartVolume)
+        .and_then(|e| e.enabled);
+    let bind = if on == Some(false) {
+        Bind::Off(Why::NeedsSmartVolume)
+    } else {
+        live(Setting::SmartMode)
+    };
+    (text, bind)
 }
 
 /// SBC's SBX profiles (Gaming, Music, Movie, ...) as a dropdown: the one whose settings are on the G6 for the
@@ -100,8 +116,10 @@ pub(crate) fn profile_row(m: &Model) -> Item {
         .item()
 }
 
-/// The height of the row of SBX dials: the dial, its switch and its name.
-pub(crate) const DIALS_H: f32 = 168.0;
+/// The height of the row of SBX dials: the dial, its switch, its name, and under Smart Vol its mode's dropdown.
+pub(crate) const DIALS_H: f32 = 168.0 + MODE_GAP + kit::CTL_H;
+/// The room between the Smart Vol name and its mode's dropdown.
+const MODE_GAP: f32 = 6.0;
 
 /// The five SBX dials side by side in `r`, each with its switch and name under it.
 pub(crate) fn sbx_dials(
@@ -110,6 +128,7 @@ pub(crate) fn sbx_dials(
     r: Rect,
     dials: &[(Option<i64>, Option<bool>, &'static str, u8)],
     effects_off: bool,
+    mode: &(String, Bind),
 ) {
     let pal = env.pal;
     let n = dials.len().max(1) as f32;
@@ -154,5 +173,27 @@ pub(crate) fn sbx_dials(
             name,
             if lit { pal.text } else { pal.muted },
         );
+        // Smart Vol's mode, under its name: a compact dropdown no wider than the dial's column.
+        if EFFECTS[usize::from(*i)].0 == SbxControl::SmartVolume {
+            let own = widgets::dropdown_w(p, &mode.0);
+            let widest = facts::SMART_MODES
+                .iter()
+                .map(|t| widgets::dropdown_w(p, t))
+                .fold(own, f32::max);
+            let w = widest.min(col_w - 4.0).floor();
+            let dr = Rect::new(
+                (cx - w / 2.0).round(),
+                (label.bottom() + MODE_GAP).round(),
+                w,
+                kit::CTL_H,
+            );
+            let hit = env.open_hit(mode.1);
+            widgets::dropdown(p, env, &pal, dr, &mode.0, hit);
+            env.hits.add(hit, dr);
+            env.hits.add_tip(
+                dr,
+                "Smart Volume mode: Normal, Loud or Night. Needs Smart Vol on.",
+            );
+        }
     }
 }

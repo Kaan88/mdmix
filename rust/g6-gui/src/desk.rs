@@ -117,6 +117,9 @@ pub struct Desk {
     /// A read-back's output was doubted (`doubt_output`): a read of its own, at this time, to settle it. It waits
     /// neither for a lighting effect nor for the quiet refreshes' count: the output switch must not stay wrong.
     output_check: Option<Instant>,
+    /// Linux: a Direct mode change the G6 did not confirm left the clock source alone; a read of its own, at this time,
+    /// lets the worker's heal set it once Direct mode reads back (a turn with the write never heals).
+    clock_check: Option<Instant>,
 }
 
 /// How many quiet reads a status that leaves values out gets before the kept values are left as they are.
@@ -545,7 +548,23 @@ impl Desk {
             .map(|w| w.setting)
             .collect();
         let dropped = self.drop_other_output(shown, &refused);
+        // A step after a write that went out (Linux's clock source after Direct mode) failed: said as it is, whatever
+        // the read-back says of the write itself.
+        let follow_up = r
+            .writes
+            .iter()
+            .find_map(|w| w.follow_up.clone().map(|t| Toast::about(w.setting, t)));
+        // Linux: a clock source fix the worker made on its own after a read, and that failed (said once).
+        let notice = r
+            .notice
+            .clone()
+            .map(|t| Toast::about(Setting::DirectMode, t));
+        if r.writes.iter().any(|w| w.recheck) {
+            self.clock_check = Some(now + SETTLE_AT[0]);
+        }
         let (bad, good) = self.reconcile_rest(m, r, now);
+        // Another write's failure is said first, the clock's after it; neither hides the other.
+        let bad = join_toasts(join_toasts(bad, follow_up), notice);
         // A switch this turn failed (or the G6 contradicted) is no longer pending: what was waiting for it goes now.
         let dropped = self.drop_other_output(shown, &[]).or(dropped);
         // The drop is said over a confirmation (the switch's own, say), an error over both.
@@ -599,6 +618,7 @@ impl Desk {
         let why = r.status.as_ref().err().cloned();
         let wrote = !r.writes.is_empty();
         let about = r.writes.first().map(|w| w.setting);
+        m.mixer_why = r.mixer.is_none().then(|| r.mixer_why.clone()).flatten();
         m.apply(r.status, r.mixer);
         if let Some(why) = why {
             // A Windows mixer write doesn't go through the G6's HID interface: one that Windows took was made, read
@@ -787,7 +807,10 @@ impl Desk {
                 // Back where it started (dragged away and back): nothing changed, so nothing to say or undo.
                 if p.before != Some(p.val) {
                     *good = Some(Toast::about(s, confirmation(s, p.val, p.undo, false)));
-                    self.remember(s, p, p.val);
+                    // Undo keeps what was read back (a stepped volume can read 100 for 98), so a later Ctrl+Z
+                    // finds the value it left.
+                    let after = s.current(m).unwrap_or(p.val);
+                    self.remember(s, p, after);
                 }
             }
             None if s.unreadable() => {
@@ -808,9 +831,9 @@ impl Desk {
                     .current(m)
                     .map_or_else(|| "something else".into(), |c| s.text(c));
                 let who = if s.is_mixer() {
-                    "Windows has"
+                    format!("{} has", m.os.name)
                 } else {
-                    "the G6 has"
+                    "the G6 has".to_string()
                 };
                 self.pending.remove(&s);
                 self.settling.remove(&s);
@@ -852,7 +875,7 @@ impl Desk {
         // Only the quiet refresh waits for an effect; the settle reads after the user's own writes and their
         // give-up run on.
         let mut due: Option<Instant> = self.refresh_at.filter(|_| !self.hold);
-        if let Some(at) = self.output_check {
+        for at in [self.output_check, self.clock_check].into_iter().flatten() {
             due = Some(due.map_or(at, |d| d.min(at)));
         }
         for st in self.settling.values() {
@@ -889,6 +912,10 @@ impl Desk {
         let mut due = false;
         if self.output_check.is_some_and(|at| now >= at) {
             self.output_check = None;
+            due = true;
+        }
+        if self.clock_check.is_some_and(|at| now >= at) {
+            self.clock_check = None;
             due = true;
         }
         if !self.hold && self.refresh_at.is_some_and(|at| now >= at) {
@@ -946,6 +973,17 @@ impl Desk {
             // Undoing is not undone again; a setting without Undo leaves none behind.
             _ => None,
         };
+    }
+}
+
+/// Two error toasts as one: the first's text, then the second's; about the first's setting. Either alone as it is.
+fn join_toasts(first: Option<Toast>, then: Option<Toast>) -> Option<Toast> {
+    match (first, then) {
+        (Some(a), Some(b)) => Some(Toast {
+            text: format!("{} {}", a.text, b.text),
+            setting: a.setting.or(b.setting),
+        }),
+        (a, b) => a.or(b),
     }
 }
 

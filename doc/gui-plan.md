@@ -346,7 +346,7 @@ G6:** no write in this step went to a device; everything below was checked again
 
 **Built:** `rust/g6-gui/src/chain.rs` (the chain moved out of `pages.rs`, which only keeps `lighting_bind` shared with the
 Lighting page). Under 730 px of page width (`chain::COLUMN_BELOW`, page area with its padding) each lane is a column and
-the Direct mode rail runs down the right of the SBX stage; wider, a lane runs left to right with the stages sharing the
+the Direct mode rail runs down the right of the SBX and EQ stages; wider, a lane runs left to right with the stages sharing the
 width (each as wide as its title needs, 88 to 170 px, the state text wrapping to two lines; a lane that cannot hold one row wraps and the Direct mode button then sits at the right of the lane's title). The SBX, Equalizer and Lighting switches and the
 Direct mode button on the rail (a pill with its own small switch, the same size in every state, with the Playback page's help as its tooltip) are live: the same `Setting`s and `Bind`s as their pages (`Hit::Set` through `toggle_hit`),
 so they use the desk (80 ms coalescing, read-back, spring-back, toast, Undo) and are inert, with the reason, while the G6
@@ -803,7 +803,7 @@ Answering each needs one read-back test with the user's permission. Until then t
 | Question | Until answered |
 |---|---|
 | What does Direct mode off restore? | Read everything back after the toggle |
-| Does Direct mode bypass the decoder and the DAC filter, or only SBX? | The signal chain draws the bypass over SBX only |
+| Does Direct mode bypass the decoder and the DAC filter? (More than SBX: answered, see below) | The signal chain draws the bypass over SBX and the EQ only |
 | What should Undo re-send for a preset, an output switch or Direct mode? | Undo is disabled for these, with the reason |
 | What does "Mute mix" (`--mixer-playback-mute`) do, compared with `--playback-mute`? | Both are shown, labelled with their flags |
 | Can an output switch fade inside the write? | No fade; switch at once, as SBC does |
@@ -813,6 +813,12 @@ Answering each needs one read-back test with the user's permission. Until then t
 Answered on the real G6 (2026-11-24, test UI): turning off the last SBX effect makes the G6 turn SBX off itself,
 and SBC shows the same. The SBX switch shows the read-back; this is an expected side effect, not a refusal, so it
 must not spring back or show an error.
+
+Answered on the real G6 (2026-12, owner, with a HID capture; bytes in `doc/protocol.md`, "SBX and the EQ"): turning
+the EQ on makes the G6 turn SBX on, and turning SBX off makes it turn the EQ off. Direct mode bypasses the EQ as well
+as SBX and Scout Mode (by ear). Toggling Direct mode makes the G6 re-enumerate on USB. The window shows the linked
+switch from the write's own read-back (a whole status read), notes the link under the SBX and EQ switches, greys the
+Equalizer card with the Direct mode banner, and draws the chain's bypass over SBX and the EQ.
 
 ### G5: Run / Not verified (2026-12-07, Windows)
 

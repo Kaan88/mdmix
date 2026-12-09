@@ -9,7 +9,7 @@ use crate::profile::{
     load_profile_argv, profile_to_argv, profile_to_save, settings_len, write_profile,
 };
 use crate::pyval::decode_text_file;
-use crate::status_fmt::format_status_full;
+use crate::status_fmt::format_status_clock;
 use crate::transport::Transport;
 use crate::{CliError, Io, os_error_text};
 use g6_device::PendingMemory;
@@ -203,10 +203,17 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
         if !unanswered {
             let mixer = env.read_mixer();
             let os = env.read_os_settings();
+            let clock = env.read_clock_source();
             writeln!(
                 io.out,
                 "{}",
-                format_status_full(&status, mixer.as_ref(), os.as_ref(), cli.json)
+                format_status_clock(
+                    &status,
+                    mixer.as_ref(),
+                    os.as_ref(),
+                    clock.as_ref(),
+                    cli.json
+                )
             )?;
         }
         // a read that failed part way leaves gaps: the status is still shown, but the run says so and fails
@@ -456,6 +463,8 @@ impl CliHost<'_> {
         };
         // the memory keeps every setting of the output being left, so this one needs the whole status
         let status = self.env.read_status().map_err(|e| e.to_string())?;
+        // one held from an earlier switch lets go of the memory's lock first (asking again while holding it waits)
+        self.pending = None;
         let (restore, pending) = g6_device::switch_output_memory(&path, &status, target);
         // written only once the switch has gone out
         self.pending = Some(pending);
@@ -622,7 +631,8 @@ pub fn apply_requested_changes(
     if !device.is_hid_available_to(io.out, io.err)? {
         return Err(CliError::msg("the G6's HID interface is not available"));
     }
-    for action in actions {
+    let mut actions = actions.into_iter();
+    while let Some(action) = actions.next() {
         if let Some(write) = crate::os_volume::os_volume_of(&action).map_err(CliError::Msg)? {
             if cli.dry_run {
                 writeln!(io.out, "dry run: would set {}", write.describe())?;
@@ -660,6 +670,17 @@ pub fn apply_requested_changes(
         for batch in &batches {
             send(device, batch, io.out)?;
         }
+        // Linux: the ALSA clock source follows the Direct mode just sent
+        // (a failure ends the run like any failed write, and says what of the command line was not sent)
+        if let Some(direct) = action.direct_mode_after(&batches) {
+            follow_clock(direct, cli.dry_run, env, io).map_err(|e| match e {
+                CliError::Msg(m) => CliError::Msg(format!(
+                    "{m} {}",
+                    not_sent(&later_options(cli, actions.as_slice()))
+                )),
+                other => other,
+            })?;
+        }
         // the switch went out: only now is it recorded
         if let Some(Err(e)) = toggled
             .filter(|_| !cli.dry_run)
@@ -677,6 +698,216 @@ pub fn apply_requested_changes(
                 "warning: the output settings could not be saved ({e}); the switch was sent"
             )?;
         }
+    }
+    Ok(())
+}
+
+/// The sentence that ends an error which stopped the run part way: which options were not sent.
+pub fn not_sent(later: &[String]) -> String {
+    if later.is_empty() {
+        "Nothing after it was left to send.".into()
+    } else {
+        format!("Not sent: {}.", later.join(", "))
+    }
+}
+
+/// The options still to come after a stop: those of the actions not yet applied, then the computer's settings and
+/// the lighting effect, which run after them. Each once, in order.
+pub fn later_options(cli: &Cli, rest: &[Action]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |o: String| {
+        if !out.contains(&o) {
+            out.push(o);
+        }
+    };
+    for a in rest {
+        add(option_of(a));
+    }
+    // then what `os_settings::apply_os_settings` does, in its order: the lighting store, the defaults, ...
+    for (given, flag) in [
+        (
+            cli.lighting_profile_save.is_some(),
+            "--lighting-profile-save",
+        ),
+        (
+            cli.lighting_profile_delete.is_some(),
+            "--lighting-profile-delete",
+        ),
+        (cli.lighting_profile_list, "--lighting-profile-list"),
+        (cli.set_default_endpoint.is_some(), "--set-default-endpoint"),
+    ] {
+        if given {
+            add(flag.into());
+        }
+    }
+    for (given, flag) in [
+        (cli.playback_balance.is_some(), "--playback-balance"),
+        (
+            cli.mixer_recording_line_in_balance.is_some(),
+            "--mixer-recording-line-in-balance",
+        ),
+        (
+            cli.mixer_recording_external_mic_balance.is_some(),
+            "--mixer-recording-external-mic-balance",
+        ),
+        (
+            cli.mixer_recording_spdif_in_balance.is_some(),
+            "--mixer-recording-spdif-in-balance",
+        ),
+        (
+            cli.mixer_recording_what_u_hear_balance.is_some(),
+            "--mixer-recording-what-u-hear-balance",
+        ),
+        (
+            cli.playback_speaker_test.is_some(),
+            "--playback-speaker-test",
+        ),
+        (
+            cli.recording_voice_morph_test,
+            "--recording-voice-morph-test",
+        ),
+        (cli.lighting_effect.is_some(), "--lighting-effect"),
+    ] {
+        if given {
+            add(flag.into());
+        }
+    }
+    out
+}
+
+/// The option an action comes from (a profile's setting counts as the option it stands for).
+pub fn option_of(a: &Action) -> String {
+    use g6_proto::model::{AudioUnit as U, ModeSwitch};
+    let unit = |u: &U| match u {
+        U::MonitorLineIn => "monitoring-line-in",
+        U::MonitorMic => "monitoring-external-mic",
+        U::MonitorSpdifIn => "monitoring-spdif-in",
+        U::RecordLineIn => "recording-line-in",
+        U::RecordMic => "recording-external-mic",
+        U::RecordSpdifIn => "recording-spdif-in",
+        U::RecordWhatUHear => "recording-what-u-hear",
+        U::Playback => "playback",
+    };
+    let sbx = |c: &g6_proto::model::SbxControl| c.key().replace('_', "-");
+    let flag = match a {
+        Action::ToggleOutput => "toggle-output".into(),
+        Action::SetOutput(_) => "set-output".into(),
+        Action::PlaybackMute(_) => "playback-mute".into(),
+        Action::PlaybackVolume(_) => "playback-volume".into(),
+        Action::SpeakersToStereo => "playback-speakers-to-stereo".into(),
+        Action::SpeakersTo5_1 => "playback-speakers-to-5-1".into(),
+        Action::SpeakersTo7_1 => "playback-speakers-to-7-1".into(),
+        Action::HeadphonesToStereo => "playback-headphones-to-stereo".into(),
+        Action::HeadphonesTo5_1 => "playback-headphones-to-5-1".into(),
+        Action::HeadphonesTo7_1 => "playback-headphones-to-7-1".into(),
+        Action::DirectMode(_) => "playback-direct-mode".into(),
+        Action::SpdifOutDirectMode(_) => "playback-spdif-out-direct-mode".into(),
+        Action::DacFilter(_) => "playback-filter".into(),
+        Action::DecoderMode(_) => "decoder-mode".into(),
+        Action::LightingDisable => "lighting-disable".into(),
+        Action::LightingRgb(_) => "lighting-rgb".into(),
+        Action::LightingVolumeRing(_) => "lighting-volume-ring".into(),
+        Action::MixerPlaybackMute(_) => "mixer-playback-mute".into(),
+        Action::MixerMute(u, _) => format!("mixer-{}-mute", unit(u)),
+        Action::MixerVolume(u, _) => format!("mixer-{}-volume", unit(u)),
+        Action::RecordingMute(_) => "recording-mute".into(),
+        Action::MicRecordingVolume(_) => "recording-mic-recording-volume".into(),
+        Action::MicBoost(_) => "recording-mic-boost-db".into(),
+        Action::MicMonitoringMute(_) => "recording-mic-monitoring-mute".into(),
+        Action::MicMonitoringVolume(_) => "recording-mic-monitoring-volume".into(),
+        Action::NoiseReduction(_) => "recording-voice-clarity".into(),
+        Action::NoiseReductionLevel(_) => "recording-voice-clarity-noise-reduction".into(),
+        Action::Aec(_) => "recording-voice-clarity-aec".into(),
+        Action::MicSmartVolume(_) => "recording-voice-clarity-smart-volume".into(),
+        Action::MicEq(_) => "recording-voice-clarity-mic-eq".into(),
+        Action::MicEqPreset(_) => "recording-voice-clarity-mic-eq-preset".into(),
+        Action::SbxProfile(..) => "sbx-profile".into(),
+        Action::VoiceMorph(_) => "recording-voice-morph".into(),
+        Action::VoiceMorphVoice(_) => "recording-voice-morph-voice".into(),
+        Action::SbxSwitch(c, _) => format!("sbx-{}", sbx(c)),
+        Action::SbxLevel(c, _) => format!("sbx-{}-value", sbx(c)),
+        Action::SmartVolumeMode(_) => "sbx-smart-volume-special-value".into(),
+        Action::ModeSwitch(ModeSwitch::Sbx, _) => "sbx".into(),
+        Action::ModeSwitch(ModeSwitch::ScoutMode, _) => "scout-mode".into(),
+        Action::Eq(_) => "eq".into(),
+        Action::EqPreset(..) => "eq-preset".into(),
+        Action::EqPreamp(_) => "eq-preamp".into(),
+        Action::EqBand(..) => "eq-band".into(),
+        Action::LineOutHeadphoneVirtualization(_) => {
+            "playback-line-out-headphone-virtualization".into()
+        }
+    };
+    format!("--{flag}")
+}
+
+/// After Direct mode went to `direct` on the G6: sets the G6's ALSA clock source to the item that goes with it
+/// (Linux; elsewhere there is none and nothing is said). A dry run prints the `amixer` command it would run. A
+/// clock source that can't be read or set fails the run with an error saying Direct mode was set but the clock
+/// source was not.
+pub fn follow_clock(
+    direct: bool,
+    dry_run: bool,
+    env: &mut dyn Env,
+    io: &mut Io,
+) -> Result<(), CliError> {
+    use g6_osaudio::clock;
+    let want = clock::item_for(direct);
+    let Some(now) = env.read_clock_source() else {
+        return Ok(());
+    };
+    let os = g6_osaudio::OS_NAME;
+    if dry_run {
+        match now {
+            Ok(c) if c.item == want => writeln!(
+                io.out,
+                "dry run: the clock source ({}) is already '{want}'",
+                clock::CONTROL
+            )?,
+            Ok(c) => writeln!(
+                io.out,
+                "dry run: would run {}",
+                clock::command(c.card, want)
+            )?,
+            Err(e) => writeln!(
+                io.out,
+                "dry run: would set the clock source ({}) to '{want}', but it can't be read: {e}",
+                clock::CONTROL
+            )?,
+        }
+        return Ok(());
+    }
+    // Fail closed (`clock::guard`): the clock source follows only one G6 that reads back what was sent. A G6 right
+    // after the write can answer the old value, or nothing, for a moment, so it is asked again a few times.
+    let checked = match &now {
+        Ok(current) => {
+            let g6s = env.hid_g6_count();
+            let mut reads = env.read_direct_mode().ok().flatten();
+            for _ in 1..clock::POLL_TRIES {
+                if reads == Some(direct) {
+                    break;
+                }
+                env.sleep(clock::POLL_GAP.as_secs_f64());
+                reads = env.read_direct_mode().ok().flatten();
+            }
+            clock::guard(direct, g6s, reads, Some(&current.item))
+        }
+        Err(e) => Err(clock::ClockError::not_set(e.clone())),
+    };
+    match checked.and_then(|()| env.follow_clock_source(direct)) {
+        Ok(Some(card)) => writeln!(
+            io.out,
+            "{os}: clock source set to '{want}' ({})",
+            clock::command(card, want)
+        )?,
+        Ok(None) => writeln!(io.out, "{os}: clock source already '{want}'")?,
+        Err(e) if e.unconfirmed.is_some() => {
+            return Err(CliError::Msg(format!(
+                "{} Send `g6 --playback-direct-mode {}` again once the G6 answers, or check with `g6 --status`.",
+                clock::failure(direct, &e),
+                if direct { "Enabled" } else { "Disabled" }
+            )));
+        }
+        Err(e) => return Err(CliError::Msg(clock::failure(direct, &e))),
     }
     Ok(())
 }

@@ -1,7 +1,7 @@
 [package]
 name = "g6-osaudio"
 version.workspace = true
-description = "The G6's volumes, mutes, formats and default devices in the computer's own sound settings: Windows Core Audio and macOS Core Audio."
+description = "The G6's volumes, mutes, formats and default devices in the computer's own sound settings: Windows Core Audio, macOS Core Audio and Linux ALSA (through amixer)."
 edition.workspace = true
 license = "MIT"
 publish = false
@@ -11,7 +11,7 @@ rust-version.workspace = true
 # already in the workspace through `windows`; named here because its `interface` macro (IPolicyConfig) refers to it
 windows-core = { version = "=0.62.2", default-features = false }
 # the toolkit's single-instance hand-over (`single_mutex::received`), at the commit g6-gui pins
-mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1d016345213b85696718d893a09be1c9d362d3f7" }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9" }
 windows = { version = "=0.62.2", default-features = false, features = [
     "Win32_Foundation",
     "Win32_Devices_FunctionDiscovery",
