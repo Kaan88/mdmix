@@ -463,6 +463,8 @@ impl CliHost<'_> {
         };
         // the memory keeps every setting of the output being left, so this one needs the whole status
         let status = self.env.read_status().map_err(|e| e.to_string())?;
+        // one held from an earlier switch lets go of the memory's lock first (asking again while holding it waits)
+        self.pending = None;
         let (restore, pending) = g6_device::switch_output_memory(&path, &status, target);
         // written only once the switch has gone out
         self.pending = Some(pending);

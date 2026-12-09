@@ -1021,6 +1021,8 @@ impl Device for RealDevice {
 
     fn output_memory(&mut self, before: &DeviceStatus, target: Output) -> Option<OutputSettings> {
         let path = g6_device::output_memory_path()?;
+        // A memory still held (a switch never settled) lets go of its lock first: asking again while holding it waits.
+        self.pending = None;
         let (restore, pending) = g6_device::switch_output_memory(&path, before, target);
         self.pending = Some(pending);
         restore
