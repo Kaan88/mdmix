@@ -1138,6 +1138,7 @@ dependencies = [
 name = "g6-gui"
 version = "0.7.0"
 dependencies = [
+ "g6-cli",
  "g6-device",
  "g6-osaudio",
  "g6-proto",

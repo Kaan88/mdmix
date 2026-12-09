@@ -61,7 +61,6 @@ pub fn render(args: &ShotArgs) -> Bitmap {
     let input = FrameIn {
         gear: args.gear,
         model: &model,
-        prefs: &prefs,
         pal,
         page: args.page,
         size: (w, h),
@@ -323,8 +322,8 @@ pub fn all(dir: &Path) -> Result<Vec<PathBuf>, String> {
                 ..ShotArgs::new(page, dark)
             })?;
         }
-        // The dialog's two pages.
-        for d in [0, 1] {
+        // The dialog's Appearance, Device and Profiles pages.
+        for d in [0, 1, 2] {
             shot(ShotArgs {
                 dialog: Some(d),
                 ..ShotArgs::new(Page::Sbx, dark)

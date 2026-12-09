@@ -1,5 +1,6 @@
-//! The Settings dialog: the toolkit's paged form with Appearance, Device and the system's desktop page: "Windows"
-//! (Start with Windows, the notification-area icon) or "macOS" (the menu-bar item).
+//! The Settings dialog: the toolkit's paged form with Appearance, Device, Profiles (save and load every sound setting,
+//! as the Profiles page does) and the system's desktop page: "Windows" (Start with Windows, the notification-area
+//! icon), "macOS" (the menu-bar item) or "Desktop" (Linux).
 
 use mdshared_app::backdrop::Backdrop;
 use mdshared_ui::corners::{self, Corners};
@@ -17,6 +18,8 @@ pub const FIRMWARE: u32 = 10;
 pub const CONNECTION: u32 = 11;
 pub const TRANSPORT: u32 = 12;
 pub const READ: u32 = 13;
+pub const PROFILE_SAVE: u32 = 14;
+pub const PROFILE_LOAD: u32 = 15;
 pub const AUTOSTART: u32 = 20;
 pub const TRAY: u32 = 21;
 pub const CLOSE_TRAY: u32 = 22;
@@ -108,7 +111,7 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
             prefs.theme.index(),
         ))]
         .into_iter()
-        // Only where the system can show it (Linux: KWin's blur; KWin 6.8 offers another protocol, so not there).
+        // Only where the system can show it: Windows and macOS, never Linux (`Os::backdrop`).
         .chain(model.os.backdrop.then(|| {
             Item::new(
                 Row::choice(
@@ -153,6 +156,21 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
             Item::gap(),
             Item::new(Row::action(READ, "Status", "Read again")),
         ],
+    );
+    let profiles = Page::new(
+        "Profiles",
+        crate::intent::ProfileFile::ALL
+            .into_iter()
+            .map(|f| {
+                // The toolkit's action row has no help line (`Row::help` leaves it out), so only the label.
+                let (label, _) = crate::pages::profile_words(f);
+                let id = match f {
+                    crate::intent::ProfileFile::Save => PROFILE_SAVE,
+                    crate::intent::ProfileFile::Load => PROFILE_LOAD,
+                };
+                Item::new(Row::action(id, label, f.label()))
+            })
+            .collect(),
     );
     use g6_osaudio::desktop::Autostart;
     // The tests read no entry of this machine's.
@@ -234,9 +252,9 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
     let desktop = Page::new(words.page, items);
     // The desktop page only where its options work.
     if model.os.desktop_page {
-        vec![appearance, device, desktop]
+        vec![appearance, device, profiles, desktop]
     } else {
-        vec![appearance, device]
+        vec![appearance, device, profiles]
     }
 }
 
@@ -244,7 +262,7 @@ pub fn form(prefs: &Prefs, model: &Model) -> Form {
     Form::new("Settings", pages(prefs, model))
 }
 
-/// Opens at `page` (0 Appearance, 1 Device).
+/// Opens at `page` (0 Appearance, 1 Device, 2 Profiles, 3 the desktop page).
 pub fn form_at(prefs: &Prefs, model: &Model, page: usize) -> Form {
     let mut f = form(prefs, model);
     f.show_page(page);
@@ -293,41 +311,85 @@ mod tests {
         let mut m = Sample::Live.model();
         m.os = crate::os::Os::WINDOWS;
         let f = form(&Prefs::default(), &m);
-        assert_eq!(f.page_names(), ["Appearance", "Device", "Windows"]);
+        assert_eq!(
+            f.page_names(),
+            ["Appearance", "Device", "Profiles", "Windows"]
+        );
         assert_eq!(f.page_of(READ), Some(1));
-        assert_eq!(f.page_of(AUTOSTART), Some(2));
-        assert_eq!(f.page_of(TRAY), Some(2));
+        assert_eq!(f.page_of(PROFILE_SAVE), Some(2));
+        assert_eq!(f.page_of(PROFILE_LOAD), Some(2));
+        assert_eq!(f.page_of(AUTOSTART), Some(3));
+        assert_eq!(f.page_of(TRAY), Some(3));
         for id in [CLOSE_TRAY, MIN_TRAY, START_MIN] {
-            assert_eq!(f.page_of(id), Some(2));
+            assert_eq!(f.page_of(id), Some(3));
         }
+        // Windows offers the backdrop.
+        assert_eq!(f.page_of(BACKDROP), Some(0));
         // macOS has its own page, in its words, without opening at login until that can be set.
         m.os = crate::os::Os::MACOS;
         let f = form(&Prefs::default(), &m);
-        assert_eq!(f.page_names(), ["Appearance", "Device", "macOS"]);
+        assert_eq!(
+            f.page_names(),
+            ["Appearance", "Device", "Profiles", "macOS"]
+        );
         for id in [AUTOSTART, START_MIN] {
             assert_eq!(f.page_of(id), None);
         }
         for id in [TRAY, CLOSE_TRAY, MIN_TRAY] {
-            assert_eq!(f.page_of(id), Some(2));
+            assert_eq!(f.page_of(id), Some(3));
         }
+        assert_eq!(f.page_of(BACKDROP), Some(0));
         // Linux has its page, start at sign-in included.
         m.os = crate::os::Os::LINUX;
         let f = form(&Prefs::default(), &m);
-        assert_eq!(f.page_names(), ["Appearance", "Device", "Desktop"]);
+        assert_eq!(
+            f.page_names(),
+            ["Appearance", "Device", "Profiles", "Desktop"]
+        );
         for id in [AUTOSTART, START_MIN, TRAY, CLOSE_TRAY, MIN_TRAY] {
-            assert_eq!(f.page_of(id), Some(2));
+            assert_eq!(f.page_of(id), Some(3));
         }
-        // the backdrop only where the compositor offers KWin's blur (found when the window is made)
-        assert_eq!(f.page_of(BACKDROP), None);
-        m.os.backdrop = true;
-        let f = form(&Prefs::default(), &m);
-        assert_eq!(f.page_of(BACKDROP), Some(0));
-        // Without its desktop options the dialog has no page for them.
+        // Without its desktop options the dialog has no page for them; Profiles stays.
         m.os = crate::os::Os::OTHER;
         let f = form(&Prefs::default(), &m);
-        assert_eq!(f.page_names(), ["Appearance", "Device"]);
+        assert_eq!(f.page_names(), ["Appearance", "Device", "Profiles"]);
         assert_eq!(f.page_of(AUTOSTART), None);
         assert_eq!(f.page_of(THEME), Some(0));
+    }
+
+    /// Linux offers no window backdrop: the dialog has no row for it, whatever the settings file says, while
+    /// Windows and macOS keep theirs. The Window corners stay everywhere.
+    #[test]
+    fn linux_offers_no_backdrop() {
+        let mut m = Sample::Live.model();
+        let prefs = Prefs {
+            backdrop: Backdrop::Acrylic,
+            ..Prefs::default()
+        };
+        for (os, offered) in [
+            (crate::os::Os::LINUX, false),
+            (crate::os::Os::WINDOWS, true),
+            (crate::os::Os::MACOS, true),
+        ] {
+            m.os = os;
+            let f = form(&prefs, &m);
+            assert_eq!(f.page_of(BACKDROP).is_some(), offered, "{}", os.name);
+            assert_eq!(f.page_of(CORNERS), Some(0), "{}", os.name);
+        }
+        // This build's own system: Linux never.
+        if cfg!(target_os = "linux") {
+            m.os = crate::os::Os::HERE;
+            assert_eq!(form(&prefs, &m).page_of(BACKDROP), None);
+        }
+    }
+
+    /// The dialog's Profiles page has the Profiles page's two buttons, in its words.
+    #[test]
+    fn the_profiles_page_has_save_and_load() {
+        let f = form(&Prefs::default(), &Sample::Live.model());
+        assert_eq!(f.page_names()[2], "Profiles");
+        assert_eq!(f.page_of(PROFILE_SAVE), Some(2));
+        assert_eq!(f.page_of(PROFILE_LOAD), Some(2));
     }
 
     /// The macOS page speaks of the menu bar, never of the tray or Windows.

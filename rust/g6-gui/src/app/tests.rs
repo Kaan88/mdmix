@@ -359,7 +359,6 @@ fn draw_scrolled(app: &mut App, scroll: f32) {
     let input = FrameIn {
         gear: None,
         model: &shown,
-        prefs: &app.prefs,
         pal,
         page: app.page,
         size: (1100.0, 720.0),
@@ -721,7 +720,7 @@ fn tab_goes_through_the_chain_in_drawing_order_and_back() {
     let order: Vec<Focus> = app.hits.focus_order().iter().map(|(f, _, _)| *f).collect();
     assert!(matches!(order[0], Focus::Stage(..)), "{order:?}");
     assert!(
-        matches!(order.last(), Some(Focus::Stage(Page::Settings, _))),
+        matches!(order.last(), Some(Focus::Stage(Page::Profiles, _))),
         "{order:?}"
     );
     for want in [
@@ -1441,4 +1440,266 @@ fn letting_the_window_go_forgets_the_pointer_and_keeps_the_geometry() {
     assert!(app.window.is_none() && app.let_go);
     assert_eq!(app.prefs.size, Some((900, 700)));
     assert!(app.prefs.maximized);
+}
+
+/// A G6 for the profile tests: each write's value goes into its status (as `Setting::put` shows a pending one), and
+/// the reports it was sent are kept.
+struct ProfileG6 {
+    m: crate::model::Model,
+    sent: Vec<(Setting, Val, Vec<g6_proto::wire::HidReport>)>,
+}
+
+impl crate::worker::Device for ProfileG6 {
+    fn send(
+        &mut self,
+        w: &crate::worker::Write,
+        reports: &[g6_proto::wire::HidReport],
+    ) -> Result<(), String> {
+        self.sent.push((w.setting, w.val, reports.to_vec()));
+        w.setting.put(w.val, &mut self.m);
+        Ok(())
+    }
+    fn os_write(&mut self, _w: &crate::worker::Write, _os: &intent::OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<g6_proto::status::DeviceStatus, String> {
+        Ok(self.m.status.clone())
+    }
+    fn mixer(&mut self) -> Option<crate::model::MixerView> {
+        None
+    }
+    fn frame(&mut self, _reports: &[g6_proto::wire::HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_frames(&mut self) {}
+}
+
+/// What the window sent goes to `g6` through the worker's own loop, and its read-backs come back to the window.
+fn through(app: &mut App, rx: &Receiver<Cmd>, g6: &mut ProfileG6) {
+    let (tx, worker_rx) = std::sync::mpsc::channel();
+    for c in rx.try_iter() {
+        tx.send(c).unwrap();
+    }
+    drop(tx);
+    let mut results = Vec::new();
+    crate::worker::run(g6, &worker_rx, &crate::worker::Peak::default(), &mut |r| {
+        results.push(r)
+    });
+    for r in results {
+        app.read_done(r);
+    }
+}
+
+/// A file of the tests' own in the system's temporary folder, gone at the end.
+struct TempFile(std::path::PathBuf);
+
+impl TempFile {
+    fn new(name: &str) -> TempFile {
+        let p =
+            std::env::temp_dir().join(format!("g6-gui-test-{}-{name}.json", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        TempFile(p)
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn toasts(app: &App) -> Vec<String> {
+    app.fx
+        .toasts
+        .current()
+        .map(|(_, t)| t.text.clone())
+        .collect()
+}
+
+/// Saved from the window, then loaded back onto a G6 whose settings changed since: exactly the profile's settings
+/// that differ are sent, each with the command line's reports for it, the page takes them, and the profile is said
+/// once. Saving again gives the same file.
+#[test]
+fn a_saved_profile_loads_back_exactly_its_settings() {
+    let (mut app, rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    app.model.effect = None;
+    let first = TempFile::new("round-trip");
+    let said = app.save_profile_to(&first.0);
+    assert!(said.starts_with("Saved "), "{said}");
+    let text = std::fs::read_to_string(&first.0).unwrap();
+    assert!(text.contains("\"g6_profile\": 1"), "{text}");
+    // The G6 changes five settings after the save.
+    let changed = [
+        (
+            Setting::Sbx,
+            Val::On(app.model.status.sbx_enabled != Some(true)),
+        ),
+        (Setting::EffectLevel(0), Val::Int(13)),
+        (Setting::EqBand(3), Val::Int(-45)),
+        (
+            Setting::MicBoost,
+            Val::Int(if app.model.status.mic_boost_db == Some(30) {
+                0
+            } else {
+                30
+            }),
+        ),
+        (
+            Setting::VolumeRing,
+            Val::On(app.model.status.ring_enabled != Some(true)),
+        ),
+    ];
+    let mut g6 = ProfileG6 {
+        m: app.model.clone(),
+        sent: Vec::new(),
+    };
+    for (s, v) in changed {
+        assert_ne!(s.current(&app.model), Some(v), "{s:?} changes");
+        s.put(v, &mut app.model);
+        s.put(v, &mut g6.m);
+    }
+    // What the command line would send for the file.
+    let actions = g6_cli::profile::load_profile_actions(first.0.to_str().unwrap()).unwrap();
+    let profile = intent::profile_intents(&actions, &app.model).unwrap();
+    while rx.try_recv().is_ok() {}
+    let said = app.load_profile_from(&first.0);
+    assert!(said.starts_with("Loading "), "{said}");
+    assert!(said.contains("5 settings"), "{said}");
+    through(&mut app, &rx, &mut g6);
+    let sent: Vec<Setting> = g6.sent.iter().map(|(s, _, _)| *s).collect();
+    let mut want: Vec<Setting> = changed.iter().map(|(s, _)| *s).collect();
+    let mut got = sent.clone();
+    want.sort();
+    got.sort();
+    assert_eq!(got, want, "only the settings that differ are sent");
+    for (s, v, reports) in &g6.sent {
+        let i = profile.iter().position(|(ps, _)| ps == s).unwrap();
+        assert_eq!(profile[i].1, *v, "{s:?} goes back to the profile's value");
+        // Byte for byte what `g6 --profile-load` sends for it.
+        let cli: Vec<g6_proto::wire::HidReport> = actions[i]
+            .check()
+            .map(|_| ())
+            .and_then(|_| {
+                struct Offline;
+                impl g6_proto::plan::Host for Offline {
+                    fn toggle_target(
+                        &mut self,
+                    ) -> Result<g6_proto::model::Output, g6_proto::wire::ProtoError>
+                    {
+                        Ok(g6_proto::model::Output::Speakers)
+                    }
+                    fn current_output(&mut self) -> g6_proto::model::Output {
+                        g6_proto::model::Output::Headphones
+                    }
+                }
+                actions[i].batches(&mut Offline)
+            })
+            .unwrap()
+            .into_iter()
+            .flat_map(|b| match b {
+                g6_proto::wire::Batch::Hid(r) => r,
+                g6_proto::wire::Batch::Usb(_) => panic!("{s:?}: not HID"),
+            })
+            .collect();
+        assert_eq!(reports, &cli, "{s:?}");
+    }
+    assert!(app.desk.pending.is_empty(), "every value answered");
+    assert_eq!(
+        toasts(&app).last().map(String::as_str),
+        Some(
+            format!(
+                "Loaded {}: 5 settings set.",
+                first.0.file_name().unwrap().to_string_lossy()
+            )
+            .as_str()
+        )
+    );
+    // A loaded profile leaves no Undo step.
+    assert!(app.desk.undo.is_none());
+    // The G6 is back where the file was saved.
+    let second = TempFile::new("round-trip-again");
+    assert!(app.save_profile_to(&second.0).starts_with("Saved "));
+    assert_eq!(std::fs::read_to_string(&second.0).unwrap(), text);
+}
+
+/// A file that is refused (not a profile, a setting a profile can't hold, a value out of range, nothing in it) writes
+/// nothing and says why; so does a G6 that isn't there.
+#[test]
+fn an_invalid_profile_writes_nothing() {
+    let (mut app, rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    let file = TempFile::new("invalid");
+    for (body, why) in [
+        ("{ not json", "not valid JSON"),
+        ("{\"g6_profile\": 2, \"settings\": {}}", "not a G6 profile"),
+        (
+            "{\"g6_profile\": 1, \"settings\": {\"set-output\": \"Speakers\"}}",
+            "cannot hold: set-output",
+        ),
+        (
+            "{\"g6_profile\": 1, \"settings\": {\"sbx\": \"Disabled\", \"sbx-surround-value\": 500}}",
+            "500",
+        ),
+        (
+            "{\"g6_profile\": 1, \"settings\": {\"sbx\": \"Disabled\", \"eq-band\": [[\"3k\", 2]]}}",
+            "3k",
+        ),
+        ("{\"g6_profile\": 1, \"settings\": {}}", "holds no settings"),
+    ] {
+        std::fs::write(&file.0, body).unwrap();
+        while rx.try_recv().is_ok() {}
+        let said = app.load_profile_from(&file.0);
+        assert!(
+            said.contains("was not loaded, nothing was changed"),
+            "{body}: {said}"
+        );
+        assert!(said.contains(why), "{body}: {said}");
+        assert!(rx.try_recv().is_err(), "{body}: nothing is sent");
+        assert!(app.desk.pending.is_empty(), "{body}: nothing is pending");
+    }
+    // A file that isn't there.
+    let gone = TempFile::new("missing");
+    assert!(app.load_profile_from(&gone.0).contains("was not loaded"));
+    assert!(rx.try_recv().is_err());
+    // A good file with the G6 away.
+    std::fs::write(
+        &file.0,
+        "{\"g6_profile\": 1, \"settings\": {\"sbx\": \"Enabled\"}}",
+    )
+    .unwrap();
+    app.model.conn = Conn::Away("No G6 could be found.".into());
+    assert!(app.load_profile_from(&file.0).contains("not connected"));
+    assert!(app.save_profile_to(&file.0).contains("not connected"));
+    assert!(rx.try_recv().is_err());
+}
+
+/// The Profiles page's buttons are keyboard controls like the others, and a press with the G6 away says why at once
+/// (before any file chooser).
+#[test]
+fn the_profile_buttons_are_reached_by_tab_and_refuse_without_the_g6() {
+    let (mut app, _rx) = test_app();
+    app.set_page(Page::Profiles);
+    draw_now(&mut app);
+    let order: Vec<Hit> = app
+        .hits
+        .focus_order()
+        .into_iter()
+        .map(|(_, h, _)| h)
+        .collect();
+    for f in intent::ProfileFile::ALL {
+        let hit = Hit::Run(Job::Profile(f));
+        assert!(order.contains(&hit), "Tab reaches {f:?}: {order:?}");
+    }
+    // Tab to Save…, then Enter presses it: with the G6 there it asks for a file (no chooser in the tests, so it
+    // says so), and nothing is written.
+    app.focus = Some(Focus::Run(Job::Profile(intent::ProfileFile::Save)));
+    app.fx = Fx::still();
+    assert!(app.slider_key(Some(&keys::KeyName::Enter), false));
+    assert!(!toasts(&app).is_empty(), "the press is answered");
+    app.model.conn = Conn::Away("No G6 could be found.".into());
+    app.fx = Fx::still();
+    app.run_job(Job::Profile(intent::ProfileFile::Save));
+    assert!(toasts(&app).iter().any(|t| t.contains("not connected")));
+    assert!(app.choosing.is_none());
 }

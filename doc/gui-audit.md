@@ -140,8 +140,9 @@ Each of these is a reinvention too, and each needs the window on a desktop to ch
 - **The window's saved place** (`prefs.rs`, `place_on`) against `window_state`. It changes two keys of the
   settings file, so it needs a migration.
 - **The log file** (`log.rs`) against `mdshared_app::crash`, which also offers the report at the next start.
-- **The Settings page** builds the Appearance rows a second time beside the dialog's `Form` (already noted in
-  `docs/toolkit-suggestions-2026-12.md`).
+- **The Settings page** built the Appearance rows a second time beside the dialog's `Form` (already noted in
+  `docs/toolkit-suggestions-2026-12.md`). Resolved: the page is now Profiles, and the Appearance rows are the
+  dialog's alone.
 
 ## What was run
 

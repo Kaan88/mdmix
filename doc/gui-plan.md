@@ -60,7 +60,15 @@ When it is, the G6 app is a third real user for its design.
 The pages follow SBC's grouping (from the owner's SBC screenshots), in this app's own look; no SBC art.
 
 - Sidebar order: Playback (the first page, and the one a new install opens on), SBX Acoustic Engine, Equalizer, Recording (`Page::Microphone`, key `mic`), Mixer,
-  Lighting; then Signal chain and Settings after the rule. There is no separate Scout Mode or Decoder page.
+  Lighting; then Signal chain and Profiles after the rule. There is no separate Scout Mode or Decoder page.
+- Profiles (key `profiles`; `system` and `settings`, its old names, still open it): a Profiles card with Save… and
+  Load… (`intent::ProfileFile`, the CLI's `--profile-save` / `--profile-load` through `g6_cli::profile`; the file in
+  the toolkit's `platform::pick_save_async` / `pick_files_async`, opened on the data folder's `profiles`, `.json`;
+  where no chooser opens it says so), and the Device status card. The theme and the window's look are the settings
+  dialog's alone; the dialog has a Profiles page with the same two buttons. A load checks the whole file first, then
+  sends its values as clicks would (`Desk::load_profile`: pending, read back, a setting kept per output only on the
+  output in use), skips what the G6 already reports, says the profile once when the last value is answered, and
+  leaves no Undo step.
 - SBX: a Profile dropdown (SBC's 31 SBX profiles, `--sbx-profile` for the output in use; shows the profile whose settings are on the G6, else "Custom") in the Acoustic Engine card. A Scout Mode card with its own switch (a sound mode beside SBX; each turns the other off), then the
   Acoustic Engine card with the SBX master switch in its header and one row of five dials (Surround, Crystalizer,
   Bass, Smart Vol, Dialog+; `g6-gui/src/dial.rs`), each with its effect switch and name under it, then the Smart
@@ -151,7 +159,7 @@ one CLI flag.
 | Sidebar: device header and page list | `pane::draw_head`, `rows::Rows` for the list, `pane::draw_row_fill` | No |
 | On/off switches, choices | `settings::draw_toggle`, `segments::draw_segments` | No |
 | Cards of rows | `settings::Row` drawing, laid out in cards by g6-gui | Layout only |
-| Settings dialog: Appearance (theme, backdrop, corners) and Device | `settings::Form` and `pages` with mdshared-app's `Backdrop` and settings layer | No |
+| Settings dialog: Appearance (theme, backdrop where offered, corners), Device, Profiles and the desktop page | `settings::Form` and `pages` with mdshared-app's `Backdrop` and settings layer | No |
 | Dropdowns (profile, filter) | `menu` | Enter-to-commit, see below |
 | Tooltips with the CLI flag, status line | `overlay::Bubble::tip`, `Bubble::toast` | No |
 | Horizontal and vertical slider with a centre zero | **new**: `mdshared-ui::slider` (generic) | Shared, opt-in |
@@ -206,7 +214,7 @@ Each step ends with the checks above and a short "Run / Not verified" note in th
 | G1 | `g6-device` on Windows (HID) and `g6-osaudio` reads: volumes, mutes, speaker setup, playback meter | `g6 --status --json` matches Python's on the real G6 | Read only |
 | G2 | g6-gui skeleton: window, chrome, frost, sidebar, page switching, settings dialog (Appearance, Device), the model fed by a full status read. No writes yet: every control shows the device's state | The user opens it and sees their device's real state on every page | Read only |
 | G3 | The write path: intents, throttle, worker, read-back, reconcile, spring-back, toast, Undo, disconnected banner. Tested against a fake device that records writes and can refuse | UI-state tests pass (below). Then one write the user picks, read back and undone | One write, with permission |
-| G4 | Shared `slider` (on `f/slider` in markdown-shared-rs with its `docs/next` entry), then the pages that need only toggles, segments and sliders: SBX, Playback and decoder, Microphone, Settings | Each page drives the fake device; the user tries each page on the G6 | Writes, with permission |
+| G4 | Shared `slider` (on `f/slider` in markdown-shared-rs with its `docs/next` entry), then the pages that need only toggles, segments and sliders: SBX, Playback and decoder, Microphone, Settings (now Profiles) | Each page drives the fake device; the user tries each page on the G6 | Writes, with permission |
 | G5 | Equalizer: EQ curve, presets (43 from `eq_presets.json`), preamp, band handles | Same | Same |
 | G6 | Mixer: channel strips, meters, the lower row, speaker setup read-only first | Same; meters move with real audio | Same |
 | G7 | Lighting: swatches, ring, effects thread, music effect | Same; the effect stops cleanly | Same |

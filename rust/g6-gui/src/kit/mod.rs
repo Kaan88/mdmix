@@ -27,5 +27,5 @@ pub use card::{Card, Draw, Part, flow, strip_w};
 pub use env::Env;
 pub use hit::{ALL_SPEAKERS, Bind, Focus, Hit, Hits, Job, Why};
 pub use metrics::*;
-pub use row::{Ctl, Item, RowSpec, dd, live_seg, row, seg, seg_hit, value};
+pub use row::{Ctl, Item, RowSpec, dd, row, seg, seg_hit, value};
 pub use widgets::{SliderKind, Tone, chrome_pal, dimmed};

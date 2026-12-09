@@ -23,6 +23,12 @@ impl App {
         match out {
             Outcome::Changed { id, value } => self.apply_setting(id, &value),
             Outcome::Action(id) if id == dialog::READ => self.ask_read(true),
+            Outcome::Action(id) if id == dialog::PROFILE_SAVE => {
+                self.profile_file(crate::intent::ProfileFile::Save)
+            }
+            Outcome::Action(id) if id == dialog::PROFILE_LOAD => {
+                self.profile_file(crate::intent::ProfileFile::Load)
+            }
             // The closed form is kept while it fades out.
             Outcome::Closed => self.fx.leaving = self.dialog.take(),
             Outcome::None | Outcome::Unused | Outcome::Redraw | Outcome::Action(_) => {}
@@ -30,8 +36,7 @@ impl App {
         self.redraw();
     }
 
-    /// An appearance setting changed, in the dialog or on the Settings page. App settings only: the G6 isn't
-    /// touched.
+    /// An app setting changed in the dialog. App settings only: the G6 isn't touched.
     pub(super) fn apply_setting(&mut self, id: u32, value: &Value) {
         let Value::Choice(i) = value else { return };
         match id {

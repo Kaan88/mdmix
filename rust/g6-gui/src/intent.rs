@@ -1608,6 +1608,127 @@ pub fn effect_pref_after(
     }
 }
 
+/// The two buttons of the Profiles page and of the settings dialog's Profiles page. Neither is a G6 setting: each is
+/// the command line's option of the same name, with the same file format and checks (`g6_cli::profile`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProfileFile {
+    /// Save the settings the G6 reports to a file: `g6 --profile-save FILE`.
+    Save,
+    /// Check a file's settings, then write them: `g6 --profile-load FILE`.
+    Load,
+}
+
+impl ProfileFile {
+    pub const ALL: [ProfileFile; 2] = [ProfileFile::Save, ProfileFile::Load];
+
+    /// The command line's option.
+    #[cfg(test)]
+    pub fn flag(self) -> &'static str {
+        match self {
+            ProfileFile::Save => "--profile-save",
+            ProfileFile::Load => "--profile-load",
+        }
+    }
+
+    /// The button's label.
+    pub fn label(self) -> &'static str {
+        match self {
+            ProfileFile::Save => "Save…",
+            ProfileFile::Load => "Load…",
+        }
+    }
+}
+
+/// The setting and value the window writes `a` with: [`Setting::action`] the other way round, for the actions a
+/// settings profile holds (and the colour). `None` for an action no setting of the window stands for.
+pub fn setting_of(a: &Action) -> Option<(Setting, Val)> {
+    use Setting as S;
+    let index = |names: &[&str], name: &str| names.iter().position(|n| *n == name);
+    let int = |i: usize| Val::Int(i as i64);
+    Some(match a {
+        A::DirectMode(b) => (S::DirectMode, Val::On(*b)),
+        A::SpdifOutDirectMode(b) => (S::SpdifDirect, Val::On(*b)),
+        A::DacFilter(f) => (
+            S::DacFilter,
+            int(DacFilter::ALL.iter().position(|x| x == f)?),
+        ),
+        A::LineOutHeadphoneVirtualization(b) => (S::LineOutVirt, Val::On(*b)),
+        A::DecoderMode(d) => (S::DecoderMode, int(index(&facts::DECODER_MODES, d.name())?)),
+        A::ModeSwitch(ModeSwitch::Sbx, b) => (S::Sbx, Val::On(*b)),
+        A::ModeSwitch(ModeSwitch::ScoutMode, b) => (S::ScoutMode, Val::On(*b)),
+        A::SbxSwitch(c, b) => (S::EffectOn(c.index() as u8), Val::On(*b)),
+        A::SbxLevel(c, n) => (S::EffectLevel(c.index() as u8), Val::Int(*n)),
+        A::SmartVolumeMode(m) => (S::SmartMode, int(index(&facts::SMART_MODES, m.name())?)),
+        A::Eq(b) => (S::Eq, Val::On(*b)),
+        A::EqPreamp(db) => (S::EqPreamp, Val::Int(tenths(*db))),
+        A::EqBand(label, db) => (
+            S::EqBand(
+                EQ_BAND_LABELS
+                    .iter()
+                    .position(|l| l.eq_ignore_ascii_case(label))? as u8,
+            ),
+            Val::Int(tenths(g6_proto::numtext::parse_float(db)?)),
+        ),
+        A::MicBoost(db) => (S::MicBoost, Val::Int(*db)),
+        A::NoiseReduction(b) => (S::NoiseReductionSwitch, Val::On(*b)),
+        A::NoiseReductionLevel(n) => (S::NoiseReduction, Val::Int(*n)),
+        A::Aec(b) => (S::Aec, Val::On(*b)),
+        A::MicSmartVolume(b) => (S::MicSmartVolume, Val::On(*b)),
+        A::MicEq(b) => (S::MicEq, Val::On(*b)),
+        A::MicEqPreset(p) => (
+            S::MicEqPreset,
+            int(mic_eq_presets().iter().position(|x| x == p)?),
+        ),
+        A::VoiceMorph(b) => (S::VoiceMorph, Val::On(*b)),
+        A::VoiceMorphVoice(v) => (
+            S::VoiceMorphVoice,
+            int(voices().iter().position(|x| x == v)?),
+        ),
+        A::LightingDisable => (S::Lighting, Val::On(false)),
+        A::LightingRgb(c) => {
+            let [r, g, b] = c.map(|x| u8::try_from(x).ok());
+            (S::Colour, rgb_val([r?, g?, b?]))
+        }
+        A::LightingVolumeRing(b) => (S::VolumeRing, Val::On(*b)),
+        _ => return None,
+    })
+}
+
+/// The reports an action sends, worked out without the G6 (as `Action::check` does); `None` when it can't be built.
+fn offline_reports(a: &Action) -> Option<Vec<g6_proto::wire::Batch>> {
+    struct Offline;
+    impl g6_proto::plan::Host for Offline {
+        fn toggle_target(&mut self) -> Result<Output, g6_proto::wire::ProtoError> {
+            Ok(Output::Speakers)
+        }
+        fn current_output(&mut self) -> Output {
+            Output::Headphones
+        }
+    }
+    a.batches(&mut Offline).ok()
+}
+
+/// A settings profile's checked actions (`g6_cli::profile::load_profile_actions`) as the window's writes, in order.
+/// Each is the setting whose own write sends the very reports the command line would: one that would send anything
+/// else, or that no control of the window stands for, refuses the profile, so nothing is written.
+pub fn profile_intents(actions: &[Action], m: &Model) -> Result<Vec<(Setting, Val)>, String> {
+    let mut out = Vec::new();
+    for a in actions {
+        let mapped = setting_of(a).filter(|(s, v)| {
+            let ours = s.action(*v, m).ok();
+            ours.as_ref().and_then(offline_reports).is_some()
+                && ours.as_ref().and_then(offline_reports) == offline_reports(a)
+        });
+        let Some(sv) = mapped else {
+            return Err(format!(
+                "the window can't send {a:?} as the command line would"
+            ));
+        };
+        out.push(sv);
+    }
+    Ok(out)
+}
+
 /// The `g6` arguments that write `v`: what the same change is on the command line.
 #[cfg(test)]
 pub fn argv(s: Setting, v: Val, m: &Model) -> Result<Vec<String>, String> {

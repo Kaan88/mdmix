@@ -1193,7 +1193,6 @@ use crate::kit::{Hit, Why};
 use crate::levels::Meters;
 use crate::model::Page;
 use crate::pick::{self, ColourPick, Press};
-use crate::prefs::Prefs;
 use mdshared_text::Bitmap;
 use mdshared_ui::colour_picker::Outcome as ColourOutcome;
 use mdshared_ui::gfx::{Gfx, Painter};
@@ -1204,7 +1203,6 @@ fn draw_page(m: &Model, page: Page, fx: &mut Fx) -> FrameOut {
 }
 
 fn draw_page_gear(m: &Model, page: Page, fx: &mut Fx, gear: Option<u8>) -> FrameOut {
-    let prefs = Prefs::default();
     let mut bmp = Bitmap::new(1100, 2400);
     let mut gfx = Gfx::new();
     let meters = Meters::none();
@@ -1212,7 +1210,6 @@ fn draw_page_gear(m: &Model, page: Page, fx: &mut Fx, gear: Option<u8>) -> Frame
     let input = FrameIn {
         gear,
         model: m,
-        prefs: &prefs,
         pal: mdshared_ui::theme::LIGHT,
         page,
         size: (1100.0, 2400.0),

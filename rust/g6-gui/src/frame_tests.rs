@@ -3,6 +3,7 @@
 use super::*;
 use crate::desk::Toast;
 use crate::levels::NO_METER;
+use crate::prefs::Prefs;
 use crate::sample::Sample;
 use mdshared_text::Bitmap;
 use mdshared_ui::gfx::Gfx;
@@ -62,14 +63,12 @@ fn render_model(
     meters: &Meters,
     now: Instant,
 ) -> (Bitmap, FrameOut) {
-    let prefs = Prefs::default();
     let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
     let mut gfx = Gfx::new();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
     let input = FrameIn {
         gear: None,
         model,
-        prefs: &prefs,
         pal,
         page,
         size,
@@ -97,7 +96,6 @@ fn the_back_button_fits_beside_the_title_at_the_narrowest_window() {
     for pal in [LIGHT, DARK] {
         for page in Page::ALL {
             let model = Sample::Live.model();
-            let prefs = Prefs::default();
             let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
             let mut gfx = Gfx::new();
             let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
@@ -105,7 +103,6 @@ fn the_back_button_fits_beside_the_title_at_the_narrowest_window() {
             let input = FrameIn {
                 gear: None,
                 model: &model,
-                prefs: &prefs,
                 pal,
                 page,
                 size,
@@ -245,12 +242,12 @@ fn the_caption_buttons_are_the_window_s_own_only_where_it_draws_its_frame() {
     }
 }
 
-/// The Settings page scrolled through: its controls (the appearance buttons, low on the page) pass behind the title
-/// row and the banner. They must not take the click there.
+/// The Profiles page scrolled through: its controls (Read again, low on the page) pass behind the title row and the
+/// banner. They must not take the click there.
 #[test]
 fn scrolled_out_controls_do_not_cover_the_title_row_or_the_banner() {
     let size = (760.0, 600.0);
-    for (page, sample) in [Page::Settings, Page::Mixer, Page::Playback]
+    for (page, sample) in [Page::Profiles, Page::Mixer, Page::Playback]
         .into_iter()
         .flat_map(|pg| [Sample::Live, Sample::Away].map(move |s| (pg, s)))
     {
@@ -299,7 +296,7 @@ fn scrolled_out_controls_do_not_cover_the_title_row_or_the_banner() {
 fn a_read_only_control_is_inert_and_a_click_on_it_does_nothing() {
     let (_, out) = render(Page::Playback, Sample::Live, LIGHT, (1100.0, 720.0));
     assert!(!Hit::Inert(Why::Windows).acts() && !Hit::Drag.acts());
-    assert!(Hit::Retry.acts() && Hit::Nav(Page::Sbx).acts() && Hit::Theme(0).acts());
+    assert!(Hit::Retry.acts() && Hit::Nav(Page::Sbx).acts() && Hit::Refresh.acts());
     // The controls of the page are there to be found, as inert regions.
     let found = (0..1100).step_by(6).any(|x| {
         (60..720)
@@ -322,7 +319,6 @@ fn frame_pixels(at: Option<(f32, f32)>, dialog: bool) -> Vec<u8> {
     let input = FrameIn {
         gear: None,
         model: &model,
-        prefs: &prefs,
         pal: LIGHT,
         page: Page::Playback,
         size,
@@ -386,7 +382,6 @@ struct Rig {
     fx: Fx,
     clock: ManualClock,
     model: crate::model::Model,
-    prefs: Prefs,
     view: Rect,
 }
 
@@ -398,7 +393,6 @@ impl Rig {
             fx: Fx::new(),
             clock: ManualClock::new(),
             model: Sample::Live.model(),
-            prefs: Prefs::default(),
             view: Rect::default(),
         }
     }
@@ -424,7 +418,6 @@ impl Rig {
         let input = FrameIn {
             gear: None,
             model: &self.model,
-            prefs: &self.prefs,
             pal: LIGHT,
             page,
             size: (1100.0, 720.0),

@@ -172,7 +172,7 @@ pub fn main_with(argv: &[String], env: &mut dyn Env, io: &mut Io) -> Result<(), 
                 (Some(_), _) => cli.playback_spdif_out_direct_mode = None,
                 (_, Some(_)) => cli.playback_direct_mode = None,
                 // both from the profile: the G6 can't have had both on; keep the S/PDIF one, which turns Direct off
-                _ => cli.playback_direct_mode = None,
+                _ => crate::profile::settle_direct_modes(&mut cli),
             }
         }
     } else if cli.profile_save.is_some() && cli.only_profile_save() {

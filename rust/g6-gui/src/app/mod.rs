@@ -11,8 +11,9 @@
 //!
 //! This file has the window's state ([`App`]), its drawing and presenting, and the event loop. What the events do is
 //! in files of their own, each a part of `impl App`: [`pointer`] (presses, drags, the menu and the picker),
-//! [`keyboard`] (Tab, the arrow keys, shortcuts), [`device`] (reads, writes, jobs), [`settings`] (the dialog) and
-//! [`tray`] (the notification-area icon and the one-instance hand-over).
+//! [`keyboard`] (Tab, the arrow keys, shortcuts), [`device`] (reads, writes, jobs), [`profiles`] (settings profiles
+//! saved and loaded), [`settings`] (the dialog) and [`tray`] (the notification-area icon and the one-instance
+//! hand-over).
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -62,6 +63,7 @@ use crate::worker::{Cmd, Peak, ReadResult, Worker};
 mod device;
 mod keyboard;
 mod pointer;
+mod profiles;
 mod settings;
 #[cfg(target_os = "linux")]
 mod shadow;
@@ -157,6 +159,8 @@ pub enum UserEvent {
     Levels(MeterEvent),
     /// A test sound's thread is done: what to say.
     Job(String),
+    /// The file chooser of a profile's Save… or Load… closed: the file chosen, or `None`.
+    ProfileChosen(Option<std::path::PathBuf>),
     /// A click on the notification-area icon or its menu, or the icon entering the notification area.
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Tray(g6_osaudio::desktop::TrayEvent),
@@ -406,6 +410,8 @@ struct App {
     jobs: Option<winit::event_loop::EventLoopProxy<UserEvent>>,
     /// A test sound is playing: another waits for it.
     sounding: bool,
+    /// A profile's file chooser is open: for which button, and since when.
+    choosing: Option<(crate::intent::ProfileFile, Instant)>,
     /// The sound playing is the speaker test, which a second press of a speaker test stops.
     speaker_testing: bool,
     /// Asks the running speaker test to stop; a fresh flag for each test.
@@ -487,6 +493,7 @@ impl App {
             drawn_once: false,
             jobs: None,
             sounding: false,
+            choosing: None,
             speaker_testing: false,
             sound_stop: Default::default(),
             tray: None,
@@ -574,9 +581,17 @@ impl App {
         }
     }
 
-    /// Asks the system for the backdrop when the setting or the focus changed.
+    /// Asks the system for the backdrop when the setting or the focus changed. Linux asks for none: the chrome stays
+    /// flat whatever the settings file says, and only the shadow's alpha is kept in step.
+    #[cfg(target_os = "linux")]
     fn sync_frost(&mut self) {
-        // Where the system can't show it (Linux without KWin's blur) the chrome stays flat whatever the setting.
+        self.sync_alpha();
+    }
+
+    /// Asks the system for the backdrop when the setting or the focus changed.
+    #[cfg(not(target_os = "linux"))]
+    fn sync_frost(&mut self) {
+        // Where the system can't show it the chrome stays flat whatever the setting.
         let want = if self.model.os.backdrop {
             self.prefs.backdrop
         } else {
@@ -598,31 +613,17 @@ impl App {
         let mut sys = frost::BlurSystem(&window);
         let pal = self.pal();
         let changed = self.frost.sync(want, self.focused, &pal, &mut sys);
-        #[cfg(target_os = "linux")]
-        if changed && std::env::var_os("MDSHARED_SHADOW_LOG").is_some() {
-            crate::log::report(&format!(
-                "backdrop {want:?}: {}",
-                if self.frost.key().is_some() {
-                    "frosted"
-                } else {
-                    "flat"
-                }
-            ));
-        }
-        // Linux: the frosted chrome's pixels carry alpha, or KWin blurs behind an opaque rectangle.
-        self.sync_alpha();
         if changed {
             self.redraw();
         }
     }
 
-    /// Linux: the window's pixels carry premultiplied alpha while the chrome is frosted (KWin's blur behind it) or the
-    /// shadow's client margin is round it (the patched softbuffer's call, as mdview makes it). Nothing elsewhere.
+    /// Linux: the window's pixels carry premultiplied alpha while the shadow's client margin is round it (the patched
+    /// softbuffer's call, as mdview makes it). Nothing elsewhere.
     fn sync_alpha(&mut self) {
         #[cfg(all(target_os = "linux", feature = "client-margin"))]
         {
-            let alpha =
-                self.frost.wants_alpha() || self.shadow.as_ref().is_some_and(|s| s.wants_alpha());
+            let alpha = self.shadow.as_ref().is_some_and(|s| s.wants_alpha());
             if let Some(surface) = self.surface.as_mut() {
                 surface.set_premultiplied_alpha(alpha);
             }
@@ -703,7 +704,6 @@ impl App {
         let input = FrameIn {
             gear: self.gear,
             model: &shown,
-            prefs: &self.prefs,
             pal,
             page: self.page,
             size: logical,
@@ -1105,10 +1105,8 @@ impl ApplicationHandler<UserEvent> for App {
         window::created(&window);
         #[cfg(target_os = "linux")]
         {
+            // No backdrop on Linux (`Os::backdrop`): KWin's blur is neither offered nor asked for.
             self.shadow = shadow::attach(&window, self.prefs.corners, prefs::MIN);
-            // the backdrop setting only where KWin's blur is offered (KWin 6.8 offers ext_background_effect_v1
-            // instead, which the toolkit does not speak)
-            self.model.os.backdrop = mdshared_ui::blur::available(&window);
         }
         self.scale = window.scale_factor() as f32;
         self.maximized = window.is_maximized();
@@ -1170,6 +1168,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.show_window();
                 }
             }
+            UserEvent::ProfileChosen(path) => self.profile_chosen(path),
             UserEvent::Job(text) => {
                 self.sounding = false;
                 self.speaker_testing = false;

@@ -298,7 +298,7 @@ pub fn device_nodes(m: &Model) -> Vec<Node> {
             "G6",
             s.firmware.clone().unwrap_or_else(|| DASH.into()),
             Light::Live,
-            Some(Page::Settings),
+            Some(Page::Profiles),
         )
         .icon(glyph::INFO),
     ]

@@ -9,7 +9,7 @@ use g6_proto::status::DeviceStatus;
 use crate::{facts, icons};
 
 /// The pages of the sidebar, in Sound Blaster Command's order (SBX, Equalizer, Playback, Recording, Mixer,
-/// Lighting). `Microphone` is the Recording page. `Chain` and `Settings` come after a rule.
+/// Lighting). `Microphone` is the Recording page. `Chain` and `Profiles` come after a rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     Sbx,
@@ -19,7 +19,7 @@ pub enum Page {
     Microphone,
     Lighting,
     Chain,
-    Settings,
+    Profiles,
 }
 
 impl Page {
@@ -31,7 +31,7 @@ impl Page {
         Page::Mixer,
         Page::Lighting,
         Page::Chain,
-        Page::Settings,
+        Page::Profiles,
     ];
 
     pub fn title(self) -> &'static str {
@@ -43,7 +43,7 @@ impl Page {
             Page::Microphone => "Recording",
             Page::Lighting => "Lighting",
             Page::Chain => "Signal chain",
-            Page::Settings => "Settings",
+            Page::Profiles => "Profiles",
         }
     }
 
@@ -59,7 +59,7 @@ impl Page {
             }
             Page::Lighting => "RGB colour, volume ring and effects.",
             Page::Chain => "The path of the sound. A stage opens its page.",
-            Page::Settings => "Device status and appearance.",
+            Page::Profiles => "Save and load every sound setting, and what the G6 reports.",
         }
     }
 
@@ -73,12 +73,17 @@ impl Page {
             Page::Microphone => "mic",
             Page::Lighting => "lighting",
             Page::Chain => "chain",
-            Page::Settings => "system",
+            Page::Profiles => "profiles",
         }
     }
 
+    /// The page a name stands for; "system" and "settings", the Profiles page's names before it was one, still open
+    /// it (old launch arguments and settings files).
     pub fn from_key(s: &str) -> Option<Page> {
         let s = s.trim().to_ascii_lowercase();
+        if matches!(s.as_str(), "system" | "settings") {
+            return Some(Page::Profiles);
+        }
         Page::ALL.into_iter().find(|p| p.key() == s)
     }
 
@@ -91,7 +96,7 @@ impl Page {
             Page::Microphone => icons::MIC,
             Page::Lighting => icons::BULB,
             Page::Chain => icons::CHAIN,
-            Page::Settings => mdshared_ui::glyph::SLIDERS,
+            Page::Profiles => mdshared_ui::glyph::SAVE,
         }
     }
 }

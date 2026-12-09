@@ -22,6 +22,9 @@ client-margin = []
 g6-proto = { path = "../g6-proto" }
 g6-device = { path = "../g6-device" }
 g6-osaudio = { path = "../g6-osaudio" }
+# The settings profiles (`g6 --profile-save` / `--profile-load`): the window saves and loads the same files through the
+# command line's own code, so the format and every check are one.
+g6-cli = { path = "../g6-cli" }
 serde_json = { workspace = true }
 # The toolkit (markdown-shared-rs), pinned to one commit like mdview and mdedit pin it. For work on both
 # sides at once, a local [patch] goes in `.cargo/config.local.toml`, which git ignores.

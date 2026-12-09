@@ -733,7 +733,12 @@ fn stop_without_restore(
 
 /// The worker thread: commands are merged into a turn and served, and between turns a running effect's frames go out,
 /// one per interval, with no status read of their own.
-fn run(dev: &mut dyn Device, rx: &Receiver<Cmd>, peak: &Peak, deliver: &mut dyn FnMut(ReadResult)) {
+pub(crate) fn run(
+    dev: &mut dyn Device,
+    rx: &Receiver<Cmd>,
+    peak: &Peak,
+    deliver: &mut dyn FnMut(ReadResult),
+) {
     let mut running: Option<Effector> = None;
     // Whether the G6 was there at the last read or check; `None` before the first.
     let mut there: Option<bool> = None;

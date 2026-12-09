@@ -5,7 +5,7 @@
 //! value has its track alone.
 //!
 //! One file per page, in the sidebar's order: [`playback`] (with [`speakers`], its speaker test), [`sbx`],
-//! [`equalizer`], [`recording`], [`mixer`], [`lighting`] and [`settings`]; [`endpoint`] is the gear panel that
+//! [`equalizer`], [`recording`], [`mixer`], [`lighting`] and [`profiles`]; [`endpoint`] is the gear panel that
 //! Playback and Recording share. The Signal chain isn't made of cards: see `crate::chain`.
 
 mod endpoint;
@@ -13,15 +13,16 @@ mod equalizer;
 mod lighting;
 mod mixer;
 mod playback;
+mod profiles;
 mod recording;
 mod sbx;
-mod settings;
 mod speakers;
 
 #[cfg(test)]
 pub use equalizer::{eq_plot, handle_column};
 pub use equalizer::{handle_track, handle_y};
 pub(crate) use lighting::lighting_bind;
+pub(crate) use profiles::profile_words;
 pub(crate) use sbx::EFFECTS;
 
 /// What every page's file starts from.
@@ -32,9 +33,7 @@ mod prelude {
     pub(crate) use g6_proto::model::SbxControl;
     pub(crate) use g6_proto::params::{EQ_BAND_LABELS, EQ_GAIN_MAX_DB, EQ_GAIN_MIN_DB};
     pub(crate) use g6_proto::status::DeviceStatus;
-    pub(crate) use mdshared_app::backdrop::Backdrop;
     pub(crate) use mdshared_ui::controls::button::Kind;
-    pub(crate) use mdshared_ui::corners::Corners;
     pub(crate) use mdshared_ui::gfx::{Face, Painter, Rect, Rgb, mix};
     pub(crate) use mdshared_ui::meter::{LevelMeter, draw_meter};
 
@@ -50,11 +49,10 @@ mod prelude {
     pub(crate) use crate::kit::widgets;
     pub(crate) use crate::kit::{
         self, Bind, Card, Ctl, Draw, Env, Hit, Item, Job, Part, SliderKind, Tone, Why, dd, dimmed,
-        live_seg, row, seg, value,
+        row, seg, value,
     };
     pub(crate) use crate::levels::{Meters, NO_METER};
     pub(crate) use crate::model::{Conn, MONITORING, MixerView, Model, Page, RECORDING, Strip};
-    pub(crate) use crate::prefs::{Prefs, Theme};
 }
 
 use prelude::*;
@@ -153,7 +151,6 @@ pub fn tags(page: Page, m: &Model) -> Vec<(String, Tone)> {
 pub fn cards(
     page: Page,
     m: &Model,
-    prefs: &Prefs,
     meters: &Meters,
     now: Instant,
     gear: Option<u8>,
@@ -165,7 +162,7 @@ pub fn cards(
         Page::Mixer => mixer::mixer(m, meters, now),
         Page::Microphone => recording::microphone(m, gear),
         Page::Lighting => lighting::lighting(m),
-        Page::Settings => settings::settings(m, prefs),
+        Page::Profiles => profiles::profiles(m),
         Page::Chain => Vec::new(),
     }
 }

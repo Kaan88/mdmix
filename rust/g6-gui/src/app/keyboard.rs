@@ -155,6 +155,13 @@ impl App {
                     _ => None,
                 }
             }
+            Focus::Run(j) => {
+                if !self.hits_fresh {
+                    return None;
+                }
+                self.hits.focused(f)?;
+                Some(Hit::Run(j))
+            }
             Focus::Slide(_) | Focus::Tone(_) => None,
         }
     }

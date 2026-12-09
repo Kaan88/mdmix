@@ -13,6 +13,9 @@
 //!   requested value pending and schedules reads at 1 s, 3 s and 7 s; at 8 s it stops and says once that the G6
 //!   hasn't confirmed it. No "was not set" toast comes from silence.
 //! - **Undo:** the last confirmed single setting, re-sent with the value from before as a new write.
+//! - **Profile:** a loaded settings profile ([`Desk::load_profile`]) is many writes at once: every value is checked
+//!   before the first goes, each is pending like a click's, and the load is said once, when the last is answered.
+//!   It leaves no Undo step, as an SBX profile or an EQ preset doesn't.
 //! - **Away:** a turn whose status read fails drops every pending value; the model says the G6 is away.
 
 use std::collections::BTreeMap;
@@ -52,6 +55,8 @@ pub struct Pending {
     /// For a setting the G6 keeps per output (SBX switches, EQ): the output it was sent on, so a read of the other
     /// output never judges it.
     pub on: Option<Output>,
+    /// One of a loaded profile's writes: answered with the profile as a whole, and no Undo step.
+    pub batch: bool,
     /// Its write came back sent: only then can a read of another output leave it unconfirmed. One still on its way
     /// waits for its own outcome (the worker refuses it if the G6 is on the other output).
     pub out: bool,
@@ -120,6 +125,19 @@ pub struct Desk {
     /// Linux: a Direct mode change the G6 did not confirm left the clock source alone; a read of its own, at this time,
     /// lets the worker's heal set it once Direct mode reads back (a turn with the write never heals).
     clock_check: Option<Instant>,
+    /// The profile being loaded: its name and the values still to be answered.
+    profile: Option<ProfileLoad>,
+}
+
+/// A loaded profile's writes on their way: what is left to answer, and how the answered ones went.
+#[derive(Clone, Debug, Default)]
+struct ProfileLoad {
+    name: String,
+    /// Every setting it sends, so their own confirmations give way to the profile's.
+    all: std::collections::BTreeSet<Setting>,
+    left: BTreeMap<Setting, Val>,
+    set: usize,
+    not_set: usize,
 }
 
 /// How many quiet reads a status that leaves values out gets before the kept values are left as they are.
@@ -271,6 +289,7 @@ impl Desk {
                 displaced: false,
                 on: self.sent_on(m, s),
                 out: false,
+                batch: false,
             },
         );
         // A new value replaces whatever the last one was waiting for.
@@ -457,6 +476,107 @@ impl Desk {
         (None, None)
     }
 
+    /// A settings profile's values (`intent::profile_intents`, in the command line's order) as writes for the worker.
+    /// Every value is checked before the first is sent: one that can't be written refuses the whole profile, which
+    /// then writes nothing. A value the G6 already reports is not sent again. The writes go as clicks would (each
+    /// pending until its read-back, a setting kept per output only on the output in use), and the profile is said
+    /// once the last is answered. An empty list means nothing needed to change.
+    pub fn load_profile(
+        &mut self,
+        m: &Model,
+        name: &str,
+        values: &[(Setting, Val)],
+    ) -> Result<Vec<Cmd>, Toast> {
+        if m.conn != Conn::Connected || !m.have_status {
+            return Err(Toast::plain(
+                "The G6 is not connected, so the profile was not loaded.",
+            ));
+        }
+        let shown = self.shown(m);
+        for (s, v) in values {
+            s.target(*v, &shown).map_err(|e| {
+                Toast::plain(format!("{name} was not loaded, nothing was changed: {e}"))
+            })?;
+        }
+        // A gesture in hand is over: the profile takes its settings.
+        self.held = None;
+        self.flush = None;
+        self.undo = None;
+        let mut load = ProfileLoad {
+            name: name.to_string(),
+            ..ProfileLoad::default()
+        };
+        let mut cmds = Vec::new();
+        for &(s, v) in values {
+            if !self.pending.contains_key(&s) && !s.unreadable() && s.current(m) == Some(v) {
+                continue;
+            }
+            let before = self
+                .pending
+                .get(&s)
+                .map_or_else(|| s.current(m), |p| p.before);
+            self.pending.insert(
+                s,
+                Pending {
+                    val: v,
+                    before,
+                    undo: false,
+                    displaced: false,
+                    on: self.sent_on(m, s),
+                    out: false,
+                    batch: true,
+                },
+            );
+            self.settling.remove(&s);
+            load.left.insert(s, v);
+            load.all.insert(s);
+            cmds.push(self.send(m, s, v)?);
+        }
+        self.profile = (!cmds.is_empty()).then_some(load);
+        Ok(cmds)
+    }
+
+    /// The loaded profile's values that are no longer pending are answered: set when the model has them now. Once
+    /// the last is answered, what to say about the profile.
+    fn profile_progress(&mut self, m: &Model) -> Option<Toast> {
+        let load = self.profile.as_mut()?;
+        let answered: Vec<(Setting, Val)> = load
+            .left
+            .iter()
+            .filter(|(s, _)| !self.pending.get(s).is_some_and(|p| p.batch))
+            .map(|(s, v)| (*s, *v))
+            .collect();
+        for (s, v) in answered {
+            load.left.remove(&s);
+            if s.current(m) == Some(v) {
+                load.set += 1;
+            } else {
+                load.not_set += 1;
+            }
+        }
+        if !load.left.is_empty() {
+            return None;
+        }
+        let load = self.profile.take()?;
+        let n = |k: usize| {
+            if k == 1 {
+                "1 setting".to_string()
+            } else {
+                format!("{k} settings")
+            }
+        };
+        Some(Toast::plain(if load.not_set == 0 {
+            format!("Loaded {}: {} set.", load.name, n(load.set))
+        } else {
+            format!(
+                "Loaded {}: {} set, {} not.",
+                load.name,
+                n(load.set),
+                load.not_set
+            )
+        }))
+    }
+
     /// Ctrl+Z: the last confirmed setting goes back to the value it had, as a new write.
     pub fn undo(&mut self, m: &Model, now: Instant) -> Result<Option<Cmd>, Toast> {
         let Some(u) = self.undo.take() else {
@@ -567,6 +687,18 @@ impl Desk {
         let bad = join_toasts(join_toasts(bad, follow_up), notice);
         // A switch this turn failed (or the G6 contradicted) is no longer pending: what was waiting for it goes now.
         let dropped = self.drop_other_output(shown, &[]).or(dropped);
+        // A loaded profile is said as a whole, once its last value is answered, not value by value.
+        let good = match &self.profile {
+            Some(load) => {
+                let ours = good
+                    .as_ref()
+                    .and_then(|t| t.setting)
+                    .is_some_and(|s| load.all.contains(&s));
+                let done = self.profile_progress(m);
+                done.or(if ours { None } else { good })
+            }
+            None => good,
+        };
         // The drop is said over a confirmation (the switch's own, say), an error over both.
         bad.or(dropped).or(good)
     }
@@ -957,11 +1089,12 @@ impl Desk {
                 format!("{}: the G6 hasn't confirmed the change yet.", s.label()),
             ));
         }
-        toast
+        let done = self.profile_progress(m);
+        toast.or(done)
     }
 
     fn remember(&mut self, s: Setting, p: Pending, after: Val) {
-        if p.displaced {
+        if p.displaced || p.batch {
             return;
         }
         self.undo = match p.before {

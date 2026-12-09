@@ -48,10 +48,29 @@ fn values(s: Setting) -> Vec<Val> {
 fn every_hid_setting_has_its_own_flag() {
     let all = Setting::all();
     let hid: Vec<Setting> = all.iter().copied().filter(|s| !s.is_mixer()).collect();
-    let flags: HashSet<String> = hid.iter().filter_map(|s| s.flag()).collect();
-    assert_eq!(flags.len(), hid.len());
+    // The profile buttons are controls too: each is its own option, apart from every setting's.
+    let mut flags: Vec<String> = hid.iter().filter_map(|s| s.flag()).collect();
+    flags.extend(ProfileFile::ALL.map(|f| f.flag().to_string()));
+    let unique: HashSet<&String> = flags.iter().collect();
+    assert_eq!(unique.len(), hid.len() + ProfileFile::ALL.len());
+    assert_eq!(flags.len(), unique.len());
     for s in hid {
         assert!(s.flag().unwrap().starts_with("--"), "{s:?}");
+    }
+    // Each profile button's option is one the command line has, taking a FILE.
+    let cli = g6_cli::args::command();
+    for f in ProfileFile::ALL {
+        let long = f.flag().trim_start_matches("--");
+        let arg = cli
+            .get_arguments()
+            .find(|a| a.get_long() == Some(long))
+            .unwrap_or_else(|| panic!("{} is not a g6 option", f.flag()));
+        assert_eq!(
+            arg.get_value_names().map(|n| n.to_vec()),
+            Some(vec!["FILE".into()]),
+            "{}",
+            f.flag()
+        );
     }
     // The Windows mixer settings have no command line flag.
     assert!(
@@ -748,4 +767,28 @@ fn a_stepped_volume_is_judged_by_its_slack() {
         Val::Int(50),
         &m
     ));
+}
+
+/// Every setting a profile may hold comes back as the window's setting whose write sends the command line's very
+/// reports; a value no control of the window can send refuses the whole profile.
+#[test]
+fn a_profile_s_actions_are_the_window_s_own_writes() {
+    let m = Sample::Busy.model();
+    let st = m.status.clone();
+    let profile = g6_cli::profile::profile_from_status(&st);
+    let argv = g6_cli::profile::profile_to_argv(&profile).unwrap();
+    let actions = g6_cli::profile::profile_argv_actions(&argv).unwrap();
+    assert!(actions.len() > 20, "the busy sample has most settings");
+    let values = profile_intents(&actions, &m).unwrap();
+    assert_eq!(values.len(), actions.len());
+    for ((s, v), a) in values.iter().zip(&actions) {
+        assert!(s.action(*v, &m).unwrap().check().is_ok(), "{a:?}");
+        assert_eq!(setting_of(a), Some((*s, *v)));
+    }
+    // A gain the window can't set (it sets tenths of a dB) is refused, not rounded.
+    let odd = [Action::EqBand("1k".into(), "3.25".into())];
+    assert!(profile_intents(&odd, &m).is_err());
+    // An action no control stands for (a volume is Windows', not a profile's).
+    let volume = [Action::PlaybackMute(true)];
+    assert!(profile_intents(&volume, &m).is_err());
 }
