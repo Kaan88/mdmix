@@ -3,7 +3,7 @@
            THIRD-PARTY-LICENSES.txt. Needs a clean git tree (the zip says which commit it was built from).
 .EXAMPLE   powershell -File tools/release.ps1                 # writes dist/mdmix-<version>-windows-x64.zip
 .EXAMPLE   powershell -File tools/release.ps1 -Out D:\out     # an absolute -Out works too
-.EXAMPLE   powershell -File tools/release.ps1 -NoSetup     # zip only; otherwise tools/setup.ps1 also builds the installer
+.EXAMPLE   powershell -File tools/release.ps1 -NoSetup     # skip the installer
 #>
 param([string]$Out = "dist", [switch]$NoSetup)
 $ErrorActionPreference = "Stop"
@@ -74,6 +74,10 @@ $($sha -join "`n")
 $Zip = Join-Path $Out "$Name.zip"
 if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip }
 Compress-Archive -LiteralPath $Stage -DestinationPath $Zip
+# The updater uses the same binaries as the zip and installer.
+foreach ($f in "g6.exe", "g6-gui.exe") {
+    Copy-Item -LiteralPath (Join-Path $Stage $f) -Destination $Out -Force
+}
 Get-ChildItem -LiteralPath $Stage | ForEach-Object { "{0,-26}{1,10:N0} bytes" -f $_.Name, $_.Length }
 Write-Host "wrote $Zip"
 Write-Host ("sha256 {0}" -f (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLower())

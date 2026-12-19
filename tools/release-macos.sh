@@ -3,7 +3,7 @@
 # (a universal build), macOS 13 or later. Signed ad hoc only, not notarized: see NOTES.txt in the DMG for how to open
 # it the first time. Needs a clean git tree (the notes name the commit) and Xcode's command line tools.
 #
-#   sh tools/release-macos.sh              # writes dist/mdmix-<version>-macos.dmg
+#   sh tools/release-macos.sh              # writes dist/mdmix-<version>-macos.dmg and the universal app zip
 #   sh tools/release-macos.sh /some/dir    # another output folder
 #   ARCHS="aarch64" sh tools/release-macos.sh   # one architecture only (faster; the DMG says which)
 set -eu
@@ -22,6 +22,8 @@ if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
     exit 1
 fi
 REV=$(git -C "$ROOT" rev-parse HEAD)
+SCRATCH=$(mktemp -d)
+trap 'rm -rf "$SCRATCH"' EXIT
 
 TARGETS=""
 for a in $ARCHS; do
@@ -59,7 +61,7 @@ ICNS="$RUST/g6-gui/assets/macos/mdmix.icns"
 if [ -f "$ICNS" ]; then
     cp "$ICNS" "$APP/Contents/Resources/mdmix.icns"
 else
-    ICONSET=$(mktemp -d)/mdmix.iconset
+    ICONSET="$SCRATCH/mdmix.iconset"
     mkdir -p "$ICONSET"
     for s in 16 32 128 256 512; do
         sips -z $s $s "$RUST/g6-gui/assets/mdmix-icon-1024.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
@@ -95,12 +97,25 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null
 # Ad hoc signature: Apple Silicon runs nothing unsigned, and the bundle's seal covers the helper too.
 codesign --force --sign - --timestamp=none "$APP/Contents/MacOS/g6"
 codesign --force --sign - --timestamp=none "$APP"
-codesign --verify --strict "$APP"
+codesign --verify --deep --strict "$APP"
 
 cp "$ROOT/LICENSE" "$STAGE/LICENSE.txt"
 python3 "$ROOT/tools/third_party_licenses.py" "$RUST" $TARGETS > "$STAGE/THIRD-PARTY-LICENSES.txt"
 ln -s /Applications "$STAGE/Applications"
 ARCH_TEXT=$(lipo -archs "$APP/Contents/MacOS/mdmix")
+case "$ARCH_TEXT" in
+    arm64|x86_64) ZIP_ARCH=$ARCH_TEXT ;;
+    'x86_64 arm64'|'arm64 x86_64') ZIP_ARCH=universal ;;
+    *) echo "unexpected mdmix architectures: $ARCH_TEXT" >&2; exit 1 ;;
+esac
+ZIP="$OUT/mdmix-$VER-macos-$ZIP_ARCH.zip"
+rm -f "$ZIP"
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+ditto -x -k "$ZIP" "$SCRATCH/extracted"
+codesign --verify --deep --strict "$SCRATCH/extracted/mdmix.app"
+for a in $ARCH_TEXT; do
+    lipo -verify_arch "$a" "$SCRATCH/extracted/mdmix.app/Contents/MacOS/g6"
+done
 cat > "$STAGE/NOTES.txt" <<EOF
 mdmix $VER for macOS 13 or later ($ARCH_TEXT; $(rustc --version))
 Source: https://github.com/Kaan88/mdmix, commit $REV
@@ -128,4 +143,5 @@ DMG="$OUT/mdmix-$VER-macos.dmg"
 rm -f "$DMG"
 hdiutil create -quiet -volname "mdmix $VER" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
 echo "wrote $DMG ($ARCH_TEXT)"
-shasum -a 256 "$DMG"
+echo "wrote $ZIP ($ARCH_TEXT)"
+shasum -a 256 "$DMG" "$ZIP"

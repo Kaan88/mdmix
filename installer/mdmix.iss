@@ -101,6 +101,15 @@ Source: "{#LicensesFile}"; DestDir: "{app}"; DestName: "THIRD-PARTY-LICENSES.txt
 ; A reinstall with the desktop shortcut unticked removes the one an earlier install made.
 Type: files; Name: "{autodesktop}\{#AppName}.lnk"; Tasks: not desktopicon
 
+[UninstallDelete]
+; The in-place updater writes these beside the two installed executables.
+Type: files; Name: "{app}\g6-gui.exe.lck"
+Type: files; Name: "{app}\g6-gui.exe.new"
+Type: files; Name: "{app}\g6-gui.exe.old"
+Type: files; Name: "{app}\g6.exe.new"
+Type: files; Name: "{app}\g6.exe.old"
+Type: dirifempty; Name: "{app}"
+
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon

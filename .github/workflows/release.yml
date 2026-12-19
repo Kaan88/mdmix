@@ -1,8 +1,7 @@
 name: release
 
-# A tag v<version> builds the Windows zip and installer, the macOS DMG and the Linux tar.gz with the scripts in
-# tools/, and puts them in a draft release with SHA256SUMS.txt and the notes from doc/releases/<tag>.md. A person
-# reads the draft and publishes it. Run by hand (workflow_dispatch) it builds the same files as artifacts only.
+# A tag v<version> builds the download and update assets in doc/update.md and puts them in a draft release.
+# A person reads the draft and publishes it. workflow_dispatch builds and verifies the same assets as artifacts.
 
 on:
   push:
@@ -17,6 +16,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Toolchain
         run: |
           rustup toolchain install 1.99.1 --profile minimal --target x86_64-pc-windows-msvc
@@ -31,12 +32,16 @@ jobs:
           path: |
             dist/*.zip
             dist/*-setup.exe
+            dist/g6-gui.exe
+            dist/g6.exe
           if-no-files-found: error
 
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Toolchain
         run: |
           rustup toolchain install 1.99.1 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
@@ -46,50 +51,128 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos
-          path: dist/*.dmg
+          path: |
+            dist/*.dmg
+            dist/*-macos-universal.zip
           if-no-files-found: error
 
   linux:
-    # The oldest Ubuntu the runners offer, so the binaries need an older glibc.
+    # Keep the tarball's Ubuntu 22.04 baseline. The AppImage builds in the 20.04 container.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libudev-dev libfontconfig1-dev libx11-dev libx11-xcb-dev
+          sudo apt-get install -y pkg-config libudev-dev libfontconfig1-dev libx11-dev libx11-xcb-dev squashfs-tools
       - name: Toolchain
         run: |
           rustup toolchain install 1.99.1 --profile minimal
           rustup default 1.99.1
-      - name: Build
+      - name: Build tarball
         run: sh tools/release-linux.sh
+      - name: Fetch pinned appimagetool
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool.AppImage" | sha256sum -c -
+          chmod +x appimagetool.AppImage
+          ./appimagetool.AppImage --appimage-extract >/dev/null
+          mkdir -p appimage-bin
+          ln -s "$RUNNER_TEMP/squashfs-root/AppRun" appimage-bin/appimagetool
+          echo "$RUNNER_TEMP/appimage-bin" >> "$GITHUB_PATH"
+      - name: Build and smoke-test AppImage
+        shell: bash
+        run: |
+          bash tools/release-appimage.sh
+          set -- "$PWD"/dist/*.AppImage
+          test "$#" -eq 1
+          test -x "$1"
+          ln -s "$1" "$RUNNER_TEMP/g6"
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          "$1" --cli --version
+          "$RUNNER_TEMP/g6" --version
+          status=0
+          "$1" --cli --invalid-appimage-smoke-test-option || status=$?
+          test "$status" -eq 2
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.AppImage
+            dist/50-soundblaster-x-g6.rules
+            dist/INSTALL-udev.txt
+          if-no-files-found: error
+
+  manifests:
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: out
+          merge-multiple: true
+      - name: Generate and verify update manifests
+        shell: bash
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          args=()
+          if [[ -n "$TAG" ]]; then args=(--tag "$TAG"); fi
+          python3 tools/write-update-manifests.py out "${args[@]}"
+          python3 tools/write-update-manifests.py out "${args[@]}" --check
+      - name: Verify release manifests with mdshared-app
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libudev-dev libfontconfig1-dev libx11-dev libx11-xcb-dev
+          rustup toolchain install 1.99.1 --profile minimal
+          cd rust
+          MDMIX_RELEASE_DIR="$GITHUB_WORKSPACE/out" cargo +1.99.1 test --locked -p g6-gui --test release_manifest
+      - name: Write release checksums
+        run: |
+          cd out
+          sha256sum * > SHA256SUMS.txt
+          sha256sum -c --strict SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: manifests
+          path: |
+            out/mdmix-update.txt
+            out/mdmix-update-macos.txt
+            out/SHA256SUMS.txt
           if-no-files-found: error
 
   draft:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, macos, linux]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: manifests
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: out
           merge-multiple: true
       - name: Draft release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           cd out
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          sha256sum -c --strict SHA256SUMS.txt
           notes="../doc/releases/$TAG.md"
           [ -f "$notes" ] || { echo "missing $notes" >&2; exit 1; }
-          gh release create "$TAG" --draft --verify-tag --title "mdmix ${TAG#v}" --notes-file "$notes" ./*
+          args=()
+          if [[ "$TAG" == *-* ]]; then args=(--prerelease); fi
+          gh release create "$TAG" --draft --verify-tag "${args[@]}" --title "mdmix ${TAG#v}" --notes-file "$notes" ./*
