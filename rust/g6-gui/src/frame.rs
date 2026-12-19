@@ -267,26 +267,6 @@ fn draw_title(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         pal.text,
         260.0,
     );
-    let fw = input
-        .model
-        .status
-        .firmware
-        .as_deref()
-        .filter(|_| input.model.have_status);
-    if let Some(fw) = fw
-        && r.w > 620.0
-    {
-        x += 10.0;
-        x += p.text(
-            Face::Ui,
-            12.0,
-            x,
-            r.cy(),
-            &format!("firmware {fw}"),
-            pal.muted,
-            240.0,
-        );
-    }
     if matches!(input.model.conn, Conn::Away(_)) {
         x += 10.0;
         widgets::badge(p, &pal, x, r.cy(), "Not connected", Tone::Warn);
