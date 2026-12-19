@@ -1,5 +1,5 @@
-//! Windows glue for [`crate::desktop`]: the Run key and the tray icon. The icon lives on a thread of its own with a
-//! hidden window (never shown) that receives its clicks; nothing here touches the app's own window.
+//! Windows glue for [`crate::desktop`]: the tray icon. It lives on a thread of its own with a hidden window (never
+//! shown) that receives its clicks; nothing here touches the app's own window.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -11,10 +11,6 @@ use std::thread::JoinHandle;
 
 use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteValueW,
-    RegGetValueW, RegOpenKeyExW, RegSetValueExW,
-};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     Shell_NotifyIconW,
@@ -29,11 +25,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_LBUTTONUP,
     WM_NULL, WM_RBUTTONUP, WM_SETICON, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{PCWSTR, w};
 
-use crate::desktop::{AUTOSTART_NAME, TrayEvent, icon_image_for};
+use crate::desktop::{TrayEvent, icon_image_for};
 
-const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 /// Sent by [`TrayThread::recheck`]: try the icon again now (unless it is shown) and answer whether it is shown.
 const RECHECK_MESSAGE: u32 = WM_APP + 2;
@@ -42,57 +37,6 @@ const MENU_HEADPHONES: usize = 2;
 const MENU_OPEN: usize = 3;
 const MENU_QUIT: usize = 4;
 const TRAY_CLASS: PCWSTR = w!("g6-gui-tray");
-
-pub fn autostart_value() -> Option<String> {
-    let name = HSTRING::from(AUTOSTART_NAME);
-    let mut buf = [0u16; 1024];
-    let mut len = std::mem::size_of_val(&buf) as u32;
-    // SAFETY: reads a string value into our buffer, whose size in bytes we pass; Windows writes at most that.
-    let r = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            RUN_KEY,
-            &name,
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr().cast()),
-            Some(&mut len),
-        )
-    };
-    if r.is_err() {
-        return None;
-    }
-    let n = (len as usize / 2).saturating_sub(1).min(buf.len());
-    Some(String::from_utf16_lossy(&buf[..n]))
-}
-
-pub fn set_autostart(command: Option<&str>) -> Result<(), String> {
-    let mut key = HKEY::default();
-    // SAFETY: opens our own user's Run key for writing; `key` is closed below.
-    unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_SET_VALUE, &mut key) }
-        .ok()
-        .map_err(|e| format!("Windows' Run key could not be opened: {e}"))?;
-    let name = HSTRING::from(AUTOSTART_NAME);
-    let r = match command {
-        Some(cmd) => {
-            let wide: Vec<u16> = cmd.encode_utf16().chain(Some(0)).collect();
-            // SAFETY: REG_SZ data is the NUL-terminated UTF-16 string, as bytes.
-            let bytes =
-                unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
-            // SAFETY: `key` is open for writing; the name and data outlive the call.
-            unsafe { RegSetValueExW(key, &name, None, REG_SZ, Some(bytes)) }
-        }
-        // SAFETY: as above; a value that isn't there is not an error for us.
-        None => match unsafe { RegDeleteValueW(key, &name) } {
-            e if e.0 == 2 => windows::Win32::Foundation::WIN32_ERROR(0),
-            e => e,
-        },
-    };
-    // SAFETY: closes the key opened above.
-    let _ = unsafe { RegCloseKey(key) };
-    r.ok()
-        .map_err(|e| format!("Windows did not take the Start with Windows entry: {e}"))
-}
 
 /// What the icon's clicks are handed to.
 type Handler = Box<dyn Fn(TrayEvent) + Send>;

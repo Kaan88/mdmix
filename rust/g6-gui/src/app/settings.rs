@@ -14,6 +14,7 @@ impl App {
     pub(super) fn open_dialog(&mut self, page: usize) {
         // A settings dialog is above the picker: the picker closes (as a cancel) rather than stay under it.
         self.close_picker(false);
+        self.model.autostart = crate::autostart::state();
         self.dialog = Some(dialog::form_at(&self.prefs, &self.model, page));
         self.pressed = None;
         self.fx.menu = None;
@@ -65,7 +66,11 @@ impl App {
             dialog::MIN_TRAY => self.prefs.minimize_to_tray = *i == 1,
             dialog::START_MIN => self.prefs.start_minimized = *i == 1,
             dialog::AUTOSTART => {
-                if let Err(e) = set_autostart(*i == 1) {
+                let done = crate::autostart::set(*i == 1);
+                self.model.autostart = crate::autostart::state();
+                if let Err(e) = done {
+                    // The row shows what there is now, not what was asked.
+                    self.sync_dialog();
                     self.say(Toast::plain(e));
                     return;
                 }

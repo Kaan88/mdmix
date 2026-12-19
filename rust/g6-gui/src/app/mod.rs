@@ -211,26 +211,6 @@ pub const LAUNCHER: g6_osaudio::desktop::xdg::launcher::Spec =
         version: env!("CARGO_PKG_VERSION"),
     };
 
-/// Adds or removes the "Start with Windows" entry, which runs this program with `--tray`. The tests write nothing.
-fn set_autostart(on: bool) -> Result<(), String> {
-    #[cfg(test)]
-    {
-        let _ = on;
-        Ok(())
-    }
-    #[cfg(not(test))]
-    {
-        let cmd = if on {
-            let exe = crate::program_path()
-                .map_err(|e| format!("This program's path isn't known: {e}"))?;
-            Some(g6_osaudio::desktop::autostart_command(&exe, "--tray"))
-        } else {
-            None
-        };
-        g6_osaudio::desktop::set_autostart(cmd.as_deref())
-    }
-}
-
 pub fn run(page: Option<Page>, tray: bool) -> i32 {
     // Linux: the launcher entry and icon, so the taskbar shows the app's icon (written when missing or out of date).
     #[cfg(target_os = "linux")]
@@ -296,6 +276,8 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     #[cfg(target_os = "macos")]
     {
         app.bundled = std::env::current_exe().is_ok_and(|exe| tray::in_app_bundle(&exe));
+        // Only an app bundle can open at login.
+        app.model.os.autostart = app.bundled;
     }
     app.start_hidden = app.prefs.starts_hidden(tray) && app.may_hide();
     // On macOS the menu-bar item is made on the running loop's thread (AppKit's rule), when the window is.

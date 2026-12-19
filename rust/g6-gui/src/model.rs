@@ -300,6 +300,8 @@ pub struct Model {
     pub saved: g6_device::lighting_store::LightingStore,
     /// What this system's sound settings and desktop offer; the pages show only what it can do.
     pub os: crate::os::Os,
+    /// The start at sign-in entry, as it was when the settings dialog opened or changed it.
+    pub autostart: crate::autostart::State,
 }
 
 impl Model {
@@ -335,6 +337,7 @@ impl Model {
             music_wheel: true,
             saved: Default::default(),
             os: crate::os::Os::HERE,
+            autostart: crate::autostart::State::Off,
         }
     }
 
@@ -356,6 +359,7 @@ impl Model {
             music_wheel: true,
             saved: Default::default(),
             os: crate::os::Os::HERE,
+            autostart: crate::autostart::State::Off,
         }
     }
 
@@ -375,6 +379,7 @@ impl Model {
             music_wheel: true,
             saved: Default::default(),
             os: crate::os::Os::HERE,
+            autostart: crate::autostart::State::Off,
         }
     }
 

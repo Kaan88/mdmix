@@ -6,7 +6,7 @@ Direct mode, the DAC filter, the mixer, the microphone and the lighting from one
 account, runs no background service and sends no telemetry. It comes with a `g6` command line tool for scripts.
 
 > **Status: in development. The latest release is 0.7.0.** Windows is the main target. On macOS the window and the
-> `g6` command line set the G6 and the Mac's sound settings, with a menu-bar icon; start at login is still to do. On
+> `g6` command line set the G6 and the Mac's sound settings, with a menu-bar icon and opening at login. On
 > Linux the window and `g6` set the G6 and the ALSA volumes and mutes, with a tray icon, start at sign-in and an
 > AppImage, and Direct mode switches the ALSA clock so 352.8 and 384 kHz play (see [doc/linux.md](doc/linux.md)).
 > What changed is in [doc/releases](doc/releases).
@@ -66,7 +66,7 @@ computer's sound settings depend on the system:
 | Speaker setup (stereo, 5.1, 7.1) and speaker test | yes | no (the G6 is a stereo device on macOS) | later |
 | Live level meter and the music-reactive light | yes | no | later |
 | Tray or menu-bar icon | yes | yes | yes, where the desktop has a StatusNotifierItem host (KDE; GNOME with AppIndicator) |
-| Start at sign-in | yes | to do | yes |
+| Start at sign-in | yes | yes, from the app bundle | yes |
 
 The window shows only the controls that work on the system it runs on, so nothing in it is greyed out because of the
 system.

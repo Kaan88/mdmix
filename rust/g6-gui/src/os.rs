@@ -34,8 +34,8 @@ pub struct Os {
     /// The icon the window hides into is in the menu bar (macOS), not the notification area: the desktop page's
     /// words follow.
     pub menu_bar: bool,
-    /// Starting at sign-in can be set from the desktop page. macOS: not yet, the row is left out until the toolkit's
-    /// login-item module lands (the hook: `g6_osaudio::desktop::set_autostart` and `autostart_state`).
+    /// Starting at sign-in can be set from the desktop page (`crate::autostart`). macOS: only while the window runs
+    /// from its app bundle, which `app::run` checks; the rows are left out otherwise.
     pub autostart: bool,
     /// The window draws its own frame: the minimise, maximise and close buttons at the title row's right and the band
     /// round its edge that resizes it (Windows, and Linux for now). macOS keeps the system's frame, its title bar
@@ -69,7 +69,7 @@ impl Os {
 
     /// macOS: one stereo device each way, its inputs as data sources of which one is selected; no monitoring
     /// controls, meter or test sounds (the owner's choice, 2026-12-07). The desktop page has the menu-bar item's
-    /// options; opening at login waits for the toolkit.
+    /// options and opening at login.
     pub const MACOS: Os = Os {
         name: "macOS",
         api: Some("Core Audio"),
@@ -84,7 +84,7 @@ impl Os {
         mute_mix: false,
         desktop_page: true,
         menu_bar: true,
-        autostart: false,
+        autostart: true,
         own_caption_buttons: false,
         backdrop: true,
     };

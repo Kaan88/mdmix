@@ -1,0 +1,185 @@
+//! Start at sign-in ("Start with Windows", "Open at login"), through the toolkit's `mdshared_app::autostart`: the
+//! Windows Run value, a macOS LaunchAgent, a Linux XDG autostart entry. Each starts this program with `--tray`.
+//!
+//! The names are the ones versions up to 0.7.0 wrote, so their entries are still this app's: the Run value
+//! `mdmix G6` (which the installer writes and the uninstaller removes, `installer/mdmix.iss`) and
+//! `~/.config/autostart/mdmix-g6-gui.desktop`. macOS had none before.
+
+use mdshared_app::autostart::{self, Command, Identity};
+
+pub use mdshared_app::autostart::State;
+
+/// The Run value's name, and the name in the Linux entry.
+const NAME: &str = "mdmix G6";
+
+/// The entry's file name less its extension: on Linux as it always was, on macOS the bundle's identifier
+/// (`tools/release-macos.sh`), which is also the LaunchAgent's label. Windows uses no file.
+const fn id(macos: bool) -> &'static str {
+    if macos {
+        "io.github.kaan88.mdmix"
+    } else {
+        "mdmix-g6-gui"
+    }
+}
+
+fn identity(macos: bool) -> Identity {
+    Identity::new(NAME, id(macos)).expect("a valid name and id")
+}
+
+fn command(exe: std::path::PathBuf) -> Command {
+    Command::new(exe).arg("--tray")
+}
+
+/// What the entry is now, for this program. It reads the registry or a file, and on macOS, when there is an entry,
+/// asks `launchctl` (for at most 3 s), so it is read when the settings dialog opens and kept in the model
+/// (`Model::autostart`). The tests read nothing of this machine's.
+pub fn state() -> State {
+    if cfg!(test) {
+        return State::Off;
+    }
+    crate::program_path().map_or(State::Off, |exe| {
+        autostart::state(&identity(cfg!(target_os = "macos")), &exe)
+    })
+}
+
+/// Adds or removes the entry. Turning it on also takes back a "turned off" in Task Manager or Login Items. The tests
+/// write nothing.
+pub fn set(on: bool) -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    let cmd = if on {
+        Some(command(crate::program_path().map_err(|e| {
+            format!("This program's path isn't known: {e}")
+        })?))
+    } else {
+        None
+    };
+    autostart::set(&identity(cfg!(target_os = "macos")), cmd.as_ref()).map_err(|e| {
+        format!(
+            "{}: {e}.",
+            crate::os::Os::says(
+                "Start with Windows was not changed",
+                "Open at login was not changed",
+                "Start at sign-in was not changed",
+            )
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mdshared_app::autostart::{Plan, Target, classify, plan};
+    use std::path::{Path, PathBuf};
+
+    const EXE: &str = r"C:\Program Files\mdmix\g6-gui.exe";
+
+    /// The Run value is the one versions up to 0.7.0 and the installer write, name and text, so the uninstaller finds
+    /// it and an older copy reads it.
+    #[test]
+    fn the_run_value_is_the_installers() {
+        let got = plan(
+            &Target::RunValue,
+            &identity(false),
+            Some(&command(PathBuf::from(EXE))),
+        )
+        .expect("a plan");
+        assert_eq!(
+            got,
+            Plan::RunValue {
+                name: "mdmix G6".into(),
+                data: Some(format!("\"{EXE}\" --tray")),
+            }
+        );
+        let iss = include_str!("../../../installer/mdmix.iss");
+        assert!(iss.contains(&format!("#define RunValue \"{NAME}\"")));
+        assert!(iss.contains(r#"ValueData: """{app}\{#AppExe}"" --tray""#));
+    }
+
+    /// A Run value of an installed version: this copy's whatever its case and slashes, another copy's, or turned off in
+    /// Task Manager.
+    #[test]
+    fn an_installed_versions_run_value_reads_as_before() {
+        let read = |v: Option<&str>, off| classify(&Target::RunValue, v, off, Path::new(EXE));
+        assert_eq!(read(None, false), State::Off);
+        let ours = "\"c:/program files/MDMIX/g6-gui.exe\" --tray";
+        assert_eq!(read(Some(ours), false), State::Ours);
+        assert_eq!(read(Some(ours), true), State::Disabled);
+        let other = "\"D:\\old\\g6-gui.exe\" --tray";
+        assert_eq!(
+            read(Some(other), false),
+            State::Other("D:\\old\\g6-gui.exe".into())
+        );
+    }
+
+    /// The entry 0.7.0 wrote on Linux, word for word, in the file this version looks in.
+    #[test]
+    fn the_linux_entry_of_0_7_0_is_still_ours() {
+        let target = Target::XdgAutostart(PathBuf::from("/c/autostart"));
+        assert_eq!(
+            target.file(&identity(false)),
+            Some(PathBuf::from("/c/autostart").join("mdmix-g6-gui.desktop"))
+        );
+        let entry = |exec: &str| {
+            format!(
+                "[Desktop Entry]\nType=Application\nName=mdmix G6\nComment=Control panel for the Sound BlasterX G6, \
+                 started at sign-in\nExec={exec}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+            )
+        };
+        for (exec, exe) in [
+            (
+                "\"/home/u/My Apps/g6-gui\" --tray",
+                "/home/u/My Apps/g6-gui",
+            ),
+            (
+                "\"/a/\\\\$x \\\\`q\\\\` 100%%\\\\\\\\b/g6-gui\" --tray",
+                "/a/$x `q` 100%\\b/g6-gui",
+            ),
+        ] {
+            let text = entry(exec);
+            let read = |t: &str, exe: &str| classify(&target, Some(t), false, Path::new(exe));
+            assert_eq!(read(&text, exe), State::Ours, "{text}");
+            assert_eq!(read(&text, "/opt/other"), State::Other(exe.into()));
+            for off in ["Hidden=true", "X-GNOME-Autostart-enabled=false"] {
+                let text = text.replace("X-GNOME-Autostart-enabled=true", off);
+                assert_eq!(read(&text, exe), State::Disabled, "{off}");
+            }
+        }
+    }
+
+    /// Every system's own entry reads back as this program's, and says `--tray`.
+    #[test]
+    fn what_is_written_reads_back_as_ours() {
+        for (target, macos, exe) in [
+            (
+                Target::XdgAutostart("/c/autostart".into()),
+                false,
+                "/home/u/My Apps/mdmix.AppImage",
+            ),
+            (
+                Target::LaunchAgents("/h/Library/LaunchAgents".into()),
+                true,
+                "/Applications/mdmix.app/Contents/MacOS/mdmix",
+            ),
+        ] {
+            let id = identity(macos);
+            let Plan::File {
+                path,
+                contents: Some(text),
+            } = plan(&target, &id, Some(&command(exe.into()))).expect("a plan")
+            else {
+                panic!("a file");
+            };
+            assert_eq!(Some(path), target.file(&id));
+            assert!(text.contains("--tray"), "{text}");
+            assert_eq!(
+                classify(&target, Some(&text), false, Path::new(exe)),
+                State::Ours
+            );
+        }
+        // The label is the bundle's identifier.
+        let script = include_str!("../../../tools/release-macos.sh");
+        assert!(script.contains(&format!("BUNDLE_ID=\"{}\"", id(true))));
+    }
+}
