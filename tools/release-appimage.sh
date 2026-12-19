@@ -4,8 +4,8 @@
 # packed by appimagetool with a pinned, hash-checked AppImage runtime. A sibling of release-linux.sh (the tar.gz).
 # RUST_TOOLCHAIN (default 1.99.1, as CI) picks the toolchain the image installs.
 #
-#   sh tools/release-appimage.sh             # writes dist/mdmix-<version>-linux-x86_64.AppImage
-#   sh tools/release-appimage.sh /some/dir   # another output folder
+#   bash tools/release-appimage.sh             # writes dist/mdmix-<version>-linux-x86_64.AppImage
+#   bash tools/release-appimage.sh /some/dir   # another output folder
 #
 # Inside: g6-gui (what the AppImage starts), g6 (started through a link named g6, or with --cli first), the launcher
 # entry and icon (g6-gui.desktop, g6-gui.png: the window's app id), and the udev rule with how to install it, which an
@@ -22,7 +22,7 @@ image=mdmix-linux-build
 runtime_tag=20251108
 runtime_sha256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(cd "$(dirname "$0")/.." && pwd)"
 out_dir="${1:-$root/dist}"
 case "$out_dir" in /*) ;; *) out_dir="$root/$out_dir" ;; esac
 cache="${MD_BUILD_CACHE:-$HOME/.cache/md-build}"
@@ -44,13 +44,13 @@ docker run --rm --user "$(id -u):$(id -g)" \
     -e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/cache/target -e CARGO_TERM_COLOR=never \
     -w /src/rust "$image" \
     bash -c 'PATH=/opt/cargo/bin:$PATH cargo build --release --locked -p g6-gui -p g6-cli'
-bins=(g6-gui g6)
-for b in "${bins[@]}"; do
+set -- g6-gui g6
+for b do
     [ -x "$cache/$app/target-linux/release/$b" ] || { echo "build left no $b" >&2; exit 1; }
 done
 
 # 3. The glibc the binaries ask for must be old enough.
-need="$(for b in "${bins[@]}"; do objdump -T "$cache/$app/target-linux/release/$b"; done | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)"
+need="$(for b do objdump -T "$cache/$app/target-linux/release/$b"; done | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)"
 echo "highest GLIBC symbol version needed: $need"
 if [ "$(printf '%s\n2.31\n' "$need" | sort -V | tail -1)" != "2.31" ]; then
     echo "needs glibc $need, newer than 2.31" >&2
@@ -62,10 +62,10 @@ dist="$out_dir"
 appdir="$dist/AppDir"
 rm -rf "$appdir"
 mkdir -p "$appdir/usr/lib/$app" "$appdir/usr/share/$app"
-for b in "${bins[@]}"; do
+for b do
     install -m 755 "$cache/$app/target-linux/release/$b" "$appdir/usr/lib/$app/$b"
 done
-install -m 755 packaging/linux/AppRun "$appdir/AppRun"
+ln -s usr/lib/mdmix/g6-gui "$appdir/AppRun"
 install -m 644 rust/g6-gui/assets/linux/g6-gui.png "$appdir/g6-gui.png"
 install -m 644 rust/g6-gui/assets/linux/g6-gui.png "$appdir/.DirIcon"
 install -m 644 rust/g6-gui/assets/linux/g6-gui.desktop "$appdir/g6-gui.desktop"
