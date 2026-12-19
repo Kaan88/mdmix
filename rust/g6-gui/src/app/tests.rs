@@ -1185,47 +1185,152 @@ fn without_an_icon_the_window_never_hides() {
     assert!(super::tray::grace_shows(true, app.icon_shown()));
 }
 
-/// macOS and Linux: a second start wakes the first copy and ends, one with `--tray` ends without a word, and the lock
-/// is free again when the first copy is gone.
+/// A folder of one test's own for the locks, and the id used in it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn lock_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("g6-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// A start as `run` makes it, with its locks in `dir` (the old versions' in `dir/data`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn start_in(
+    dir: &std::path::Path,
+    tray: bool,
+    args: &[&str],
+    wait: std::time::Duration,
+) -> Result<OneCopy, ()> {
+    let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+    claim_with(
+        || mdshared_app::single_local::acquire_in(dir, "g6-test"),
+        || match old_lock(&dir.join("data")) {
+            Ok(f) => Ok(Some(f)),
+            Err(None) => Err(()),
+            Err(Some(_)) => Ok(None),
+        },
+        tray,
+        &args,
+        wait,
+    )
+}
+
+/// macOS and Linux: a second start hands what it has to the first copy and ends, one with `--tray` ends without a
+/// word, and the lock is free again when the first copy is gone.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_second_start_asks_the_first_for_its_window_and_ends() {
-    use mdshared_app::single_local::acquire_in;
     use std::time::Duration;
-    let dir = std::env::temp_dir().join(format!("g6-single-{}", std::process::id()));
-    let start = |tray| claim_with(|| acquire_in(&dir, "g6-test"), tray);
-    let mut first = start(false).expect("runs").expect("a lock");
+    let dir = lock_dir("single");
+    let wait = Duration::from_secs(5);
+    let mut first = start_in(&dir, false, &[], wait).expect("runs");
     let (woken, wakes) = std::sync::mpsc::channel();
-    let _handovers = first
+    let handovers = first
+        .guard
+        .as_mut()
+        .expect("a lock")
         .listen(move || {
             let _ = woken.send(());
         })
         .expect("listens");
-    assert!(start(true).is_err(), "a second copy at sign-in ends");
+    assert!(start_in(&dir, true, &[], wait).is_err(), "at sign-in");
     assert!(
         wakes.recv_timeout(Duration::from_millis(300)).is_err(),
         "and asks for nothing"
     );
-    assert!(start(false).is_err(), "a second copy ends");
-    assert!(
-        wakes.recv_timeout(Duration::from_secs(5)).is_ok(),
-        "the first is asked"
-    );
-    drop(first);
-    assert!(matches!(start(true), Ok(Some(_))), "free again");
+    assert!(start_in(&dir, false, &["--x=1"], wait).is_err());
+    assert!(wakes.recv_timeout(wait).is_ok(), "the first is asked");
+    assert_eq!(handovers.try_iter().last(), Some(vec!["--x=1".into()]));
+    first.let_go(true);
+    assert!(start_in(&dir, true, &[], wait).is_ok_and(|c| c.guard.is_some() && c._old.is_some()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A lock that can't be made (the folder is a file) is not "another copy": the start runs.
+/// A start made while the first copy is on its way out (it answers nobody any more) waits for its lock and runs.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn an_instance_lock_that_cannot_be_made_lets_the_start_run() {
-    use mdshared_app::single_local::acquire_in;
+fn a_start_while_the_first_copy_quits_runs_after_it() {
+    use std::time::Duration;
+    let dir = lock_dir("quitting");
+    let wait = Duration::from_secs(5);
+    let mut first = start_in(&dir, false, &[], wait).expect("runs");
+    // As `tear_down` does: the receiver goes first, the lock when the device worker is done.
+    drop(first.guard.as_mut().expect("a lock").listen(|| {}));
+    let quits = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        first.let_go(true);
+    });
+    assert!(start_in(&dir, false, &[], wait).is_ok_and(|c| c.guard.is_some()));
+    quits.join().expect("quit");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A first copy that never answers, or whose device worker never ended: the start gives up after its wait.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_start_gives_up_on_a_first_copy_that_does_not_answer() {
+    use std::time::Duration;
+    let dir = lock_dir("hung");
+    let first = start_in(&dir, false, &[], Duration::from_secs(5)).expect("runs");
+    // It never listens.
+    let asked = std::time::Instant::now();
+    assert!(start_in(&dir, false, &[], Duration::from_millis(600)).is_err());
+    let took = asked.elapsed();
+    assert!(took >= Duration::from_millis(600) && took < Duration::from_secs(4));
+    first.let_go(false);
+    assert!(
+        start_in(&dir, true, &[], Duration::ZERO).is_err(),
+        "a lock not let go stays with the process"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A copy of 0.7.0 holds only its lock file: a start beside it ends, and takes that file too once it is free, so an
+/// old copy started later ends.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_older_copy_and_this_one_do_not_run_side_by_side() {
+    use std::time::Duration;
+    let dir = lock_dir("older");
+    let wait = Duration::from_millis(200);
+    let old = old_lock(&dir.join("data")).expect("0.7.0 runs");
+    assert!(start_in(&dir, false, &[], wait).is_err());
+    assert!(start_in(&dir, true, &[], wait).is_err());
+    drop(old);
+    let _this = start_in(&dir, false, &[], wait).expect("runs");
+    assert!(
+        matches!(old_lock(&dir.join("data")), Err(None)),
+        "0.7.0 would end"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Locks that can't be made (a file where their folder should be) are not "another copy": the start runs.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn locks_that_cannot_be_made_let_the_start_run() {
     let file = std::env::temp_dir().join(format!("g6-single-file-{}", std::process::id()));
     std::fs::write(&file, b"").expect("a file");
-    let got = claim_with(|| acquire_in(&file, "g6-test"), false);
+    let got = start_in(&file, false, &[], std::time::Duration::ZERO);
+    assert!(matches!(old_lock(&file), Err(Some(why)) if !why.is_empty()));
     let _ = std::fs::remove_file(&file);
-    assert!(matches!(got, Ok(None)));
+    assert!(got.is_ok_and(|c| c.guard.is_none() && c._old.is_none()));
+}
+
+/// Linux: the launcher's activation token comes out of what a second start hands over; anything else is left.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_starts_activation_token_is_read() {
+    let read = |a: &[&str]| activation_token(&a.iter().map(Into::into).collect::<Vec<_>>());
+    assert_eq!(read(&["--activation-token=kwin-1"]), Some("kwin-1".into()));
+    for none in [
+        &[][..],
+        &["--activation-token="],
+        &["--activation-token=a\nb"],
+        &["kwin-1"],
+    ] {
+        assert_eq!(read(none), None, "{none:?}");
+    }
 }
 
 // ---- the colour picker's writes ----

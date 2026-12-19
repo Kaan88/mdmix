@@ -947,13 +947,14 @@ impl Worker {
 
     /// Hangs up on the worker as the window closes. A running effect puts its `restore` colour back first; this
     /// waits a short, bounded time for that and never for a status read: one under way stops asking at its next query
-    /// (each waits up to 500 ms), so the thread reaches the hang-up and puts the colour back promptly.
-    pub fn stop(&mut self) {
+    /// (each waits up to 500 ms), so the thread reaches the hang-up and puts the colour back promptly. True when the
+    /// thread is done: nothing of this copy writes to the G6 any more.
+    pub fn stop(&mut self) -> bool {
         self.leaving.store(true, Ordering::SeqCst);
         self.tx = None;
-        if let Some(done) = self.done.take() {
-            let _ = done.recv_timeout(STOP_WAIT);
-        }
+        self.done
+            .take()
+            .is_none_or(|done| done.recv_timeout(STOP_WAIT) != Err(mpsc::RecvTimeoutError::Timeout))
     }
 }
 

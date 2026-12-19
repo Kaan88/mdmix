@@ -93,6 +93,18 @@ fn on_wayland(w: &Window) -> bool {
     )
 }
 
+/// Whether a window must be made again to come to the front: a Wayland one on screen somewhere without the focus.
+#[cfg(target_os = "linux")]
+fn remade_to_show(wayland: bool, drawn: bool, focused: bool) -> bool {
+    wayland && drawn && !focused
+}
+
+/// Whether the desktop has lost (or refused) the icon a window is hidden in.
+#[cfg(target_os = "linux")]
+fn icon_lost(presence: Option<mdshared_ui::tray::Presence>, hidden: bool) -> bool {
+    hidden && presence == Some(mdshared_ui::tray::Presence::Hidden)
+}
+
 /// How long a hidden start waits for Explorer to take the icon before it shows the window.
 const TRAY_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -232,14 +244,15 @@ impl App {
     }
 
     /// Linux: the StatusNotifierItem (`mdshared_ui::tray`), in colour, with the Windows icon's menu. Its clicks wake
-    /// the loop with [`UserEvent::MenuBar`]. `None` (logged) where the desktop has no StatusNotifierItem host: the
-    /// window then never hides.
+    /// the loop with [`UserEvent::MenuBar`], and so does the desktop taking the icon or losing it. Made without
+    /// waiting for the desktop: at sign-in its shell may come later, and the toolkit then puts the icon up when it
+    /// does ([`TrayIcon::is_shown`] says whether it is; without it the window never hides).
     #[cfg(target_os = "linux")]
     fn make_tray(proxy: winit::event_loop::EventLoopProxy<UserEvent>) -> Option<TrayIcon> {
         use mdshared_text::image::{self, Limits};
         use mdshared_ui::tray::{Identity, Tray};
         let icon = image::decode(LINUX_TRAY_PNG, Limits::new(256, 256 * 256)).ok()?;
-        let made = Tray::new_within(
+        let made = Tray::new_background(
             &Identity {
                 name: crate::APP_NAME,
                 id: menu_bar::ID,
@@ -248,7 +261,6 @@ impl App {
             move || {
                 let _ = proxy.send_event(UserEvent::MenuBar);
             },
-            std::time::Duration::from_secs(3),
         );
         let mut tray = match made {
             Ok(t) => t,
@@ -287,6 +299,27 @@ impl App {
         for e in events.into_iter().filter_map(menu_bar::event) {
             self.tray_event(event_loop, e);
         }
+        #[cfg(target_os = "linux")]
+        if icon_lost(
+            self.tray.as_ref().map(TrayIcon::presence),
+            self.hidden || self.start_hidden,
+        ) {
+            self.start_grace();
+        }
+    }
+
+    /// Gives the icon [`TRAY_GRACE`] to be there; a window still hidden without it then shows.
+    fn start_grace(&mut self) {
+        if std::mem::replace(&mut self.tray_grace, true) {
+            return;
+        }
+        let proxy = self.jobs.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(TRAY_GRACE);
+            if let Some(p) = proxy {
+                let _ = p.send_event(UserEvent::TrayGrace);
+            }
+        });
     }
 
     /// Puts the icon in the notification area (once). Its clicks come back as [`UserEvent::Tray`].
@@ -300,13 +333,7 @@ impl App {
         self.tray = Self::make_tray(proxy);
         self.publish_window();
         if self.tray.is_some() && self.start_hidden {
-            let proxy = self.jobs.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(TRAY_GRACE);
-                if let Some(p) = proxy {
-                    let _ = p.send_event(UserEvent::TrayGrace);
-                }
-            });
+            self.start_grace();
         }
         if self.tray.is_none() {
             crate::log::report(crate::os::Os::says(
@@ -342,17 +369,30 @@ impl App {
         }
     }
 
-    /// Shows the window (from the tray), in front.
+    /// Shows the window (from the tray, or for a second start), in front.
     pub(super) fn show_window(&mut self) {
-        // Wayland: a window let go to hide it is made again first, on the loop.
         #[cfg(target_os = "linux")]
-        if self.window.is_none()
-            && self.let_go
-            && let Some(p) = &self.jobs
         {
-            let _ = p.send_event(UserEvent::Reshow);
-            return;
+            // Wayland lets a window neither come forward nor out of its minimised state by itself: one that is behind
+            // others, minimised or on another desktop is made again, with its page, scroll and size.
+            let wayland = self.window.as_ref().is_some_and(|w| on_wayland(w));
+            if remade_to_show(wayland, self.drawn_once, self.focused) {
+                self.let_window_go();
+            }
+            // One let go is made again first, on the loop.
+            if self.window.is_none()
+                && self.let_go
+                && let Some(p) = &self.jobs
+            {
+                let _ = p.send_event(UserEvent::Reshow);
+                return;
+            }
         }
+        self.window_shown();
+    }
+
+    /// [`App::show_window`] for a window that is there.
+    pub(super) fn window_shown(&mut self) {
         self.start_hidden = false;
         self.hidden = false;
         if let Some(w) = &self.window {
@@ -467,6 +507,33 @@ mod grace_tests {
         assert!(grace_shows(true, false));
         assert!(!grace_shows(true, true));
         assert!(!grace_shows(false, false));
+    }
+
+    /// Wayland: only a window that is on screen without the focus is made again to come forward.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wayland_window_behind_others_is_made_again() {
+        use super::remade_to_show;
+        assert!(remade_to_show(true, true, false));
+        assert!(!remade_to_show(true, true, true), "it is in front");
+        assert!(!remade_to_show(true, false, false), "it is being made");
+        assert!(!remade_to_show(false, true, false), "X11 can raise it");
+    }
+
+    /// Only an icon the desktop doesn't have starts the grace period, and only under a hidden window.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_lost_icon_matters_to_a_hidden_window() {
+        use super::icon_lost;
+        use mdshared_ui::tray::Presence;
+        assert!(icon_lost(Some(Presence::Hidden), true));
+        assert!(!icon_lost(Some(Presence::Hidden), false));
+        assert!(!icon_lost(Some(Presence::Shown), true));
+        assert!(
+            !icon_lost(Some(Presence::Unknown), true),
+            "not answered yet"
+        );
+        assert!(!icon_lost(None, true));
     }
 }
 
