@@ -28,7 +28,8 @@ USAGE
         --picker                     the Lighting page's colour picker open over it
         --menu <setting>             that dropdown open on the page that has it: smart-volume-mode, sbx-profile,
                                      eq-preset, dac-filter, mic-eq-preset, voice-morph-voice, playback-quality,
-                                     recording-quality-<0-3> (the last two with their --gear)
+                                     recording-quality-<0-3> (the last two with their --gear); frosted with a
+                                     backdrop, as in the window
         --gear <0-5>                 the Windows settings of that endpoint open (0 playback, then Line In,
                                      External Mic, SPDIF In, What U Hear, Mic)
         --out <file.png>             default: target/g6-gui-shots/<name>.png

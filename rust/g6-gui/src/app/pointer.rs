@@ -107,7 +107,7 @@ impl App {
             return;
         };
         let shown = self.desk.shown(&self.model);
-        self.fx.menu = Some(crate::fx::choices(s, &shown, r));
+        self.fx.menu = Some(crate::fx::choices(s, &shown, r, self.frosted()));
         self.menu_down = false;
         self.redraw();
     }

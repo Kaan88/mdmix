@@ -177,6 +177,7 @@ pub fn draw_frame(
     }
     // A dropdown's choices, over the page and the chrome.
     if let Some(m) = menu.as_mut().filter(|_| dialog_is_none) {
+        let pal = crate::fx::list_pal(&pal, m);
         m.draw_in(p, &pal, popup_area((w, h)));
     }
     // The colour picker and its card: over the page and the chrome, under the dialog and the toast. It is anchored to

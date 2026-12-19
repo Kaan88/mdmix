@@ -757,3 +757,97 @@ fn macos_names_the_unselected_inputs_only_when_the_selection_is_known() {
         assert!(!tips(&rec).iter().any(|t| t == unselected));
     }
 }
+
+/// A frosted list over the Mixer's moving meters: its blurred copy is taken at the first frame and never again while
+/// the levels move or the pointer does, and once more when the app says the page under it changed. The plain list
+/// takes none.
+#[test]
+fn a_frosted_list_blurs_the_page_once_not_at_every_frame() {
+    let mut model = Sample::Busy.model();
+    model.os = crate::os::Os::WINDOWS;
+    let size = (1180.0, 780.0);
+    let taken = |frosted: bool| {
+        let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
+        let mut gfx = Gfx::new();
+        let mut fx = Fx::still();
+        let start = Instant::now();
+        let meters = Meters::busy(start);
+        let over = Rect::new(300.0, 120.0, 200.0, 28.0);
+        fx.menu = Some(crate::fx::choices(
+            crate::intent::Setting::EqPreset,
+            &model,
+            over,
+            frosted,
+        ));
+        let mut draw = |fx: &mut Fx, ms: u64| {
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let input = FrameIn {
+                gear: None,
+                model: &model,
+                pal: DARK,
+                page: Page::Mixer,
+                size,
+                scroll: 0.0,
+                maximized: false,
+                hover: None,
+                pointer: None,
+                now: start + Duration::from_millis(ms),
+                pressed: None,
+                dragging: None,
+                focus: None,
+                back: false,
+                frosted,
+                meters: &meters,
+            };
+            draw_frame(&mut p, &input, None, fx);
+        };
+        for i in 0..6 {
+            draw(&mut fx, i * 400);
+            if let Some(m) = &mut fx.menu {
+                m.pointer(320.0, 180.0 + i as f32 * 20.0);
+            }
+        }
+        let steady = fx.menu.as_ref().map(|m| m.glass_taken());
+        if let Some(m) = &mut fx.menu {
+            m.under_changed();
+        }
+        draw(&mut fx, 3000);
+        (steady, fx.menu.as_ref().map(|m| m.glass_taken()))
+    };
+    assert_eq!(taken(true), (Some(1), Some(2)));
+    assert_eq!(taken(false), (Some(0), Some(0)));
+}
+
+/// The row under the pointer differs from the list round it as much on a frosted list as on the plain one, in both
+/// themes, over a page that is mostly the list's own colour.
+#[test]
+fn the_row_under_the_pointer_shows_on_a_frosted_list() {
+    let model = Sample::Busy.model();
+    let step = |pal: mdshared_ui::theme::Palette, frosted: bool| {
+        let mut bmp = Bitmap::new(400, 400);
+        let mut gfx = Gfx::new();
+        let area = Rect::new(0.0, 0.0, 400.0, 400.0);
+        let mut m = crate::fx::choices(
+            crate::intent::Setting::DacFilter,
+            &model,
+            Rect::new(20.0, 20.0, 200.0, 28.0),
+            frosted,
+        );
+        let drawn = crate::fx::list_pal(&pal, &m);
+        for _ in 0..2 {
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            p.fill(area, pal.popup);
+            m.draw_in(&mut p, &drawn, area);
+            m.pointer(60.0, 70.0);
+        }
+        // Right of the labels: the row under the pointer, and the row below it.
+        let x = m.rect().right() as usize - 12;
+        let at = |y: usize| i32::from(bmp.pixels[(y * 400 + x) * 4]);
+        (at(70) - at(102)).abs()
+    };
+    for pal in [LIGHT, DARK] {
+        let (plain, frosted) = (step(pal, false), step(pal, true));
+        assert!(plain >= 12, "the plain list's row: {plain}");
+        assert!((plain - frosted).abs() <= 3, "{plain} and {frosted}");
+    }
+}

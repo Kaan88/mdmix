@@ -102,7 +102,7 @@ pub fn render(args: &ShotArgs) -> Result<Bitmap, String> {
                     "no dropdown {name:?} to open here: it is on another page, under a gear, or out of use in this sample"
                 ));
             };
-            fx.menu = Some(crate::fx::choices(s, &model, r));
+            fx.menu = Some(crate::fx::choices(s, &model, r, input.frosted));
             let out = draw_frame(&mut p, &input, form.as_mut(), &mut fx);
             areas = chrome_areas(&p, &out);
         }

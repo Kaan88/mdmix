@@ -1088,6 +1088,45 @@ fn a_dropdown_chooses_only_for_a_press_that_began_on_its_list() {
     assert!(rx.try_recv().is_err() && app.desk.pending.is_empty());
 }
 
+/// A dropdown's list is frosted when the window's backdrop is really there, and follows the setting at the next
+/// opening: not with the backdrop off, not where the system can't show one or refuses it.
+#[test]
+fn a_dropdown_list_is_frosted_only_with_a_backdrop_in_effect() {
+    struct Sys {
+        available: bool,
+        takes: bool,
+    }
+    impl frost::System for Sys {
+        fn available(&mut self) -> bool {
+            self.available
+        }
+        fn set(&mut self, _: Backdrop) -> bool {
+            self.takes
+        }
+    }
+    let (mut app, _rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    app.page = Page::Equalizer;
+    draw_now(&mut app);
+    let s = Setting::EqPreset;
+    assert!(app.hits.rect_of(Hit::Open(s)).is_some());
+    let mut opened = |want, available, takes| {
+        app.frost = Frost::default();
+        let pal = app.pal();
+        app.frost
+            .sync(want, true, &pal, &mut Sys { available, takes });
+        app.open_menu(s);
+        app.fx.menu.take().expect("a list").look().glass
+    };
+    for want in [Backdrop::Mica, Backdrop::Acrylic] {
+        let glass = opened(want, true, true).expect("frosted");
+        assert!(glass != mdshared_ui::menu::Glass::DEFAULT, "fill only");
+        assert!(opened(want, false, true).is_none(), "no such system");
+        assert!(opened(want, true, false).is_none(), "refused");
+    }
+    assert!(opened(Backdrop::Off, true, true).is_none());
+}
+
 /// Hidden into the tray, a window is not on screen and the meter stops polling, unless the Music effect follows the
 /// level; shown again, it is back on screen.
 #[test]

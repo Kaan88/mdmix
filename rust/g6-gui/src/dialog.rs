@@ -281,8 +281,22 @@ mod tests {
 
     #[test]
     fn both_pages_fit_the_sizes_the_window_allows() {
-        for sample in [Sample::Live, Sample::Away] {
-            let f = form(&Prefs::default(), &sample.model());
+        use crate::os::Os;
+        let mut cases = vec![Sample::Live.model(), Sample::Away.model()];
+        // Every system's desktop page, with each help the sign-in row can have.
+        for os in [Os::WINDOWS, Os::MACOS, Os::LINUX] {
+            for autostart in [
+                Autostart::Ours,
+                Autostart::Disabled,
+                Autostart::Other("/Applications/mdmix-0.7.0-linux-x86_64.AppImage".into()),
+            ] {
+                let mut m = Sample::Live.model();
+                (m.os, m.autostart) = (os, autostart);
+                cases.push(m);
+            }
+        }
+        for model in &cases {
+            let f = form(&Prefs::default(), model);
             let mut bmp = Bitmap::new(8, 8);
             let mut gfx = Gfx::new();
             let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);

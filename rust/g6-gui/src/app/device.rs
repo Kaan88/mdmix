@@ -67,6 +67,10 @@ impl App {
             self.capture = None;
             self.fx.pick = None;
         }
+        // The values under an open frosted list may be others now.
+        if let Some(m) = &mut self.fx.menu {
+            m.under_changed();
+        }
         self.sync_meter();
         self.sync_dialog();
         self.redraw();

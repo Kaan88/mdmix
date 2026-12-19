@@ -631,6 +631,13 @@ impl App {
         }
     }
 
+    /// Whether a backdrop shows through the chrome now: Mica or Acrylic chosen, the system can show it (not on Linux,
+    /// nor with its transparency effects off, in high contrast or on battery saver) and the window has the focus. The
+    /// open list of a dropdown is frosted with it.
+    fn frosted(&self) -> bool {
+        self.frost.key().is_some()
+    }
+
     /// Linux: the window's pixels carry premultiplied alpha while the shadow's client margin is round it (the patched
     /// softbuffer's call, as mdview makes it). Nothing elsewhere.
     fn sync_alpha(&mut self) {
@@ -733,7 +740,7 @@ impl App {
             dragging: self.capture.as_ref().map(|c| c.setting),
             focus: self.focus,
             back: self.from_stage.is_some(),
-            frosted: self.frost.key().is_some(),
+            frosted: self.frosted(),
             meters: &self.meters,
         };
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
