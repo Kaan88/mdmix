@@ -14,7 +14,10 @@ impl App {
     pub(super) fn open_dialog(&mut self, page: usize) {
         // A settings dialog is above the picker: the picker closes (as a cancel) rather than stay under it.
         self.close_picker(false);
-        self.model.autostart = crate::autostart::state();
+        // Only where the row is: on macOS the answer can take `launchctl` a moment.
+        if self.model.os.autostart {
+            self.model.autostart = crate::autostart::state();
+        }
         self.dialog = Some(dialog::form_at(&self.prefs, &self.model, page));
         self.pressed = None;
         self.fx.menu = None;

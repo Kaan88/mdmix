@@ -269,6 +269,14 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
+    if shot
+        .as_ref()
+        .is_some_and(|s| s.menu.is_some() && (s.dialog.is_some() || s.picker))
+    {
+        return Err(
+            "--menu doesn't go with --dialog or --picker: only one is open at a time".into(),
+        );
+    }
     Ok(match (shot, shots) {
         (Some(_), Some(_)) => return Err("--shot and --shots don't go together".into()),
         (Some(s), None) => Mode::Shot(s),
@@ -355,6 +363,8 @@ mod tests {
             "--shot sbx dark --scale 9",
             "--shot sbx dark --shots out",
             "--shot sbx dark --menu nope",
+            "--shot eq dark --menu eq-preset --dialog device",
+            "--shot lighting dark --picker --menu eq-preset",
             "--shot sbx dark --menu recording-quality-4",
             "--wat",
             "--page",

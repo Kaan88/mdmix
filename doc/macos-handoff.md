@@ -5,8 +5,8 @@ released on GitHub). Windows is done. macOS comes next and Linux after it, and 1
 
 > **Update after 0.6.0.** The macOS port shipped in 0.6.0, and work is now on `main`, not `f/g0-proto`. Since 0.6.0 the
 > window keeps one running copy per user on macOS, through the toolkit's `single_local` (a lock file and a Unix socket in
-> `~/Library/Caches/mdshared-single`): a second start has the running copy show its window, then ends; if the lock can't
-> be taken for another reason, the start goes on and the log says why. That code and the other macOS changes since 0.6.0 have not been compiled yet. Opening at login is in since 0.7.0: a
+> `~/Library/Caches/mdshared-single`): a second start has the running copy show its window, then ends (the old `instance.lock` in the data
+> folder is still taken too, so 0.7.0 ends beside it); if the lock can't be taken for another reason, the start goes on and the log says why. That code and the other macOS changes since 0.6.0 have not been compiled yet. Opening at login came after 0.7.0: a
 > LaunchAgent (`~/Library/LaunchAgents/io.github.kaan88.mdmix.plist`) through the toolkit's `autostart`, offered only
 > from the .app bundle; no real login tried. Linux is next: see `doc/linux.md`. The brief below is kept as it was written.
 

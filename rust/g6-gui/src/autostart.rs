@@ -148,6 +148,41 @@ mod tests {
         }
     }
 
+    /// A path an entry can't hold is refused, not written in part: a line break anywhere, a double quote on Windows
+    /// (Linux escapes one).
+    #[test]
+    fn a_path_an_entry_cannot_hold_is_refused() {
+        let xdg = || Target::XdgAutostart("/c/autostart".into());
+        let agents = || Target::LaunchAgents("/h/Library/LaunchAgents".into());
+        let refused = |target: Target, exe: &str| {
+            plan(&target, &identity(false), Some(&command(exe.into()))).is_err()
+        };
+        for exe in ["/a/two\nlines/g6-gui", "/a/cr\r/g6-gui"] {
+            assert!(refused(xdg(), exe) && refused(agents(), exe), "{exe:?}");
+        }
+        for exe in [
+            "C:\\a\nb\\g6-gui.exe",
+            "C:\\a\rb\\g6-gui.exe",
+            "C:\\a\"b\\g6-gui.exe",
+        ] {
+            assert!(refused(Target::RunValue, exe), "{exe:?}");
+        }
+        assert!(!refused(xdg(), "/a/my \"apps\"/g6-gui"));
+    }
+
+    /// Linux and macOS compare the path as it is: one that differs in case is another copy.
+    #[test]
+    fn another_case_is_another_program_off_windows() {
+        let target = Target::XdgAutostart("/c/autostart".into());
+        let entry = "[Desktop Entry]\nExec=\"/opt/mdmix/g6-gui\" --tray\n";
+        let read = |exe: &str| classify(&target, Some(entry), false, Path::new(exe));
+        assert_eq!(read("/opt/mdmix/g6-gui"), State::Ours);
+        assert_eq!(
+            read("/opt/MDMIX/g6-gui"),
+            State::Other("/opt/mdmix/g6-gui".into())
+        );
+    }
+
     /// Every system's own entry reads back as this program's, and says `--tray`.
     #[test]
     fn what_is_written_reads_back_as_ours() {

@@ -104,7 +104,7 @@ The release DMG isn't signed or notarized, so macOS blocks it at first; the rele
 **Linux**: the AppImage (`tools/release-appimage.sh` builds it) is one file: make it executable and start it.
 On its first start it adds mdmix to your launcher (`~/.local/share/applications/g6-gui.desktop` and its icon, running
 the AppImage where it is; moved or updated, it writes it again); `mdmix-<version>-linux-x86_64.AppImage
---remove-launcher` takes it away. `ln -s` the AppImage to a file named `g6` on your PATH for the command line (or start
+--remove-launcher` takes it away (turn off "Start at sign-in" in Settings before you delete the AppImage). `ln -s` the AppImage to a file named `g6` on your PATH for the command line (or start
 it with `--cli` first). Your user needs a udev rule to open the G6, once: the AppImage can't install it, so follow
 `INSTALL-udev.txt` next to it (the rule is `50-soundblaster-x-g6.rules`). The tar.gz (`tools/release-linux.sh`) has the
 two programs, the rule, and the launcher entry and icon. See [doc/linux.md](doc/linux.md).

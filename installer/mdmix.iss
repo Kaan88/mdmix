@@ -114,6 +114,8 @@ Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait pos
 
 [Code]
 const RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+// Where Task Manager's Startup apps keeps that the user turned a Run value off (its first byte is odd).
+const ApprovedKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
 
 // True if the HKCU Run value "mdmix G6" starts Exe (the path in quotes, compared case-insensitively).
 function RunValueIsOurs(const Exe: String): Boolean;
@@ -134,12 +136,33 @@ begin
   Result := CompareText(V, Exe) = 0;
 end;
 
-// Deletes the Run value, set by Setup or by the app's own setting, if it starts this install's exe.
-procedure RemoveOurRunValue;
+// True if the user turned the Run value off in Task Manager.
+function RunValueTurnedOff: Boolean;
+var Data: AnsiString;
+begin
+  Result := RegQueryBinaryValue(HKEY_CURRENT_USER, ApprovedKey, '{#RunValue}', Data);
+  if Result then Result := Length(Data) > 0;
+  if Result then Result := Ord(Data[1]) mod 2 = 1;
+end;
+
+// Forgets what Task Manager kept about the Run value, while that value starts this install's exe.
+procedure ForgetOurApproval;
 begin
   if RunValueIsOurs(ExpandConstant('{app}\{#AppExe}')) then
+    if RegValueExists(HKEY_CURRENT_USER, ApprovedKey, '{#RunValue}') then
+      if not RegDeleteValue(HKEY_CURRENT_USER, ApprovedKey, '{#RunValue}') then
+        Log('Could not delete the StartupApproved value {#RunValue}');
+end;
+
+// Deletes the Run value, set by Setup or by the app's own setting, if it starts this install's exe, and Task
+// Manager's note about it.
+procedure RemoveOurRunValue;
+begin
+  if RunValueIsOurs(ExpandConstant('{app}\{#AppExe}')) then begin
+    ForgetOurApproval;
     if not RegDeleteValue(HKEY_CURRENT_USER, RunKey, '{#RunValue}') then
       Log('Could not delete the Run value {#RunValue}');
+  end;
 end;
 
 // A running tray app holds g6-gui.exe open: ask the user to quit it first. Silent: abort and log.
@@ -159,12 +182,15 @@ begin
   end;
 end;
 
-// Upgrade: if the app's own setting (or an earlier Setup) has mdmix starting with Windows, keep the task ticked.
+// Upgrade: if the app's own setting (or an earlier Setup) has mdmix starting with Windows, keep the task ticked; if
+// the user turned that off in Task Manager since, untick it, or the upgrade would turn it on again.
 procedure InitializeWizard;
 begin
   if WizardForm.PrevAppDir <> '' then
-    if RunValueIsOurs(AddBackslash(WizardForm.PrevAppDir) + '{#AppExe}') then
-      WizardSelectTasks('autostart');
+    if RunValueIsOurs(AddBackslash(WizardForm.PrevAppDir) + '{#AppExe}') then begin
+      if RunValueTurnedOff then WizardSelectTasks('!autostart')
+      else WizardSelectTasks('autostart');
+    end;
 end;
 
 // PATH: the user's PATH (HKCU\Environment) in a per-user install, the machine PATH in an all-users one.
@@ -318,7 +344,8 @@ begin
       DropOldPath(ExpandConstant('{app}'));
       SetPathRecord('');
     end else UpdatePath(ExpandConstant('{app}'));
-    if not WizardIsTaskSelected('autostart') then RemoveOurRunValue;
+    // Ticked, the Run value is written already; a "turned off" from before must not outlive that choice.
+    if WizardIsTaskSelected('autostart') then ForgetOurApproval else RemoveOurRunValue;
   end;
 end;
 
