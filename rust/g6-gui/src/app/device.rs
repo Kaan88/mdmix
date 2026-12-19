@@ -31,11 +31,35 @@ impl App {
 
     pub(super) fn read_done(&mut self, r: ReadResult) {
         // The writes of the turn are settled against its read; a read the user asked for says how it went.
+        let now = Instant::now();
         let read_ok = r.status.is_ok();
         let ended = r.effect_ended.clone();
         let may_end = r.may_end_effect();
-        if let Some(t) = self.desk.reconcile(&mut self.model, r, Instant::now()) {
+        // The worker's missing-device result means USB absence. Other errors may just be a failed status query.
+        let present = match &r.status {
+            Ok(_) => Some(true),
+            Err(e) if e == "No G6 could be found. Is it connected to this computer?" => Some(false),
+            Err(_) => None,
+        };
+        let mut observed = crate::notices::Observation {
+            present: (!r.more).then_some(present).flatten(),
+            output_pending: self.desk.pending.contains_key(&Setting::Output),
+            output_sent: r
+                .writes
+                .iter()
+                .any(|w| w.setting == Setting::Output && w.result.is_ok()),
+            effect_failed: ended.is_some() && self.model.effect.is_some(),
+            ..Default::default()
+        };
+        if let Some(t) = self.desk.reconcile(&mut self.model, r, now) {
             self.say(t);
+        }
+        // The desk discards suspect output read-backs. The heard status also excludes any cached value.
+        if read_ok {
+            observed.output = crate::facts::output_of(&self.model.heard);
+        }
+        for notice in self.notices.observe(now, self.allows_notices(), observed) {
+            self.send_notice(notice);
         }
         // An effect the worker stopped by itself (a frame failed: the G6 went away), or one whose G6 is now away,
         // is gone from the window too. The worker is told to stop whenever the window drops the effect: a read can

@@ -62,6 +62,7 @@ use crate::worker::{Cmd, Peak, ReadResult, Worker};
 
 mod device;
 mod keyboard;
+mod notifications;
 mod pointer;
 mod profiles;
 mod settings;
@@ -155,6 +156,8 @@ pub enum UserEvent {
     Read(Box<ReadResult>),
     /// The system's wish for less motion may have changed (`platform::watch_motion_reduced`).
     Motion,
+    /// A click on an active desktop notification.
+    NoticeClicked(std::sync::Weak<()>),
     /// The live playback meter's thread: it opened the endpoint's meter, a reading, or no meter at all.
     Levels(MeterEvent),
     /// A test sound's thread is done: what to say.
@@ -372,6 +375,8 @@ struct App {
     dialog: Option<Form>,
     /// The write path: what was asked for and not read back yet, the drag's throttle, Undo.
     desk: Desk,
+    notices: crate::notices::Notices,
+    notification_delivery: notifications::Delivery,
     /// The slider in hand, which has the pointer until it is let go.
     capture: Option<Capture>,
     /// What the keyboard has: a slider (a press on it or Tab gives it, and the arrow keys then move it) or a button
@@ -447,6 +452,8 @@ impl App {
             // The last status read is on screen at once, inert, until this run's first read replaces it.
             model: cached.map_or_else(Model::starting, |c| Model::cached(c.status, c.mixer)),
             worker,
+            notices: Default::default(),
+            notification_delivery: Default::default(),
             window: None,
             surface: None,
             #[cfg(target_os = "linux")]
@@ -848,6 +855,7 @@ impl App {
         if std::mem::replace(&mut self.torn_down, true) {
             return;
         }
+        self.notification_delivery.clear();
         // A speaker test still playing stops with the window.
         self.sound_stop
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1148,6 +1156,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Read(r) => self.read_done(*r),
+            UserEvent::NoticeClicked(session) => self.notification_clicked(session),
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             UserEvent::Tray(e) => self.tray_event(event_loop, e),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1332,6 +1341,13 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        let allowed = self.allows_notices();
+        if !allowed {
+            self.notification_delivery.foreground();
+        }
+        if let Some(notice) = self.notices.settle(now, allowed) {
+            self.send_notice(notice);
+        }
         // A dragged slider's value that waited out the throttle goes now.
         if let Some(cmd) = self.desk.tick(&self.model, now) {
             self.send_ticked(cmd);
@@ -1365,6 +1381,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.deadline,
             self.desk.due(),
             self.desk.settle_due(),
+            self.notices.deadline(),
             self.fx.toasts.deadline(),
             self.fx.tip.deadline(),
             meter_wake,

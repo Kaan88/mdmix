@@ -39,6 +39,7 @@ mod kit;
 mod levels;
 mod log;
 mod model;
+mod notices;
 mod os;
 mod pages;
 mod pick;

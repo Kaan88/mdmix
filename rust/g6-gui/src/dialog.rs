@@ -25,6 +25,7 @@ pub const TRAY: u32 = 21;
 pub const CLOSE_TRAY: u32 = 22;
 pub const MIN_TRAY: u32 = 23;
 pub const START_MIN: u32 = 24;
+pub const NOTIFICATIONS: u32 = 25;
 
 const OFF_ON: [&str; 2] = ["Off", "On"];
 
@@ -249,6 +250,12 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
             .help(words.min_help),
         )),
     ]);
+    if model.os.notifications {
+        items.push(Item::new(
+            Row::toggle(NOTIFICATIONS, "Desktop notifications", prefs.notifications)
+                .help("Show G6 output and connection changes and lighting errors while the window is in the tray or minimized."),
+        ));
+    }
     let desktop = Page::new(words.page, items);
     // The desktop page only where its options work.
     if model.os.desktop_page {
@@ -320,7 +327,7 @@ mod tests {
         assert_eq!(f.page_of(PROFILE_LOAD), Some(2));
         assert_eq!(f.page_of(AUTOSTART), Some(3));
         assert_eq!(f.page_of(TRAY), Some(3));
-        for id in [CLOSE_TRAY, MIN_TRAY, START_MIN] {
+        for id in [CLOSE_TRAY, MIN_TRAY, START_MIN, NOTIFICATIONS] {
             assert_eq!(f.page_of(id), Some(3));
         }
         // Windows offers the backdrop.
@@ -332,7 +339,7 @@ mod tests {
             f.page_names(),
             ["Appearance", "Device", "Profiles", "macOS"]
         );
-        for id in [AUTOSTART, START_MIN] {
+        for id in [AUTOSTART, START_MIN, NOTIFICATIONS] {
             assert_eq!(f.page_of(id), None);
         }
         for id in [TRAY, CLOSE_TRAY, MIN_TRAY] {
@@ -346,7 +353,14 @@ mod tests {
             f.page_names(),
             ["Appearance", "Device", "Profiles", "Desktop"]
         );
-        for id in [AUTOSTART, START_MIN, TRAY, CLOSE_TRAY, MIN_TRAY] {
+        for id in [
+            AUTOSTART,
+            START_MIN,
+            TRAY,
+            CLOSE_TRAY,
+            MIN_TRAY,
+            NOTIFICATIONS,
+        ] {
             assert_eq!(f.page_of(id), Some(3));
         }
         // Without its desktop options the dialog has no page for them; Profiles stays.

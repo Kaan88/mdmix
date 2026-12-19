@@ -95,6 +95,7 @@ pub struct Prefs {
     /// The notification-area icon is on: closing the window hides it there and the app (and a running lighting
     /// effect) keeps going until Quit.
     pub tray: bool,
+    pub notifications: bool,
     /// With the icon on, closing the window hides it in the notification area (off: closing quits).
     pub close_to_tray: bool,
     /// With the icon on, minimizing the window hides it in the notification area instead of the taskbar.
@@ -118,6 +119,7 @@ impl Default for Prefs {
             pos: None,
             maximized: false,
             tray: false,
+            notifications: false,
             close_to_tray: true,
             minimize_to_tray: false,
             start_minimized: true,
@@ -164,6 +166,7 @@ impl Prefs {
                 "y" => y = v.parse().ok(),
                 "maximized" => p.maximized = v == "true",
                 "tray" => p.tray = v == "true",
+                "notifications" => p.notifications = v == "true",
                 "close_to_tray" => p.close_to_tray = v != "false",
                 "minimize_to_tray" => p.minimize_to_tray = v == "true",
                 "start_minimized" => p.start_minimized = v != "false",
@@ -217,6 +220,9 @@ impl Prefs {
         }
         if self.tray {
             w.line("tray", "true");
+        }
+        if self.notifications {
+            w.line("notifications", "true");
         }
         if !self.close_to_tray {
             w.line("close_to_tray", "false");
@@ -343,6 +349,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn desktop_notifications_require_an_explicit_true() {
+        assert!(!Prefs::parse("").notifications);
+        assert!(!Prefs::parse("[g6-gui]\nnotifications=unknown\n").notifications);
+        let prefs = Prefs {
+            notifications: true,
+            ..Prefs::default()
+        };
+        assert!(Prefs::parse(&prefs.to_text()).notifications);
+    }
+
+    #[test]
     fn a_saved_backdrop_off_beats_the_default() {
         assert_eq!(Prefs::default().backdrop, Backdrop::Mica);
         assert_eq!(
@@ -367,6 +384,7 @@ backdrop=off
             pos: Some((-1200, 40)),
             maximized: true,
             tray: true,
+            notifications: true,
             close_to_tray: false,
             minimize_to_tray: true,
             start_minimized: false,
