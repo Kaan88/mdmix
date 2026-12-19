@@ -233,7 +233,7 @@ way).
 |---|---|---|
 | client (Wayland) | every compositor while the corners are rounded (`Auto`, KDE included); `MD_SHADOW=client` | the margin round the content carries the shadow; rounded corners; margin 0 (square) while maximised, fullscreen or tiled |
 | kwin | KDE Wayland with square corners, or `MD_SHADOW=kwin` | KWin draws the shadow outside the window; square |
-| client-x11 | X11 and Xwayland only with `MD_SHADOW=client` | ARGB window with `_GTK_FRAME_EXTENTS`; rounded; the margin stays when maximised (off screen) and when tiled (over the neighbour: the toolkit's known X11 limit) |
+| client-x11 | X11 and Xwayland only with `MD_SHADOW=client` | ARGB window with `_GTK_FRAME_EXTENTS`; rounded; the margin stays when maximised or tiled, cleared to transparent and taking no input (so no shadow over the neighbour), with square corners |
 | none | X11 by default, no compositor, `MD_SHADOW=none`, `MDSHARED_NO_SHADOW=1` | the window as before |
 
 `MDSHARED_SHADOW_LOG=1` logs the route taken.
