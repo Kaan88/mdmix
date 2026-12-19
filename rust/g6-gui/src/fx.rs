@@ -17,7 +17,9 @@ use mdshared_ui::settings::pages::Form;
 use mdshared_ui::tooltip::Tooltip;
 
 use crate::desk::Toast;
+use crate::intent::Setting;
 use crate::kit::Hit;
+use crate::model::Model;
 use crate::pick::ColourPick;
 
 /// The new page rises into place from this far below, in logical px (WinUI's entrance moves a page about this far).

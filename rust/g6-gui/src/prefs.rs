@@ -382,6 +382,8 @@ backdrop=off
             close_to_tray: false,
             minimize_to_tray: true,
             start_minimized: false,
+            check_updates: false,
+            update_checked: 123,
             effect: Some(SavedEffect {
                 effect: Effect::Pulsate,
                 period: 1.5,

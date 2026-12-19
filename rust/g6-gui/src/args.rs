@@ -124,6 +124,7 @@ impl ShotArgs {
                 0 => "dialog-appearance-",
                 1 => "dialog-device-",
                 2 => "dialog-profiles-",
+                usize::MAX => "dialog-updates-",
                 _ => "dialog-windows-",
             };
         }

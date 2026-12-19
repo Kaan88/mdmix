@@ -106,7 +106,7 @@ fn main() -> ExitCode {
         }
         Ok(Mode::RemoveLauncher) => remove_launcher(),
         Ok(Mode::Run { page, tray }) => {
-            let restarted = mdshared_app::relaunch::is_restart(argv.into_iter());
+            let restarted = mdshared_app::relaunch::is_restart(argv);
             let code = app::run(page, tray, restarted);
             if code != 0 {
                 log::append(&format!("the window ended with exit code {code}"));

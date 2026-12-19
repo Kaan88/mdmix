@@ -8,12 +8,18 @@ use crate::kit::{Env, Focus, Hit, Job};
 
 pub const CHECK_UPDATES: u32 = 31;
 pub const CHECK_NOW: u32 = 32;
+const VERSION_ROW: u32 = 33;
 
 pub fn settings(enabled: bool, last: &str) -> Page {
     Page::new(
         "Updates",
         vec![
-            Item::new(Row::header(format!("mdmix {VERSION}"))),
+            Item::new(Row::text(
+                VERSION_ROW,
+                "Version",
+                format!("mdmix {VERSION}"),
+            ))
+            .disabled(""),
             Item::new(Row::toggle(CHECK_UPDATES, "Check for updates", enabled)),
             Item::new(Row::action(CHECK_NOW, last, "Check now")),
         ],

@@ -119,7 +119,7 @@ impl Installation {
     fn install_windows(&self, offer: &Offer, fetch: Fetch<'_>) -> Result<(), InstallError> {
         let held = std::cell::RefCell::new(None);
         if let Some(companion) = &self.companion {
-            windows::reserve_companion(companion)?;
+            drop(windows::reserve_companion(companion)?);
         } else if windows::has_companion(&self.target) {
             return Err(InstallError::InstallationChanged);
         }
@@ -149,19 +149,22 @@ fn unavailable(platform: Option<Platform>, blocker: Option<Blocker>, image: bool
     match platform {
         Some(Platform::WindowsX64) => "Run an installed copy or extract the Windows zip to update.",
         Some(Platform::MacArm64 | Platform::MacX64) => match blocker {
-            Some(Blocker::Translocated | Blocker::ReadOnlyVolume) => {
-                "Copy mdmix to Applications and open it from there."
+            Some(Blocker::Translocated) => {
+                "Move mdmix to Applications because macOS is running it from a temporary location."
+            }
+            Some(Blocker::ReadOnlyVolume) => {
+                "Copy mdmix to Applications because this copy is on a read-only disk."
             }
             Some(Blocker::FolderNotWritable) => {
                 "This folder is protected. Replace mdmix from the DMG."
             }
-            None => "Open mdmix from its app bundle to update.",
+            _ => "Open mdmix from its app bundle to update.",
         },
         Some(Platform::LinuxX64) if image => {
             "This AppImage or its folder cannot be updated in place."
         }
         Some(Platform::LinuxX64) => {
-            "This copy needs a manual update. An AppImage can update in place."
+            "This copy needs a manual update because it runs outside an AppImage."
         }
         None => "This platform needs a manual update.",
     }
@@ -180,7 +183,7 @@ pub fn install_error(error: &InstallError) -> &'static str {
         {
             "The download did not match the release. Try again in a moment."
         }
-        InstallError::Failed(_) => {
+        _ => {
             "Could not download or replace the update. Check your connection and close any running g6 command."
         }
     }
@@ -236,7 +239,7 @@ impl State {
     }
 
     pub fn due(&mut self, now: Instant, enabled: bool, last: u64, wall: u64) -> bool {
-        if !self.deadline(enabled).is_some_and(|at| now >= at) {
+        if self.deadline(enabled).is_none_or(|at| now < at) {
             return false;
         }
         // check_due at this toolkit pin opts in to each launch. Add the daily interval
