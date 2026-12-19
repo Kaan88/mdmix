@@ -67,6 +67,7 @@ mod settings;
 #[cfg(target_os = "linux")]
 mod shadow;
 mod tray;
+mod updates;
 
 /// What the pointer holds a setting by.
 enum Grip {
@@ -150,6 +151,7 @@ fn tone_slider(s: Setting, shown: Val, m: &crate::model::Model) -> Option<Slider
 
 /// What wakes the loop from another thread (or from the toolkit's watchers).
 pub enum UserEvent {
+    Update(Box<updates::Event>),
     // Boxed: a read is much larger than the motion notice, and the queue hands it over once.
     Read(Box<ReadResult>),
     /// The system's wish for less motion may have changed (`platform::watch_motion_reduced`).
@@ -213,7 +215,7 @@ pub const LAUNCHER: g6_osaudio::desktop::xdg::launcher::Spec =
         version: env!("CARGO_PKG_VERSION"),
     };
 
-pub fn run(page: Option<Page>, tray: bool) -> i32 {
+pub fn run(page: Option<Page>, tray: bool, restarted: bool) -> i32 {
     // Linux: the launcher entry and icon, so the taskbar shows the app's icon (written when missing or out of date).
     #[cfg(target_os = "linux")]
     if let Ok(exe) = crate::program_path() {
@@ -271,13 +273,14 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     });
     // The meter's own thread opens the endpoint's meter when the Mixer page needs it: never the HID worker, never the
     // UI thread (see `g6_osaudio::OutputMeter`). It leaves every reading in `peak` for the Music effect.
-    let levels = LevelsHandle::start(meter_proxy, peak);
+    let levels = LevelsHandle::start(meter_proxy, peak.clone());
     let mut prefs = Prefs::load();
     if let Some(p) = page {
         prefs.page = p;
     }
     let mut app = App::new(prefs, worker, levels, cache::load());
     app.jobs = Some(job_proxy);
+    app.update_peak = peak;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         app.handovers = handovers;
@@ -292,7 +295,11 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
         // Only an app bundle can open at login.
         app.model.os.autostart = app.bundled;
     }
-    app.start_hidden = app.prefs.starts_hidden(tray) && app.may_hide();
+    app.start_hidden = (if restarted {
+        tray
+    } else {
+        app.prefs.starts_hidden(tray)
+    }) && app.may_hide();
     // On macOS the menu-bar item is made on the running loop's thread (AppKit's rule), when the window is.
     if tray || app.prefs.tray {
         if cfg!(target_os = "macos") {
@@ -308,16 +315,45 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
         }
     }
     // The first read starts at once, before the window exists: the window opens while it runs.
+    #[cfg(windows)]
+    let owns_instance = app
+        .instance
+        .as_ref()
+        .is_some_and(mdshared_app::single_mutex::Guard::held);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let owns_instance = instance.is_some();
+    app.start_updates(owns_instance);
     app.ask_read(false);
     if let Err(e) = event_loop.run_app(&mut app) {
         crate::log::report(&e.to_string());
         return 1;
     }
     // A window or surface that could not be made ended the loop without an error of its own.
-    i32::from(app.failed)
+    let failed = app.failed;
+    let restart = app.restart.take();
+    drop(app);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    drop(instance);
+    if let Some((target, hidden)) = restart {
+        let mut command = mdshared_app::relaunch::command(&target);
+        if hidden {
+            command.arg("--tray");
+        }
+        if let Err(error) = command.spawn() {
+            crate::log::report(&format!(
+                "Update installed. Open mdmix again to start it: {error}"
+            ));
+            return 1;
+        }
+    }
+    i32::from(failed)
 }
 
 struct App {
+    updates: crate::update::State,
+    installation: Result<crate::update::Installation, &'static str>,
+    restart: Option<(std::path::PathBuf, bool)>,
+    update_peak: Peak,
     /// Set when the window or its surface could not be made: `run` then returns non-zero.
     failed: bool,
     prefs: Prefs,
@@ -436,6 +472,10 @@ struct App {
 impl App {
     fn new(prefs: Prefs, worker: Worker, levels: LevelsHandle, cached: Option<Cached>) -> App {
         App {
+            updates: crate::update::State::new(Instant::now()),
+            installation: Err("This copy needs a manual update."),
+            restart: None,
+            update_peak: Peak::default(),
             failed: false,
             page: prefs.page,
             resume: prefs.effect,
@@ -714,7 +754,10 @@ impl App {
         };
         // The pending values are drawn over the device's until their read-back comes.
         let shown = self.desk.shown(&self.model);
+        let update_bar =
+            crate::update::view::bar(&self.updates, self.installation.as_ref().err().copied());
         let input = FrameIn {
+            update: update_bar.as_ref(),
             gear: self.gear,
             model: &shown,
             pal,
@@ -850,6 +893,9 @@ impl App {
     }
 
     fn quit(&mut self, event_loop: &ActiveEventLoop) {
+        if self.updates.busy() {
+            return;
+        }
         self.tear_down();
         event_loop.exit();
     }
@@ -1118,7 +1164,9 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            UserEvent::Read(r) => self.read_done(*r),
+            UserEvent::Update(event) => self.update_event(event_loop, *event),
+            UserEvent::Read(r) if !self.updates.busy() => self.read_done(*r),
+            UserEvent::Read(_) => {}
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             UserEvent::Tray(e) => self.tray_event(event_loop, e),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1175,6 +1223,14 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if self.updates.busy()
+            && matches!(
+                event,
+                WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. }
+            )
+        {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => self.close_or_hide(event_loop),
             WindowEvent::RedrawRequested => self.draw(),
@@ -1315,6 +1371,12 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        let update_wake = self.update_tick(now);
+        if self.updates.busy() {
+            event_loop
+                .set_control_flow(update_wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+            return;
+        }
         // A dragged slider's value that waited out the throttle goes now.
         if let Some(cmd) = self.desk.tick(&self.model, now) {
             self.send_ticked(cmd);
@@ -1345,6 +1407,7 @@ impl ApplicationHandler<UserEvent> for App {
             None
         };
         let due = [
+            update_wake,
             self.deadline,
             self.desk.due(),
             self.desk.settle_due(),

@@ -67,6 +67,7 @@ fn render_model(
     let mut gfx = Gfx::new();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
     let input = FrameIn {
+        update: None,
         gear: None,
         model,
         pal,
@@ -101,6 +102,7 @@ fn the_back_button_fits_beside_the_title_at_the_narrowest_window() {
             let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
             let meters = Meters::none();
             let input = FrameIn {
+                update: None,
                 gear: None,
                 model: &model,
                 pal,
@@ -313,10 +315,12 @@ fn frame_pixels(at: Option<(f32, f32)>, dialog: bool) -> Vec<u8> {
     let size = (1100.0, 720.0);
     let mut bmp = Bitmap::new(1100, 720);
     let mut gfx = Gfx::new();
-    let mut form = dialog.then(|| crate::dialog::form_at(&prefs, &model, 0));
+    let mut form =
+        dialog.then(|| crate::dialog::form_at(&prefs, &model, 0, crate::update::UNCHECKED));
     let meters = Meters::none();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
     let input = FrameIn {
+        update: None,
         gear: None,
         model: &model,
         pal: LIGHT,
@@ -416,6 +420,7 @@ impl Rig {
         self.fx.anim.begin_frame(now);
         let meters = Meters::none();
         let input = FrameIn {
+            update: None,
             gear: None,
             model: &self.model,
             pal: LIGHT,

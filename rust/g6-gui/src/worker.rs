@@ -915,6 +915,7 @@ impl Worker {
                     healer: g6_osaudio::clock::Healer::default(),
                 };
                 run(&mut dev, &rx, &peak, &mut deliver);
+                drop(dev);
                 let _ = done_tx.send(());
             });
         if let Err(e) = spawned {
@@ -943,6 +944,23 @@ impl Worker {
     /// Hands a command to the worker. False when the worker is gone.
     pub fn ask(&self, cmd: Cmd) -> bool {
         self.tx.as_ref().is_some_and(|tx| tx.send(cmd).is_ok())
+    }
+
+    /// Let accepted writes finish, including a switch's temporary mute, and run the normal
+    /// hang-up path to restore the lighting colour. The updater waits for this worker to finish.
+    pub fn drain_for_update(&mut self) {
+        self.tx = None;
+    }
+
+    pub fn update_drained(&mut self) -> bool {
+        use mpsc::TryRecvError;
+        if let Some(done) = &self.done
+            && matches!(done.try_recv(), Err(TryRecvError::Empty))
+        {
+            return false;
+        }
+        self.done = None;
+        true
     }
 
     /// Hangs up on the worker as the window closes. A running effect puts its `restore` colour back first; this

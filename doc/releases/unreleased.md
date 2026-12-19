@@ -16,5 +16,7 @@ Changes since 0.7.0 (not released yet).
   - macOS releases include a universal zip of the ad-hoc signed app alongside the DMG.
   - Linux releases build the AppImage in CI with a glibc 2.31 baseline. Both ways to run the CLI
     still work, through a link named `g6` or by passing `--cli` first.
-  - Release manifests list the update downloads and their hashes. The app's update check and
-    install controls are follow-up work. See [the release contract](../update.md).
+  - Release manifests list the update downloads and their hashes. See [the release contract](../update.md).
+- **Updates.** mdmix checks shortly after launch and about daily, even in the tray. Settings → Updates shows the app
+  version, the automatic-check switch and Check now. The update bar lets you install, defer the release until the
+  next start, or read the release notes. Copies that need a manual update link to the download page.

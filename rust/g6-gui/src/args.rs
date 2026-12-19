@@ -23,9 +23,9 @@ USAGE
                                                      reading: before the first read; cached: the last status, inert
         --backdrop <off|mica|acrylic> the frosted chrome over a sample wallpaper (default mica, the app's default)
         --desk                       the desktop round the window, with its corners and shadow
-        --dialog <appearance|device|profiles|windows|macos> the settings dialog over the page (windows and
-                                     macos: the desktop page, in this system's words)
+        --dialog <appearance|device|profiles|windows|macos|updates> the settings dialog over the page
         --picker                     the Lighting page's colour picker open over it
+        --update <available|download|installing> sample update banner
         --menu <setting>             that dropdown open on the page that has it: smart-volume-mode, sbx-profile,
                                      eq-preset, dac-filter, mic-eq-preset, voice-morph-voice, playback-quality,
                                      recording-quality-<0-3> (the last two with their --gear)
@@ -81,6 +81,7 @@ pub struct ShotArgs {
     pub gear: Option<u8>,
     /// The dropdown whose choices are open, by its name (`dropdown`).
     pub menu: Option<String>,
+    pub update: Option<String>,
 }
 
 impl ShotArgs {
@@ -98,6 +99,7 @@ impl ShotArgs {
             desk: false,
             gear: None,
             menu: None,
+            update: None,
         }
     }
 
@@ -133,6 +135,9 @@ impl ShotArgs {
         }
         if let Some(m) = &self.menu {
             s += &format!("menu-{m}-");
+        }
+        if let Some(state) = &self.update {
+            s += &format!("update-{state}-");
         }
         s += self.page.key();
         s += if self.dark { "-dark" } else { "-light" };
@@ -190,6 +195,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             "--help" | "-h" => return Ok(Mode::Help),
             "--remove-launcher" => return Ok(Mode::RemoveLauncher),
             "--tray" => tray = true,
+            mdshared_app::relaunch::FLAG => {}
             "--page" => {
                 let v = value(&mut it, a)?;
                 page = Some(Page::from_key(&v).ok_or_else(|| format!("unknown page {v:?}"))?);
@@ -217,7 +223,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             }
             "--shots" => shots = Some(PathBuf::from(value(&mut it, a)?)),
             "--backdrop" | "--sample" | "--dialog" | "--out" | "--size" | "--scale" | "--gear"
-            | "--menu" => {
+            | "--menu" | "--update" => {
                 let v = value(&mut it, a)?;
                 let s = shot
                     .as_mut()
@@ -237,6 +243,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                             "device" => 1,
                             "profiles" => 2,
                             "windows" | "macos" => 3,
+                            "updates" => usize::MAX,
                             _ => return Err(format!("unknown dialog page {v:?}")),
                         })
                     }
@@ -254,6 +261,12 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                     "--menu" => {
                         dropdown(&v).ok_or_else(|| format!("unknown dropdown {v:?}"))?;
                         s.menu = Some(v);
+                    }
+                    "--update" => {
+                        if !matches!(v.as_str(), "available" | "download" | "installing") {
+                            return Err(format!("unknown update state {v:?}"));
+                        }
+                        s.update = Some(v);
                     }
                     "--size" => s.size = parse_size(&v)?,
                     _ => {

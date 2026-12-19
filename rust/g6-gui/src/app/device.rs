@@ -218,6 +218,7 @@ impl App {
                 }
             }
             Job::Profile(f) => self.profile_file(f),
+            Job::Update(action) => self.update_action(action),
             Job::ApplyLighting(i) => {
                 let Some(p) = self.model.saved.profiles.get(usize::from(i)).cloned() else {
                     return;
@@ -297,6 +298,9 @@ impl App {
     /// colour picker goes through here, so a picked colour stops a running effect and ends the remembered one as the
     /// Colour row's would.
     pub(super) fn intent_sent(&mut self, s: Setting, v: Val, phase: Phase) -> bool {
+        if self.updates.busy() {
+            return false;
+        }
         // An effect is not one write: the worker streams its frames, and choosing one starts or stops that stream.
         if matches!(
             s,

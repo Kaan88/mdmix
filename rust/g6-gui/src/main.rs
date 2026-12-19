@@ -48,6 +48,7 @@ mod pick;
 mod prefs;
 mod sample;
 mod shot;
+mod update;
 mod worker;
 
 use std::path::Path;
@@ -105,7 +106,8 @@ fn main() -> ExitCode {
         }
         Ok(Mode::RemoveLauncher) => remove_launcher(),
         Ok(Mode::Run { page, tray }) => {
-            let code = app::run(page, tray);
+            let restarted = mdshared_app::relaunch::is_restart(argv.into_iter());
+            let code = app::run(page, tray, restarted);
             if code != 0 {
                 log::append(&format!("the window ended with exit code {code}"));
             }

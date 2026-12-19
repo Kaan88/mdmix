@@ -7,7 +7,11 @@ impl App {
     /// The dialog's Device page shows the model, so it is rebuilt when the model changes.
     pub(super) fn sync_dialog(&mut self) {
         if let Some(f) = &mut self.dialog {
-            f.set_pages(dialog::pages(&self.prefs, &self.model));
+            f.set_pages(dialog::pages(
+                &self.prefs,
+                &self.model,
+                &self.updates.result,
+            ));
         }
     }
 
@@ -15,7 +19,12 @@ impl App {
         // A settings dialog is above the picker: the picker closes (as a cancel) rather than stay under it.
         self.close_picker(false);
         self.model.autostart = crate::autostart::state();
-        self.dialog = Some(dialog::form_at(&self.prefs, &self.model, page));
+        self.dialog = Some(dialog::form_at(
+            &self.prefs,
+            &self.model,
+            page,
+            &self.updates.result,
+        ));
         self.pressed = None;
         self.fx.menu = None;
     }
@@ -24,6 +33,7 @@ impl App {
         match out {
             Outcome::Changed { id, value } => self.apply_setting(id, &value),
             Outcome::Action(id) if id == dialog::READ => self.ask_read(true),
+            Outcome::Action(crate::update::view::CHECK_NOW) => self.check_update(true),
             Outcome::Action(id) if id == dialog::PROFILE_SAVE => {
                 self.profile_file(crate::intent::ProfileFile::Save)
             }
@@ -39,6 +49,14 @@ impl App {
 
     /// An app setting changed in the dialog. App settings only: the G6 isn't touched.
     pub(super) fn apply_setting(&mut self, id: u32, value: &Value) {
+        if id == crate::update::view::CHECK_UPDATES
+            && let Value::Bool(enabled) = value
+        {
+            self.prefs.check_updates = *enabled;
+            self.prefs.save();
+            self.redraw();
+            return;
+        }
         let Value::Choice(i) = value else { return };
         match id {
             dialog::THEME => self.prefs.theme = Theme::from_index(*i),

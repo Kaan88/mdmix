@@ -1,0 +1,110 @@
+use mdshared_ui::gfx::{Painter, Rect};
+use mdshared_ui::infobar::{self, ActionKind, InfoBar, Severity};
+use mdshared_ui::settings::Row;
+use mdshared_ui::settings::pages::{Item, Page};
+
+use super::{Action, Phase, State, VERSION};
+use crate::kit::{Env, Focus, Hit, Job};
+
+pub const CHECK_UPDATES: u32 = 31;
+pub const CHECK_NOW: u32 = 32;
+
+pub fn settings(enabled: bool, last: &str) -> Page {
+    Page::new(
+        "Updates",
+        vec![
+            Item::new(Row::header(format!("mdmix {VERSION}"))),
+            Item::new(Row::toggle(CHECK_UPDATES, "Check for updates", enabled)),
+            Item::new(Row::action(CHECK_NOW, last, "Check now")),
+        ],
+    )
+}
+
+pub fn bar(state: &State, blocker: Option<&str>) -> Option<InfoBar> {
+    let offer = state.visible_offer()?;
+    let version = &offer.version;
+    let bar = match state.phase {
+        Phase::Preparing => InfoBar::new(
+            Severity::Info,
+            "Preparing update…",
+            "Waiting for the G6 to finish.",
+        ),
+        Phase::Installing => InfoBar::new(
+            Severity::Info,
+            format!("Updating to mdmix {version}…"),
+            "mdmix will restart when the update is ready.",
+        ),
+        Phase::Ready => {
+            let title = format!("mdmix {version} is available.");
+            let mut bar = InfoBar::new(
+                if state.error.is_some() {
+                    Severity::Warning
+                } else {
+                    Severity::Info
+                },
+                title,
+                state.error.or(blocker).unwrap_or_default(),
+            );
+            if blocker.is_some() {
+                bar = bar.action_with(2, "Open the download page", ActionKind::Accent);
+            } else {
+                bar = bar
+                    .action_with(0, "Update", ActionKind::Accent)
+                    .action_with(2, "Release notes", ActionKind::Secondary);
+                bar.set_action_enabled(0, !state.checking);
+            }
+            bar.action_with(1, "Later", ActionKind::Secondary)
+        }
+    };
+    Some(bar.inline_actions(true).side_actions(true).closable(false))
+}
+
+pub fn preview(name: &str) -> Option<InfoBar> {
+    let mut state = State::new(std::time::Instant::now());
+    let offer = mdshared_app::updater::Offer {
+        version: mdshared_app::update::Version::parse("0.8.0").expect("preview version"),
+        notes: None,
+        app: mdshared_app::update::Download::new("", ""),
+        engine: None,
+        extras: Vec::new(),
+    };
+    state.checked(Ok(Some(offer)), std::time::Instant::now(), true);
+    let blocker = match name {
+        "available" => None,
+        "download" => Some(super::WINDOWS_PROTECTED),
+        "installing" => {
+            state.phase = Phase::Installing;
+            None
+        }
+        _ => return None,
+    };
+    bar(&state, blocker)
+}
+
+pub fn draw(p: &mut Painter, env: &mut Env, bar: &InfoBar, width: f32, top: f32) -> f32 {
+    let width = (width - 24.0).max(0.0);
+    let rect = Rect::new(12.0, top + 8.0, width, bar.height(p, width));
+    let mut look = infobar::Look::default();
+    for (id, r) in bar.parts(p, rect).actions {
+        let action = match id {
+            0 => Action::Install,
+            1 => Action::Later,
+            _ => Action::Releases,
+        };
+        let job = Job::Update(action);
+        let hit = Hit::Run(job);
+        let button = Some(infobar::Hit::Action(id));
+        if env.over(hit, r) {
+            look.hover = button;
+        }
+        if env.pressed == Some(hit) {
+            look.pressed = button;
+        }
+        if env.focus == Some(Focus::Run(job)) {
+            look.focused = button;
+        }
+        env.hits.add_focusable(hit, r);
+    }
+    infobar::draw_infobar_with(p, &env.pal, rect, bar, look);
+    rect.bottom() + 4.0
+}

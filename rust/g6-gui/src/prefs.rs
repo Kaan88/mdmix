@@ -101,6 +101,8 @@ pub struct Prefs {
     pub minimize_to_tray: bool,
     /// Started with Windows (`--tray`): stay in the notification area (off: open the window at sign-in).
     pub start_minimized: bool,
+    pub check_updates: bool,
+    pub update_checked: u64,
     /// The lighting effect that was running (kind and period in seconds), started again when the app opens and
     /// finds the G6. A static colour or Off clears it; closing the window or unplugging the G6 does not.
     pub effect: Option<SavedEffect>,
@@ -121,6 +123,8 @@ impl Default for Prefs {
             close_to_tray: true,
             minimize_to_tray: false,
             start_minimized: true,
+            check_updates: true,
+            update_checked: 0,
             effect: None,
         }
     }
@@ -167,6 +171,8 @@ impl Prefs {
                 "close_to_tray" => p.close_to_tray = v != "false",
                 "minimize_to_tray" => p.minimize_to_tray = v == "true",
                 "start_minimized" => p.start_minimized = v != "false",
+                "check_updates" => p.check_updates = v != "false",
+                "update_checked" => p.update_checked = v.parse().unwrap_or(0),
                 "effect" => effect = Effect::from_name(v).ok(),
                 "effect_period" => period = v.parse::<f64>().ok(),
                 "effect_colour" => colour = Some(parse_hex(v)),
@@ -226,6 +232,12 @@ impl Prefs {
         }
         if !self.start_minimized {
             w.line("start_minimized", "false");
+        }
+        if !self.check_updates {
+            w.line("check_updates", "false");
+        }
+        if self.update_checked != 0 {
+            w.line("update_checked", &self.update_checked.to_string());
         }
         if let Some(e) = self.effect {
             w.line("effect", e.effect.name());

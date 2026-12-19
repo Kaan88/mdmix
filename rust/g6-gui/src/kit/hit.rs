@@ -72,6 +72,7 @@ pub enum Job {
     DeleteLighting(u8),
     /// Save the settings to a file, or load them from one: `g6 --profile-save` / `--profile-load`.
     Profile(crate::intent::ProfileFile),
+    Update(crate::update::Action),
 }
 
 /// [`Job::SpeakerTest`] on every speaker of the setup.

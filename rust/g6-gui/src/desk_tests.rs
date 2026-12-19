@@ -1208,6 +1208,7 @@ fn draw_page_gear(m: &Model, page: Page, fx: &mut Fx, gear: Option<u8>) -> Frame
     let meters = Meters::none();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
     let input = FrameIn {
+        update: None,
         gear,
         model: m,
         pal: mdshared_ui::theme::LIGHT,

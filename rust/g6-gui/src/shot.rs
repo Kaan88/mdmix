@@ -47,9 +47,14 @@ pub fn render(args: &ShotArgs) -> Result<Bitmap, String> {
     );
     let mut gfx = Gfx::new();
     let mut fx = Fx::still();
-    let mut form = args
-        .dialog
-        .map(|page| dialog::form_at(&prefs, &model, page));
+    let mut form = args.dialog.map(|page| {
+        let page = if page == usize::MAX {
+            3 + usize::from(model.os.desktop_page)
+        } else {
+            page
+        };
+        dialog::form_at(&prefs, &model, page, crate::update::UNCHECKED)
+    });
     // No audio runs in a shot. The busy sample shows the meter at fixed readings at fixed instants (a held peak and
     // a quieter level), so the picture is the same every time; the live and away samples have no source and say
     // "no meter", as the window does when the endpoint's meter can't be opened.
@@ -58,7 +63,12 @@ pub fn render(args: &ShotArgs) -> Result<Bitmap, String> {
         Sample::Busy => Meters::busy(now),
         Sample::Live | Sample::Away | Sample::Reading | Sample::Cached => Meters::none(),
     };
+    let update = args
+        .update
+        .as_deref()
+        .and_then(crate::update::view::preview);
     let input = FrameIn {
+        update: update.as_ref(),
         gear: args.gear,
         model: &model,
         pal,

@@ -876,3 +876,11 @@ G5, for `Hit::Slide` and `travel_rect` (they take the cut region as the slider's
 
 **Deferred design items:** #25 keyboard access, #26 the greyed-out device info in Settings, #27 the Mixer at the
 smallest window (760 x 600).
+
+## In-app updates
+
+Settings → Updates holds the app version, automatic checks and Check now. The update banner sits below the title
+row and above the page and sidebar. It uses the toolkit's InfoBar with the same keyboard focus handling as the
+page's buttons. `--shot playback light --size 760x600 --update available` renders it without a window or device.
+`download` and `installing` show the manual-download and busy states. See [Updates](update.md) for the release
+contract and the order in which the device worker, installer and restart run.

@@ -358,6 +358,7 @@ fn draw_scrolled(app: &mut App, scroll: f32) {
     let mut gfx = Gfx::new();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
     let input = FrameIn {
+        update: None,
         gear: None,
         model: &shown,
         pal,
@@ -1014,7 +1015,12 @@ fn a_press_in_the_dialog_the_window_lost_does_not_act_on_a_later_release() {
     // Where a whole click in the dialog changes something.
     let hot = {
         let (mut app, _) = test_app();
-        app.dialog = Some(dialog::form_at(&app.prefs, &app.model, 0));
+        app.dialog = Some(dialog::form_at(
+            &app.prefs,
+            &app.model,
+            0,
+            crate::update::UNCHECKED,
+        ));
         draw_now(&mut app);
         let f = app.dialog.as_mut().unwrap();
         (0..1100)
@@ -1027,7 +1033,12 @@ fn a_press_in_the_dialog_the_window_lost_does_not_act_on_a_later_release() {
             .expect("a control in the dialog")
     };
     let (mut app, _) = test_app();
-    app.dialog = Some(dialog::form_at(&app.prefs, &app.model, 0));
+    app.dialog = Some(dialog::form_at(
+        &app.prefs,
+        &app.model,
+        0,
+        crate::update::UNCHECKED,
+    ));
     draw_now(&mut app);
     app.pressed_at(hot.0, hot.1);
     app.focus_lost();

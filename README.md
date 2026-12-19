@@ -79,6 +79,11 @@ Releases, with a Windows installer and zip, a macOS DMG, and a Linux AppImage an
 [releases page](https://github.com/Kaan88/mdmix/releases). Or build it from source with Rust 1.99 or later (`rustup`
 from [rustup.rs](https://rustup.rs)); the code is in [`rust/`](rust/).
 
+**Updates.** Settings → Updates shows the app version and the last check's result. mdmix checks shortly after launch
+and about daily while it runs, including in the tray. Turn off **Check for updates** to check by hand only.
+When an update is available, choose **Update**, **Later**, or open the release notes. An update restarts mdmix in
+the same visible or hidden state. Copies that need a manual update offer the download page.
+
 **Windows** also needs Visual Studio Build Tools (Desktop development with C++). From the repository root:
 
 ```powershell

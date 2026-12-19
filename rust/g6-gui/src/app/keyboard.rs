@@ -203,7 +203,7 @@ impl App {
         self.release_keys();
         self.focus = Some(f);
         // The sidebar's slider is beside the page: nothing to scroll.
-        if r.x >= self.view.x {
+        if r.x >= self.view.x && !matches!(f, Focus::Run(Job::Update(_))) {
             if r.y < self.view.y {
                 self.scroll_by(self.view.y - r.y + 12.0);
             } else if r.bottom() > self.view.bottom() {

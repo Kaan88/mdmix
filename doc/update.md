@@ -1,7 +1,24 @@
 # Release and update contract
 
-mdmix's release packages contain the inputs for an updater built on `mdshared_app::updater`.
-Checking, prompting, installing and restarting from the app are follow-up work.
+Settings → Updates shows the running version, the automatic-check switch and the last result
+this session. **Check now** works with automatic checks off. With the switch on, the first check
+runs shortly after launch, including hidden starts, and subsequent checks run about every 24
+hours. mdmix remembers the time of the last check. Background failures stay in the log and the
+Updates page. A manual failure says “Could not check for updates. Try again in a moment.”
+
+The banner offers **Update**, **Release notes**, and **Later**. Later defers that version
+until the next launch. A copy that needs a manual update shows **Open the download page**
+and explains why. Both browser buttons open the fixed mdmix releases page.
+
+On Update, mdmix waits for its device worker to drain accepted writes and finish the same
+lighting cleanup used on quit. It blocks new device commands while it prepares and installs.
+The guarded installer checks the release files and replaces them. A failure resumes the
+device worker and leaves the running window available. On success, mdmix saves the current
+page, window geometry and effect preferences, drops the old single-instance guard, and
+starts the updated executable, bundle or AppImage at the same installed path. A hidden
+window restarts hidden when the tray is available. The normal device read resumes the
+saved lighting effect, subject to the device's light setting. Existing sign-in entries
+keep using the installed path.
 
 ## Release assets
 
@@ -72,12 +89,14 @@ GitHub's release description. The pinned parser at `6aef65ec` is identical to th
 | Linux AppImage | Yes when the toolkit can verify the running Type 2 image and the account can replace it in its folder. Unsupported mount or runtime layouts, restricted `/proc` or write permissions can block it. Offer the new AppImage for manual replacement in that case. |
 | Linux tar.gz | Offer the tarball for manual replacement. A plain Linux executable has no AppImage to replace. |
 
-Use `updater::Guarded` from the start of the process for Windows and macOS update writes and
-cleanup. Keep the session through the download. A busy installation can be retried after the
+mdmix captures a single `updater::Guarded` session on launch and keeps it through the download.
+Startup cleanup and installed-version recording run only for an eligible primary GUI instance.
+Companion recovery is left to an explicit Update. A busy installation can be retried after the
 other copy finishes. For a changed installation, ask the user to reopen the app. On Linux
 `installed_files` uses the toolkit's runtime check, which includes resolving `AppRun` to the
 running executable. `APPIMAGE` alone is insufficient. Use the toolkit's AppImage update and
-relaunch paths so the new process starts from the image on disk.
+relaunch paths so the new process starts from the image on disk. On Windows, a running or
+locked `g6.exe` makes Update ask the user to close it before trying again.
 
 ### Inno Setup and the installed version
 
@@ -108,8 +127,8 @@ verifies bundle integrity and provides no publisher identity, Developer ID or no
 The guarded paths lock and recheck installation identity. Windows rolls back earlier swaps on a
 reported companion failure, but the two executables are replaced individually. An interruption
 between replacements can leave a mixed pair. The updater swaps macOS bundles and Linux images as
-units where the filesystem supports exchange. The toolkit may fall back to two renames where
-exchange is unavailable. None of these checks defend against arbitrary writes by the same account.
+units where the filesystem supports exchange. mdmix requires exchange on macOS. Linux follows
+the toolkit's AppImage replacement rules. These checks assume the local account is trusted.
 
 ## Local verification
 
@@ -124,11 +143,17 @@ exchange is unavailable. None of these checks defend against arbitrary writes by
 3. To smoke-test a built AppImage without the window or device, run it with `--cli --version` and
    run `--version` through a temporary link named `g6`. CI uses
    `APPIMAGE_EXTRACT_AND_RUN=1` for both and checks the exit code of an invalid CLI option.
-4. After the updater is wired, put the newer payloads on a locally trusted HTTPS test server
-   and use the writer's `--download-base https://localhost:PORT/path` to generate test manifests.
-   In a disposable install of the previous version, set the proposed `MDMIX_UPDATE_MANIFEST`
-   override to the full HTTPS URL for that platform's manifest. The toolkit honors it in debug
-   builds and in release builds only after an explicit opt-in such as a future
-   `--install-update`. Exercise the offer and verify the installed payloads and the version after
-   restart. Try a corrupt file, a protected folder and a same-version manifest. On Windows,
-   verify both binaries, Installed Apps, a later Setup run and uninstall in a disposable VM.
+4. On Windows, run `cargo test -p g6-gui a_running_copy_updates_both_executables` from `rust/`.
+   It runs a copied debug test executable from a scratch folder and supplies a manifest and
+   payloads through an in-process transport. The test checks a bad companion hash and a running
+   companion, then swaps and launches both replacements without a window or installed-apps entry.
+5. For a full HTTPS and GUI test, build an older debug version and copy it out of Cargo's
+   output into a disposable install layout (both executables on Windows, an app bundle on
+   macOS, or an AppImage on Linux). Serve a newer release's payloads over HTTPS with a
+   certificate that the system already trusts. Generate the manifests with
+   `--download-base https://HOST:PORT/path`. Set `MDMIX_UPDATE_MANIFEST` in the older debug
+   process's environment to the full URL of its platform manifest before opening that copy.
+   Use Settings → Updates → Check now, press Update, and verify the new version and window state
+   after restart. Repeat with a corrupt payload, a protected folder and a same-version manifest.
+   A normal release build uses the production manifest. For Windows Installed Apps, also try
+   Setup, update, reinstall and uninstall in a disposable VM.

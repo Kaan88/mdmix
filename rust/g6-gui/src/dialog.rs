@@ -106,7 +106,7 @@ fn program_name(program: &str) -> &str {
     parts.find(|p| p.ends_with(".app")).unwrap_or(file)
 }
 
-pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
+pub fn pages(prefs: &Prefs, model: &Model, last_update: &str) -> Vec<Page> {
     let appearance = Page::new(
         "Appearance",
         vec![Item::new(Row::choice(
@@ -251,20 +251,25 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
     ]);
     let desktop = Page::new(words.page, items);
     // The desktop page only where its options work.
+    let mut pages = vec![appearance, device, profiles];
     if model.os.desktop_page {
-        vec![appearance, device, profiles, desktop]
-    } else {
-        vec![appearance, device, profiles]
+        pages.push(desktop);
     }
+    pages.push(crate::update::view::settings(
+        prefs.check_updates,
+        last_update,
+    ));
+    pages
 }
 
+#[cfg(test)]
 pub fn form(prefs: &Prefs, model: &Model) -> Form {
-    Form::new("Settings", pages(prefs, model))
+    Form::new("Settings", pages(prefs, model, crate::update::UNCHECKED))
 }
 
 /// Opens at `page` (0 Appearance, 1 Device, 2 Profiles, 3 the desktop page).
-pub fn form_at(prefs: &Prefs, model: &Model, page: usize) -> Form {
-    let mut f = form(prefs, model);
+pub fn form_at(prefs: &Prefs, model: &Model, page: usize, last_update: &str) -> Form {
+    let mut f = Form::new("Settings", pages(prefs, model, last_update));
     f.show_page(page);
     f
 }
@@ -300,7 +305,7 @@ mod tests {
         m.os = crate::os::Os::WINDOWS;
         let mut seen = |state: Autostart| {
             m.autostart = state;
-            let pages = pages(&Prefs::default(), &m);
+            let pages = pages(&Prefs::default(), &m, crate::update::UNCHECKED);
             format!("{:?}", pages[3].items[0])
         };
         let (off, on) = (seen(Autostart::Off), seen(Autostart::Ours));
@@ -340,7 +345,7 @@ mod tests {
         let f = form(&Prefs::default(), &m);
         assert_eq!(
             f.page_names(),
-            ["Appearance", "Device", "Profiles", "Windows"]
+            ["Appearance", "Device", "Profiles", "Windows", "Updates"]
         );
         assert_eq!(f.page_of(READ), Some(1));
         assert_eq!(f.page_of(PROFILE_SAVE), Some(2));
@@ -357,7 +362,7 @@ mod tests {
         let f = form(&Prefs::default(), &m);
         assert_eq!(
             f.page_names(),
-            ["Appearance", "Device", "Profiles", "macOS"]
+            ["Appearance", "Device", "Profiles", "macOS", "Updates"]
         );
         for id in [AUTOSTART, START_MIN, TRAY, CLOSE_TRAY, MIN_TRAY] {
             assert_eq!(f.page_of(id), Some(3));
@@ -375,7 +380,7 @@ mod tests {
         let f = form(&Prefs::default(), &m);
         assert_eq!(
             f.page_names(),
-            ["Appearance", "Device", "Profiles", "Desktop"]
+            ["Appearance", "Device", "Profiles", "Desktop", "Updates"]
         );
         for id in [AUTOSTART, START_MIN, TRAY, CLOSE_TRAY, MIN_TRAY] {
             assert_eq!(f.page_of(id), Some(3));
@@ -383,7 +388,10 @@ mod tests {
         // Without its desktop options the dialog has no page for them; Profiles stays.
         m.os = crate::os::Os::OTHER;
         let f = form(&Prefs::default(), &m);
-        assert_eq!(f.page_names(), ["Appearance", "Device", "Profiles"]);
+        assert_eq!(
+            f.page_names(),
+            ["Appearance", "Device", "Profiles", "Updates"]
+        );
         assert_eq!(f.page_of(AUTOSTART), None);
         assert_eq!(f.page_of(THEME), Some(0));
     }

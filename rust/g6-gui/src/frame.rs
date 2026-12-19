@@ -68,6 +68,7 @@ pub fn tip_over(hits: &Hits, x: f32, y: f32) -> Option<Over<Rect>> {
 
 /// What a frame is drawn from.
 pub struct FrameIn<'a> {
+    pub update: Option<&'a InfoBar>,
     pub model: &'a Model,
     /// The endpoint whose gear is open (its Windows settings shown under its row).
     pub gear: Option<u8>,
@@ -132,17 +133,15 @@ pub fn draw_frame(
     p.fill(Rect::new(0.0, 0.0, w, h), pal.page);
 
     let title = Rect::new(0.0, 0.0, w, TITLE_H);
-    let main = Rect::new(
-        SIDE_W,
-        TITLE_H,
-        (w - SIDE_W).max(0.0),
-        (h - TITLE_H).max(0.0),
-    );
+    let body_y = input.update.map_or(TITLE_H, |bar| {
+        crate::update::view::draw(p, &mut env, bar, w, TITLE_H)
+    });
+    let main = Rect::new(SIDE_W, body_y, (w - SIDE_W).max(0.0), (h - body_y).max(0.0));
     let (view, max_scroll) = draw_main(p, &mut env, input, main);
     // A page switch blends the old page into the area of the page, over what it drew and under everything else.
     page.apply(env.anim, p, view);
 
-    let side = Rect::new(0.0, TITLE_H, SIDE_W, (h - TITLE_H).max(0.0));
+    let side = Rect::new(0.0, body_y, SIDE_W, (h - body_y).max(0.0));
     draw_sidebar(p, &mut env, input, side);
     // The empty title row drags the window. It goes in after the page, which is clipped to its own view anyway, and
     // before the title's own buttons, which are on top of it.
