@@ -561,6 +561,19 @@ impl App {
         self.size = shadow::content_size(self.margin(), surface);
     }
 
+    /// Whether the window manager holds the window to a size of its own (a half or a quarter of the screen), as the
+    /// shadow's route on Linux can tell; false elsewhere.
+    fn tiled(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.shadow.as_ref().is_some_and(|s| s.tiled())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     /// Linux: the shadow's margin in force, device px (0 without one, or maximized, fullscreen or tiled).
     #[cfg(target_os = "linux")]
     fn margin(&self) -> u32 {
@@ -862,7 +875,8 @@ impl App {
     /// Keeps the window's size, place and maximized state in the prefs, for the next window: at the end, and on
     /// Wayland before the window is let go to hide it in the tray (it is made again from the prefs). A minimised
     /// window reports a size of 0 or the icon's: only a normal window's size is kept, and only if it is one the window
-    /// can have. A maximized window keeps the size and place it had before, and opens maximized again.
+    /// can have. A maximized window keeps the size and place it had before, and opens maximized again; one the window
+    /// manager tiled (Linux, where the shadow's route can tell) leaves the saved ones alone too.
     pub(super) fn remember_geometry(&mut self) {
         if let Some(w) = &self.window
             && w.is_minimized() != Some(true)
@@ -872,6 +886,7 @@ impl App {
         if let Some(w) = &self.window
             && !w.is_maximized()
             && w.is_minimized() != Some(true)
+            && !self.tiled()
         {
             // The size the next start asks for: on Wayland's shadow route the content's (the surface is larger by
             // the margin, and the next start grows its request by it again), on X11's the window's (the window

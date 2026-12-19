@@ -220,7 +220,8 @@ surface, `update` on `Resized`, `ScaleFactorChanged` and `Focused`; the surface 
 (`size`, what is drawn) are two sizes, the content is copied to `content_origin` with alpha 0xFF, then
 `paint_frame` and `paint_corners`; the pointer goes through `to_content`, so the resize band outside the content is
 an edge (`window::edge_at` tests `x < EDGE`). The corners follow the "Window corners" setting (default Round). The
-saved window size is the content's.
+saved window size is the content's. A window the window manager holds to a size of its own (maximised, or tiled to a half or a
+quarter of the screen, as `Shadow::tiled` can tell on the client route) leaves the saved size alone.
 
 It needs mdshared-ui's `client-margin` (on for Linux in `g6-gui/Cargo.toml`), g6-gui's feature `client-margin`
 (default; the softbuffer call) and the `[patch.crates-io]` in `rust/Cargo.toml`: winit
