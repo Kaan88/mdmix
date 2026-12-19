@@ -16,6 +16,9 @@
 //! - **Profile:** a loaded settings profile ([`Desk::load_profile`]) is many writes at once: every value is checked
 //!   before the first goes, each is pending like a click's, and the load is said once, when the last is answered.
 //!   It leaves no Undo step, as an SBX profile or an EQ preset doesn't.
+//! - **Outside:** the G6 switched its output by something else than this window (`ReadResult::outside`: its headphone
+//!   jack, SBC). A slider in hand that belongs to the output left is let go without a write, an Undo step of that
+//!   output goes, and it is said once. Nothing is written to the G6 on its account.
 //! - **Away:** a turn whose status read fails drops every pending value; the model says the G6 is away.
 
 use std::collections::BTreeMap;
@@ -139,6 +142,9 @@ struct ProfileLoad {
     set: usize,
     not_set: usize,
 }
+
+/// What a read the user asked for says when there is nothing else to say.
+const STATUS_READ: &str = "Status read from the G6.";
 
 /// How many quiet reads a status that leaves values out gets before the kept values are left as they are.
 const REFRESH_TRIES: u8 = 3;
@@ -652,6 +658,14 @@ impl Desk {
         {
             self.output_check = Some(now + SETTLE_AT[0]);
         }
+        let was = crate::facts::output_of(&m.status).filter(|_| m.conn == Conn::Connected);
+        // A switch of our own still to be answered is said as that.
+        let outside = r.outside.filter(|o| {
+            was.is_some_and(|w| w != *o) && !self.pending.contains_key(&Setting::Output)
+        });
+        if r.outside.is_some() {
+            self.leave_output(now);
+        }
         let shown = Self::shown_on(&r);
         for w in r.writes.iter().filter(|w| w.result.is_ok()) {
             if let Some(p) = self.pending.get_mut(&w.setting)
@@ -683,6 +697,13 @@ impl Desk {
             self.clock_check = Some(now + SETTLE_AT[0]);
         }
         let (bad, good) = self.reconcile_rest(m, r, now);
+        // An Undo step of the output left would write its old value to the one in use now.
+        if was.is_some()
+            && crate::facts::output_of(&m.status) != was
+            && self.undo.is_some_and(|u| per_output(u.setting))
+        {
+            self.undo = None;
+        }
         // Another write's failure is said first, the clock's after it; neither hides the other.
         let bad = join_toasts(join_toasts(bad, follow_up), notice);
         // A switch this turn failed (or the G6 contradicted) is no longer pending: what was waiting for it goes now.
@@ -699,8 +720,29 @@ impl Desk {
             }
             None => good,
         };
+        // The G6's own switch is said over "Status read from the G6.", not over an answer to a write.
+        let good = match outside {
+            Some(o) if good.as_ref().is_none_or(|t| t.text == STATUS_READ) => Some(Toast::about(
+                Setting::Output,
+                format!("The G6 switched to {}.", o.name()),
+            )),
+            _ => good,
+        };
         // The drop is said over a confirmation (the switch's own, say), an error over both.
         bad.or(dropped).or(good)
+    }
+
+    /// The G6 left the output in use on its own: a value kept per output that a slider still holds, or that still
+    /// waits to be sent, was meant for the output left. It is not sent; what of it went out is settled as usual.
+    fn leave_output(&mut self, now: Instant) {
+        if let Some((s, _)) = self.flush.filter(|(s, _)| per_output(*s)) {
+            self.flush = None;
+            self.pending.remove(&s);
+            self.settling.remove(&s);
+        }
+        if let Some(h) = self.held.filter(|h| per_output(h.setting)) {
+            self.abandon(h.setting, now);
+        }
     }
 
     /// Drops, unjudged, every value kept per output that was sent on another output than the G6 shows, unless a
@@ -916,7 +958,7 @@ impl Desk {
         // A follow-up read carries no writes: it is here to answer the values still settling.
         self.settle_unanswered(m, now, &mut good, &mut bad);
         if r.user && bad.is_none() && good.is_none() {
-            good = Some(Toast::plain("Status read from the G6."));
+            good = Some(Toast::plain(STATUS_READ));
         }
         (bad, good)
     }
@@ -1122,7 +1164,7 @@ fn join_toasts(first: Option<Toast>, then: Option<Toast>) -> Option<Toast> {
 
 /// The settings the G6 keeps for each output on its own (`g6_proto::memory`): the SBX switches and the EQ, and the
 /// EQ preset and SBX profile, which are judged against the read of the output in use.
-fn per_output(s: Setting) -> bool {
+pub fn per_output(s: Setting) -> bool {
     matches!(
         s,
         Setting::Sbx

@@ -876,3 +876,22 @@ G5, for `Hit::Slide` and `travel_rect` (they take the cut region as the slider's
 
 **Deferred design items:** #25 keyboard access, #26 the greyed-out device info in Settings, #27 the Mixer at the
 smallest window (760 x 600).
+
+### After 0.7.0: the output switched outside the window (#31, 2026-12-20)
+
+**Built** (`watch.rs`, `worker.rs`, `desk.rs`): the G6 follows its headphone jack by itself (`doc/protocol.md`,
+"Output"), and the window only read it on a command.
+
+- The worker asks for the output alone, one query, every second when it is idle and between an effect's frames. It asks
+  once more after 300 ms when the answer differs from the last read, then reads the whole status. Nothing else polls:
+  the path comes from the last lookup, so the G6 is listed every 3 s as before. While an effect runs the query uses the
+  frames' open handle, waits at most 15 ms, and goes out only when that fits before the next frame.
+- No answer is neither a switch nor an unplug; the next query then waits 3 s. At most 20 such reads a minute.
+- A read in a turn that wrote to the G6 can show a wrong output, so it settles nothing (`watch::Known`).
+- The per-output memory hears of the switch at once (`g6_device::note_output`): the left output's entry is dropped as
+  stale. A switch made by `g6` through the same memory is told apart by its last target, and a switch of the window's
+  own that shows late keeps the entry it just made.
+- The window says "The G6 switched to Speakers.", lets go of a slider of the output left without writing, and drops
+  an Undo step of that output.
+
+**Not verified on the G6:** the polling itself. The figures (1 s, 300 ms, 15 ms) are chosen, not measured.

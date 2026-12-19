@@ -45,6 +45,7 @@ mod pick;
 mod prefs;
 mod sample;
 mod shot;
+mod watch;
 mod worker;
 
 use std::path::Path;

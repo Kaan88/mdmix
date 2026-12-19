@@ -626,12 +626,38 @@ fn a_waiting_command_goes_before_a_frame_that_is_due() {
     let late = Effector::new(cycle(), Instant::now() - Duration::from_secs(1));
     tx.send(Cmd::StopEffect { restore: true }).unwrap();
     assert!(matches!(
-        next_wake(&rx, Some(&late)),
+        next_wake(&rx, Some(&late), None),
         Wake::Cmd(Cmd::StopEffect { restore: true })
     ));
-    assert!(matches!(next_wake(&rx, Some(&late)), Wake::Frame));
+    assert!(matches!(next_wake(&rx, Some(&late), None), Wake::Frame));
     drop(tx);
-    assert!(matches!(next_wake(&rx, Some(&late)), Wake::HungUp));
+    assert!(matches!(next_wake(&rx, Some(&late), None), Wake::HungUp));
+}
+
+/// The output query goes out only where it can't make a frame late: with room for it before the next one, or once it
+/// has waited a whole interval behind frames that run late.
+#[test]
+fn a_check_during_an_effect_waits_for_room_between_frames() {
+    let (_tx, rx) = mpsc::channel::<Cmd>();
+    let now = Instant::now();
+    let mut e = Effector::new(cycle(), now - Duration::from_secs(5));
+    // a frame is due: it goes first
+    assert!(matches!(next_wake(&rx, Some(&e), Some(now)), Wake::Frame));
+    // ... unless the check has been put off for too long
+    let old = now - WATCH_EVERY;
+    assert!(matches!(next_wake(&rx, Some(&e), Some(old)), Wake::Check));
+    // the next frame is far off: there is room
+    e.start = now + Duration::from_secs(3600);
+    e.frames = 0;
+    assert!(matches!(next_wake(&rx, Some(&e), Some(now)), Wake::Check));
+    // it is closer than the query may take (the check is due only now, so not overdue)
+    let now = Instant::now();
+    e.start = now + HELD_WAIT / 3;
+    assert!(matches!(next_wake(&rx, Some(&e), Some(now)), Wake::Frame));
+    // no effect: the check is waited for
+    let at = Instant::now() + Duration::from_millis(20);
+    assert!(matches!(next_wake(&rx, None, Some(at)), Wake::Check));
+    assert!(Instant::now() >= at);
 }
 
 #[test]
@@ -1477,11 +1503,11 @@ fn a_switch_no_read_back_shows_is_not_committed_as_made() {
 #[test]
 fn a_write_for_the_output_a_switch_failed_to_reach_is_refused_in_the_next_turn() {
     let mut dev = lagging(usize::MAX);
-    let mut seen = None;
+    let mut known = Known::default();
     let mut q = Queue::default();
     q.add(output_write(Output::Headphones));
-    serve_parts_seen(&mut dev, q, &mut seen, &mut |_| {});
-    assert_eq!(seen, Some(Output::Speakers));
+    serve_parts_seen(&mut dev, q, &mut known, &mut |_| {});
+    assert_eq!(known.seen, Some(Output::Speakers));
     let mut q = Queue::default();
     q.add(Cmd::Write(Write {
         setting: Setting::Eq,
@@ -1490,7 +1516,7 @@ fn a_write_for_the_output_a_switch_failed_to_reach_is_refused_in_the_next_turn()
         on: Some(Output::Headphones),
     }));
     let mut got = Vec::new();
-    serve_parts_seen(&mut dev, q, &mut seen, &mut |r| got.push(r));
+    serve_parts_seen(&mut dev, q, &mut known, &mut |r| got.push(r));
     assert_eq!(dev.sent, [Setting::Output]);
     assert_eq!(
         got[0].writes[0].result,

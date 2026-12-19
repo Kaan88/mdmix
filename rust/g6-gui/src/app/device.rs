@@ -34,6 +34,18 @@ impl App {
         let read_ok = r.status.is_ok();
         let ended = r.effect_ended.clone();
         let may_end = r.may_end_effect();
+        // The G6 switched its output itself: a slider of the output left is out of the hand (the desk drops what it
+        // still had to send), and an open list of that output's choices closes.
+        if r.outside.is_some() {
+            if self
+                .capture
+                .as_ref()
+                .is_some_and(|c| crate::desk::per_output(c.setting))
+            {
+                self.capture = None;
+            }
+            self.fx.menu = None;
+        }
         if let Some(t) = self.desk.reconcile(&mut self.model, r, Instant::now()) {
             self.say(t);
         }
