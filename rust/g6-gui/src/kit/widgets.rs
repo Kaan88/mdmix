@@ -5,7 +5,7 @@
 //! since it knows whether Tab reaches the control.
 //!
 //! Deliberately not here: any drawing of a control's pixels. What the toolkit has no widget for lives in a module
-//! of its own ([`super::bipolar`], `crate::dial`, `crate::pages::speakers`).
+//! of its own (`crate::dial`, `crate::pages::speakers`).
 
 use mdshared_ui::controls::button::{self, Kind};
 use mdshared_ui::controls::display::{self, Axis, Badge};
@@ -136,7 +136,7 @@ pub fn slide(
 ) {
     let id = env.id_of(hit);
     let Some(frac) = frac else {
-        super::bipolar::track(p, pal, r, &unit_slider(0.0, kind.vertical));
+        slider::draw_track(p, pal, r, &unit_slider(0.0, kind.vertical));
         return;
     };
     let s = unit_slider(frac, kind.vertical);
@@ -148,7 +148,7 @@ pub fn slide(
         buffered: None,
     };
     if kind.bipolar {
-        super::bipolar::draw_animated(p, pal, env.anim, id, r, &s, look);
+        slider::draw_bipolar_animated(p, pal, env.anim, id, r, &s, look);
     } else {
         slider::draw_animated(p, pal, env.anim, id, r, &s, look);
     }

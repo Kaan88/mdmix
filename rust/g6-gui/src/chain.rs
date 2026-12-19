@@ -227,7 +227,7 @@ pub fn mic_nodes(m: &Model) -> Vec<Node> {
         "Off".into()
     };
     vec![
-        node("Mic in", "External Mic", Light::Live, None).icon(icons::MIC),
+        node("Mic in", "External Mic", Light::Live, None).icon(glyph::MIC),
         node(
             "Mic boost",
             s.mic_boost_db.map_or(DASH.into(), |d| format!("+{d} dB")),
@@ -270,7 +270,7 @@ pub fn mic_nodes(m: &Model) -> Vec<Node> {
             Light::Live,
             Some(Page::Mixer),
         )
-        .icon(icons::MIXER),
+        .icon(glyph::MIXER),
     ]
 }
 
@@ -291,7 +291,7 @@ pub fn device_nodes(m: &Model) -> Vec<Node> {
         Some(Page::Lighting),
     )
     .sw(s.rgb_enabled, pages::lighting_bind(m))
-    .icon(icons::BULB);
+    .icon(glyph::BULB);
     vec![
         light,
         node(

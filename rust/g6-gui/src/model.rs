@@ -5,6 +5,7 @@
 
 use g6_proto::effects::Effect;
 use g6_proto::status::DeviceStatus;
+use mdshared_ui::glyph;
 
 use crate::{facts, icons};
 
@@ -90,13 +91,13 @@ impl Page {
     pub fn icon(self) -> &'static str {
         match self {
             Page::Sbx => icons::SPARK,
-            Page::Equalizer => icons::WAVE,
-            Page::Playback => icons::CHIP,
-            Page::Mixer => icons::MIXER,
-            Page::Microphone => icons::MIC,
-            Page::Lighting => icons::BULB,
-            Page::Chain => icons::CHAIN,
-            Page::Profiles => mdshared_ui::glyph::SAVE,
+            Page::Equalizer => glyph::WAVE,
+            Page::Playback => glyph::CHIP,
+            Page::Mixer => glyph::MIXER,
+            Page::Microphone => glyph::MIC,
+            Page::Lighting => glyph::BULB,
+            Page::Chain => glyph::CHAIN,
+            Page::Profiles => glyph::SAVE,
         }
     }
 }
