@@ -623,15 +623,19 @@ fn music_follows_the_peak_and_fades_as_the_cli_does() {
 #[test]
 fn a_waiting_command_goes_before_a_frame_that_is_due() {
     let (tx, rx) = mpsc::channel();
+    let mut rx = Inbox::new(&rx);
     let late = Effector::new(cycle(), Instant::now() - Duration::from_secs(1));
     tx.send(Cmd::StopEffect { restore: true }).unwrap();
     assert!(matches!(
-        next_wake(&rx, Some(&late), None),
+        next_wake(&mut rx, Some(&late), None),
         Wake::Cmd(Cmd::StopEffect { restore: true })
     ));
-    assert!(matches!(next_wake(&rx, Some(&late), None), Wake::Frame));
+    assert!(matches!(next_wake(&mut rx, Some(&late), None), Wake::Frame));
     drop(tx);
-    assert!(matches!(next_wake(&rx, Some(&late), None), Wake::HungUp));
+    assert!(matches!(
+        next_wake(&mut rx, Some(&late), None),
+        Wake::HungUp
+    ));
 }
 
 /// The output query goes out only where it can't make a frame late: with room for it before the next one, or once it
@@ -639,24 +643,37 @@ fn a_waiting_command_goes_before_a_frame_that_is_due() {
 #[test]
 fn a_check_during_an_effect_waits_for_room_between_frames() {
     let (_tx, rx) = mpsc::channel::<Cmd>();
+    let mut rx = Inbox::new(&rx);
     let now = Instant::now();
     let mut e = Effector::new(cycle(), now - Duration::from_secs(5));
     // a frame is due: it goes first
-    assert!(matches!(next_wake(&rx, Some(&e), Some(now)), Wake::Frame));
+    assert!(matches!(
+        next_wake(&mut rx, Some(&e), Some(now)),
+        Wake::Frame
+    ));
     // ... unless the check has been put off for too long
     let old = now - WATCH_EVERY;
-    assert!(matches!(next_wake(&rx, Some(&e), Some(old)), Wake::Check));
+    assert!(matches!(
+        next_wake(&mut rx, Some(&e), Some(old)),
+        Wake::Check
+    ));
     // the next frame is far off: there is room
     e.start = now + Duration::from_secs(3600);
     e.frames = 0;
-    assert!(matches!(next_wake(&rx, Some(&e), Some(now)), Wake::Check));
+    assert!(matches!(
+        next_wake(&mut rx, Some(&e), Some(now)),
+        Wake::Check
+    ));
     // it is closer than the query may take (the check is due only now, so not overdue)
     let now = Instant::now();
     e.start = now + HELD_WAIT / 3;
-    assert!(matches!(next_wake(&rx, Some(&e), Some(now)), Wake::Frame));
+    assert!(matches!(
+        next_wake(&mut rx, Some(&e), Some(now)),
+        Wake::Frame
+    ));
     // no effect: the check is waited for
     let at = Instant::now() + Duration::from_millis(20);
-    assert!(matches!(next_wake(&rx, None, Some(at)), Wake::Check));
+    assert!(matches!(next_wake(&mut rx, None, Some(at)), Wake::Check));
     assert!(Instant::now() >= at);
 }
 

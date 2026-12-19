@@ -112,6 +112,7 @@ fn only_a_last_read_back_with_a_write_unsent_may_end_the_effect() {
         writes: Vec::new(),
         effect_ended: None,
         more: false,
+        mute_notice: None,
         outside: None,
     };
     assert!(r.may_end_effect(), "a plain read");
@@ -598,6 +599,7 @@ fn first_read(light: Option<bool>) -> ReadResult {
         writes: Vec::new(),
         effect_ended: None,
         more: false,
+        mute_notice: None,
         outside: None,
     }
 }
@@ -1747,5 +1749,27 @@ fn a_switch_outside_the_window_takes_an_eq_slider_out_of_the_hand() {
         app.let_go();
         let wrote = rx.try_iter().any(|c| matches!(c, Cmd::Write(_)));
         assert_eq!(wrote, !let_go, "{s:?}");
+    }
+}
+
+/// "Mute while switching output" is on from the start unless the settings file says otherwise, and a change reaches the
+/// worker at once.
+#[test]
+fn muting_while_switching_follows_the_settings() {
+    for on in [true, false] {
+        let (worker, _rx) = Worker::idle();
+        let prefs = Prefs {
+            mute_switch: on,
+            ..Prefs::default()
+        };
+        let mut app = App::new(prefs, worker, LevelsHandle::idle(), None);
+        assert_eq!(app.worker.mutes_switches(), on);
+        app.open_dialog(1);
+        app.dialog_outcome(Out::Changed {
+            id: dialog::MUTE_SWITCH,
+            value: Value::Choice(usize::from(!on)),
+        });
+        assert_eq!(app.prefs.mute_switch, !on);
+        assert_eq!(app.worker.mutes_switches(), !on);
     }
 }

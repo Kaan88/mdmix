@@ -693,6 +693,11 @@ impl Desk {
             .notice
             .clone()
             .map(|t| Toast::about(Setting::DirectMode, t));
+        // Playback muted for an output switch that could not be unmuted: the person must know.
+        let muted = r
+            .mute_notice
+            .clone()
+            .map(|t| Toast::about(Setting::MasterMute, t));
         if r.writes.iter().any(|w| w.recheck) {
             self.clock_check = Some(now + SETTLE_AT[0]);
         }
@@ -704,8 +709,8 @@ impl Desk {
         {
             self.undo = None;
         }
-        // Another write's failure is said first, the clock's after it; neither hides the other.
-        let bad = join_toasts(join_toasts(bad, follow_up), notice);
+        // Another write's failure is said first, the clock's after it, then the mute's; none hides another.
+        let bad = join_toasts(join_toasts(join_toasts(bad, follow_up), notice), muted);
         // A switch this turn failed (or the G6 contradicted) is no longer pending: what was waiting for it goes now.
         let dropped = self.drop_other_output(shown, &[]).or(dropped);
         // A loaded profile is said as a whole, once its last value is answered, not value by value.

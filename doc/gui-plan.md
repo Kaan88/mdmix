@@ -895,3 +895,24 @@ smallest window (760 x 600).
   an Undo step of that output.
 
 **Not verified on the G6:** the polling itself. The figures (1 s, 300 ms, 15 ms) are chosen, not measured.
+
+### After 0.7.0: playback muted while the output is switched (#30, 2026-12-20)
+
+**Built** (`quiet.rs`, `worker.rs`, `g6_osaudio::playback_mute`): switching the output during playback could make a loud
+jump. The worker now mutes the G6's playback endpoint (the mute of the window's own Mute button) right before the switch
+goes out, with the restored EQ and SBX in the same batch, asks for the output until the G6 reports the new one (1.5 s
+at most), waits 150 ms and unmutes. The read-back comes after that, so a silent G6 keeps nothing muted for long.
+
+- Playback that is muted already, or whose mute can't be read, is left alone. A mute that fails doesn't stop the switch.
+- The unmute is made on every way out: a failed or unconfirmed switch, the window closing, a panic of the worker. It
+  is tried three times, then said ("Playback is still muted: …") and tried every 3 s, so a G6 unplugged half way is
+  unmuted when it is back.
+- A mute the person asks for meanwhile wins: the worker looks at the commands waiting before it unmutes.
+- The mixer is read after the unmute, so the window never shows the mute as the person's.
+- Settings dialog, Device: "Mute while switching output", on by default (`mute_switch` in the settings file). The `g6`
+  command line is unchanged.
+- Windows (`IAudioEndpointVolume`), macOS (Core Audio) and Linux (`amixer`, the Speaker switch) all read and write it.
+  Elsewhere there is no playback mute, and the option is not shown.
+
+**Not verified on the G6:** whether the jump is gone. The 150 ms (`UNMUTE_SETTLE`) are not measured. A killed process
+can't unmute. A mute made in the system's own mixer during the switch can't be told from mdmix's and is undone.

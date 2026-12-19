@@ -354,6 +354,7 @@ fn answers_that_never_agree_stop_asking_for_reads() {
         settled: Some(Speakers),
         told: true,
         there: Some(true),
+        quiet: Quiet::default(),
     };
     let mut w = Watch::new(start);
     let mut ask = |at: Instant| {

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use g6_proto::model::Output;
 
+use crate::quiet::Quiet;
 use crate::worker::{Device, PRESENCE_EVERY};
 
 /// How often the output is asked for.
@@ -44,6 +45,8 @@ pub struct Known {
     told: bool,
     /// Whether the G6 was there at the last read or check; `None` before the first.
     pub there: Option<bool>,
+    /// Playback muted for an output switch, and the unmute owed for it.
+    pub quiet: Quiet,
 }
 
 impl Known {

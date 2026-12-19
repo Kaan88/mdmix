@@ -353,6 +353,23 @@ fn mutes_are_the_switches_off() {
 }
 
 #[test]
+fn the_playback_mute_is_read_with_the_name_a_write_takes() {
+    let mut f = Fake::g6();
+    assert_eq!(playback_mute(&mut f, None), Ok(("Speakers".into(), false)));
+    set_endpoint_mute(&mut f, Flow::Playback, Some("Speakers"), true).unwrap();
+    assert_eq!(
+        playback_mute(&mut f, Some("Speakers")),
+        Ok(("Speakers".into(), true))
+    );
+    assert!(playback_mute(&mut f, Some("Headphones")).is_err());
+    // a switch that reads nothing is unknown, not unmuted
+    f.unreadable_after_write = true;
+    assert!(playback_mute(&mut f, None).is_err());
+    f.cards.clear();
+    assert!(playback_mute(&mut f, None).is_err());
+}
+
+#[test]
 fn monitoring_levels_are_clamped_to_the_range_and_its_steps() {
     let mut f = Fake::g6();
     set_monitoring_level(&mut f, "Line In", None, -6.2).unwrap();
