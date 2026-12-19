@@ -64,19 +64,25 @@ impl Known {
     /// A read showed the G6 on `now`; `wrote`: the turn sent it something before. Gives the output when the G6 was
     /// switched to it outside this window, and tells the per-output memory. Only the memory's file is written, never
     /// the G6.
-    pub fn note(&mut self, dev: &mut dyn Device, now: Output, wrote: bool) -> Option<Output> {
+    pub fn note(
+        &mut self,
+        dev: &mut dyn Device,
+        now: Output,
+        wrote: bool,
+    ) -> Option<(Output, bool)> {
         let moved = self.settled != Some(now);
         if moved && wrote {
             return None;
         }
         // After an unconfirmed switch the output left keeps its fresh entry, until it is written to again.
+        let mut external = false;
         if moved || (wrote && !self.told) {
-            dev.found_on(now);
+            external = dev.found_on(now);
             self.told = true;
         }
         let outside = moved && self.settled.is_some();
         self.settled = Some(now);
-        outside.then_some(now)
+        outside.then_some((now, external))
     }
 
     /// Whether `now`, the G6's answer, is what the window was last told.

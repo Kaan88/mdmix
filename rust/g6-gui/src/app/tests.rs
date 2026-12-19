@@ -114,6 +114,9 @@ fn only_a_last_read_back_with_a_write_unsent_may_end_the_effect() {
         more: false,
         mute_notice: None,
         outside: None,
+        outside_mdmix: false,
+        switch_attempted: None,
+        presence: None,
     };
     assert!(r.may_end_effect(), "a plain read");
     r.writes = vec![out(Ok(()))];
@@ -130,13 +133,83 @@ use crate::worker::EffectRun;
 use mdshared_ui::settings::Outcome as Out;
 use std::sync::mpsc::Receiver;
 
-fn test_app() -> (App, Receiver<Cmd>) {
+pub(super) fn test_app() -> (App, Receiver<Cmd>) {
     let (worker, rx) = Worker::idle();
     let mut app = App::new(Prefs::default(), worker, LevelsHandle::idle(), None);
     app.model = crate::sample::Sample::Live.model();
     app.page = Page::Playback;
     app.fx = Fx::still();
     (app, rx)
+}
+
+#[test]
+fn notifications_follow_the_desktop_choice_and_actual_background_state() {
+    let (mut app, _) = test_app();
+    app.model.os = crate::os::Os::WINDOWS;
+    app.hidden = true;
+    assert!(!app.allows_notices());
+    app.apply_setting(dialog::NOTIFICATIONS, &Value::Choice(1));
+    assert!(app.allows_notices());
+    app.show_window();
+    assert!(!app.allows_notices());
+    app.minimized = true;
+    assert!(app.allows_notices());
+    app.minimized = false;
+    app.start_hidden = true;
+    assert!(app.allows_notices());
+    app.apply_setting(dialog::NOTIFICATIONS, &Value::Choice(0));
+    assert!(!app.allows_notices());
+    app.apply_setting(dialog::NOTIFICATIONS, &Value::Choice(1));
+    app.torn_down = true;
+    assert!(!app.allows_notices());
+}
+
+#[test]
+fn read_done_routes_external_output_and_a_listed_devices_implicit_effect_error() {
+    use crate::notices::Notice;
+    use crate::worker::{Presence, PresenceReading, PresenceSample};
+    use g6_proto::model::Output;
+
+    let (mut app, _) = test_app();
+    app.model.os = crate::os::Os::WINDOWS;
+    app.hidden = true;
+    app.prefs.notifications = true;
+    let mut read = first_read(None);
+    read.status.as_mut().unwrap().output = Some("Speakers".into());
+    read.outside = Some(Output::Speakers);
+    app.read_done(read);
+    assert!(app.notices_sent.is_empty(), "the CLI switch is quiet");
+    let mut read = first_read(None);
+    read.status.as_mut().unwrap().output = Some("Headphones".into());
+    read.outside = Some(Output::Headphones);
+    read.outside_mdmix = true;
+    app.read_done(read);
+    assert_eq!(app.notices_sent, [Notice::Output(Output::Headphones)]);
+
+    let sample = |at| PresenceSample {
+        state: Presence::Listed,
+        at,
+    };
+    app.model.effect = Some(Effect::Music);
+    let mut read = first_read(None);
+    read.presence = Some(PresenceReading::WithStatus(sample(Instant::now())));
+    read.status = Err("status timed out".into());
+    app.read_done(read);
+    assert!(app.model.effect.is_none());
+    assert_eq!(app.notices_sent.len(), 1);
+    let mut check = first_read(None);
+    check.presence = Some(PresenceReading::Check(sample(
+        Instant::now() + Duration::from_secs(3),
+    )));
+    app.read_done(check);
+    assert!(
+        matches!(app.model.conn, Conn::Away(_)),
+        "a listing does not replace the status"
+    );
+    assert_eq!(
+        app.notices_sent,
+        [Notice::Output(Output::Headphones), Notice::EffectStopped]
+    );
 }
 
 /// The saved lighting changes in the model (the tests write no file); applying a profile writes its colour and
@@ -601,6 +674,9 @@ fn first_read(light: Option<bool>) -> ReadResult {
         more: false,
         mute_notice: None,
         outside: None,
+        outside_mdmix: false,
+        switch_attempted: None,
+        presence: None,
     }
 }
 

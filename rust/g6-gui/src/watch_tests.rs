@@ -34,6 +34,7 @@ struct G6 {
     frames: usize,
     /// What the per-output memory was told: an output seen, or how a switch of ours went.
     memory: Vec<String>,
+    cli_target: Option<Output>,
 }
 
 #[derive(Clone)]
@@ -53,6 +54,7 @@ impl Fake {
             sent: 0,
             frames: 0,
             memory: Vec::new(),
+            cli_target: None,
         })))
     }
     fn g6(&self) -> MutexGuard<'_, G6> {
@@ -109,8 +111,10 @@ impl Device for Fake {
         let o = g.output;
         g.answers.pop_front().unwrap_or(Some(o))
     }
-    fn found_on(&mut self, now: Output) {
-        self.g6().memory.push(format!("found on {}", now.name()));
+    fn found_on(&mut self, now: Output) -> bool {
+        let mut g6 = self.g6();
+        g6.memory.push(format!("found on {}", now.name()));
+        g6.cli_target.take() != Some(now)
     }
     fn switch_sent(&mut self, _sent: bool) {
         self.g6().memory.push("sent".into());
@@ -139,7 +143,9 @@ impl Rig {
         let mut dev = g6.clone();
         let thread = thread::spawn(move || {
             run(&mut dev, &rx, &Peak::default(), &mut |r| {
-                let _ = tx.send(r);
+                if !matches!(r.presence, Some(crate::worker::PresenceReading::Check(_))) {
+                    let _ = tx.send(r);
+                }
             });
         });
         let rig = Rig {
@@ -178,6 +184,19 @@ impl Rig {
 
 fn output_of(r: &ReadResult) -> Option<&str> {
     r.status.as_ref().ok().and_then(|s| s.output.as_deref())
+}
+
+#[test]
+fn a_cli_switch_still_updates_the_window_without_an_external_notice() {
+    let rig = Rig::new();
+    rig.g6.g6().cli_target = Some(Headphones);
+    rig.g6.jack(Headphones);
+    let r = rig.next();
+    assert_eq!(r.outside, Some(Headphones));
+    assert!(!r.outside_mdmix);
+    rig.g6.jack(Speakers);
+    assert!(rig.next().outside_mdmix);
+    rig.close();
 }
 
 /// #31: the headphones are unplugged and plugged in again, and nobody touches the window.
@@ -334,7 +353,10 @@ fn a_read_after_a_write_does_not_settle_another_output() {
     assert_eq!(k.note(&mut dev, Headphones, true), None);
     assert_eq!(told(&dev), 1);
     assert!(!k.agrees(Headphones) && !k.agrees(Speakers));
-    assert_eq!(k.note(&mut dev, Headphones, false), Some(Headphones));
+    assert_eq!(
+        k.note(&mut dev, Headphones, false),
+        Some((Headphones, true))
+    );
     assert_eq!(told(&dev), 2);
     // after an unconfirmed switch the memory hears nothing until the output left is written to
     k.switch_unsure();

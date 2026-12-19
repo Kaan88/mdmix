@@ -991,6 +991,7 @@ fn a_read_cut_short_by_quitting_is_no_read() {
 struct Pluggable {
     there: Arc<AtomicBool>,
     writes: Arc<std::sync::atomic::AtomicUsize>,
+    silent: Arc<AtomicBool>,
 }
 
 impl Device for Pluggable {
@@ -1003,7 +1004,9 @@ impl Device for Pluggable {
         Ok(())
     }
     fn read(&mut self) -> Result<DeviceStatus, String> {
-        if self.there.load(Ordering::SeqCst) {
+        if self.silent.load(Ordering::SeqCst) {
+            Err(NO_ANSWER.into())
+        } else if self.there.load(Ordering::SeqCst) {
             Ok(sample::live_status())
         } else {
             Err("gone".into())
@@ -1014,11 +1017,25 @@ impl Device for Pluggable {
     }
     fn frame(&mut self, _r: &[HidReport]) -> Result<(), String> {
         self.writes.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        if self.there.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err("unplugged while lighting".into())
+        }
     }
     fn end_frames(&mut self) {}
     fn present(&mut self) -> Option<bool> {
         Some(self.there.load(Ordering::SeqCst))
+    }
+    fn read_presence(&self) -> Option<PresenceSample> {
+        Some(PresenceSample {
+            state: if self.there.load(Ordering::SeqCst) {
+                Presence::Listed
+            } else {
+                Presence::Absent
+            },
+            at: Instant::now(),
+        })
     }
 }
 
@@ -1031,10 +1048,13 @@ fn an_unplug_and_a_replug_are_noticed_without_a_write() {
     let mut dev = Pluggable {
         there: Arc::clone(&there),
         writes: Arc::clone(&writes),
+        silent: Arc::new(AtomicBool::new(false)),
     };
     let thread = thread::spawn(move || {
         run(&mut dev, &rx, &Peak::default(), &mut |r| {
-            let _ = res_tx.send(r);
+            if !matches!(r.presence, Some(PresenceReading::Check(_))) {
+                let _ = res_tx.send(r);
+            }
         });
     });
     cmds.send(Cmd::Read { user: false }).unwrap();
@@ -1048,6 +1068,94 @@ fn an_unplug_and_a_replug_are_noticed_without_a_write() {
     drop(cmds);
     thread.join().unwrap();
     assert_eq!(writes.load(Ordering::SeqCst), 0, "the check writes nothing");
+}
+
+#[test]
+fn presence_checks_quiet_a_quick_replug_and_settle_a_real_disconnect_after_a_failed_read() {
+    use crate::notices::{Notice, Notices, Observation};
+
+    let there = Arc::new(AtomicBool::new(true));
+    let silent = Arc::new(AtomicBool::new(false));
+    let (cmds, rx) = mpsc::channel::<Cmd>();
+    let (tx, results) = mpsc::channel::<ReadResult>();
+    let mut dev = Pluggable {
+        there: there.clone(),
+        writes: Default::default(),
+        silent: silent.clone(),
+    };
+    let handle = thread::spawn(move || {
+        run(&mut dev, &rx, &Peak::default(), &mut |r| {
+            let _ = tx.send(r);
+        });
+    });
+    let mut notes = Notices::default();
+    let mut next = || {
+        let r = results.recv_timeout(LONG).unwrap();
+        let sample = r.presence.map(PresenceReading::sample).unwrap();
+        let notice = notes
+            .observe(
+                Instant::now(),
+                true,
+                Observation {
+                    presence: Some(sample),
+                    effect_failed: r.effect_ended.is_some(),
+                    ..Default::default()
+                },
+            )
+            .next();
+        (r, sample, notice)
+    };
+    cmds.send(Cmd::Read { user: false }).unwrap();
+    assert_eq!(next().1.state, Presence::Listed);
+
+    cmds.send(Cmd::Effect(cycle())).unwrap();
+    there.store(false, Ordering::SeqCst);
+    let (r, first, notice) = next();
+    assert!(r.effect_ended.is_some());
+    assert_eq!((first.state, notice), (Presence::Absent, None));
+    there.store(true, Ordering::SeqCst);
+    let (_, back, notice) = next();
+    assert_eq!((back.state, notice), (Presence::Listed, None));
+    assert!(back.at < first.at + PRESENCE_SETTLE);
+    // Consume the recovery read and the fast listing samples before testing a fresh failure.
+    loop {
+        let (_, sample, notice) = next();
+        assert_eq!(notice, None);
+        if sample.at >= back.at + PRESENCE_SETTLE {
+            break;
+        }
+    }
+
+    silent.store(true, Ordering::SeqCst);
+    cmds.send(Cmd::Read { user: false }).unwrap();
+    let (r, listed, notice) = next();
+    assert_eq!(r.status.unwrap_err(), NO_ANSWER);
+    assert_eq!((listed.state, notice), (Presence::Listed, None));
+    there.store(false, Ordering::SeqCst);
+    let (_, absent, notice) = next();
+    assert_eq!((absent.state, notice), (Presence::Absent, None));
+    let mut early = 0;
+    loop {
+        let (_, sample, notice) = next();
+        if sample.at >= absent.at + PRESENCE_SETTLE {
+            assert_eq!(notice, Some(Notice::Connection(false)));
+            break;
+        }
+        early += 1;
+        assert_eq!(notice, None);
+    }
+    assert!(early > 0, "the worker checked before the settle deadline");
+    there.store(true, Ordering::SeqCst);
+    loop {
+        let (_, sample, notice) = next();
+        if notice.is_some() {
+            assert_eq!(sample.state, Presence::Listed);
+            assert_eq!(notice, Some(Notice::Connection(true)));
+            break;
+        }
+    }
+    drop(cmds);
+    handle.join().unwrap();
 }
 
 fn output_write(to: Output) -> Cmd {
@@ -1274,7 +1382,9 @@ fn a_listed_g6_whose_read_failed_is_read_again() {
     };
     let thread = thread::spawn(move || {
         run(&mut dev, &rx, &Peak::default(), &mut |r| {
-            let _ = res_tx.send(r);
+            if !matches!(r.presence, Some(PresenceReading::Check(_))) {
+                let _ = res_tx.send(r);
+            }
         });
     });
     cmds.send(Cmd::Read { user: false }).unwrap();
@@ -1504,7 +1614,11 @@ fn a_window_closing_during_the_re_reads_leaves_the_switch_unsure() {
 fn a_switch_whose_send_failed_keeps_its_memory_unsure() {
     let mut dev = lagging(0);
     dev.fail_switch = true;
-    serve_parts(&mut dev, switch_then_eq(), &mut |_| {});
+    let mut attempted = Vec::new();
+    serve_parts(&mut dev, switch_then_eq(), &mut |r| {
+        attempted.extend(r.switch_attempted);
+    });
+    assert_eq!(attempted, [Output::Headphones]);
     assert_eq!(dev.commits, ["unsure"]);
 }
 

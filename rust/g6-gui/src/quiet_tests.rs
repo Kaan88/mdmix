@@ -328,7 +328,8 @@ fn a_mute_that_fails_does_not_stop_the_switch() {
 
 #[test]
 fn playback_is_unmuted_whatever_comes_of_the_switch() {
-    let cases: [(&str, fn(&mut G6)); 3] = [
+    type FailureCase = (&'static str, fn(&mut G6));
+    let cases: [FailureCase; 3] = [
         ("send failed", |g| g.send_fails = true),
         ("to Headphones", |g| g.stubborn = true),
         ("to Headphones", |g| g.silent = true),
@@ -481,7 +482,9 @@ fn looped(
     let mut dev = g6.clone();
     let thread = thread::spawn(move || {
         run(&mut dev, &rx, &Peak::default(), &mut |r| {
-            let _ = tx.send(r);
+            if !matches!(r.presence, Some(crate::worker::PresenceReading::Check(_))) {
+                let _ = tx.send(r);
+            }
         });
     });
     cmds.send(switch(Headphones)).unwrap();

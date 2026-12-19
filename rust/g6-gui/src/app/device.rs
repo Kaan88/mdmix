@@ -35,20 +35,26 @@ impl App {
         let read_ok = r.status.is_ok();
         let ended = r.effect_ended.clone();
         let may_end = r.may_end_effect();
-        // The worker's missing-device result means USB absence. Other errors may just be a failed status query.
-        let present = match &r.status {
-            Ok(_) => Some(true),
-            Err(e) if e == "No G6 could be found. Is it connected to this computer?" => Some(false),
-            Err(_) => None,
+        use crate::worker::PresenceReading;
+        let presence = match r.presence {
+            Some(PresenceReading::Check(sample)) => {
+                self.observe_notices(
+                    now,
+                    crate::notices::Observation {
+                        presence: Some(sample),
+                        ..Default::default()
+                    },
+                );
+                return;
+            }
+            Some(PresenceReading::WithStatus(sample)) => Some(sample),
+            None => None,
         };
         let mut observed = crate::notices::Observation {
-            present: (!r.more).then_some(present).flatten(),
+            presence,
+            outside: r.outside.filter(|_| r.outside_mdmix),
             output_pending: self.desk.pending.contains_key(&Setting::Output),
-            output_sent: r
-                .writes
-                .iter()
-                .any(|w| w.setting == Setting::Output && w.result.is_ok()),
-            effect_failed: ended.is_some() && self.model.effect.is_some(),
+            switch_attempted: r.switch_attempted,
             ..Default::default()
         };
         // The G6 switched its output itself: a slider of the output left is out of the hand (the desk drops what it
@@ -70,9 +76,6 @@ impl App {
         if read_ok {
             observed.output = crate::facts::output_of(&self.model.heard);
         }
-        for notice in self.notices.observe(now, self.allows_notices(), observed) {
-            self.send_notice(notice);
-        }
         // An effect the worker stopped by itself (a frame failed: the G6 went away), or one whose G6 is now away,
         // is gone from the window too. The worker is told to stop whenever the window drops the effect: a read can
         // fail while the frames still go (a status query timed out), and an effect chosen while the worker was
@@ -81,9 +84,11 @@ impl App {
         if let Some(t) = effect_after_read(&mut self.model, ended, may_end) {
             self.say(t);
         }
-        if had && self.model.effect.is_none() {
+        observed.effect_failed = had && self.model.effect.is_none();
+        if observed.effect_failed {
             self.send(Cmd::StopEffect { restore: false });
         }
+        self.observe_notices(now, observed);
         // A full status read is what the next start opens on.
         if read_ok && self.model.conn == Conn::Connected {
             self.store_cache();

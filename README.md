@@ -66,6 +66,7 @@ computer's sound settings depend on the system:
 | Speaker setup (stereo, 5.1, 7.1) and speaker test | yes | no (the G6 is a stereo device on macOS) | later |
 | Live level meter and the music-reactive light | yes | no | later |
 | Tray or menu-bar icon | yes | yes | yes, where the desktop has a StatusNotifierItem host (KDE; GNOME with AppIndicator) |
+| Desktop notifications | off by default | unavailable | off by default |
 | Start at sign-in | yes | to do | yes |
 
 The window shows only the controls that work on the system it runs on, so nothing in it is greyed out because of the

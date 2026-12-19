@@ -266,7 +266,7 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
     ]);
     if model.os.notifications {
         items.push(Item::new(
-            Row::toggle(NOTIFICATIONS, "Desktop notifications", prefs.notifications)
+            Row::choice(NOTIFICATIONS, "Desktop notifications", &OFF_ON, usize::from(prefs.notifications))
                 .help("Show G6 output and connection changes and lighting errors while the window is in the tray or minimized."),
         ));
     }

@@ -107,14 +107,17 @@ The pages follow SBC's grouping (from the owner's SBC screenshots), in this app'
   thread). Not handled yet: Explorer restarting (the icon is not re-added on `TaskbarCreated`).
 - Desktop notifications are off by default on the Windows and Linux desktop pages. While
   hidden in the tray or detectably minimized, mdmix reports G6 output changes it didn't
-  request, connection changes that last two seconds, and lighting effect errors. The
-  output notice uses fresh status reads, including the idle jack watch when available.
-  Delivery uses the toolkit's notifier on a separate thread, with one tag per kind of
-  notice and a click routed to the tray's window restore. The first eligible notice opens
-  the Linux notification service or registers `Kaan88.mdmix` in HKCU. The Windows installer
-  and zip use that same identity and need no special shortcut. Turning the setting off
-  closes notices through the toolkit. The Windows uninstaller removes the current user's
-  registration.
+  request, connection changes confirmed by another USB listing after two seconds, and
+  lighting effect errors once a check confirms the G6 stayed connected. Output changes
+  from `g6` update the window quietly. Delivery uses the toolkit's notifier on a separate
+  thread, with a shared replacement tag and a click routed to the tray's window restore.
+  The first eligible notice opens the Linux notification service or saves the notification
+  icon in the Windows user data folder and registers `Kaan88.mdmix` in HKCU. Turning the
+  setting off closes the notice through the toolkit. The Windows registration remains.
+  The uninstaller removes the invoking user's registration, including for an all-users
+  install. Other users' registrations remain. The installer and zip share the identity,
+  so uninstall can also clear a portable copy's registration for that user. The portable
+  copy re-registers when it next initializes notifications.
 - Footer: there is no footer bar; the sidebar is the global area (output switch, playback volume and mute, speaker
   setup). A mic volume there is not added yet.
 

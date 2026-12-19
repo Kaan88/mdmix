@@ -344,6 +344,7 @@ impl App {
 
     /// Shows the window (from the tray), in front.
     pub(super) fn show_window(&mut self) {
+        self.silence_notices();
         // Wayland: a window let go to hide it is made again first, on the loop.
         #[cfg(target_os = "linux")]
         if self.window.is_none()
@@ -355,6 +356,7 @@ impl App {
         }
         self.start_hidden = false;
         self.hidden = false;
+        self.minimized = false;
         if let Some(w) = &self.window {
             // macOS: out of the Dock before it is shown and focused; a focus the system doesn't give at once is asked
             // again when the window is back (`App::refocus`).
@@ -401,6 +403,9 @@ impl App {
         };
         let was = self.minimized;
         self.minimized = w.is_minimized() == Some(true);
+        if was && !self.minimized {
+            self.silence_notices();
+        }
         if self.minimized && !was && self.prefs.minimize_hides(self.icon_shown()) {
             self.prefs.save();
             self.hide_window();

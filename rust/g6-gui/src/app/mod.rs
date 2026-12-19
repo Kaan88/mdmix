@@ -377,6 +377,8 @@ struct App {
     desk: Desk,
     notices: crate::notices::Notices,
     notification_delivery: notifications::Delivery,
+    #[cfg(test)]
+    notices_sent: Vec<crate::notices::Notice>,
     /// The slider in hand, which has the pointer until it is let go.
     capture: Option<Capture>,
     /// What the keyboard has: a slider (a press on it or Tab gives it, and the arrow keys then move it) or a button
@@ -455,6 +457,8 @@ impl App {
             worker,
             notices: Default::default(),
             notification_delivery: Default::default(),
+            #[cfg(test)]
+            notices_sent: Vec::new(),
             window: None,
             surface: None,
             #[cfg(target_os = "linux")]
@@ -856,7 +860,8 @@ impl App {
         if std::mem::replace(&mut self.torn_down, true) {
             return;
         }
-        self.notification_delivery.clear();
+        let notice_deadline = Instant::now() + notifications::STOP_WAIT;
+        self.notification_delivery.begin_shutdown();
         // A speaker test still playing stops with the window.
         self.sound_stop
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -866,6 +871,7 @@ impl App {
         // poll interval at most, and the endpoint is let go before the window is.
         self.worker.stop();
         self.levels.stop();
+        self.notification_delivery.wait_until(notice_deadline);
     }
 
     /// Keeps the window's size, place and maximized state in the prefs, for the next window: at the end, and on
@@ -1342,12 +1348,8 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        let allowed = self.allows_notices();
-        if !allowed {
-            self.notification_delivery.foreground();
-        }
-        if let Some(notice) = self.notices.settle(now, allowed) {
-            self.send_notice(notice);
+        if !self.allows_notices() {
+            self.silence_notices();
         }
         // A dragged slider's value that waited out the throttle goes now.
         if let Some(cmd) = self.desk.tick(&self.model, now) {
@@ -1382,7 +1384,6 @@ impl ApplicationHandler<UserEvent> for App {
             self.deadline,
             self.desk.due(),
             self.desk.settle_due(),
-            self.notices.deadline(),
             self.fx.toasts.deadline(),
             self.fx.tip.deadline(),
             meter_wake,

@@ -38,14 +38,6 @@ impl App {
 
     /// An app setting changed in the dialog. App settings only: the G6 isn't touched.
     pub(super) fn apply_setting(&mut self, id: u32, value: &Value) {
-        if let (dialog::NOTIFICATIONS, Value::Bool(on)) = (id, value) {
-            self.prefs.notifications = *on;
-            if !on {
-                self.notification_delivery.clear();
-            }
-            self.prefs.save();
-            return;
-        }
         let Value::Choice(i) = value else { return };
         match id {
             dialog::THEME => self.prefs.theme = Theme::from_index(*i),
@@ -77,6 +69,13 @@ impl App {
                 self.worker.mute_switches(self.prefs.mute_switch);
             }
             dialog::START_MIN => self.prefs.start_minimized = *i == 1,
+            dialog::NOTIFICATIONS => {
+                self.prefs.notifications = *i == 1;
+                if !self.prefs.notifications {
+                    self.silence_notices();
+                    self.notification_delivery.clear();
+                }
+            }
             dialog::AUTOSTART => {
                 if let Err(e) = set_autostart(*i == 1) {
                     self.say(Toast::plain(e));

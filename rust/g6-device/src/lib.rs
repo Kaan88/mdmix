@@ -144,20 +144,22 @@ pub fn switch_output_memory(
 
 /// The G6 was seen on `now` without a switch made here: the memory at `path` takes note ([`Memory::found_on`]), under
 /// its lock. A switch the other program makes through the same memory has written `now` as its target by then (or
-/// holds the lock until it has), so it changes nothing. Nothing is made when there is no memory yet.
-pub fn note_output(path: &Path, now: Output) -> Result<(), String> {
+/// holds the lock until it has), so this returns false. With no readable memory, the switch is treated as external
+/// and nothing is written.
+pub fn note_output(path: &Path, now: Output) -> Result<bool, String> {
     if !path.exists() {
-        return Ok(());
+        return Ok(true);
     }
     let _lock = lock_memory(path);
     let Ok(text) = std::fs::read_to_string(path) else {
-        return Ok(());
+        return Ok(true);
     };
     let mut memory = Memory::from_text(&text);
-    if memory.found_on(now) {
+    let changed = memory.found_on(now);
+    if changed {
         write_atomic(path, &memory.to_text())?;
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// Writes `text` to a file next to `path`, flushes it to disk and renames it over `path`, creating the folder. The
@@ -622,7 +624,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join(OUTPUT_MEMORY_FILE);
         // no memory yet: nothing is made
-        note_output(&path, Output::Speakers).unwrap();
+        assert!(note_output(&path, Output::Speakers).unwrap());
         assert!(!dir.exists());
         let speakers = DeviceStatus {
             output: Some("Speakers".into()),
@@ -633,9 +635,9 @@ mod tests {
         pending.commit().unwrap();
         let text = || std::fs::read_to_string(&path).unwrap();
         let before = text();
-        note_output(&path, Output::Headphones).unwrap();
+        assert!(!note_output(&path, Output::Headphones).unwrap());
         assert_eq!(text(), before);
-        note_output(&path, Output::Speakers).unwrap();
+        assert!(note_output(&path, Output::Speakers).unwrap());
         assert!(text().starts_with("last Speakers"), "{}", text());
         assert!(text().contains("Speakers sbx="), "{}", text());
         note_output(&path, Output::Headphones).unwrap();

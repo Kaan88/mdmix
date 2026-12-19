@@ -137,6 +137,38 @@ pub struct ReadResult {
     pub mute_notice: Option<String>,
     /// The read found the G6 switched to this output by something else than this window (its headphone jack, SBC).
     pub outside: Option<Output>,
+    /// Whether an outside switch changed the shared memory (a switch by `g6` already wrote its target).
+    pub outside_mdmix: bool,
+    /// The output report this turn tried to send, including a send that returned an error.
+    pub switch_attempted: Option<Output>,
+    pub presence: Option<PresenceReading>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    Listed,
+    Absent,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PresenceSample {
+    pub state: Presence,
+    pub at: Instant,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PresenceReading {
+    WithStatus(PresenceSample),
+    /// Enumeration alone, with no change to the window's status or mixer.
+    Check(PresenceSample),
+}
+
+impl PresenceReading {
+    fn sample(self) -> PresenceSample {
+        match self {
+            Self::WithStatus(sample) | Self::Check(sample) => sample,
+        }
+    }
 }
 
 impl ReadResult {
@@ -306,6 +338,10 @@ pub trait Device {
     fn present(&mut self) -> Option<bool> {
         None
     }
+    /// The listing from the last status read, independently of whether the queries answered.
+    fn read_presence(&self) -> Option<PresenceSample> {
+        None
+    }
     /// The output the G6 is on now, from one query; `None` when it didn't answer (or where not told). Quick while an
     /// effect's frames go out: it then waits at most [`HELD_WAIT`], on the handle the frames use.
     fn output_now(&mut self) -> Option<Output> {
@@ -313,8 +349,9 @@ pub trait Device {
     }
     /// The G6 was seen on `now`, switched by something else than this window: the per-output memory takes note
     /// (`g6_device::note_output`). Writes nothing to the G6.
-    fn found_on(&mut self, now: Output) {
+    fn found_on(&mut self, now: Output) -> bool {
         let _ = now;
+        true
     }
     /// Whether the person wants playback muted while the window switches the output (`Prefs::mute_switch`), as it is
     /// set now.
@@ -469,6 +506,7 @@ fn serve_checked(
     // The output a switch that went out was to enter, and whether its send failed.
     let mut switched: Option<Output> = None;
     let mut switch_failed = false;
+    let mut switch_attempted = None;
     // This turn sent a Direct mode change (and the clock followed it).
     let mut followed = false;
     let writes = q
@@ -489,8 +527,9 @@ fn serve_checked(
                     let before = read_before(dev, action, wrote);
                     wrote = true;
                     let result = reports_with(action, before).and_then(|r| {
-                        if matches!(action, Action::SetOutput(_)) {
+                        if let Action::SetOutput(to) = action {
                             known.quiet.begin(dev);
+                            switch_attempted = Some(*to);
                         }
                         dev.send(w, &r)?;
                         // Linux: the ALSA clock source follows the Direct mode just sent. One that doesn't is said
@@ -637,6 +676,15 @@ fn serve_checked(
     }
     let r = ReadResult {
         user: q.user,
+        presence: dev
+            .read_presence()
+            .or_else(|| {
+                status.is_ok().then(|| PresenceSample {
+                    state: Presence::Listed,
+                    at: Instant::now(),
+                })
+            })
+            .map(PresenceReading::WithStatus),
         status,
         mixer: dev.mixer(),
         mixer_why: dev.mixer_why(),
@@ -645,7 +693,9 @@ fn serve_checked(
         effect_ended: None,
         more: false,
         mute_notice,
-        outside,
+        outside: outside.map(|(output, _)| output),
+        outside_mdmix: outside.is_some_and(|(_, external)| external),
+        switch_attempted,
     };
     (r, stop)
 }
@@ -759,7 +809,62 @@ enum Wake {
 #[cfg(not(test))]
 pub const PRESENCE_EVERY: Duration = Duration::from_secs(3);
 #[cfg(test)]
-pub const PRESENCE_EVERY: Duration = Duration::from_millis(20);
+pub const PRESENCE_EVERY: Duration = Duration::from_millis(300);
+
+const PRESENCE_RECHECK: Duration = Duration::from_millis(PRESENCE_EVERY.as_millis() as u64 / 6);
+pub(crate) const PRESENCE_SETTLE: Duration =
+    Duration::from_millis(PRESENCE_RECHECK.as_millis() as u64 * 4);
+
+struct PresenceWatch {
+    last: Option<Presence>,
+    next: Instant,
+    fast_until: Instant,
+}
+
+impl PresenceWatch {
+    fn new(now: Instant) -> Self {
+        Self {
+            last: None,
+            next: now + PRESENCE_EVERY,
+            fast_until: now,
+        }
+    }
+
+    fn deliver(
+        &mut self,
+        r: ReadResult,
+        effect_running: bool,
+        deliver: &mut dyn FnMut(ReadResult),
+    ) {
+        if let Some(sample) = r.presence.map(PresenceReading::sample)
+            && self
+                .last
+                .replace(sample.state)
+                .is_some_and(|last| last != sample.state)
+        {
+            self.recheck(sample.at);
+        }
+        if r.effect_ended.is_some()
+            || (effect_running
+                && r.status.is_err()
+                && r.may_end_effect()
+                && !matches!(r.presence, Some(PresenceReading::Check(_))))
+        {
+            // A failed read can also stop an effect in the window.
+            let now = Instant::now();
+            self.recheck(now);
+            self.fast_until = self
+                .fast_until
+                .max(now + PRESENCE_SETTLE + PRESENCE_RECHECK);
+        }
+        deliver(r);
+    }
+
+    fn recheck(&mut self, now: Instant) {
+        self.fast_until = self.fast_until.max(now + PRESENCE_SETTLE);
+        self.next = self.next.min(now + PRESENCE_RECHECK);
+    }
+}
 
 /// How long the output query may take while an effect runs. It goes out right after a frame, when at least this long
 /// is left until the next, so it doesn't make one late (a query on an open handle is answered within a millisecond).
@@ -904,12 +1009,11 @@ fn run_loop(
 ) {
     let mut running: Option<Effector> = None;
     let mut watch = Watch::new(Instant::now());
-    // When the G6 is looked for next, while no effect runs.
-    let mut look_at = Instant::now() + PRESENCE_EVERY;
+    let mut presence = PresenceWatch::new(Instant::now());
     loop {
         let check = [
             (known.there == Some(true)).then_some(watch.next),
-            running.is_none().then_some(look_at),
+            (running.is_none() || presence.next <= presence.fast_until).then_some(presence.next),
             known.quiet.due(),
         ]
         .into_iter()
@@ -923,40 +1027,74 @@ fn run_loop(
                 {
                     let mut r = read_quietly(dev, known);
                     r.mute_notice = Some(said);
-                    deliver(r);
+                    presence.deliver(r, running.is_some(), deliver);
                 }
-                if running.is_none() && look_at <= Instant::now() {
-                    look_at = Instant::now() + PRESENCE_EVERY;
-                    match (known.there, dev.present()) {
-                        // plugged back in, or listed while the last read failed: read it, as a start would
-                        (Some(false), Some(true)) => {
-                            deliver(read_quietly(dev, known));
-                            continue;
-                        }
-                        // unplugged: the window shows it away without waiting for a write to fail
-                        (Some(true), Some(false)) => {
+                if (running.is_none() || presence.next <= presence.fast_until)
+                    && presence.next <= Instant::now()
+                {
+                    let fast = presence.next <= presence.fast_until;
+                    let listed = dev.present();
+                    let at = Instant::now();
+                    presence.next = if at < presence.fast_until {
+                        (at + PRESENCE_RECHECK).min(presence.fast_until)
+                    } else {
+                        at + PRESENCE_EVERY
+                    };
+                    if let Some(listed) = listed {
+                        let state = if listed {
+                            Presence::Listed
+                        } else {
+                            Presence::Absent
+                        };
+                        let sample = PresenceSample { state, at };
+                        let changed = presence.last.is_some_and(|last| last != state);
+                        let unplugged = !listed && (changed || known.there == Some(true));
+                        if unplugged {
                             known.there = Some(false);
-                            deliver(ReadResult {
+                        }
+                        let reading = if unplugged {
+                            PresenceReading::WithStatus(sample)
+                        } else {
+                            PresenceReading::Check(sample)
+                        };
+                        presence.deliver(
+                            ReadResult {
                                 user: false,
-                                status: Err(NO_DEVICE.into()),
-                                mixer: dev.mixer(),
-                                mixer_why: dev.mixer_why(),
+                                status: Err(if unplugged {
+                                    NO_DEVICE.into()
+                                } else {
+                                    String::new()
+                                }),
+                                mixer: if unplugged { dev.mixer() } else { None },
+                                mixer_why: if unplugged { dev.mixer_why() } else { None },
                                 notice: None,
                                 writes: Vec::new(),
                                 effect_ended: None,
                                 more: false,
                                 mute_notice: None,
                                 outside: None,
-                            });
+                                outside_mdmix: false,
+                                switch_attempted: None,
+                                presence: Some(reading),
+                            },
+                            running.is_some(),
+                            deliver,
+                        );
+                        // Retry a failed status read on a replug or after the fast listings finish.
+                        if listed
+                            && known.there == Some(false)
+                            && (!fast || changed || at >= presence.fast_until)
+                        {
+                            presence.deliver(read_quietly(dev, known), running.is_some(), deliver);
+                            continue;
                         }
-                        _ => {}
                     }
                 }
                 if known.there == Some(true)
                     && watch.next <= Instant::now()
                     && watch.changed(dev, known)
                 {
-                    deliver(read_quietly(dev, known));
+                    presence.deliver(read_quietly(dev, known), running.is_some(), deliver);
                 }
             }
             Wake::HungUp => {
@@ -974,12 +1112,24 @@ fn run_loop(
                 let reports = match e.reports(Instant::now(), peak.get()) {
                     Ok(r) => r,
                     Err(why) => {
-                        stop_without_restore(dev, &mut running, deliver, known, why);
+                        stop_without_restore(
+                            dev,
+                            &mut running,
+                            &mut |r| presence.deliver(r, false, deliver),
+                            known,
+                            why,
+                        );
                         continue;
                     }
                 };
                 if let Err(err) = dev.frame(&reports) {
-                    stop_without_restore(dev, &mut running, deliver, known, err);
+                    stop_without_restore(
+                        dev,
+                        &mut running,
+                        &mut |r| presence.deliver(r, false, deliver),
+                        known,
+                        err,
+                    );
                 }
             }
             Wake::Cmd(first) => {
@@ -1014,12 +1164,16 @@ fn run_loop(
                 if q.writes.is_empty() && !q.read {
                     continue;
                 }
-                serve_turn(dev, q, known, &mut || rx.mute_asked(), deliver);
+                serve_turn(dev, q, known, &mut || rx.mute_asked(), &mut |r| {
+                    presence.deliver(r, running.is_some(), deliver)
+                });
                 // The first read lists the formats in use alone; their probe follows, in a read of its own.
                 if dev.formats_put_off() {
-                    deliver(read_quietly(dev, known));
+                    presence.deliver(read_quietly(dev, known), running.is_some(), deliver);
                 }
-                look_at = Instant::now() + PRESENCE_EVERY;
+                if presence.next > presence.fast_until {
+                    presence.next = Instant::now() + PRESENCE_EVERY;
+                }
             }
         }
     }
@@ -1107,6 +1261,7 @@ impl Worker {
                 let mut dev = RealDevice {
                     hid: None,
                     path: None,
+                    read_presence: None,
                     held: None,
                     leaving: flag,
                     mute_switches: mutes,
@@ -1179,6 +1334,7 @@ struct RealDevice {
     /// The path the last lookup found, for the output query: it doesn't list the devices each time. Stale once the G6
     /// is unplugged; opening it then fails, which is no answer.
     path: Option<CString>,
+    read_presence: Option<PresenceSample>,
     /// The handle an effect's frames go out on, held open between them (the CLI's `hold_hid_open`).
     held: Option<Handle>,
     /// `Worker::stop` was called: the window is closing.
@@ -1212,7 +1368,17 @@ impl RealDevice {
     /// The path of the G6's HID interface.
     fn path(&mut self) -> Result<CString, String> {
         self.path = None;
-        match self.hid()?.lookup().map_err(describe)? {
+        self.read_presence = None;
+        let found = self.hid()?.lookup().map_err(describe)?;
+        self.read_presence = Some(PresenceSample {
+            state: if found == Lookup::NoDevice {
+                Presence::Absent
+            } else {
+                Presence::Listed
+            },
+            at: Instant::now(),
+        });
+        match found {
             Lookup::Found(path) => {
                 self.path = Some(path.clone());
                 Ok(path)
@@ -1268,12 +1434,16 @@ impl Device for RealDevice {
                 self.path = Some(path);
                 Some(true)
             }
-            Ok(_) => {
+            Ok(found) => {
                 self.path = None;
-                Some(false)
+                Some(found != Lookup::NoDevice)
             }
             Err(_) => None,
         }
+    }
+
+    fn read_presence(&self) -> Option<PresenceSample> {
+        self.read_presence
     }
 
     fn output_now(&mut self) -> Option<Output> {
@@ -1300,14 +1470,16 @@ impl Device for RealDevice {
         g6_osaudio::set_endpoint_mute(g6_osaudio::Flow::Playback, Some(endpoint), muted)
     }
 
-    fn found_on(&mut self, now: Output) {
+    fn found_on(&mut self, now: Output) -> bool {
         // A memory still held lets go of its lock first, as in `output_memory`.
         self.pending = None;
-        if let Some(path) = g6_device::output_memory_path()
-            && let Err(e) = g6_device::note_output(&path, now)
-        {
-            crate::log::report(&format!("output settings not saved: {e}"));
+        if let Some(path) = g6_device::output_memory_path() {
+            match g6_device::note_output(&path, now) {
+                Ok(changed) => return changed,
+                Err(e) => crate::log::report(&format!("output settings not saved: {e}")),
+            }
         }
+        true
     }
 
     fn switch_unsure(&mut self) {

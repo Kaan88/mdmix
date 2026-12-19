@@ -331,7 +331,8 @@ begin
     if PathIsOurs(ExpandConstant('{app}'), PrevHadPathTask) then RemoveFromPath(ExpandConstant('{app}'));
     DropPathRecord;
     RemoveOurRunValue;
-    // The notification toolkit leaves the per-user registration for the uninstaller.
+    // The toolkit leaves this shared installer/zip ID in HKCU. Only the invoking user's
+    // registration is removed, including when Setup installed for all users.
     if RegKeyExists(HKCU, 'Software\Classes\AppUserModelId\{#ToastId}') then
       if not RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\AppUserModelId\{#ToastId}') then
         Log('Could not delete the mdmix notification registration');

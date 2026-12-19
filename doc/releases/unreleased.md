@@ -9,7 +9,7 @@ mdmix, changes since 0.7.0 (not released yet). Rename this file to `v<version>.m
   - Switching the output mutes playback for a moment, so a jump in volume between Speakers and Headphones isn't heard. Playback is unmuted as soon as the G6 reports the new output, and also when the switch fails or the window closes. Playback you muted yourself stays muted. Turn it off in the settings dialog, Device, "Mute while switching output". The `g6` command line switches as before. (#30)
 - **Desktop notifications on Windows and Linux, off by default.** Turn them on in the Settings dialog's
   Windows or Desktop page. While mdmix is in the tray or minimized, it can tell you when
-  the G6 changes its output on its own, disconnects or reconnects, or a lighting effect
-  stops with an error. A quick replug stays quiet. Clicking a notification brings back
+  the output changes outside mdmix, the G6 disconnects or reconnects, or a lighting effect
+  stops with an error. A quick replug and switches made by `g6` stay quiet. Clicking a notification brings back
   the window on desktops that support it. On Wayland, use the tray for background
   notifications because the app can't detect a minimized window there.
