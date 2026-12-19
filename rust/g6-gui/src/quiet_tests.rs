@@ -45,6 +45,9 @@ struct G6 {
     at_query: Option<Event>,
 }
 
+/// What a test changes on the fake before the turn.
+type Set = fn(&mut G6);
+
 enum Event {
     Unplug,
     Close,
@@ -298,7 +301,7 @@ fn the_mute_is_not_shown_as_the_person_s() {
 
 #[test]
 fn playback_muted_already_or_unreadable_or_not_wanted_is_left_alone() {
-    let cases: [fn(&mut G6); 3] = [
+    let cases: [Set; 3] = [
         |g| g.muted = true,
         |g| g.unreadable = true,
         |g| g.wanted = false,
@@ -328,7 +331,7 @@ fn a_mute_that_fails_does_not_stop_the_switch() {
 
 #[test]
 fn playback_is_unmuted_whatever_comes_of_the_switch() {
-    let cases: [(&str, fn(&mut G6)); 3] = [
+    let cases: [(&str, Set); 3] = [
         ("send failed", |g| g.send_fails = true),
         ("to Headphones", |g| g.stubborn = true),
         ("to Headphones", |g| g.silent = true),
