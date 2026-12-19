@@ -18,8 +18,16 @@
 //! status read. Frames cause none either. Stopping the effect, or closing the window while it runs, puts the static
 //! colour back as the CLI does when its stream ends (`static_colour`); a frame that fails (the G6 went away)
 //! ends the effect and comes back as one [`ReadResult`] carrying `effect_ended`.
+//!
+//! Between turns the worker looks for two things the G6 does on its own: whether it is still plugged in (by
+//! enumeration, every [`PRESENCE_EVERY`] while no effect runs; a frame fails when it goes during one) and whether its
+//! output was switched outside the window (`watch`: one query about every second, effect or not).
+//!
+//! An output switch goes out with the G6's playback muted, when the person wants that (`quiet`).
 
+use std::collections::VecDeque;
 use std::ffi::CString;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -39,6 +47,7 @@ use g6_proto::wire::{Batch, HidReport, ProtoError};
 
 use crate::intent::{OsWrite, Setting, Target, Val, rgb_val};
 use crate::model::MixerView;
+use crate::watch::{Known, WATCH_EVERY, Watch};
 
 /// One write: the setting, its value and the target that writes it (HID reports or a Windows mixer value).
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +133,10 @@ pub struct ReadResult {
     pub effect_ended: Option<String>,
     /// More parts of the same turn follow ([`Queue::split`]): this read-back is not the turn's last word.
     pub more: bool,
+    /// Something to say about the mute an output switch was made under: its unmute failed, or was made after all.
+    pub mute_notice: Option<String>,
+    /// The read found the G6 switched to this output by something else than this window (its headphone jack, SBC).
+    pub outside: Option<Output>,
 }
 
 impl ReadResult {
@@ -293,6 +306,32 @@ pub trait Device {
     fn present(&mut self) -> Option<bool> {
         None
     }
+    /// The output the G6 is on now, from one query; `None` when it didn't answer (or where not told). Quick while an
+    /// effect's frames go out: it then waits at most [`HELD_WAIT`], on the handle the frames use.
+    fn output_now(&mut self) -> Option<Output> {
+        None
+    }
+    /// The G6 was seen on `now`, switched by something else than this window: the per-output memory takes note
+    /// (`g6_device::note_output`). Writes nothing to the G6.
+    fn found_on(&mut self, now: Output) {
+        let _ = now;
+    }
+    /// Whether the person wants playback muted while the window switches the output (`Prefs::mute_switch`), as it is
+    /// set now.
+    fn mutes_switches(&self) -> bool {
+        false
+    }
+    /// The playback endpoint (`None`: the one the Mute button sets) and whether it is muted
+    /// (`g6_osaudio::playback_mute`).
+    fn playback_mute(&mut self, endpoint: Option<&str>) -> Result<(String, bool), String> {
+        let _ = endpoint;
+        Err("not available".into())
+    }
+    /// Mutes or unmutes that endpoint, on the worker's own account (`quiet`): no person's change.
+    fn set_playback_mute(&mut self, endpoint: &str, muted: bool) -> Result<(), String> {
+        let _ = (endpoint, muted);
+        Err("not available".into())
+    }
     /// Whether the window is closing: the worker sends nothing more and reads no more than it must.
     fn leaving(&self) -> bool {
         false
@@ -387,24 +426,45 @@ fn read_before(dev: &mut dyn Device, action: &Action, after_write: bool) -> Befo
 }
 
 /// One turn: the writes in order, then the status read.
+#[cfg(test)]
 pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
-    serve_unless(dev, q, None)
+    serve_checked(dev, q, None, &mut Known::default(), &mut || None).0
+}
+
+/// Sleeps `d`, but no longer once the window starts closing.
+pub fn pause(dev: &dyn Device, d: Duration) {
+    const SLICE: Duration = Duration::from_millis(20);
+    let until = Instant::now() + d;
+    while !dev.leaving() {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        thread::sleep(left.min(SLICE));
+    }
+}
+
+/// The playback mute the last of `writes` that sets it asks for.
+fn mute_in<'a>(writes: impl DoubleEndedIterator<Item = &'a Write>) -> Option<bool> {
+    writes.rev().find_map(|w| match (w.setting, w.val) {
+        (Setting::MasterMute, Val::On(m)) => Some(m),
+        _ => None,
+    })
 }
 
 /// [`serve`], with every write refused unsent when `blocked` says why (an output switch before it failed). Writes
-/// not yet sent when the window starts closing are refused too.
-fn serve_unless(dev: &mut dyn Device, q: &Queue, blocked: Option<&str>) -> ReadResult {
-    serve_checked(dev, q, blocked, None).0
-}
-
-/// [`serve_unless`], also giving back why the later parts of the turn are not to be sent: an output switch that
-/// failed, or that went out but after which the G6 still reports another output.
+/// not yet sent when the window starts closing are refused too, and so is one meant for the output the G6 was last
+/// read (`known.seen`) not to be on. Also gives back why the later parts of the turn are not to be sent: an output
+/// switch that failed, or that went out but after which the G6 still reports another output. `asked` gives the playback
+/// mute the person has asked for since, or for later in the turn: it wins over the unmute after a switch.
 fn serve_checked(
     dev: &mut dyn Device,
     q: &Queue,
     blocked: Option<&str>,
-    seen: Option<Output>,
+    known: &mut Known,
+    asked: &mut dyn FnMut() -> Option<bool>,
 ) -> (ReadResult, Option<String>) {
+    let seen = known.seen;
     let mut wrote = false;
     // The output a switch that went out was to enter, and whether its send failed.
     let mut switched: Option<Output> = None;
@@ -429,6 +489,9 @@ fn serve_checked(
                     let before = read_before(dev, action, wrote);
                     wrote = true;
                     let result = reports_with(action, before).and_then(|r| {
+                        if matches!(action, Action::SetOutput(_)) {
+                            known.quiet.begin(dev);
+                        }
                         dev.send(w, &r)?;
                         // Linux: the ALSA clock source follows the Direct mode just sent. One that doesn't is said
                         // apart: the Direct mode write itself went out.
@@ -464,12 +527,16 @@ fn serve_checked(
                             switched = None;
                             switch_failed = true;
                             dev.switch_unsure();
+                            known.switch_unsure();
                         }
                     }
                     result
                 }
                 Target::Os(os) => dev.os_write(w, os),
             };
+            if w.setting == Setting::MasterMute {
+                known.quiet.person(result.is_ok(), dev.leaving());
+            }
             WriteOutcome {
                 setting: w.setting,
                 val: w.val,
@@ -479,6 +546,12 @@ fn serve_checked(
             }
         })
         .collect::<Vec<_>>();
+    // Before the read-back, which can take long when the G6 is silent: playback is muted for no longer than it has to
+    // be, and the mixer read below never shows the mute as the person's.
+    if let Some(to) = switched {
+        known.quiet.wait_for(dev, to);
+    }
+    let mute_notice = known.quiet.release(dev, asked());
     let mut status = dev.read();
     // A turn that sent a Direct mode change has had the clock follow it already: a read right after could still
     // show the old Direct mode, and healing from it would turn the clock back.
@@ -496,7 +569,7 @@ fn serve_checked(
             if !again || dev.leaving() {
                 break;
             }
-            thread::sleep(SETTLE_GAP);
+            pause(dev, SETTLE_GAP);
             status = dev.read();
         }
     }
@@ -518,7 +591,7 @@ fn serve_checked(
                 cut = true;
                 break;
             }
-            thread::sleep(SETTLE_GAP);
+            pause(dev, SETTLE_GAP);
             let again = dev.read();
             // A read that failed keeps the last answer: it says nothing about the output.
             if again.as_ref().is_ok_and(|s| s.output.is_some()) || status.is_err() {
@@ -528,14 +601,38 @@ fn serve_checked(
         let shown = status.as_ref().ok().and_then(|s| s.output.as_deref());
         match other(&status) {
             // Made only when the G6 is seen on the output it was sent to.
-            None if shown == Some(to.name()) => dev.switch_sent(true),
+            None if shown == Some(to.name()) => {
+                dev.switch_sent(true);
+                known.switched(to);
+            }
             // The window closing cut the re-reads short, or no read gave the output: unknown.
-            None => dev.switch_unsure(),
-            Some(_) if cut => dev.switch_unsure(),
+            None => {
+                dev.switch_unsure();
+                known.switch_unsure();
+            }
+            Some(_) if cut => {
+                dev.switch_unsure();
+                known.switch_unsure();
+            }
             Some(o) => {
                 dev.switch_unsure();
+                known.switch_unsure();
                 stop = Some(format!("{NOT_SENT_STILL}{o}"));
             }
+        }
+    }
+    known.there = Some(status.is_ok());
+    let mut outside = None;
+    if let Some(o) = status
+        .as_ref()
+        .ok()
+        .and_then(|s| s.output.as_deref())
+        .and_then(Output::from_name)
+    {
+        known.seen = Some(o);
+        // A turn that switched the output has its own say on where the G6 is, above.
+        if switched.is_none() && !switch_failed {
+            outside = known.note(dev, o, wrote);
         }
     }
     let r = ReadResult {
@@ -547,6 +644,8 @@ fn serve_checked(
         writes,
         effect_ended: None,
         more: false,
+        mute_notice,
+        outside,
     };
     (r, stop)
 }
@@ -652,7 +751,7 @@ enum Wake {
     Frame,
     /// The window closed: the sender is gone.
     HungUp,
-    /// Idle for [`PRESENCE_EVERY`]: time to see whether the G6 is still (or again) there.
+    /// Time to see whether the G6 is still (or again) there, or whether its output was switched.
     Check,
 }
 
@@ -662,24 +761,71 @@ pub const PRESENCE_EVERY: Duration = Duration::from_secs(3);
 #[cfg(test)]
 pub const PRESENCE_EVERY: Duration = Duration::from_millis(20);
 
-/// Waits for the next command, or for the running effect's next frame, whichever comes first.
-fn next_wake(rx: &Receiver<Cmd>, running: Option<&Effector>) -> Wake {
-    let Some(e) = running else {
-        return match rx.recv_timeout(PRESENCE_EVERY) {
-            Ok(c) => Wake::Cmd(c),
-            Err(RecvTimeoutError::Timeout) => Wake::Check,
-            Err(RecvTimeoutError::Disconnected) => Wake::HungUp,
-        };
-    };
-    // A command waiting is taken before a frame that is due: frames that keep running late (a slow write) must not
-    // starve a stop, a write or the window closing.
+/// How long the output query may take while an effect runs. It goes out right after a frame, when at least this long
+/// is left until the next, so it doesn't make one late (a query on an open handle is answered within a millisecond).
+const HELD_WAIT: Duration = Duration::from_millis(15);
+
+/// The commands sent to the worker, with those looked at ahead of their turn.
+struct Inbox<'a> {
+    rx: &'a Receiver<Cmd>,
+    ahead: VecDeque<Cmd>,
+}
+
+impl<'a> Inbox<'a> {
+    fn new(rx: &'a Receiver<Cmd>) -> Inbox<'a> {
+        Inbox {
+            rx,
+            ahead: VecDeque::new(),
+        }
+    }
+
+    fn try_recv(&mut self) -> Result<Cmd, mpsc::TryRecvError> {
+        self.ahead
+            .pop_front()
+            .map_or_else(|| self.rx.try_recv(), Ok)
+    }
+
+    fn recv_timeout(&mut self, d: Duration) -> Result<Cmd, RecvTimeoutError> {
+        self.ahead
+            .pop_front()
+            .map_or_else(|| self.rx.recv_timeout(d), Ok)
+    }
+
+    /// The playback mute the commands waiting ask for, if any. They stay waiting.
+    fn mute_asked(&mut self) -> Option<bool> {
+        self.ahead.extend(self.rx.try_iter());
+        mute_in(self.ahead.iter().filter_map(|c| match c {
+            Cmd::Write(w) => Some(w),
+            _ => None,
+        }))
+    }
+}
+
+/// Waits for the next command, the running effect's next frame or the next check (`check`; `None`: none is due while
+/// this effect runs), whichever comes first.
+fn next_wake(rx: &mut Inbox, running: Option<&Effector>, check: Option<Instant>) -> Wake {
+    // A command waiting is taken before a frame or a check that is due: frames that keep running late (a slow write)
+    // must not starve a stop, a write or the window closing.
     match rx.try_recv() {
         Ok(c) => return Wake::Cmd(c),
         Err(mpsc::TryRecvError::Disconnected) => return Wake::HungUp,
         Err(mpsc::TryRecvError::Empty) => {}
     }
-    let due = e.next_due();
     let now = Instant::now();
+    let Some(e) = running else {
+        let wait = check.map_or(PRESENCE_EVERY, |at| at.saturating_duration_since(now));
+        return match rx.recv_timeout(wait) {
+            Ok(c) => Wake::Cmd(c),
+            Err(RecvTimeoutError::Timeout) => Wake::Check,
+            Err(RecvTimeoutError::Disconnected) => Wake::HungUp,
+        };
+    };
+    let due = e.next_due();
+    // The check fits in before the next frame; or it has been put off for so long, behind frames that run late, that
+    // it goes first.
+    if check.is_some_and(|at| at + WATCH_EVERY <= now || (at <= now && now + HELD_WAIT <= due)) {
+        return Wake::Check;
+    }
     if due <= now {
         return Wake::Frame;
     }
@@ -705,30 +851,29 @@ fn put_back(dev: &mut dyn Device, rgb: [u8; 3]) {
     let _ = dev.send(&w, &reports);
 }
 
-/// A frame that failed (the G6 went away): the effect stops without putting a colour back, and the window is told why,
-/// with a fresh read so it also sees where the device now stands.
-/// Hands a result to the window, noting whether it found the G6 for the presence check.
-fn hand(deliver: &mut dyn FnMut(ReadResult), there: &mut Option<bool>, r: ReadResult) {
-    *there = Some(r.status.is_ok());
-    deliver(r);
-}
-
-fn stop_without_restore(
-    dev: &mut dyn Device,
-    running: &mut Option<Effector>,
-    deliver: &mut dyn FnMut(ReadResult),
-    there: &mut Option<bool>,
-    why: String,
-) {
-    *running = None;
-    dev.end_frames();
+/// A status read of the worker's own, quiet.
+fn read_quietly(dev: &mut dyn Device, known: &mut Known) -> ReadResult {
     let q = Queue {
         read: true,
         ..Queue::default()
     };
-    let mut r = serve(dev, &q);
+    serve_checked(dev, &q, None, known, &mut || None).0
+}
+
+/// A frame that failed (the G6 went away): the effect stops without putting a colour back, and the window is told why,
+/// with a fresh read so it also sees where the device now stands.
+fn stop_without_restore(
+    dev: &mut dyn Device,
+    running: &mut Option<Effector>,
+    deliver: &mut dyn FnMut(ReadResult),
+    known: &mut Known,
+    why: String,
+) {
+    *running = None;
+    dev.end_frames();
+    let mut r = read_quietly(dev, known);
     r.effect_ended = Some(format!("The lighting effect stopped: {why}"));
-    hand(deliver, there, r);
+    deliver(r);
 }
 
 /// The worker thread: commands are merged into a turn and served, and between turns a running effect's frames go out,
@@ -739,38 +884,79 @@ pub(crate) fn run(
     peak: &Peak,
     deliver: &mut dyn FnMut(ReadResult),
 ) {
+    let mut known = Known::default();
+    let ended = catch_unwind(AssertUnwindSafe(|| {
+        run_loop(dev, &mut Inbox::new(rx), peak, deliver, &mut known);
+    }));
+    // However the loop ended, playback is not left muted.
+    known.quiet.end(dev);
+    if let Err(panic) = ended {
+        resume_unwind(panic);
+    }
+}
+
+fn run_loop(
+    dev: &mut dyn Device,
+    rx: &mut Inbox,
+    peak: &Peak,
+    deliver: &mut dyn FnMut(ReadResult),
+    known: &mut Known,
+) {
     let mut running: Option<Effector> = None;
-    // Whether the G6 was there at the last read or check; `None` before the first.
-    let mut there: Option<bool> = None;
-    // The output the last read showed, carried from turn to turn.
-    let mut seen: Option<Output> = None;
+    let mut watch = Watch::new(Instant::now());
+    // When the G6 is looked for next, while no effect runs.
+    let mut look_at = Instant::now() + PRESENCE_EVERY;
     loop {
-        match next_wake(rx, running.as_ref()) {
+        let check = [
+            (known.there == Some(true)).then_some(watch.next),
+            running.is_none().then_some(look_at),
+            known.quiet.due(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        match next_wake(rx, running.as_ref(), check) {
             Wake::Check => {
-                let Some(now) = dev.present() else { continue };
-                match (there, now) {
-                    // plugged back in, or listed while the last read failed: read it, as a start would
-                    (Some(false), true) => {
-                        let mut q = Queue::default();
-                        q.add(Cmd::Read { user: false });
-                        hand(deliver, &mut there, serve(dev, &q));
+                // An unmute that failed is tried again, the G6 being back perhaps; made, the window is told.
+                if known.quiet.due().is_some_and(|at| at <= Instant::now())
+                    && let Some(said) = known.quiet.release(dev, None)
+                {
+                    let mut r = read_quietly(dev, known);
+                    r.mute_notice = Some(said);
+                    deliver(r);
+                }
+                if running.is_none() && look_at <= Instant::now() {
+                    look_at = Instant::now() + PRESENCE_EVERY;
+                    match (known.there, dev.present()) {
+                        // plugged back in, or listed while the last read failed: read it, as a start would
+                        (Some(false), Some(true)) => {
+                            deliver(read_quietly(dev, known));
+                            continue;
+                        }
+                        // unplugged: the window shows it away without waiting for a write to fail
+                        (Some(true), Some(false)) => {
+                            known.there = Some(false);
+                            deliver(ReadResult {
+                                user: false,
+                                status: Err(NO_DEVICE.into()),
+                                mixer: dev.mixer(),
+                                mixer_why: dev.mixer_why(),
+                                notice: None,
+                                writes: Vec::new(),
+                                effect_ended: None,
+                                more: false,
+                                mute_notice: None,
+                                outside: None,
+                            });
+                        }
+                        _ => {}
                     }
-                    // unplugged: the window shows it away without waiting for a write to fail
-                    (Some(true), false) => hand(
-                        deliver,
-                        &mut there,
-                        ReadResult {
-                            user: false,
-                            status: Err(NO_DEVICE.into()),
-                            mixer: dev.mixer(),
-                            mixer_why: dev.mixer_why(),
-                            notice: None,
-                            writes: Vec::new(),
-                            effect_ended: None,
-                            more: false,
-                        },
-                    ),
-                    _ => {}
+                }
+                if known.there == Some(true)
+                    && watch.next <= Instant::now()
+                    && watch.changed(dev, known)
+                {
+                    deliver(read_quietly(dev, known));
                 }
             }
             Wake::HungUp => {
@@ -788,12 +974,12 @@ pub(crate) fn run(
                 let reports = match e.reports(Instant::now(), peak.get()) {
                     Ok(r) => r,
                     Err(why) => {
-                        stop_without_restore(dev, &mut running, deliver, &mut there, why);
+                        stop_without_restore(dev, &mut running, deliver, known, why);
                         continue;
                     }
                 };
                 if let Err(err) = dev.frame(&reports) {
-                    stop_without_restore(dev, &mut running, deliver, &mut there, err);
+                    stop_without_restore(dev, &mut running, deliver, known, err);
                 }
             }
             Wake::Cmd(first) => {
@@ -828,48 +1014,59 @@ pub(crate) fn run(
                 if q.writes.is_empty() && !q.read {
                     continue;
                 }
-                serve_parts_seen(dev, q, &mut seen, &mut |r| hand(deliver, &mut there, r));
+                serve_turn(dev, q, known, &mut || rx.mute_asked(), deliver);
                 // The first read lists the formats in use alone; their probe follows, in a read of its own.
                 if dev.formats_put_off() {
-                    let mut again = Queue::default();
-                    again.add(Cmd::Read { user: false });
-                    hand(deliver, &mut there, serve(dev, &again));
+                    deliver(read_quietly(dev, known));
                 }
+                look_at = Instant::now() + PRESENCE_EVERY;
             }
         }
     }
 }
 
-/// Serves a turn part by part ([`Queue::split`]). Once an output switch fails, the later parts' writes, meant for the
-/// output it was to enter, are refused unsent; once the window starts closing, no further part is served.
+/// [`serve_turn`] on its own.
 #[cfg(test)]
 pub fn serve_parts(dev: &mut dyn Device, q: Queue, deliver: &mut dyn FnMut(ReadResult)) {
-    serve_parts_seen(dev, q, &mut None, deliver);
+    serve_parts_seen(dev, q, &mut Known::default(), deliver);
 }
 
-/// [`serve_parts`], with `seen`, the output the worker's last read showed, carried from turn to turn: a write meant
-/// for the other output is refused unsent.
+/// [`serve_turn`] with nothing waiting behind it.
+#[cfg(test)]
 pub fn serve_parts_seen(
     dev: &mut dyn Device,
     q: Queue,
-    seen: &mut Option<Output>,
+    known: &mut Known,
+    deliver: &mut dyn FnMut(ReadResult),
+) {
+    serve_turn(dev, q, known, &mut || None, deliver);
+}
+
+/// Serves a turn part by part ([`Queue::split`]). Once an output switch fails, the later parts' writes, meant for the
+/// output it was to enter, are refused unsent; once the window starts closing, no further part is served. `known` is
+/// carried from turn to turn: a write meant for the output the last read didn't show is refused unsent. `asked` gives
+/// the playback mute asked for by the commands waiting behind this turn.
+fn serve_turn(
+    dev: &mut dyn Device,
+    q: Queue,
+    known: &mut Known,
+    asked: &mut dyn FnMut() -> Option<bool>,
     deliver: &mut dyn FnMut(ReadResult),
 ) {
     let mut blocked: Option<String> = None;
     let parts = q.split();
     let last = parts.len().saturating_sub(1);
+    // The mute asked for later in the turn, after each part.
+    let later: Vec<Option<bool>> = (1..=parts.len())
+        .map(|i| mute_in(parts[i..].iter().flat_map(|p| &p.writes)))
+        .collect();
     for (i, part) in parts.into_iter().enumerate() {
         if dev.leaving() {
             return;
         }
-        let (mut r, stop) = serve_checked(dev, &part, blocked.as_deref(), *seen);
-        if let Ok(Some(o)) = r
-            .status
-            .as_ref()
-            .map(|s| s.output.as_deref().and_then(Output::from_name))
-        {
-            *seen = Some(o);
-        }
+        let (mut r, stop) = serve_checked(dev, &part, blocked.as_deref(), known, &mut || {
+            asked().or(later[i])
+        });
         r.more = i < last;
         if blocked.is_none() {
             blocked = stop;
@@ -887,6 +1084,8 @@ pub struct Worker {
     /// Set by `stop`: a status read under way stops asking, so the thread gets to the hang-up (and the colour put
     /// back) without finishing the whole read first.
     leaving: Arc<AtomicBool>,
+    /// Playback is muted while the output is switched ([`Worker::mute_switches`]).
+    mute_switches: Arc<AtomicBool>,
 }
 
 /// How long [`Worker::stop`] waits for the thread to put a colour back and leave.
@@ -899,14 +1098,18 @@ impl Worker {
         let (done_tx, done) = mpsc::channel::<()>();
         let leaving = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&leaving);
+        let mute_switches = Arc::new(AtomicBool::new(false));
+        let mutes = Arc::clone(&mute_switches);
         let spawned = thread::Builder::new()
             .name("g6-device".into())
             .spawn(move || {
                 // `hidapi` is set up on this thread and stays here.
                 let mut dev = RealDevice {
                     hid: None,
+                    path: None,
                     held: None,
                     leaving: flag,
+                    mute_switches: mutes,
                     pending: None,
                     formats: Default::default(),
                     probe_ok: false,
@@ -924,6 +1127,7 @@ impl Worker {
             tx: Some(tx),
             done: Some(done),
             leaving,
+            mute_switches,
         }
     }
 
@@ -936,8 +1140,19 @@ impl Worker {
             tx: Some(tx),
             done: None,
             leaving: Arc::new(AtomicBool::new(false)),
+            mute_switches: Arc::new(AtomicBool::new(false)),
         };
         (worker, rx)
+    }
+
+    /// Whether playback is muted while the output is switched, from the next switch on (one already queued included).
+    pub fn mute_switches(&self, on: bool) {
+        self.mute_switches.store(on, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub fn mutes_switches(&self) -> bool {
+        self.mute_switches.load(Ordering::SeqCst)
     }
 
     /// Hands a command to the worker. False when the worker is gone.
@@ -947,7 +1162,8 @@ impl Worker {
 
     /// Hangs up on the worker as the window closes. A running effect puts its `restore` colour back first; this
     /// waits a short, bounded time for that and never for a status read: one under way stops asking at its next query
-    /// (each waits up to 500 ms), so the thread reaches the hang-up and puts the colour back promptly.
+    /// (each waits up to 500 ms), so the thread reaches the hang-up and puts the colour back promptly. Playback muted
+    /// for an output switch is unmuted in that time too.
     pub fn stop(&mut self) {
         self.leaving.store(true, Ordering::SeqCst);
         self.tx = None;
@@ -960,10 +1176,15 @@ impl Worker {
 /// The G6 through `g6-device`.
 struct RealDevice {
     hid: Option<Hid>,
+    /// The path the last lookup found, for the output query: it doesn't list the devices each time. Stale once the G6
+    /// is unplugged; opening it then fails, which is no answer.
+    path: Option<CString>,
     /// The handle an effect's frames go out on, held open between them (the CLI's `hold_hid_open`).
     held: Option<Handle>,
     /// `Worker::stop` was called: the window is closing.
     leaving: Arc<AtomicBool>,
+    /// The window's setting ([`Worker::mute_switches`]).
+    mute_switches: Arc<AtomicBool>,
     /// The output memory of the switch being sent, written once it went out.
     pending: Option<g6_device::PendingMemory>,
     /// The "Audio Quality" lists probed, by endpoint id.
@@ -990,8 +1211,12 @@ impl RealDevice {
 
     /// The path of the G6's HID interface.
     fn path(&mut self) -> Result<CString, String> {
+        self.path = None;
         match self.hid()?.lookup().map_err(describe)? {
-            Lookup::Found(path) => Ok(path),
+            Lookup::Found(path) => {
+                self.path = Some(path.clone());
+                Ok(path)
+            }
             Lookup::NoInterface => Err(STATUS_NOT_FOUND.into()),
             Lookup::NoDevice => Err(NO_DEVICE.into()),
         }
@@ -1038,11 +1263,50 @@ impl Device for RealDevice {
     }
 
     fn present(&mut self) -> Option<bool> {
-        let hid = self.hid().ok()?;
-        match hid.lookup() {
-            Ok(Lookup::Found(_)) => Some(true),
-            Ok(_) => Some(false),
+        match self.hid().ok()?.lookup() {
+            Ok(Lookup::Found(path)) => {
+                self.path = Some(path);
+                Some(true)
+            }
+            Ok(_) => {
+                self.path = None;
+                Some(false)
+            }
             Err(_) => None,
+        }
+    }
+
+    fn output_now(&mut self) -> Option<Output> {
+        let q = g6_proto::status::Q_OUTPUT;
+        let r = match self.held.as_ref() {
+            Some(d) => d.ask_within(q, HELD_WAIT),
+            None => {
+                let path = self.path.clone()?;
+                self.hid().ok()?.ask(&path, q)
+            }
+        }?;
+        Output::from_name(&g6_proto::status::parse_output(&r)?)
+    }
+
+    fn mutes_switches(&self) -> bool {
+        self.mute_switches.load(Ordering::SeqCst)
+    }
+
+    fn playback_mute(&mut self, endpoint: Option<&str>) -> Result<(String, bool), String> {
+        g6_osaudio::playback_mute(endpoint)
+    }
+
+    fn set_playback_mute(&mut self, endpoint: &str, muted: bool) -> Result<(), String> {
+        g6_osaudio::set_endpoint_mute(g6_osaudio::Flow::Playback, Some(endpoint), muted)
+    }
+
+    fn found_on(&mut self, now: Output) {
+        // A memory still held lets go of its lock first, as in `output_memory`.
+        self.pending = None;
+        if let Some(path) = g6_device::output_memory_path()
+            && let Err(e) = g6_device::note_output(&path, now)
+        {
+            crate::log::report(&format!("output settings not saved: {e}"));
         }
     }
 

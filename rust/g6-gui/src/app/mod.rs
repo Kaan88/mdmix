@@ -442,6 +442,7 @@ struct App {
 
 impl App {
     fn new(prefs: Prefs, worker: Worker, levels: LevelsHandle, cached: Option<Cached>) -> App {
+        worker.mute_switches(prefs.mute_switch);
         App {
             failed: false,
             page: prefs.page,

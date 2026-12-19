@@ -71,6 +71,11 @@ impl App {
             }
             dialog::CLOSE_TRAY => self.prefs.close_to_tray = *i == 1,
             dialog::MIN_TRAY => self.prefs.minimize_to_tray = *i == 1,
+            // The worker takes it with the next switch.
+            dialog::MUTE_SWITCH => {
+                self.prefs.mute_switch = *i == 1;
+                self.worker.mute_switches(self.prefs.mute_switch);
+            }
             dialog::START_MIN => self.prefs.start_minimized = *i == 1,
             dialog::AUTOSTART => {
                 if let Err(e) = set_autostart(*i == 1) {

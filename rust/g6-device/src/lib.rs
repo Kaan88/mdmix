@@ -142,6 +142,24 @@ pub fn switch_output_memory(
     (restore, pending)
 }
 
+/// The G6 was seen on `now` without a switch made here: the memory at `path` takes note ([`Memory::found_on`]), under
+/// its lock. A switch the other program makes through the same memory has written `now` as its target by then (or
+/// holds the lock until it has), so it changes nothing. Nothing is made when there is no memory yet.
+pub fn note_output(path: &Path, now: Output) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let _lock = lock_memory(path);
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let mut memory = Memory::from_text(&text);
+    if memory.found_on(now) {
+        write_atomic(path, &memory.to_text())?;
+    }
+    Ok(())
+}
+
 /// Writes `text` to a file next to `path`, flushes it to disk and renames it over `path`, creating the folder. The
 /// temporary name is unique to this process and call, and is removed when anything fails. A failed write leaves
 /// the old file as it was.
@@ -394,6 +412,17 @@ fn first_accepted(
     }
 }
 
+/// Takes the reports already waiting on a handle, until `read` gives none. Bounded: a G6 that keeps talking can't hold
+/// it up.
+fn drain(mut read: impl FnMut() -> Result<bool, DeviceError>) -> Result<(), DeviceError> {
+    for _ in 0..256 {
+        if !read()? {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// `ask()`'s answer, or `None` without asking when `abort()` is already true.
 fn unless<T>(abort: &impl Fn() -> bool, ask: impl FnOnce() -> Option<T>) -> Option<T> {
     if abort() { None } else { ask() }
@@ -420,6 +449,24 @@ impl Handle {
         let mut buf = [0u8; REPORT_LEN];
         let n = self.0.read(&mut buf)?;
         Ok(buf[..n].to_vec())
+    }
+
+    /// A status query on this handle, for a caller that holds it open (a lighting effect's) and can't wait: at most
+    /// `wait` for the answer. The reports already waiting are dropped first: what the G6 said unasked a while ago is
+    /// no answer to this query. `None` when the answer didn't come in time or the handle failed.
+    pub fn ask_within(&self, payload: &[u8], wait: Duration) -> Option<HidReport> {
+        let mut report = [0u8; REPORT_LEN];
+        report.get_mut(..payload.len())?.copy_from_slice(payload);
+        let mut buf = [0u8; REPORT_LEN];
+        drain(|| Ok(self.0.read_timeout(&mut buf, 0)? > 0)).ok()?;
+        self.write_report(&report).ok()?;
+        first_accepted(Instant::now() + wait, &|r| answers(payload, r), |ms| {
+            let mut resp = [0u8; REPORT_LEN];
+            let n = self.0.read_timeout(&mut resp, ms)?;
+            Ok((n > 0).then_some(resp))
+        })
+        .ok()
+        .flatten()
     }
 
     /// Manufacturer, product and serial number.
@@ -479,6 +526,25 @@ mod tests {
             Err(DeviceError("gone".into()))
         });
         assert!(e.is_err());
+    }
+
+    #[test]
+    fn draining_stops_when_nothing_waits_or_on_an_error() {
+        let mut waiting = 3;
+        drain(|| {
+            waiting -= 1;
+            Ok(waiting >= 0)
+        })
+        .unwrap();
+        assert_eq!(waiting, -1);
+        let mut reads = 0;
+        drain(|| {
+            reads += 1;
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(reads, 256);
+        assert!(drain(|| Err(DeviceError("gone".into()))).is_err());
     }
 
     #[test]
@@ -545,6 +611,35 @@ mod tests {
         // the G6 did reach Headphones; the next switch back finds Speakers' settings, not dropped as stale
         let (restore, _) = switch_output_memory(&path, &on("Headphones", false), Output::Speakers);
         assert_eq!(restore.and_then(|r| r.eq), Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A switch outside the memory drops what was kept for the output it left; one the other program made through the
+    /// memory doesn't.
+    #[test]
+    fn an_output_seen_is_noted_in_the_memory() {
+        let dir = std::env::temp_dir().join(format!("g6-device-noted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(OUTPUT_MEMORY_FILE);
+        // no memory yet: nothing is made
+        note_output(&path, Output::Speakers).unwrap();
+        assert!(!dir.exists());
+        let speakers = DeviceStatus {
+            output: Some("Speakers".into()),
+            eq_enabled: Some(true),
+            ..DeviceStatus::default()
+        };
+        let (_, pending) = switch_output_memory(&path, &speakers, Output::Headphones);
+        pending.commit().unwrap();
+        let text = || std::fs::read_to_string(&path).unwrap();
+        let before = text();
+        note_output(&path, Output::Headphones).unwrap();
+        assert_eq!(text(), before);
+        note_output(&path, Output::Speakers).unwrap();
+        assert!(text().starts_with("last Speakers"), "{}", text());
+        assert!(text().contains("Speakers sbx="), "{}", text());
+        note_output(&path, Output::Headphones).unwrap();
+        assert_eq!(text(), "last Headphones\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

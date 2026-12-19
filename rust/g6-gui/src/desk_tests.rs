@@ -183,8 +183,8 @@ struct Rig {
     dev: Fake,
     t: Instant,
     toast: Option<String>,
-    /// The worker's output from its last read, carried between turns.
-    seen: Option<Output>,
+    /// What the worker knows, carried between turns.
+    known: crate::watch::Known,
 }
 
 impl Rig {
@@ -196,7 +196,7 @@ impl Rig {
             dev,
             t: Instant::now(),
             toast: None,
-            seen: None,
+            known: Default::default(),
         }
     }
 
@@ -211,7 +211,7 @@ impl Rig {
         }
         // Part by part, as the worker serves a turn; the last toast made is the one left showing.
         let mut results = Vec::new();
-        serve_parts_seen(&mut self.dev, q, &mut self.seen, &mut |r| results.push(r));
+        serve_parts_seen(&mut self.dev, q, &mut self.known, &mut |r| results.push(r));
         self.toast = None;
         for r in results {
             if let Some(t) = self.desk.reconcile(&mut self.m, r, self.t) {
@@ -295,6 +295,8 @@ fn a_read_that_leaves_values_out_is_read_again_quietly() {
         writes: Vec::new(),
         effect_ended: None,
         more: false,
+        mute_notice: None,
+        outside: None,
     };
     let full = m.status.clone();
     let partial = DeviceStatus {
@@ -345,6 +347,8 @@ fn follow_up_reads_wait_for_an_effect_and_one_goes_when_it_stops() {
         writes: Vec::new(),
         effect_ended: None,
         more: false,
+        mute_notice: None,
+        outside: None,
     };
     // The effect runs, then a read leaves a value out: a refresh is scheduled but never asked for.
     assert_eq!(desk.hold_reads(true), None);
@@ -2349,6 +2353,8 @@ fn an_unconfirmed_eq_edit_is_not_judged_against_the_output_switched_to() {
         writes: Vec::new(),
         effect_ended: None,
         more: false,
+        mute_notice: None,
+        outside: None,
     };
     let t = d.reconcile(&mut m, r, rig.t).expect("a toast");
     assert!(
@@ -2370,6 +2376,8 @@ fn plain_read(status: DeviceStatus, writes: Vec<WriteOutcome>) -> ReadResult {
         writes,
         effect_ended: None,
         more: false,
+        mute_notice: None,
+        outside: None,
     }
 }
 
@@ -2523,6 +2531,8 @@ fn a_failed_heal_is_said_and_a_follow_up_does_not_hide_another_failure() {
         writes: Vec::new(),
         effect_ended: None,
         more: false,
+        mute_notice: None,
+        outside: None,
     };
     let t = rig.desk.reconcile(&mut rig.m, r, rig.t).expect("a toast");
     assert!(
@@ -2570,6 +2580,8 @@ fn an_unconfirmed_direct_mode_asks_for_a_read_of_its_own() {
         }],
         effect_ended: None,
         more: false,
+        mute_notice: None,
+        outside: None,
     };
     rig.desk.reconcile(&mut rig.m, r, rig.t);
     let due = rig.desk.settle_due().expect("a read is due");
@@ -2578,4 +2590,124 @@ fn an_unconfirmed_direct_mode_asks_for_a_read_of_its_own() {
         rig.desk.follow_up(due),
         Some(Cmd::Read { user: false })
     ));
+}
+
+/// The G6 switched its output by itself: the watch's read of it, as the worker hands it over.
+fn jack_read(rig: &mut Rig, to: Output) -> ReadResult {
+    rig.dev.status.output = Some(to.name().into());
+    ReadResult {
+        outside: Some(to),
+        ..plain_read(rig.dev.status.clone(), Vec::new())
+    }
+}
+
+/// A rig on Speakers.
+fn on_speakers() -> Rig {
+    let mut rig = Rig::new();
+    for s in [&mut rig.dev.status, &mut rig.m.status] {
+        s.output = Some("Speakers".into());
+    }
+    rig
+}
+
+#[test]
+fn a_switch_outside_the_window_shows_and_is_said_once() {
+    let mut rig = on_speakers();
+    let r = jack_read(&mut rig, Output::Headphones);
+    let t = rig.desk.reconcile(&mut rig.m, r, rig.t).expect("a toast");
+    assert_eq!(t.text, "The G6 switched to Headphones.");
+    assert_eq!(rig.m.status.output.as_deref(), Some("Headphones"));
+    // the window shows it already (a read the user asked for found it first): nothing more to say
+    let r = jack_read(&mut rig, Output::Headphones);
+    assert_eq!(rig.desk.reconcile(&mut rig.m, r, rig.t), None);
+    // over the plain word of a read the user asked for
+    let mut r = jack_read(&mut rig, Output::Speakers);
+    r.user = true;
+    let t = rig.desk.reconcile(&mut rig.m, r, rig.t).expect("a toast");
+    assert_eq!(t.text, "The G6 switched to Speakers.");
+    // a G6 that comes back on another output was not switched while the window watched
+    rig.m.conn = Conn::Away("gone".into());
+    let r = jack_read(&mut rig, Output::Headphones);
+    assert_eq!(rig.desk.reconcile(&mut rig.m, r, rig.t), None);
+}
+
+#[test]
+fn our_switch_still_waiting_for_its_answer_is_not_called_the_g6_s() {
+    let mut rig = on_speakers();
+    rig.dev.silent_output = usize::MAX;
+    rig.click(Setting::Output, Val::Int(1));
+    assert!(rig.desk.pending.contains_key(&Setting::Output));
+    let r = jack_read(&mut rig, Output::Headphones);
+    let t = rig.desk.reconcile(&mut rig.m, r, rig.t).expect("a toast");
+    assert_eq!(t.text, "Output set to Headphones.");
+    assert!(rig.desk.pending.is_empty());
+}
+
+#[test]
+fn a_slider_of_the_output_left_is_let_go_without_a_write() {
+    let mut rig = on_speakers();
+    let s = Setting::EqPreamp;
+    let first = rig.act(s, Val::Int(20), Phase::Drag).expect("a write");
+    rig.run(vec![first]);
+    rig.later(10);
+    assert!(rig.act(s, Val::Int(30), Phase::Drag).is_none(), "throttled");
+    assert!(rig.desk.due().is_some());
+    let sent = rig.dev.writes.len();
+    let r = jack_read(&mut rig, Output::Headphones);
+    rig.desk.reconcile(&mut rig.m, r, rig.t);
+    assert_eq!(rig.desk.dragging(), None);
+    assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
+    rig.later(1000);
+    assert!(rig.desk.tick(&rig.m, rig.t).is_none());
+    assert_eq!(rig.dev.writes.len(), sent);
+
+    // a value left to flush goes too
+    let mut rig = on_speakers();
+    let first = rig.act(s, Val::Int(20), Phase::Drag).expect("a write");
+    rig.run(vec![first]);
+    rig.later(10);
+    rig.act(s, Val::Int(30), Phase::Drag);
+    rig.act(Setting::MicBoost, Val::Int(1), Phase::Click);
+    assert!(rig.desk.flush.is_some());
+    let r = jack_read(&mut rig, Output::Headphones);
+    rig.desk.reconcile(&mut rig.m, r, rig.t);
+    assert!(rig.desk.flush.is_none());
+    assert!(!rig.desk.pending.contains_key(&s));
+
+    // a slider of no output stays in the hand
+    let mut rig = on_speakers();
+    rig.act(Setting::MasterVolume, Val::Int(20), Phase::Drag);
+    let r = jack_read(&mut rig, Output::Headphones);
+    rig.desk.reconcile(&mut rig.m, r, rig.t);
+    assert_eq!(rig.desk.dragging(), Some(Setting::MasterVolume));
+    assert!(rig.desk.pending.contains_key(&Setting::MasterVolume));
+}
+
+#[test]
+fn a_write_meant_for_the_output_left_is_refused_once_the_switch_was_seen() {
+    let mut rig = on_speakers();
+    rig.run(vec![Cmd::Read { user: false }]);
+    let was = Setting::Eq.current(&rig.m) == Some(Val::On(true));
+    // clicked while the window still showed Speakers; the worker sees the switch first
+    let c = rig
+        .act(Setting::Eq, Val::On(!was), Phase::Click)
+        .expect("a write");
+    rig.dev.status.output = Some("Headphones".into());
+    rig.known.seen = Some(Output::Headphones);
+    rig.run(vec![c]);
+    assert!(rig.dev.writes.is_empty());
+    assert!(rig.toast.as_ref().is_some_and(|t| t.contains("not sent")));
+}
+
+#[test]
+fn undo_does_not_write_the_old_output_s_value_to_the_new_one() {
+    for (s, kept) in [(Setting::Eq, false), (Setting::Aec, true)] {
+        let mut rig = on_speakers();
+        let was = s.current(&rig.m) == Some(Val::On(true));
+        rig.click(s, Val::On(!was));
+        assert!(rig.desk.undo.is_some(), "{s:?}");
+        let r = jack_read(&mut rig, Output::Headphones);
+        rig.desk.reconcile(&mut rig.m, r, rig.t);
+        assert_eq!(rig.desk.undo.is_some(), kept, "{s:?}");
+    }
 }

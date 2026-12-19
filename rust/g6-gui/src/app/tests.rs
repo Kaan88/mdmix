@@ -112,6 +112,8 @@ fn only_a_last_read_back_with_a_write_unsent_may_end_the_effect() {
         writes: Vec::new(),
         effect_ended: None,
         more: false,
+        mute_notice: None,
+        outside: None,
     };
     assert!(r.may_end_effect(), "a plain read");
     r.writes = vec![out(Ok(()))];
@@ -597,6 +599,8 @@ fn first_read(light: Option<bool>) -> ReadResult {
         writes: Vec::new(),
         effect_ended: None,
         more: false,
+        mute_notice: None,
+        outside: None,
     }
 }
 
@@ -1702,4 +1706,70 @@ fn the_profile_buttons_are_reached_by_tab_and_refuse_without_the_g6() {
     app.run_job(Job::Profile(intent::ProfileFile::Save));
     assert!(toasts(&app).iter().any(|t| t.contains("not connected")));
     assert!(app.choosing.is_none());
+}
+
+/// The G6 switched to the other output while an EQ slider was held: the slider is out of the hand, and neither the
+/// pointer's next move nor its release writes the old output's value to the new one.
+#[test]
+fn a_switch_outside_the_window_takes_an_eq_slider_out_of_the_hand() {
+    use g6_proto::model::Output;
+    let switched = |app: &App| {
+        let mut status = app.model.status.clone();
+        let to = if status.output.as_deref() == Some("Speakers") {
+            Output::Headphones
+        } else {
+            Output::Speakers
+        };
+        status.output = Some(to.name().into());
+        ReadResult {
+            status: Ok(status),
+            outside: Some(to),
+            ..first_read(None)
+        }
+    };
+    for (s, page, let_go) in [
+        (Setting::EqPreamp, Page::Equalizer, true),
+        (Setting::MasterVolume, Page::Mixer, false),
+    ] {
+        let (mut app, rx) = test_app();
+        app.model = crate::sample::Sample::Busy.model();
+        app.page = page;
+        draw_now(&mut app);
+        let r = app.hits.rect_of(Hit::Slide(s)).expect("the slider");
+        app.grab(s, r, r.cx(), r.cy());
+        assert!(app.capture.is_some());
+        app.open_menu(Setting::EqPreset);
+        while rx.try_recv().is_ok() {}
+        let mut r2 = switched(&app);
+        r2.mixer = app.model.mixer.clone();
+        app.read_done(r2);
+        assert_eq!(app.capture.is_none(), let_go, "{s:?}");
+        assert!(app.fx.menu.is_none());
+        app.pointer_moved(r.x + 1.0, r.y + 1.0);
+        app.let_go();
+        let wrote = rx.try_iter().any(|c| matches!(c, Cmd::Write(_)));
+        assert_eq!(wrote, !let_go, "{s:?}");
+    }
+}
+
+/// "Mute while switching output" is on from the start unless the settings file says otherwise, and a change reaches the
+/// worker at once.
+#[test]
+fn muting_while_switching_follows_the_settings() {
+    for on in [true, false] {
+        let (worker, _rx) = Worker::idle();
+        let prefs = Prefs {
+            mute_switch: on,
+            ..Prefs::default()
+        };
+        let mut app = App::new(prefs, worker, LevelsHandle::idle(), None);
+        assert_eq!(app.worker.mutes_switches(), on);
+        app.open_dialog(1);
+        app.dialog_outcome(Out::Changed {
+            id: dialog::MUTE_SWITCH,
+            value: Value::Choice(usize::from(!on)),
+        });
+        assert_eq!(app.prefs.mute_switch, !on);
+        assert_eq!(app.worker.mutes_switches(), !on);
+    }
 }
