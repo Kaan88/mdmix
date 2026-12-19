@@ -5,13 +5,26 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
-import tomllib
 from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parent.parent
 RELEASES = "https://github.com/Kaan88/mdmix/releases"
 MAX_FILE_BYTES = 128 * 1024 * 1024  # mdshared-app's per-download cap
+
+
+def workspace_version():
+    """Read the workspace's single version assignment, including on Python 3.10."""
+    section = None
+    for line in (ROOT / "rust/Cargo.toml").read_text(encoding="utf-8").splitlines():
+        header = re.fullmatch(r"\s*\[([^\]]+)\]\s*(?:#.*)?", line)
+        if header:
+            section = header[1]
+        elif section == "workspace.package":
+            value = re.fullmatch(r'\s*version\s*=\s*"([^"]+)"\s*(?:#.*)?', line)
+            if value:
+                return value[1]
+    raise ValueError("missing [workspace.package] version in rust/Cargo.toml")
 
 
 def fingerprint(path):
@@ -51,21 +64,30 @@ def manifest(out, version, base, assets):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("out", type=Path, help="directory with the update payloads")
+    parser.add_argument("out", type=Path, nargs="?", help="directory with the update payloads")
     parser.add_argument("--tag", help="require this release tag to match the workspace version")
     parser.add_argument("--download-base", help="HTTPS directory with the payloads, for testing")
     parser.add_argument("--check", action="store_true", help="verify already generated manifests")
+    parser.add_argument("--preflight", action="store_true", help="validate the version and any tagged release notes")
     args = parser.parse_args()
 
     try:
-        with (ROOT / "rust/Cargo.toml").open("rb") as cargo:
-            version = tomllib.load(cargo)["workspace"]["package"]["version"]
+        version = workspace_version()
         # Keep asset names and URLs safe and reject build metadata, which the toolkit cannot parse.
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]{1,32})?", version):
             raise ValueError(f"unsupported release version {version}")
         tag = f"v{version}"
         if args.tag is not None and args.tag != tag:
             raise ValueError(f"release tag {args.tag} does not match {tag}")
+        if args.preflight:
+            if args.tag is not None:
+                notes = ROOT / f"doc/releases/{tag}.md"
+                if not notes.is_file() or not notes.read_text(encoding="utf-8").strip():
+                    raise ValueError(f"missing or empty doc/releases/{tag}.md")
+            print(f"release version {version} verified")
+            return
+        if args.out is None:
+            parser.error("out is required when writing or checking manifests")
         base = (args.download_base or f"{RELEASES}/download/{tag}").rstrip("/")
         url = urlsplit(base)
         if (url.scheme != "https" or not url.hostname or url.username is not None

@@ -11,8 +11,28 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check version and release notes
+        shell: bash
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          args=()
+          if [[ -n "$TAG" ]]; then args=(--tag "$TAG"); fi
+          python3 tools/write-update-manifests.py --preflight "${args[@]}"
+
   windows:
+    needs: preflight
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,6 +57,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    needs: preflight
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,6 +78,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    needs: preflight
     # Keep the tarball's Ubuntu 22.04 baseline. The AppImage builds in the 20.04 container.
     runs-on: ubuntu-22.04
     steps:
@@ -117,6 +139,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          pattern: '{windows,macos,linux}'
           path: out
           merge-multiple: true
       - name: Generate and verify update manifests
@@ -161,18 +184,36 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          pattern: '{windows,macos,linux,manifests}'
           path: out
           merge-multiple: true
       - name: Draft release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           cd out
           sha256sum -c --strict SHA256SUMS.txt
           notes="../doc/releases/$TAG.md"
           [ -f "$notes" ] || { echo "missing $notes" >&2; exit 1; }
+          # List with the authenticated token: this includes drafts. Fail closed on API errors.
+          releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$TAG" <<< "$releases"; then
+            echo "A release already exists for $TAG. Inspect it before retrying." >&2
+            exit 1
+          fi
+          expected=$({ cut -c67- SHA256SUMS.txt; echo SHA256SUMS.txt; } | LC_ALL=C sort)
+          actual=$(printf '%s\n' * | LC_ALL=C sort)
+          diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual")
           args=()
           if [[ "$TAG" == *-* ]]; then args=(--prerelease); fi
           gh release create "$TAG" --draft --verify-tag "${args[@]}" --title "mdmix ${TAG#v}" --notes-file "$notes" ./*
+          id=$(gh release view "$TAG" --json isDraft,databaseId --jq 'select(.isDraft) | .databaseId')
+          [ -n "$id" ] || { echo "Could not find the draft for $TAG" >&2; exit 1; }
+          uploaded=$(gh api --paginate "repos/$GH_REPO/releases/$id/assets?per_page=100" --jq '.[] | if .state == "uploaded" then .name else error("Asset not uploaded: " + .name) end' | LC_ALL=C sort)
+          if ! diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$uploaded"); then
+            echo "The draft for $TAG has an unexpected asset list. Inspect it before publishing." >&2
+            exit 1
+          fi

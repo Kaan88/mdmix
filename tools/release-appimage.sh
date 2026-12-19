@@ -32,21 +32,28 @@ version="$(awk '/^\[workspace\.package\]/{p=1;next} /^\[/{p=0} p&&/^version[ ]*=
 [ -n "$version" ] || { echo "cannot read the version from rust/Cargo.toml" >&2; exit 1; }
 
 mkdir -p "$cache/$app/cargo" "$cache/$app/target-linux"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
 
 # 1. The build image (a no-op when nothing changed).
-docker build -q -t "$image" --build-arg "RUST_TOOLCHAIN=${RUST_TOOLCHAIN:-1.99.1}" packaging/linux >/dev/null
+docker build -q --platform linux/amd64 -t "$image" --build-arg "RUST_TOOLCHAIN=${RUST_TOOLCHAIN:-1.99.1}" packaging/linux >/dev/null
 
 # 2. The release binaries, built as the caller's user from the read-only repository.
-docker run --rm --user "$(id -u):$(id -g)" \
+docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \
     -v "$root:/src:ro" \
     -v "$cache/$app/cargo:/cache/cargo" \
     -v "$cache/$app/target-linux:/cache/target" \
     -e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/cache/target -e CARGO_TERM_COLOR=never \
     -w /src/rust "$image" \
-    bash -c 'PATH=/opt/cargo/bin:$PATH cargo build --release --locked -p g6-gui -p g6-cli'
+    bash -c 'export PATH=/opt/cargo/bin:$PATH
+        cargo build --release --locked -p g6-gui -p g6-cli >&2 &&
+        python3 /src/tools/third_party_licenses.py /src/rust x86_64-unknown-linux-gnu' \
+    > "$scratch/THIRD-PARTY-LICENSES.txt"
 set -- g6-gui g6
 for b do
     [ -x "$cache/$app/target-linux/release/$b" ] || { echo "build left no $b" >&2; exit 1; }
+    echo "$b shared libraries (NEEDED):"
+    objdump -p "$cache/$app/target-linux/release/$b" | awk '$1 == "NEEDED" { print "  " $2 }'
 done
 
 # 3. The glibc the binaries ask for must be old enough.
@@ -62,6 +69,8 @@ dist="$out_dir"
 appdir="$dist/AppDir"
 rm -rf "$appdir"
 mkdir -p "$appdir/usr/lib/$app" "$appdir/usr/share/$app"
+install -m 644 LICENSE "$appdir/usr/share/$app/LICENSE.txt"
+install -m 644 "$scratch/THIRD-PARTY-LICENSES.txt" "$appdir/usr/share/$app/"
 for b do
     install -m 755 "$cache/$app/target-linux/release/$b" "$appdir/usr/lib/$app/$b"
 done

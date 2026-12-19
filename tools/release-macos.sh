@@ -93,16 +93,18 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
+cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE.txt"
+python3 "$ROOT/tools/third_party_licenses.py" "$RUST" $TARGETS > "$APP/Contents/Resources/THIRD-PARTY-LICENSES.txt"
 
 # Ad hoc signature: Apple Silicon runs nothing unsigned, and the bundle's seal covers the helper too.
 codesign --force --sign - --timestamp=none "$APP/Contents/MacOS/g6"
 codesign --force --sign - --timestamp=none "$APP"
 codesign --verify --deep --strict "$APP"
 
-cp "$ROOT/LICENSE" "$STAGE/LICENSE.txt"
-python3 "$ROOT/tools/third_party_licenses.py" "$RUST" $TARGETS > "$STAGE/THIRD-PARTY-LICENSES.txt"
+cp "$APP/Contents/Resources/LICENSE.txt" "$APP/Contents/Resources/THIRD-PARTY-LICENSES.txt" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 ARCH_TEXT=$(lipo -archs "$APP/Contents/MacOS/mdmix")
+ARCH_TEXT=$(printf '%s\n' "$ARCH_TEXT" | awk '{$1=$1; print}')
 case "$ARCH_TEXT" in
     arm64|x86_64) ZIP_ARCH=$ARCH_TEXT ;;
     'x86_64 arm64'|'arm64 x86_64') ZIP_ARCH=universal ;;
@@ -113,9 +115,10 @@ rm -f "$ZIP"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 ditto -x -k "$ZIP" "$SCRATCH/extracted"
 codesign --verify --deep --strict "$SCRATCH/extracted/mdmix.app"
-for a in $ARCH_TEXT; do
-    lipo -verify_arch "$a" "$SCRATCH/extracted/mdmix.app/Contents/MacOS/g6"
-done
+# lipo takes every argument after -verify_arch as an architecture.
+set -- $ARCH_TEXT
+lipo "$SCRATCH/extracted/mdmix.app/Contents/MacOS/mdmix" -verify_arch "$@"
+lipo "$SCRATCH/extracted/mdmix.app/Contents/MacOS/g6" -verify_arch "$@"
 cat > "$STAGE/NOTES.txt" <<EOF
 mdmix $VER for macOS 13 or later ($ARCH_TEXT; $(rustc --version))
 Source: https://github.com/Kaan88/mdmix, commit $REV

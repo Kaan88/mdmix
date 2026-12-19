@@ -17,19 +17,17 @@ fn cli_skip(runtime_argv0: Option<&OsStr>, first: Option<&OsStr>) -> Option<usiz
 }
 
 pub(crate) fn dispatch() -> Option<ExitCode> {
-    let appdir = PathBuf::from(env::var_os("APPDIR")?);
-    let mut args = env::args_os().skip(1).peekable();
-    let skip = cli_skip(
+    let mut argv = env::args_os();
+    let invoked = argv.next();
+    let mut args = argv.peekable();
+    let exe = env::current_exe().ok()?;
+    let (cli, skip) = cli_target(
+        &exe,
+        env::var_os("APPDIR").as_deref(),
         env::var_os("ARGV0").as_deref(),
+        invoked.as_deref(),
         args.peek().map(OsString::as_os_str),
     )?;
-    let exe = env::current_exe().ok()?;
-    // A normal binary can inherit the AppImage environment from a parent. Only dispatch
-    // when this executable is the AppDir's entry point.
-    if appdir.join("AppRun").canonicalize().ok()? != exe {
-        return None;
-    }
-    let cli = exe.with_file_name("g6");
     let error = Command::new(&cli).args(args.skip(skip)).exec();
     eprintln!("g6-gui: could not start {}: {error}", cli.display());
     // exec returns only on failure. Otherwise the CLI supplies the process exit status.
@@ -40,6 +38,32 @@ pub(crate) fn dispatch() -> Option<ExitCode> {
             126
         },
     ))
+}
+
+fn cli_target(
+    exe: &Path,
+    runtime_dir: Option<&OsStr>,
+    runtime_argv0: Option<&OsStr>,
+    invoked: Option<&OsStr>,
+    first: Option<&OsStr>,
+) -> Option<(PathBuf, usize)> {
+    // The extracted AppDir works even without the runtime's environment.
+    let appdir = exe.ancestors().nth(4)?;
+    if exe.strip_prefix(appdir).ok()? != Path::new("usr/lib/mdmix/g6-gui")
+        || appdir.join("AppRun").canonicalize().ok()? != exe
+    {
+        return None;
+    }
+    // An unrelated parent AppImage may have exported these variables.
+    let from_runtime = runtime_dir
+        .and_then(|dir| Path::new(dir).canonicalize().ok())
+        .is_some_and(|dir| dir == appdir);
+    let name = if from_runtime {
+        runtime_argv0.or(invoked)
+    } else {
+        invoked
+    };
+    Some((exe.with_file_name("g6"), cli_skip(name, first)?))
 }
 
 #[cfg(test)]
@@ -65,5 +89,61 @@ mod tests {
         assert_eq!(cli_skip(image, None), None);
         assert_eq!(cli_skip(Some("other-g6".as_ref()), None), None);
         assert_eq!(cli_skip(None, None), None);
+    }
+
+    #[test]
+    fn extracted_entry_dispatches_without_environment_and_plain_builds_do_not() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        let dir = env::temp_dir().join(format!("mdmix-appdir-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let exe = dir.join("usr/lib/mdmix/g6-gui");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, []).unwrap();
+        let plain = dir.join("g6-gui");
+        fs::write(&plain, []).unwrap();
+        assert!(cli_target(&exe, None, None, None, Some("--cli".as_ref())).is_none());
+        symlink("usr/lib/mdmix/g6-gui", dir.join("AppRun")).unwrap();
+        let cli = exe.with_file_name("g6");
+        assert_eq!(
+            cli_target(&exe, None, None, None, Some("--cli".as_ref())),
+            Some((cli.clone(), 1))
+        );
+        assert_eq!(
+            cli_target(&exe, None, None, Some("/tmp/g6".as_ref()), None),
+            Some((cli.clone(), 0))
+        );
+        assert_eq!(
+            cli_target(
+                &exe,
+                Some(dir.as_os_str()),
+                Some("/tmp/g6".as_ref()),
+                None,
+                None
+            ),
+            Some((cli, 0))
+        );
+        assert!(
+            cli_target(
+                &exe,
+                Some("/tmp".as_ref()),
+                Some("g6".as_ref()),
+                Some("AppRun".as_ref()),
+                None
+            )
+            .is_none()
+        );
+        assert!(
+            cli_target(
+                &plain,
+                Some(dir.as_os_str()),
+                Some("g6".as_ref()),
+                None,
+                Some("--cli".as_ref())
+            )
+            .is_none()
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }
