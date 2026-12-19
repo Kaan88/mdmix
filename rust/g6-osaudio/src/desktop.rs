@@ -89,7 +89,8 @@ impl Drop for Tray {
 
 /// The application id of `mdshared_app::single_mutex`: one running copy per session holds the mutex
 /// `Local\mdshared-single.mdmix-g6-gui.mutex` (the installer's `AppMutex` waits for it to go), and a second start
-/// hands over to the first in a `WM_COPYDATA` of this id.
+/// hands over to the first in a `WM_COPYDATA` of this id. On macOS and Linux the id of
+/// `mdshared_app::single_local`, which names the lock file and the socket.
 pub const INSTANCE_ID: &str = "mdmix-g6-gui";
 
 /// Linux's desktop entries (the freedesktop.org Desktop Entry Specification).

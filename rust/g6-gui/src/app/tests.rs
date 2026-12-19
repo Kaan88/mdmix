@@ -1145,29 +1145,47 @@ fn without_an_icon_the_window_never_hides() {
     assert!(super::tray::grace_shows(true, app.icon_shown()));
 }
 
-/// The macOS and Linux one-copy lock: a second claim on the same folder is refused while the first is held, and
-/// taken once it is let go.
+/// macOS and Linux: a second start wakes the first copy and ends, one with `--tray` ends without a word, and the lock
+/// is free again when the first copy is gone.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn the_instance_lock_admits_one_copy_at_a_time() {
-    let dir = std::env::temp_dir().join(format!("g6-gui-lock-test-{}", std::process::id()));
-    let first = instance_lock(&dir)
-        .expect("the first copy")
-        .expect("a lock");
-    assert!(instance_lock(&dir).is_err(), "a second copy is refused");
+fn a_second_start_asks_the_first_for_its_window_and_ends() {
+    use mdshared_app::single_local::acquire_in;
+    use std::time::Duration;
+    let dir = std::env::temp_dir().join(format!("g6-single-{}", std::process::id()));
+    let start = |tray| claim_with(|| acquire_in(&dir, "g6-test"), tray);
+    let mut first = start(false).expect("runs").expect("a lock");
+    let (woken, wakes) = std::sync::mpsc::channel();
+    let _handovers = first
+        .listen(move || {
+            let _ = woken.send(());
+        })
+        .expect("listens");
+    assert!(start(true).is_err(), "a second copy at sign-in ends");
+    assert!(
+        wakes.recv_timeout(Duration::from_millis(300)).is_err(),
+        "and asks for nothing"
+    );
+    assert!(start(false).is_err(), "a second copy ends");
+    assert!(
+        wakes.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the first is asked"
+    );
     drop(first);
-    let again = instance_lock(&dir).expect("free again").expect("a lock");
-    drop(again);
+    assert!(matches!(start(true), Ok(Some(_))), "free again");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A lock that can't be made (the data folder is a file) is not "another copy": the start runs, with the reason.
+/// A lock that can't be made (the folder is a file) is not "another copy": the start runs.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn an_instance_lock_that_cannot_be_made_says_why() {
-    let file = std::env::temp_dir().join(format!("g6-gui-lock-file-{}", std::process::id()));
+fn an_instance_lock_that_cannot_be_made_lets_the_start_run() {
+    use mdshared_app::single_local::acquire_in;
+    let file = std::env::temp_dir().join(format!("g6-single-file-{}", std::process::id()));
     std::fs::write(&file, b"").expect("a file");
-    let got = instance_lock(&file);
+    let got = claim_with(|| acquire_in(&file, "g6-test"), false);
     let _ = std::fs::remove_file(&file);
-    assert!(matches!(&got, Ok(Err(why)) if !why.is_empty()), "{got:?}");
+    assert!(matches!(got, Ok(None)));
 }
 
 // ---- the colour picker's writes ----

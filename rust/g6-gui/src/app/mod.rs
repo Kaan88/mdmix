@@ -176,6 +176,9 @@ pub enum UserEvent {
     /// macOS: the app was opened again while it runs (its Dock icon, Finder): the window shows.
     #[cfg(target_os = "macos")]
     Reopen,
+    /// macOS and Linux: a second start of the app asked for this one's window, then ended.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    HandOver,
 }
 
 const WHEEL_LINE: f32 = 48.0;
@@ -223,12 +226,8 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
         return 0;
     };
     // Held until this function returns: the lock goes with the process.
-    #[cfg(target_os = "macos")]
-    let Some(_instance_lock) = claim_single_instance_macos() else {
-        return 0;
-    };
-    #[cfg(target_os = "linux")]
-    let Some(_instance_lock) = claim_single_instance_linux() else {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let Ok(mut instance) = claim_single_instance(tray) else {
         return 0;
     };
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
@@ -244,6 +243,17 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     let motion = proxy.clone();
     platform::watch_motion_reduced(move || {
         let _ = motion.send_event(UserEvent::Motion);
+    });
+    // A second start asks this one to show its window: the loop is woken and takes the asking from here.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let handovers = instance.as_mut().and_then(|guard| {
+        let second = proxy.clone();
+        guard
+            .listen(move || {
+                let _ = second.send_event(UserEvent::HandOver);
+            })
+            .map_err(|e| crate::log::report(&format!("a second start can't show this window: {e}")))
+            .ok()
     });
     // A click on the Dock icon (or opening the bundle again) shows a window hidden in the menu bar.
     #[cfg(target_os = "macos")]
@@ -269,6 +279,10 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     }
     let mut app = App::new(prefs, worker, levels, cache::load());
     app.jobs = Some(job_proxy);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        app.handovers = handovers;
+    }
     #[cfg(windows)]
     {
         app.instance = Some(instance);
@@ -415,6 +429,9 @@ struct App {
     /// The single-instance mutex this copy holds, and the record of the window a second start hands over to.
     #[cfg(windows)]
     instance: Option<mdshared_app::single_mutex::Guard>,
+    /// macOS and Linux: what second starts ask ([`UserEvent::HandOver`] says one waits).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    handovers: Option<std::sync::mpsc::Receiver<Vec<std::ffi::OsString>>>,
 }
 
 impl App {
@@ -488,6 +505,8 @@ impl App {
             start_hidden: false,
             #[cfg(windows)]
             instance: None,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            handovers: None,
         }
     }
 
@@ -934,93 +953,49 @@ fn claim_single_instance() -> Option<mdshared_app::single_mutex::Guard> {
     None
 }
 
-/// macOS: one running copy per user. Opening the bundle again starts no second copy (LaunchServices sends the
-/// running one a reopen, which `open_documents::on_reopen` answers by showing the window); a start by path, from a
-/// terminal, would run a second one, so the first copy holds a lock on a file in the data folder for as long as it
-/// runs (`flock`, through `File::try_lock`; the system lets it go when the process ends, crash or not). `None` when
-/// another copy holds it: it was handed this start (a bundle is reopened, which shows its window) and this start
-/// ends. A lock that can't be taken for another reason (no data folder) lets the start run without one, and says so
-/// in the log.
-/// Not `mdshared_app::single`, which listens on TCP.
+/// macOS and Linux: one running copy per user, through the toolkit's `single_local` (id
+/// [`g6_osaudio::desktop::INSTANCE_ID`]): a lock file in a private folder of the user's elects the first copy, and a
+/// second start asks it over a Unix socket beside the lock to show its window ([`UserEvent::HandOver`]), then ends.
+/// The lock goes with the process, crash or not. A `--tray` start (start at sign-in) ends without asking, so the
+/// first copy's window stays as it is. `Err` when this start should end; `Ok(None)` when no lock can be had (no
+/// private folder, a file system without `flock`): the start runs without one, and says so in the log.
 ///
-/// Untested on a Mac so far: a second start while the first is still starting (before its event loop answers a
-/// reopen), a start from outside a bundle (it just ends), and the first copy quitting while a second waits.
-#[cfg(target_os = "macos")]
-fn claim_single_instance_macos() -> Option<Option<std::fs::File>> {
-    let Some(dir) = g6_device::data_dir() else {
-        crate::log::report("instance lock unavailable: no data folder");
-        return Some(None);
-    };
-    match instance_lock(&dir) {
-        Ok(Ok(lock)) => Some(Some(lock)),
-        Ok(Err(why)) => {
-            crate::log::report(&format!("instance lock unavailable: {why}"));
-            Some(None)
-        }
-        Err(()) => {
-            eprintln!("g6-gui: already running; handing over to the running copy");
-            // The bundle this copy runs from, reopened: LaunchServices hands the running copy the reopen.
-            let bundle = std::env::current_exe().ok().and_then(|exe| {
-                exe.ancestors()
-                    .find(|p| p.extension().is_some_and(|e| e == "app"))
-                    .map(std::path::Path::to_path_buf)
-            });
-            if let Some(b) = bundle {
-                // Spawned, not waited for: this start ends at once, and `open` is not held up by it.
-                let _ = std::process::Command::new("/usr/bin/open").arg(b).spawn();
+/// On macOS a second click on the app starts no second copy: LaunchServices sends the running one a reopen
+/// ([`UserEvent::Reopen`]). This is for a start by its path, from a terminal or at login.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn claim_single_instance(tray: bool) -> Result<Option<mdshared_app::single_local::Guard>, ()> {
+    use mdshared_app::single_local::acquire;
+    claim_with(|| acquire(g6_osaudio::desktop::INSTANCE_ID), tray)
+}
+
+/// [`claim_single_instance`], with how the lock is asked for (the tests have a folder of their own).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn claim_with(
+    acquire: impl Fn() -> std::io::Result<mdshared_app::single_local::Instance>,
+    tray: bool,
+) -> Result<Option<mdshared_app::single_local::Guard>, ()> {
+    use mdshared_app::single_local::{Instance, SEND_TIMEOUT};
+    // A second try only when the first copy didn't answer: it may have ended while this one asked.
+    for _ in 0..2 {
+        let running = match acquire() {
+            Ok(Instance::First(guard)) => return Ok(Some(guard)),
+            Ok(Instance::Running(r)) => r,
+            Err(e) => {
+                crate::log::report(&format!("instance lock unavailable: {e}"));
+                return Ok(None);
             }
-            None
+        };
+        if tray {
+            crate::log::append("already running; this start in the background ends");
+            return Err(());
+        }
+        if running.send(&[], SEND_TIMEOUT) {
+            eprintln!("g6-gui: already running; its window is shown");
+            return Err(());
         }
     }
-}
-
-/// Linux: one running copy per user, by the same lock file as on macOS (`instance.lock` in the data folder,
-/// `$XDG_DATA_HOME/g6-gui`, held with `flock` while the copy runs). A second start says so on stderr and in the log
-/// and ends; there is no hand-over yet, so the first copy's window is not brought forward (a hidden one stays in
-/// the tray, or out of sight where there is no tray). A lock that can't be taken for another reason lets the start
-/// run without one, and says so in the log.
-#[cfg(target_os = "linux")]
-fn claim_single_instance_linux() -> Option<Option<std::fs::File>> {
-    let Some(dir) = g6_device::data_dir() else {
-        crate::log::report("instance lock unavailable: no data folder");
-        return Some(None);
-    };
-    match instance_lock(&dir) {
-        Ok(Ok(lock)) => Some(Some(lock)),
-        Ok(Err(why)) => {
-            crate::log::report(&format!("instance lock unavailable: {why}"));
-            Some(None)
-        }
-        Err(()) => {
-            let msg = "already running: another copy holds the instance lock; this start ends";
-            crate::log::report(msg);
-            None
-        }
-    }
-}
-
-/// The lock file of [`claim_single_instance_macos`] (and the Linux one) in `dir`, locked. `Err` when another process
-/// holds it; `Ok(Err(why))` when it could not be made or locked for another reason.
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
-fn instance_lock(dir: &std::path::Path) -> Result<Result<std::fs::File, String>, ()> {
-    if let Err(e) = std::fs::create_dir_all(dir) {
-        return Ok(Err(format!("{}: {e}", dir.display())));
-    }
-    let path = dir.join("instance.lock");
-    let file = match std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-    {
-        Ok(f) => f,
-        Err(e) => return Ok(Err(format!("{}: {e}", path.display()))),
-    };
-    match file.try_lock() {
-        Ok(()) => Ok(Ok(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Err(()),
-        Err(std::fs::TryLockError::Error(e)) => Ok(Err(format!("{}: {e}", path.display()))),
-    }
+    crate::log::report("already running, but the running copy does not answer; this start ends");
+    Err(())
 }
 
 /// A window size (logical px) worth keeping for the next window: rounded, and only one the window can have.
@@ -1157,6 +1132,18 @@ impl ApplicationHandler<UserEvent> for App {
             }
             #[cfg(target_os = "macos")]
             UserEvent::Reopen => self.show_window(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            UserEvent::HandOver => {
+                // Every asking is taken, or the queue would fill and refuse the next start; what it was started with
+                // is not looked at.
+                if self
+                    .handovers
+                    .as_ref()
+                    .is_some_and(|h| h.try_iter().count() > 0)
+                {
+                    self.show_window();
+                }
+            }
             UserEvent::TrayGrace => {
                 if tray::grace_shows(self.start_hidden, self.icon_shown()) {
                     crate::log::report(
