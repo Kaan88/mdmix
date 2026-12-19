@@ -10,3 +10,11 @@ Changes since 0.7.0 (not released yet).
   - Closing (or hiding) the window while it is tiled to a half or a quarter of the screen no longer makes that its size at the next start.
   - The tray icon comes back by itself when the desktop's shell restarts, and a busy shell no longer holds the window up.
 - **Toolkit:** markdown-shared-rs moved to `1641f1e`.
+- **Release packages**
+  - Windows releases include the two raw executables used by the updater alongside the installer
+    and portable zip. Setup's uninstaller removes the temporary updater files too.
+  - macOS releases include a universal zip of the ad-hoc signed app alongside the DMG.
+  - Linux releases build the AppImage in CI with a glibc 2.31 baseline. Both ways to run the CLI
+    still work, through a link named `g6` or by passing `--cli` first.
+  - Release manifests list the update downloads and their hashes. The app's update check and
+    install controls are follow-up work. See [the release contract](../update.md).

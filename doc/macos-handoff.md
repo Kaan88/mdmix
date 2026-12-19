@@ -10,6 +10,9 @@ released on GitHub). Windows is done. macOS comes next and Linux after it, and 1
 > LaunchAgent (`~/Library/LaunchAgents/io.github.kaan88.mdmix.plist`) through the toolkit's `autostart`, offered only
 > from the .app bundle; no real login tried. Linux is next: see `doc/linux.md`. The brief below is kept as it was written.
 
+The current macOS release script builds a DMG and an update zip from the same ad-hoc signed universal
+app. The bundle identity and packaging requirements are in [the release contract](update.md).
+
 ## Where things stand
 
 - **Repo:** github.com/Kaan88/mdmix. Work branch `f/g0-proto`; GitHub's default branch `main` is far behind and is not

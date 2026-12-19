@@ -24,6 +24,8 @@ pub fn program_path() -> std::io::Result<std::path::PathBuf> {
     std::env::current_exe()
 }
 mod app;
+#[cfg(target_os = "linux")]
+mod appimage_cli;
 mod args;
 mod autostart;
 mod cache;
@@ -83,6 +85,11 @@ fn remove_launcher() -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if let Some(code) = appimage_cli::dispatch() {
+        return code;
+    }
+
     log::install_panic_hook();
     // the OS-audio side's warnings (more than one G6) would be lost on stderr in a windowed build
     g6_osaudio::set_warn_sink(log::append);

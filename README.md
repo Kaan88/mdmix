@@ -99,7 +99,8 @@ cargo run --release -p g6-gui        # the window
 cargo run --release -p g6-cli -- --status
 ```
 
-The release DMG isn't signed or notarized, so macOS blocks it at first; the release notes say how to open it.
+The app in the release DMG is ad-hoc signed and macOS may block it on first launch. The release notes say how
+to open it. The workflow also builds update assets; see [the release contract](doc/update.md).
 
 **Linux**: the AppImage (`tools/release-appimage.sh` builds it) is one file: make it executable and start it.
 On its first start it adds mdmix to your launcher (`~/.local/share/applications/g6-gui.desktop` and its icon, running
