@@ -12,12 +12,14 @@ use std::time::{Duration, Instant};
 
 use mdshared_ui::anim::{Animator, Edge, PageEffect, PageTransition, Policy, Stack};
 use mdshared_ui::gfx::{Painter, Rect};
-use mdshared_ui::menu::Menu;
+use mdshared_ui::menu::{Item, Menu};
 use mdshared_ui::settings::pages::Form;
 use mdshared_ui::tooltip::Tooltip;
 
 use crate::desk::Toast;
+use crate::intent::Setting;
 use crate::kit::Hit;
+use crate::model::Model;
 use crate::pick::ColourPick;
 
 /// The new page rises into place from this far below, in logical px (WinUI's entrance moves a page about this far).
@@ -43,6 +45,18 @@ pub struct Fx {
     pub menu: Option<Menu<Hit>>,
     /// The Lighting page's colour picker, while it is open.
     pub pick: Option<ColourPick>,
+}
+
+/// The open list of the dropdown of `s`, under its closed field `r`: the choices it has in `shown`, the one the G6 has
+/// ticked.
+pub fn choices(s: Setting, shown: &Model, r: Rect) -> Menu<Hit> {
+    let now = s.current(shown);
+    let items = s
+        .options_in(shown)
+        .into_iter()
+        .map(|(label, v)| Item::new(Hit::Set(s, v), label).checked(now == Some(v)))
+        .collect();
+    Menu::new(items, r.x, r.bottom() + 2.0, false)
 }
 
 impl Fx {

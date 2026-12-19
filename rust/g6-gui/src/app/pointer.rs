@@ -107,13 +107,7 @@ impl App {
             return;
         };
         let shown = self.desk.shown(&self.model);
-        let now = s.current(&shown);
-        let items: Vec<MenuItem<Hit>> = s
-            .options_in(&shown)
-            .into_iter()
-            .map(|(label, v)| MenuItem::new(Hit::Set(s, v), label).checked(now == Some(v)))
-            .collect();
-        self.fx.menu = Some(Menu::new(items, r.x, r.bottom() + 2.0, false));
+        self.fx.menu = Some(crate::fx::choices(s, &shown, r));
         self.menu_down = false;
         self.redraw();
     }

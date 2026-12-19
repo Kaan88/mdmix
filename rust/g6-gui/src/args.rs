@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use mdshared_app::backdrop::Backdrop;
 
+use crate::intent::Setting;
 use crate::model::Page;
 use crate::prefs::Theme;
 use crate::sample::Sample;
@@ -25,6 +26,9 @@ USAGE
         --dialog <appearance|device|profiles|windows|macos> the settings dialog over the page (windows and
                                      macos: the desktop page, in this system's words)
         --picker                     the Lighting page's colour picker open over it
+        --menu <setting>             that dropdown open on the page that has it: smart-volume-mode, sbx-profile,
+                                     eq-preset, dac-filter, mic-eq-preset, voice-morph-voice, playback-quality,
+                                     recording-quality-<0-3> (the last two with their --gear)
         --gear <0-5>                 the Windows settings of that endpoint open (0 playback, then Line In,
                                      External Mic, SPDIF In, What U Hear, Mic)
         --out <file.png>             default: target/g6-gui-shots/<name>.png
@@ -75,6 +79,8 @@ pub struct ShotArgs {
     pub desk: bool,
     /// The endpoint whose gear is open (`model::OS_ENDPOINTS`).
     pub gear: Option<u8>,
+    /// The dropdown whose choices are open, by its name (`dropdown`).
+    pub menu: Option<String>,
 }
 
 impl ShotArgs {
@@ -91,6 +97,7 @@ impl ShotArgs {
             scale: 1.0,
             desk: false,
             gear: None,
+            menu: None,
         }
     }
 
@@ -124,6 +131,9 @@ impl ShotArgs {
         if let Some(g) = self.gear {
             s += &format!("gear{g}-");
         }
+        if let Some(m) = &self.menu {
+            s += &format!("menu-{m}-");
+        }
         s += self.page.key();
         s += if self.dark { "-dark" } else { "-light" };
         if self.size != (1180, 780) {
@@ -131,6 +141,23 @@ impl ShotArgs {
         }
         s + ".png"
     }
+}
+
+/// Every dropdown of the window by the name `--menu` takes.
+pub fn dropdown(name: &str) -> Option<Setting> {
+    Some(match name {
+        "smart-volume-mode" => Setting::SmartMode,
+        "sbx-profile" => Setting::SbxProfile,
+        "eq-preset" => Setting::EqPreset,
+        "dac-filter" => Setting::DacFilter,
+        "mic-eq-preset" => Setting::MicEqPreset,
+        "voice-morph-voice" => Setting::VoiceMorphVoice,
+        "playback-quality" => Setting::PlaybackQuality,
+        _ => {
+            let i = name.strip_prefix("recording-quality-")?.parse().ok()?;
+            (i < 4).then_some(Setting::RecordingQuality(i))?
+        }
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -189,7 +216,8 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                     .picker = true
             }
             "--shots" => shots = Some(PathBuf::from(value(&mut it, a)?)),
-            "--backdrop" | "--sample" | "--dialog" | "--out" | "--size" | "--scale" | "--gear" => {
+            "--backdrop" | "--sample" | "--dialog" | "--out" | "--size" | "--scale" | "--gear"
+            | "--menu" => {
                 let v = value(&mut it, a)?;
                 let s = shot
                     .as_mut()
@@ -222,6 +250,10 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                                     format!("--gear is an endpoint 0 to 5, not {v:?}")
                                 })?,
                         )
+                    }
+                    "--menu" => {
+                        dropdown(&v).ok_or_else(|| format!("unknown dropdown {v:?}"))?;
+                        s.menu = Some(v);
                     }
                     "--size" => s.size = parse_size(&v)?,
                     _ => {
@@ -321,6 +353,8 @@ mod tests {
             "--shot sbx dark --size 5x5",
             "--shot sbx dark --scale 9",
             "--shot sbx dark --shots out",
+            "--shot sbx dark --menu nope",
+            "--shot sbx dark --menu recording-quality-4",
             "--wat",
             "--page",
         ] {
