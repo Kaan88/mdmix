@@ -23,7 +23,6 @@ use std::time::Instant;
 
 use crate::facts::{self, DASH};
 use crate::fx::Fx;
-use crate::icons;
 use crate::intent::Setting;
 use crate::kit::widgets;
 use crate::kit::{self, Bind, Env, Focus, Hit, Hits, SliderKind, Tone, Why, chrome_pal};
@@ -429,9 +428,9 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         &pal,
         mute_r,
         if muted == Some(true) {
-            icons::MUTED
+            glyph::MUTED
         } else {
-            icons::SPEAKER
+            glyph::SPEAKER
         },
         false,
         mute_hit,

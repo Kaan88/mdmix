@@ -11,7 +11,6 @@ use mdshared_ui::gfx::{Face, Painter, Rect, mix};
 use mdshared_ui::glyph;
 
 use crate::facts::{self, DASH};
-use crate::icons;
 use crate::intent::Setting;
 use crate::kit::{self, Bind, Env, Hit};
 use crate::model::{Model, Page, Strip};
@@ -165,7 +164,7 @@ pub fn playback_nodes(m: &Model) -> Vec<Node> {
             Light::Live,
             Some(Page::Playback),
         ),
-        node(&out_name, out_sub, Light::Live, Some(Page::Playback)).icon(icons::SPEAKER),
+        node(&out_name, out_sub, Light::Live, Some(Page::Playback)).icon(glyph::SPEAKER),
     ]
 }
 
