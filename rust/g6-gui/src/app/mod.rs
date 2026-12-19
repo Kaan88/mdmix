@@ -60,6 +60,8 @@ use crate::pick::{self, ColourPick, Press};
 use crate::prefs::{self, Prefs, Theme};
 use crate::worker::{Cmd, Peak, ReadResult, Worker};
 
+#[cfg(windows)]
+mod access;
 mod device;
 mod keyboard;
 mod pointer;
@@ -141,7 +143,7 @@ fn slider_for(s: Setting, shown: Val, m: &crate::model::Model, vertical: bool) -
 }
 
 /// The Bass and Treble sliders' step in dB (`g6-sbc-mit-d`: SBC's move in whole dB).
-const TONE_STEP_DB: f32 = 1.0;
+pub(crate) const TONE_STEP_DB: f32 = 1.0;
 
 /// The toolkit's slider for a Bass or Treble slider: its band's range, flat, in whole dB.
 fn tone_slider(s: Setting, shown: Val, m: &crate::model::Model) -> Option<Slider> {
@@ -151,6 +153,8 @@ fn tone_slider(s: Setting, shown: Val, m: &crate::model::Model) -> Option<Slider
 
 /// What wakes the loop from another thread (or from the toolkit's watchers).
 pub enum UserEvent {
+    #[cfg(windows)]
+    Access(accesskit_winit::Event),
     // Boxed: a read is much larger than the motion notice, and the queue hands it over once.
     Read(Box<ReadResult>),
     /// The system's wish for less motion may have changed (`platform::watch_motion_reduced`).
@@ -408,6 +412,8 @@ struct App {
     cached_out: Option<Cached>,
     /// Where a test sound's thread says it is done (`None` in the tests: no sound is ever played there).
     jobs: Option<winit::event_loop::EventLoopProxy<UserEvent>>,
+    #[cfg(windows)]
+    access: access::WindowAccess,
     /// A test sound is playing: another waits for it.
     sounding: bool,
     /// A profile's file chooser is open: for which button, and since when.
@@ -492,6 +498,8 @@ impl App {
             deadline: None,
             drawn_once: false,
             jobs: None,
+            #[cfg(windows)]
+            access: access::WindowAccess::default(),
             sounding: false,
             choosing: None,
             speaker_testing: false,
@@ -521,6 +529,8 @@ impl App {
     }
 
     fn redraw(&self) {
+        #[cfg(windows)]
+        self.access.dirty.set(true);
         if let Some(w) = &self.window {
             w.request_redraw();
         }
@@ -724,6 +734,19 @@ impl App {
             meters: &self.meters,
         };
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
+        #[cfg(windows)]
+        let out: FrameOut = if self.access.active {
+            crate::frame::draw_frame_with_hits(
+                &mut p,
+                &input,
+                self.dialog.as_mut(),
+                &mut self.fx,
+                access::recording_hits(),
+            )
+        } else {
+            draw_frame(&mut p, &input, self.dialog.as_mut(), &mut self.fx)
+        };
+        #[cfg(not(windows))]
         let out: FrameOut = draw_frame(&mut p, &input, self.dialog.as_mut(), &mut self.fx);
         self.frost.areas = out
             .chrome
@@ -747,6 +770,11 @@ impl App {
         }
         self.max_scroll = out.max_scroll;
         self.view = out.view;
+        #[cfg(windows)]
+        {
+            self.access.scroll = scroll;
+            self.update_access(&shown);
+        }
         self.present();
         if !self.drawn_once {
             self.drawn_once = true;
@@ -1142,11 +1170,22 @@ impl ApplicationHandler<UserEvent> for App {
         self.sync_motion();
         self.sync_style();
         self.sync_frost();
+        // The adapter subclasses the HWND while it is still hidden.
+        #[cfg(windows)]
+        if let (Some(window), Some(proxy)) = (&self.window, &self.jobs) {
+            self.access.adapter = Some(accesskit_winit::Adapter::with_event_loop_proxy(
+                event_loop,
+                window,
+                proxy.clone(),
+            ));
+        }
         self.draw();
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
+            #[cfg(windows)]
+            UserEvent::Access(event) => self.access_event(event_loop, event),
             UserEvent::Read(r) => self.read_done(*r),
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             UserEvent::Tray(e) => self.tray_event(event_loop, e),
@@ -1192,6 +1231,10 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        #[cfg(windows)]
+        if let (Some(adapter), Some(window)) = (&mut self.access.adapter, &self.window) {
+            adapter.process_event(window, &event);
+        }
         match event {
             WindowEvent::CloseRequested => self.close_or_hide(event_loop),
             WindowEvent::RedrawRequested => self.draw(),

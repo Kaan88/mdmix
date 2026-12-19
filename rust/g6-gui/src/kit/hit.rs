@@ -196,6 +196,12 @@ pub enum Focus {
     Stage(Page, u8),
     Switch(Setting),
     Back,
+    /// A control reached through accessibility before it has a keyboard focus variant.
+    #[cfg(windows)]
+    Accessible {
+        node: u64,
+        slider: Option<Setting>,
+    },
     /// A row's push button that runs a job (a profile's Save… or Load…): Enter or Space runs it.
     Run(Job),
 }
@@ -218,6 +224,8 @@ impl Focus {
     pub fn slider(self) -> Option<Setting> {
         match self {
             Focus::Slide(s) | Focus::Tone(s) => Some(s),
+            #[cfg(windows)]
+            Focus::Accessible { slider, .. } => slider,
             _ => None,
         }
     }
@@ -233,9 +241,18 @@ pub struct Hits(
     Vec<(Hit, Rect)>,
     /// The sliders drawn as dials (`crate::dial`): dragged up and down from where they stand.
     Vec<Setting>,
+    pub(crate) Option<Box<crate::access::Regions>>,
 );
 
 impl Hit {
+    /// The setting operated by a range control, including the EQ curve's handles.
+    pub(crate) fn slider_setting(self) -> Option<Setting> {
+        match self {
+            Self::Slide(s) | Self::Tone(s) | Self::Handle(s) => Some(s),
+            _ => None,
+        }
+    }
+
     /// Whether a click on the region does anything: the title row drags the window, a read-only control is inert,
     /// and what the open colour picker covers is not there to be hit.
     pub fn acts(self) -> bool {
@@ -245,6 +262,9 @@ impl Hit {
 
 impl Hits {
     pub fn add(&mut self, hit: Hit, r: Rect) {
+        if let Some(regions) = &mut self.5 {
+            regions.record(hit, r, self.0.len());
+        }
         // A slider keeps where it was drawn, whole: `clip_from` cuts the regions to the view, and the keyboard
         // reaches a slider scrolled out of sight.
         if matches!(hit, Hit::Slide(_) | Hit::Tone(_)) {
@@ -325,6 +345,9 @@ impl Hits {
     /// dropped. A page that scrolls draws its controls where they would be; the part scrolled out of sight is not
     /// there to be hit.
     pub fn clip_from(&mut self, start: usize, view: Rect) {
+        if let Some(regions) = &mut self.5 {
+            regions.clip_from(start, view);
+        }
         let tail = self.0.split_off(start.min(self.0.len()));
         for (hit, r) in tail {
             let (x0, y0) = (r.x.max(view.x), r.y.max(view.y));
@@ -392,6 +415,17 @@ impl Hits {
 
     /// Whether the slider a focus names was drawn live this frame, in view or not.
     pub fn has_slider(&self, f: Focus) -> bool {
+        #[cfg(windows)]
+        if let Focus::Accessible {
+            slider: Some(setting),
+            ..
+        } = f
+        {
+            return self
+                .1
+                .iter()
+                .any(|(hit, _)| hit.slider_setting() == Some(setting));
+        }
         self.1.iter().any(|(h, _)| Focus::of(*h) == Some(f))
     }
 

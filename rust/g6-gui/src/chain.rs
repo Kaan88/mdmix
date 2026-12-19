@@ -621,6 +621,12 @@ fn draw_lane(
         );
         kit::widgets::switch(p, env, &pal, sw, direct_state, hit);
         env.hits.add_focusable(hit, pill);
+        env.hits.describe(|| {
+            (
+                BYPASS_LABEL.into(),
+                crate::access::Kind::Switch(direct_state),
+            )
+        });
         env.hits.add_tip(pill, pages::DIRECT_HELP);
     }
     laid.height
@@ -701,6 +707,8 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: 
     // The stage opens its page; its switch is drawn over that region and added after it, so the switch wins.
     if let Some(pg) = n.page {
         env.hits.add_focusable(Hit::Stage(pg, id), r);
+        env.hits
+            .describe(|| (format!("Open {}", n.title), crate::access::Kind::Button));
     }
     if let Some((on, bind)) = n.switch {
         let cy = if flow == Flow::Column {
@@ -719,6 +727,8 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: 
         kit::widgets::switch(p, env, &pal, b, on, hit);
         env.hits
             .add_focusable(hit, Rect::new(b.x - 3.0, b.y - 3.0, b.w + 6.0, b.h + 6.0));
+        env.hits
+            .describe(|| (n.title.clone(), crate::access::Kind::Switch(on)));
     }
 }
 

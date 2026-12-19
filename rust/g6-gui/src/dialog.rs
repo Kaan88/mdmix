@@ -27,6 +27,25 @@ pub const MIN_TRAY: u32 = 23;
 pub const START_MIN: u32 = 24;
 
 const OFF_ON: [&str; 2] = ["Off", "On"];
+const FIRMWARE_REASON: &str = "Read from the G6.";
+const CONNECTION_REASON: &str = "Looked up when the window opens and on Read again.";
+const TRANSPORT_REASON: &str = "USB Audio Control comes with the volume reads.";
+
+pub(crate) fn access_disabled_reason(item: &Item, page: &str) -> Option<&'static str> {
+    if !item.is_disabled() {
+        return None;
+    }
+    match item.row() {
+        Row::Text { id: FIRMWARE, .. } => Some(FIRMWARE_REASON),
+        Row::Text { id: CONNECTION, .. } => Some(CONNECTION_REASON),
+        Row::Text { id: TRANSPORT, .. } => Some(TRANSPORT_REASON),
+        _ => [WINDOWS_WORDS, MACOS_WORDS, LINUX_WORDS]
+            .into_iter()
+            .find(|words| words.page == page)
+            .map(|words| words.needs_icon)
+            .or(Some("Unavailable")),
+    }
+}
 
 /// The desktop page's words, in the system's own.
 struct DesktopWords {
@@ -148,11 +167,10 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
                 "Firmware",
                 model.status.firmware.clone().unwrap_or_else(|| DASH.into()),
             ))
-            .disabled("Read from the G6."),
-            Item::new(Row::text(CONNECTION, "Connection", connection))
-                .disabled("Looked up when the window opens and on Read again."),
+            .disabled(FIRMWARE_REASON),
+            Item::new(Row::text(CONNECTION, "Connection", connection)).disabled(CONNECTION_REASON),
             Item::new(Row::text(TRANSPORT, "Transport", "HID, interface 4"))
-                .disabled("USB Audio Control comes with the volume reads."),
+                .disabled(TRANSPORT_REASON),
             Item::gap(),
             Item::new(Row::action(READ, "Status", "Read again")),
         ],

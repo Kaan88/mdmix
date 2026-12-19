@@ -9,6 +9,7 @@
 //! card's control column (their labels set in by the indent), and do not widen it, so opening them does not move the
 //! rows above. A control that does not fit beside the column goes under its label.
 
+use crate::access::Kind as AccessKind;
 use crate::os::Os;
 use mdshared_ui::controls::button::Kind;
 use mdshared_ui::gfx::{Face, Painter, Rect};
@@ -16,7 +17,7 @@ use mdshared_ui::layout::{Align, Flex, Item as Cell};
 use mdshared_ui::theme::Palette;
 
 use super::env::Env;
-use super::hit::{Bind, Hit, Why};
+use super::hit::{Bind, Hit, Job, Why};
 use super::metrics::*;
 use super::widgets::{self, SliderKind, Tone};
 
@@ -449,7 +450,7 @@ fn note_height(p: &mut Painter, text: &str, w: f32) -> f32 {
 }
 
 /// Draws a control into `r` (left aligned, centred on its height) and records its region.
-pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rect) {
+fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, name: &str, ctl: &Ctl, r: Rect) {
     let place = |w: f32, h: f32| Rect::new(r.x, r.cy() - h / 2.0, w.min(r.w), h);
     match ctl {
         Ctl::Toggle(on, bind) => {
@@ -457,6 +458,8 @@ pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rec
             let hit = env.toggle_hit(*on, *bind);
             widgets::switch(p, env, pal, b, *on, hit);
             env.hits.add(hit, b);
+            env.hits
+                .describe(|| (name.to_owned(), AccessKind::Switch(*on)));
         }
         Ctl::Seg {
             labels,
@@ -474,10 +477,19 @@ pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rec
             };
             let rects = widgets::segmented(p, env, pal, seg_r, &refs, *sel, &hits);
             match gate {
-                Err(why) if live.is_none() => env.hits.add(Hit::Inert(why), seg_r),
+                Err(why) if live.is_none() => {
+                    env.hits.add(Hit::Inert(why), seg_r);
+                    env.hits.describe_choices(name, labels, *sel, &rects);
+                }
                 _ => {
-                    for (h, rc) in hits.into_iter().zip(&rects) {
+                    for (i, (h, rc)) in hits.into_iter().zip(&rects).enumerate() {
                         env.hits.add(h, *rc);
+                        env.hits.describe(|| {
+                            (
+                                format!("{name}: {}", labels[i]),
+                                AccessKind::Choice(*sel == Some(i)),
+                            )
+                        });
                     }
                 }
             }
@@ -516,6 +528,16 @@ pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rec
                 Rect::new(r.x, track.y, r.w, track.h)
             };
             env.hits.add(hit, area);
+            env.hits.describe(|| {
+                let text = match bind {
+                    Bind::Live(s) => s.current(env.model).map(|v| s.text(v)),
+                    Bind::Off(_) => None,
+                };
+                (
+                    name.to_owned(),
+                    AccessKind::Slider(text.unwrap_or_else(|| reading.clone())),
+                )
+            });
         }
         Ctl::Dropdown {
             text,
@@ -526,6 +548,8 @@ pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rec
             let hit = env.open_hit(*bind);
             widgets::dropdown(p, env, pal, b, text, hit);
             env.hits.add(hit, b);
+            env.hits
+                .describe(|| (name.to_owned(), AccessKind::Popup(text.clone())));
         }
         Ctl::Colour { rgb, hex, bind } => {
             let hex_w = p.measure(Face::Mono, SIZE_VALUE, hex).ceil();
@@ -551,6 +575,8 @@ pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rec
                 hex_w + 1.0,
             );
             env.hits.add(hit, b);
+            env.hits
+                .describe(|| (name.to_owned(), AccessKind::Popup(hex.clone())));
         }
         Ctl::Swatches { colours, bind } => {
             let b = place(swatches_w(colours.len()), CTL_H);
@@ -558,7 +584,7 @@ pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rec
                 .gap(PICK_GAP)
                 .align(Align::Center)
                 .layout(b, &vec![Cell::fixed(PICK).cross(PICK); colours.len()]);
-            for (c, sq) in colours.iter().zip(squares) {
+            for (i, (c, sq)) in colours.iter().zip(squares).enumerate() {
                 let hit = match env.gate(*bind) {
                     Ok(s) => Hit::Set(s, crate::intent::rgb_val(*c)),
                     Err(why) => Hit::Inert(why),
@@ -568,11 +594,20 @@ pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rec
                 }
                 p.rbox(sq, 4.0, *c);
                 env.hits.add(hit, sq);
+                env.hits.describe(|| {
+                    let mut label = format!("{name}: {}", crate::intent::hex_of(*c));
+                    let duplicates = colours[..i].iter().filter(|rgb| *rgb == c).count();
+                    if duplicates > 0 {
+                        label.push_str(&format!(" ({})", duplicates + 1));
+                    }
+                    (label, AccessKind::Choice(env.model.colour == Some(*c)))
+                });
             }
         }
         Ctl::Value { text, mono } => {
             let face = if *mono { Face::Mono } else { Face::Ui };
             p.text(face, SIZE_VALUE, r.x, r.cy(), text, pal.muted, r.w);
+            env.hits.access_text(r, || format!("{name}: {text}"));
         }
         Ctl::Button { label, hit } => {
             let b = place(widgets::button_w(p, label), CTL_H);
@@ -580,12 +615,25 @@ pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rec
             widgets::button(p, env, &live, b, label, Kind::Secondary, *hit);
             // Tab reaches a button that runs a job, as it does a switch.
             env.hits.add_focusable(*hit, b);
+            env.hits.describe(|| {
+                let name = match hit {
+                    Hit::Run(Job::ApplyLighting(i) | Job::DeleteLighting(i)) => env
+                        .model
+                        .saved
+                        .profiles
+                        .get(usize::from(*i))
+                        .map_or_else(|| label.clone(), |p| format!("{label} {}", p.name)),
+                    _ if name.is_empty() => label.clone(),
+                    _ => format!("{name}: {label}"),
+                };
+                (name, AccessKind::Button)
+            });
         }
     }
 }
 
 /// An endpoint's gear: a click shows or hides its Windows settings under the row.
-fn draw_gear(p: &mut Painter, env: &mut Env, cell: Rect, i: u8, open: bool) {
+fn draw_gear(p: &mut Painter, env: &mut Env, cell: Rect, name: &str, i: u8, open: bool) {
     let pal = env.pal;
     let hit = Hit::Gear(i);
     let r = Rect::new(
@@ -596,6 +644,8 @@ fn draw_gear(p: &mut Painter, env: &mut Env, cell: Rect, i: u8, open: bool) {
     );
     widgets::icon_button(p, env, &pal, r, crate::icons::GEAR, open, hit);
     env.hits.add_focusable(hit, r);
+    env.hits
+        .describe(|| (format!("{name} settings"), AccessKind::Expander(open)));
     env.hits.add_tip(
         r,
         if open {
@@ -615,7 +665,14 @@ fn draw_gear(p: &mut Painter, env: &mut Env, cell: Rect, i: u8, open: bool) {
 }
 
 /// A mute as a speaker icon (crossed out while muted); a click asks for the other state.
-fn draw_mute(p: &mut Painter, env: &mut Env, cell: Rect, muted: Option<bool>, bind: Bind) {
+fn draw_mute(
+    p: &mut Painter,
+    env: &mut Env,
+    cell: Rect,
+    name: &str,
+    muted: Option<bool>,
+    bind: Bind,
+) {
     let pal = env.pal;
     let hit = env.toggle_hit(muted, bind);
     let r = Rect::new(cell.x, cell.cy() - ICON_BTN / 2.0, ICON_BTN, ICON_BTN);
@@ -626,6 +683,8 @@ fn draw_mute(p: &mut Painter, env: &mut Env, cell: Rect, muted: Option<bool>, bi
     };
     widgets::icon_button(p, env, &pal, r, icon, false, hit);
     env.hits.add(hit, r);
+    env.hits
+        .describe(|| (format!("{name} mute"), AccessKind::Switch(muted)));
     env.hits.add_tip(
         r,
         if muted == Some(true) {
@@ -681,10 +740,10 @@ pub fn draw_items(
                     tip_label(env, lr, &r.help);
                 }
                 if let Some((muted, bind)) = r.mute {
-                    draw_mute(p, env, lay.lead, muted, bind);
+                    draw_mute(p, env, lay.lead, &r.label, muted, bind);
                 }
                 let from = env.hits.len();
-                draw_ctl(p, env, pal, &r.ctl, lay.ctl);
+                draw_ctl(p, env, pal, &r.label, &r.ctl, lay.ctl);
                 // A switch says what it switches by its row's tip too (the label can sit a column away).
                 if matches!(r.ctl, Ctl::Toggle(..))
                     && !r.help.is_empty()
@@ -694,7 +753,7 @@ pub fn draw_items(
                     env.hits.add_tip(cr, r.help.as_str());
                 }
                 if let Some((i, open)) = r.gear {
-                    draw_gear(p, env, lay.gear, i, open);
+                    draw_gear(p, env, lay.gear, &r.label, i, open);
                 }
                 y += lay.h;
             }
@@ -709,7 +768,9 @@ pub fn draw_items(
                     pal.muted,
                     area.w,
                 );
-                tip_label(env, Rect::new(area.x, y + 15.0, used.max(1.0), 20.0), help);
+                let label = Rect::new(area.x, y + 15.0, used.max(1.0), 20.0);
+                tip_label(env, label, help);
+                env.hits.access_text(label, || title.clone());
                 y += SUB_H;
             }
             Item::Inline(parts) => {
@@ -735,7 +796,7 @@ pub fn draw_items(
                     }
                     let c = Rect::new(x, cell.y, cell.right() - x, cell.h);
                     let from = env.hits.len();
-                    draw_ctl(p, env, pal, &e.ctl, c);
+                    draw_ctl(p, env, pal, &e.label, &e.ctl, c);
                     // The control says the same as its label, where it has nothing of its own to say.
                     if !e.help.is_empty()
                         && let Some((hit, cr)) = env.hits.last_from(from)
@@ -748,7 +809,10 @@ pub fn draw_items(
             }
             Item::Note(t) => {
                 widgets::note(p, pal, area.x, y + 2.0, area.w, t);
-                y += note_height(p, t, area.w);
+                let height = note_height(p, t, area.w);
+                env.hits
+                    .access_text(Rect::new(area.x, y + 2.0, area.w, height), || t.clone());
+                y += height;
             }
         }
     }

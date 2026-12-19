@@ -109,6 +109,8 @@ pub(crate) fn speaker_diagram(
             let hit = Hit::Run(Job::SpeakerTest(*k));
             widgets::button(p, env, &pal, b, short, Kind::Secondary, hit);
             env.hits.add(hit, b);
+            env.hits
+                .describe(|| (format!("Test {long}"), crate::access::Kind::Button));
             env.hits.add_tip(b, *long);
         } else {
             p.rbox(b, 6.0, mix(pal.text, pal.popup, 0.85));

@@ -159,6 +159,7 @@ fn card_height(p: &mut Painter, card: &Card, w: f32) -> f32 {
 
 /// Draws one card at `r`.
 fn draw_card(p: &mut Painter, env: &mut Env, card: &Card, r: Rect) {
+    env.hits.access_card(&card.title, r);
     let pal = env.pal;
     widgets::card(p, &pal, r);
     // A card that is bypassed, or whose own switch is off, has its controls drawn faint.
@@ -212,6 +213,15 @@ fn draw_card(p: &mut Painter, env: &mut Env, card: &Card, r: Rect) {
             let hit = env.toggle_hit(on, card.head_bind);
             widgets::switch(p, env, &pal, cells[2], on, hit);
             env.hits.add(hit, cells[2]);
+            env.hits.describe(|| {
+                (
+                    card.head_label
+                        .as_deref()
+                        .unwrap_or(&card.title)
+                        .to_string(),
+                    crate::access::Kind::Switch(on),
+                )
+            });
         }
         widgets::hline(p, &pal, r.x + 1.0, r.y + head_h, r.w - 2.0);
     }

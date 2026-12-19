@@ -23,6 +23,8 @@ pub fn program_path() -> std::io::Result<std::path::PathBuf> {
     }
     std::env::current_exe()
 }
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+mod access;
 mod app;
 mod args;
 mod cache;

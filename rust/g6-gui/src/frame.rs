@@ -21,6 +21,7 @@ use mdshared_ui::settings::pages::Form;
 use mdshared_ui::tooltip::Over;
 use std::time::Instant;
 
+use crate::access::Kind as AccessKind;
 use crate::facts::{self, DASH};
 use crate::fx::Fx;
 use crate::icons;
@@ -113,6 +114,17 @@ pub fn draw_frame(
     dialog: Option<&mut Form>,
     fx: &mut Fx,
 ) -> FrameOut {
+    draw_frame_with_hits(p, input, dialog, fx, Hits::default())
+}
+
+/// The live window can opt into recording semantics during the same layout pass.
+pub(crate) fn draw_frame_with_hits(
+    p: &mut Painter,
+    input: &FrameIn,
+    dialog: Option<&mut Form>,
+    fx: &mut Fx,
+    hits: Hits,
+) -> FrameOut {
     let (w, h) = input.size;
     let dialog_is_none = dialog.is_none();
     let pal = input.pal;
@@ -127,6 +139,7 @@ pub fn draw_frame(
         pick,
     } = fx;
     let mut env = Env::new(pal, input.model, input.hover, input.pressed, anim);
+    env.hits = hits;
     env.dragging = input.dragging;
     env.focus = input.focus;
     env.pointer = input.pointer;
@@ -139,12 +152,17 @@ pub fn draw_frame(
         (w - SIDE_W).max(0.0),
         (h - TITLE_H).max(0.0),
     );
+    env.hits.access_section(crate::access::Section::Page, main);
     let (view, max_scroll) = draw_main(p, &mut env, input, main);
     // A page switch blends the old page into the area of the page, over what it drew and under everything else.
     page.apply(env.anim, p, view);
 
     let side = Rect::new(0.0, TITLE_H, SIDE_W, (h - TITLE_H).max(0.0));
+    env.hits
+        .access_section(crate::access::Section::Sidebar, side);
     draw_sidebar(p, &mut env, input, side);
+    env.hits
+        .access_section(crate::access::Section::Title, title);
     // The empty title row drags the window. It goes in after the page, which is clipped to its own view anyway, and
     // before the title's own buttons, which are on top of it.
     env.hits.add(Hit::Drag, title);
@@ -168,6 +186,11 @@ pub fn draw_frame(
             .anim
             .presence("dialog", shown, fluent::ENTER, fluent::EXIT);
         let window = Rect::new(0.0, 0.0, w, h);
+        // The first animation frame can skip drawing the form. It already owns input,
+        // so give its accessibility nodes the same hit geometry before serving them.
+        if shown && t <= 0.0 && env.hits.5.is_some() {
+            form.layout(p, window);
+        }
         let anim = &mut *env.anim;
         pop(p, window, t, (0.0, 0.0), |p| {
             form.draw_animated(p, &pal, window, false, anim, "settings")
@@ -378,6 +401,10 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         sub_color,
         inner - 18.0,
     );
+    env.hits
+        .access_text(Rect::new(x + 18.0, y + 17.0, inner - 18.0, 20.0), || {
+            sub.into()
+        });
     y += 36.0 + 10.0;
 
     // The sidebar's widgets are named apart from the page's, so nothing the page draws (a gear opening, another
@@ -398,8 +425,14 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         facts::output_index(&m.status),
         &out_hits,
     );
-    for (hit, rc) in out_hits.into_iter().zip(rects) {
+    for (k, (hit, rc)) in out_hits.into_iter().zip(rects).enumerate() {
         env.hits.add(hit, rc);
+        env.hits.describe(|| {
+            (
+                format!("Output: {}", facts::OUTPUTS[k]),
+                AccessKind::Choice(facts::output_index(&m.status) == Some(k)),
+            )
+        });
     }
     y += kit::SEG_H + 10.0;
 
@@ -437,6 +470,8 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         mute_hit,
     );
     env.hits.add(mute_hit, mute_r);
+    env.hits
+        .describe(|| ("Volume mute".into(), AccessKind::Switch(muted)));
     let bind = if vol.is_some() {
         Bind::Live(Setting::MasterVolume)
     } else {
@@ -454,6 +489,15 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
     );
     // The region is the track the slider was drawn in: the thumb is taken where the pointer is.
     env.hits.add(hit, cells[1]);
+    env.hits.describe(|| {
+        (
+            "Volume".into(),
+            AccessKind::slider(
+                Setting::MasterVolume,
+                vol.map(|v| crate::intent::Val::Int(v.into())),
+            ),
+        )
+    });
     p.text_right(
         Face::Ui,
         kit::SIZE_VALUE,
@@ -545,6 +589,13 @@ fn banner(
         .filter(|(hit, b)| env.over(*hit, *b))
         .map(|_| infobar::Hit::Action(0));
     infobar::draw_infobar(p, &pal, r, bar, over);
+    env.hits.access_text(r, || {
+        if bar.title().is_empty() {
+            bar.message().into()
+        } else {
+            format!("{}. {}", bar.title(), bar.message())
+        }
+    });
     if let Some((hit, b)) = action.zip(button) {
         env.hits.add(hit, b);
     }
@@ -620,6 +671,10 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
         pal.text,
         (w - back_w).max(0.0),
     );
+    env.hits.access_heading(
+        Rect::new(x_title, cy - 12.0, tw - back_w, 24.0),
+        page.title(),
+    );
     let tags = pages::tags(page, input.model);
     let tags_w: f32 = tags
         .iter()
@@ -658,7 +713,9 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
         };
         let bar = InfoBar::new(severity, "", n.text).closable(false);
         let h = bar.height(p, w);
-        infobar::draw_infobar(p, &pal, Rect::new(x, y, w, h), &bar, None);
+        let notice = Rect::new(x, y, w, h);
+        infobar::draw_infobar(p, &pal, notice, &bar, None);
+        env.hits.access_text(notice, || bar.message().to_owned());
         y += h + 12.0;
     }
 

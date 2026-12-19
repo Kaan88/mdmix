@@ -162,6 +162,8 @@ impl App {
                 self.hits.focused(f)?;
                 Some(Hit::Run(j))
             }
+            #[cfg(windows)]
+            Focus::Accessible { node, .. } => self.access_focus_hit(node),
             Focus::Slide(_) | Focus::Tone(_) => None,
         }
     }
@@ -169,6 +171,10 @@ impl App {
     /// After a frame: a button that has the keyboard and was not drawn as one that acts (gone, or gated while the G6
     /// is away or not read) loses it. A slider's focus is left to the keys, which keep its gesture's rules.
     pub(super) fn settle_focus(&mut self) {
+        #[cfg(windows)]
+        if matches!(self.focus, Some(Focus::Accessible { .. })) {
+            return;
+        }
         if let Some(f) = self.focus
             && f.slider().is_none()
             && self.hits.focused(f).is_none()

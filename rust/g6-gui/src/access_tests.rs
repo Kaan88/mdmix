@@ -1,0 +1,349 @@
+//! Drive the real frame and toolkit nodes with in-memory samples and a bitmap.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use mdshared_text::Bitmap;
+use mdshared_ui::a11y::accesskit::{ActionRequest, Live};
+use mdshared_ui::gfx::{Gfx, Painter};
+use mdshared_ui::menu::{Item, Menu};
+use mdshared_ui::settings::pages::Form;
+
+use crate::frame::{FrameIn, FrameOut, draw_frame_with_hits};
+use crate::levels::{MeterEvent, Meters};
+use crate::os::Os;
+use crate::sample::Sample;
+
+use super::*;
+
+fn inputs<'a>(page: Page, model: &'a Model, meters: &'a Meters) -> FrameIn<'a> {
+    FrameIn {
+        model,
+        gear: None,
+        pal: mdshared_ui::theme::LIGHT,
+        page,
+        size: (1100.0, 720.0),
+        scroll: 0.0,
+        maximized: false,
+        hover: None,
+        pointer: None,
+        now: Instant::now(),
+        pressed: None,
+        dragging: None,
+        focus: None,
+        back: false,
+        frosted: false,
+        meters,
+    }
+}
+
+fn draw(input: &FrameIn<'_>, form: Option<&mut Form>, fx: &mut Fx) -> FrameOut {
+    let mut bmp = Bitmap::new(input.size.0 as u32, input.size.1 as u32);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let mut hits = Hits::default();
+    hits.5 = Some(Default::default());
+    fx.anim.begin_frame(input.now);
+    let out = draw_frame_with_hits(&mut p, input, form, fx, hits);
+    fx.wake();
+    out
+}
+
+fn frame<'a>(
+    out: &'a FrameOut,
+    input: &FrameIn<'a>,
+    fx: &'a Fx,
+    settings: Option<&'a Form>,
+) -> Frame<'a> {
+    Frame {
+        hits: &out.hits,
+        model: input.model,
+        page: input.page,
+        scale: 1.0,
+        maximized: input.maximized,
+        focus: input.focus,
+        fx,
+        settings,
+    }
+}
+
+fn node_map(update: TreeUpdate) -> HashMap<NodeId, Node> {
+    update.nodes.into_iter().collect()
+}
+
+#[test]
+fn every_acting_region_on_every_page_has_a_named_actionable_node() {
+    let meters = Meters::none();
+    for os in [Os::WINDOWS, Os::MACOS, Os::LINUX] {
+        for sample in [
+            Sample::Busy,
+            Sample::Live,
+            Sample::Away,
+            Sample::Reading,
+            Sample::Cached,
+        ] {
+            let mut model = sample.model();
+            model.os = os;
+            model.colour = Some([1, 2, 3]);
+            model.saved.add_swatch([1, 2, 3]);
+            // The store also accepts duplicate swatches from older or hand-edited files.
+            model.saved.swatches.push([1, 2, 3]);
+            for name in ["Day", "Night"] {
+                model
+                    .saved
+                    .save_profile(g6_device::lighting_store::LightingProfile {
+                        name: name.into(),
+                        rgb: Some([1, 2, 3]),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+            for page in Page::ALL {
+                let mut fx = Fx::still();
+                let mut input = inputs(page, &model, &meters);
+                input.gear = Some(if page == Page::Microphone { 2 } else { 0 });
+                input.back = page != Page::Chain;
+                let out = draw(&input, None, &mut fx);
+                let mut access = Access::default();
+                let nodes = node_map(access.build(&frame(&out, &input, &fx, None)).unwrap());
+
+                // Independently walk the actual pointer hits. A new control whose drawing forgets
+                // to expose its semantics fails here, even if it works with the pointer.
+                for (hit, rect) in out.hits.iter().filter(|(h, _)| h.acts()) {
+                    assert!(
+                        access.targets.values().any(|target| matches!(target,
+                            Target::Region { hit: h, rect: r, .. }
+                                if *h == hit && (*r == rect || a11y::clip(*r, out.view) == Some(rect)))),
+                        "{} {sample:?} {page:?}: missing node for {hit:?} at {rect:?}", os.name,
+                    );
+                }
+                // Includes controls below the viewport, including disabled controls that have no action target.
+                let mut ids = HashSet::new();
+                for group in &out.hits.5.as_ref().unwrap().0 {
+                    for row in &group.rows {
+                        let description = row
+                            .description
+                            .clone()
+                            .or_else(|| default_description(row.hit, false))
+                            .unwrap_or_else(|| {
+                                panic!("{sample:?} {page:?}: missing metadata for {row:?}")
+                            });
+                        let (name, kind) = description;
+                        let id = a11y::id(&control_author(page, group, row, &name, &kind));
+                        let node = &nodes[&id];
+                        assert!(
+                            !name.trim().is_empty() && !["On", "Off"].contains(&name.as_str()),
+                            "{page:?}: {row:?}"
+                        );
+                        assert!(ids.insert(id), "{page:?}: duplicate region name {name}");
+                        if let Hit::Inert(why) = row.hit {
+                            assert!(node.is_disabled());
+                            assert_eq!(node.description(), Some(why.text()));
+                            assert!(!access.targets.contains_key(&id));
+                            for action in [
+                                Action::Click,
+                                Action::Focus,
+                                Action::Expand,
+                                Action::SetValue,
+                            ] {
+                                assert!(!node.supports_action(action));
+                            }
+                        } else if row.hit.acts() {
+                            assert!(access.tree.accepts(id));
+                            assert!(access.targets.contains_key(&id));
+                            assert!(node.supports_action(Action::Focus));
+                        }
+                        match kind {
+                            Kind::Switch(on) => {
+                                assert_eq!(node.role(), Role::Switch);
+                                assert_eq!(node.toggled(), on.map(toggled));
+                            }
+                            Kind::Choice(selected) => {
+                                assert_eq!(node.role(), Role::RadioButton);
+                                assert_eq!(node.toggled(), Some(toggled(selected)));
+                            }
+                            Kind::Slider(_) => {
+                                assert_eq!(node.role(), Role::Slider);
+                                if row.hit.acts() {
+                                    assert!(node.numeric_value().is_some(), "{page:?}: {name}");
+                                    assert!(node.supports_action(Action::SetValue));
+                                    assert!(
+                                        node.value()
+                                            .is_some_and(|s| s.contains('%') || s.contains("dB")),
+                                        "{name}: {node:?}"
+                                    );
+                                }
+                            }
+                            Kind::Popup(_) | Kind::Expander(_) => {
+                                assert!(node.is_expanded().is_some())
+                            }
+                            Kind::Button if matches!(row.hit, Hit::Nav(_)) => {
+                                assert_eq!(node.role(), Role::Tab);
+                                assert_eq!(node.is_selected(), Some(row.hit == Hit::Nav(page)));
+                            }
+                            Kind::Button => assert_eq!(node.role(), Role::Button),
+                            Kind::Text => assert_eq!(node.role(), Role::Label),
+                            Kind::Heading => assert_eq!(node.role(), Role::Heading),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn focus_and_ids_survive_scrolling_and_meter_values_do_not_change_the_tree() {
+    let mut model = Sample::Busy.model();
+    model.os = Os::WINDOWS;
+    let mut meters = Meters::none();
+    let mut fx = Fx::still();
+    let mut access = Access::default();
+    let setting = Setting::MasterVolume;
+    let mut input = inputs(Page::Mixer, &model, &meters);
+    input.focus = Some(Focus::Slide(setting));
+    let out = draw(&input, None, &mut fx);
+    let first = access.build(&frame(&out, &input, &fx, None)).unwrap();
+    assert_eq!(first.focus, a11y::id("mixer/Playback/level"));
+    let all_ids: HashSet<_> = first.nodes.into_iter().map(|(id, _)| id).collect();
+
+    input.scroll = out.max_scroll;
+    let out = draw(&input, None, &mut fx);
+    let after_scroll = access.build(&frame(&out, &input, &fx, None)).unwrap();
+    assert_eq!(after_scroll.focus, first.focus);
+    assert_eq!(
+        all_ids,
+        access
+            .tree
+            .full(first.focus)
+            .nodes
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    );
+
+    let scroll = input.scroll;
+    let now = input.now;
+    meters.apply(
+        MeterEvent::Peaks {
+            left: 0.7,
+            right: 0.2,
+        },
+        now,
+    );
+    let mut input = inputs(Page::Mixer, &model, &meters);
+    input.scroll = scroll;
+    input.focus = Some(Focus::Slide(setting));
+    let out = draw(&input, None, &mut fx);
+    assert!(access.build(&frame(&out, &input, &fx, None)).is_none());
+}
+
+#[test]
+fn slider_requests_use_setting_units_and_steps_and_reject_disabled_or_invalid_input() {
+    let model = Sample::Busy.model();
+    let id = NodeId(1);
+    let slider = Hit::Slide(Setting::MasterVolume);
+    assert_eq!(
+        range_action(slider, &model, &Request::SetNumber(id, 72.8)),
+        Some((Setting::MasterVolume, Val::Int(73)))
+    );
+    assert_eq!(
+        range_action(slider, &model, &Request::SetNumber(id, -500.0)),
+        Some((Setting::MasterVolume, Val::Int(0)))
+    );
+    assert_eq!(
+        range_action(slider, &model, &Request::SetNumber(id, f64::NAN)),
+        None
+    );
+    let down = Request::Other(ActionRequest {
+        target_node: id,
+        action: Action::Decrement,
+        data: None,
+        target_tree: mdshared_ui::a11y::accesskit::TreeId::ROOT,
+    });
+    let setting = Setting::MasterVolume;
+    assert_eq!(
+        range_action(slider, &model, &down),
+        setting
+            .nudged(&model, setting.current(&model).unwrap(), Nudge::Down)
+            .map(|v| (setting, v))
+    );
+    assert_eq!(
+        range_action(Hit::Inert(crate::kit::Why::Away), &model, &down),
+        None
+    );
+    let band = Setting::EqBand(1);
+    assert_eq!(
+        range_action(Hit::Tone(band), &model, &Request::SetNumber(id, 8.4)),
+        Some((band, Val::Int(80)))
+    );
+    assert_eq!(
+        range_action(Hit::Handle(band), &model, &Request::SetNumber(id, -10.6)),
+        Some((band, Val::Int(-105)))
+    );
+}
+
+#[test]
+fn open_menu_picker_settings_and_polite_toasts_have_their_own_nodes() {
+    let mut model = Sample::Busy.model();
+    model.os = Os::WINDOWS;
+    let meters = Meters::none();
+    let mut fx = Fx::still();
+    let mut access = Access::default();
+    let mut input = inputs(Page::Playback, &model, &meters);
+    let setting = Setting::DacFilter;
+    let out = draw(&input, None, &mut fx);
+    let anchor = out.hits.rect_of(Hit::Open(setting)).unwrap();
+    let items = setting
+        .options_in(&model)
+        .into_iter()
+        .map(|(label, v)| {
+            Item::new(Hit::Set(setting, v), label).checked(setting.current(&model) == Some(v))
+        })
+        .collect();
+    fx.menu = Some(Menu::new(items, anchor.x, anchor.bottom(), false));
+    fx.announce(
+        crate::desk::Toast::plain("Read complete."),
+        input.now + Duration::from_secs(3),
+    );
+    let out = draw(&input, None, &mut fx);
+    let nodes = node_map(access.build(&frame(&out, &input, &fx, None)).unwrap());
+    let owner = a11y::id("playback/Signal path/Filters");
+    assert_eq!(nodes[&owner].is_expanded(), Some(true));
+    assert!(nodes.values().any(|n| n.role() == Role::MenuItemRadio));
+    assert_eq!(
+        nodes
+            .values()
+            .filter(|n| n.live() == Some(Live::Polite))
+            .count(),
+        1
+    );
+    assert!(!access.tree.accepts(a11y::id("sidebar//Volume")));
+    assert!(access.build(&frame(&out, &input, &fx, None)).is_none());
+
+    fx.menu = None;
+    fx.pick = Some(crate::pick::ColourPick::open(anchor, [1, 2, 3], None));
+    input.page = Page::Lighting;
+    let out = draw(&input, None, &mut fx);
+    access.build(&frame(&out, &input, &fx, None));
+    let nodes = node_map(access.tree.full(access.focus));
+    let hex = a11y::id("colour-picker/hex");
+    assert_eq!(nodes[&hex].role(), Role::TextInput);
+    assert!(nodes[&hex].supports_action(Action::SetValue));
+    assert_eq!(access.targets[&hex], Target::Picker(PickerControl::Hex));
+    assert_eq!(
+        nodes[&a11y::id("lighting/Lighting/Colour")].is_expanded(),
+        Some(true)
+    );
+
+    fx.pick = None;
+    let mut form = crate::dialog::form_at(&Default::default(), &model, 1);
+    let out = draw(&input, Some(&mut form), &mut fx);
+    access.build(&frame(&out, &input, &fx, Some(&form)));
+    let nodes = node_map(access.tree.full(access.focus));
+    assert_eq!(nodes[&a11y::id("settings-dialog")].role(), Role::Dialog);
+    let firmware = a11y::id(&format!("settings/{}", crate::dialog::FIRMWARE));
+    assert!(nodes[&firmware].is_disabled());
+    assert_eq!(nodes[&firmware].description(), Some("Read from the G6."));
+    assert!(!access.tree.accepts(hex));
+}

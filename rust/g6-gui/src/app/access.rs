@@ -1,0 +1,400 @@
+//! Windows adapter for mdmix's own winit loop.
+
+use std::cell::Cell;
+
+use crate::access::{self, Access, Section, Target};
+use mdshared_ui::a11y::accesskit::{Action, NodeId};
+use mdshared_ui::a11y::{self, Request};
+
+use super::*;
+
+#[derive(Default)]
+pub(super) struct WindowAccess {
+    pub adapter: Option<accesskit_winit::Adapter>,
+    pub active: bool,
+    pub dirty: Cell<bool>,
+    pub scroll: f32,
+    tree: Access,
+}
+
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::Access(event)
+    }
+}
+
+pub(super) fn recording_hits() -> Hits {
+    let mut hits = Hits::default();
+    hits.5 = Some(Default::default());
+    hits
+}
+
+impl App {
+    pub(super) fn update_access(&mut self, shown: &Model) {
+        if !self.access.active {
+            return;
+        }
+        let update = self.access.tree.build(&access::Frame {
+            hits: &self.hits,
+            model: shown,
+            page: self.page,
+            scale: self.scale,
+            maximized: self.maximized,
+            focus: self.focus,
+            settings: self.dialog.as_ref(),
+            fx: &self.fx,
+        });
+        if let Some(Focus::Accessible { node: id, .. }) = self.focus
+            && self.dialog.is_none()
+            && self.fx.menu.is_none()
+            && self.fx.pick.is_none()
+            && !self.access.tree.targets.contains_key(&NodeId(id))
+        {
+            self.focus = None;
+        }
+        self.access.dirty.set(false);
+        if let (Some(adapter), Some(update)) = (&mut self.access.adapter, update) {
+            adapter.update_if_active(|| update);
+        }
+    }
+
+    pub(super) fn access_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        event: accesskit_winit::Event,
+    ) {
+        use accesskit_winit::WindowEvent as Event;
+        if self
+            .window
+            .as_ref()
+            .is_none_or(|w| w.id() != event.window_id)
+        {
+            return;
+        }
+        match event.window_event {
+            Event::InitialTreeRequested => {
+                self.access.active = true;
+                self.draw();
+            }
+            Event::ActionRequested(raw)
+                if self.access.active && !self.hidden && !self.start_hidden && !self.minimized =>
+            {
+                // The input/model may have changed since the node was served. Resolve the request
+                // against the current frame, including pending values and any popup or gating change.
+                if self.access.dirty.get() {
+                    self.draw();
+                }
+                if self.access_request(a11y::request(raw)) {
+                    self.close_or_hide(event_loop);
+                }
+            }
+            Event::AccessibilityDeactivated => {
+                self.access.active = false;
+                self.access.tree = Access::default();
+                if matches!(self.focus, Some(Focus::Accessible { .. })) {
+                    self.focus = None;
+                }
+                self.hits.5 = None;
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn access_focus_hit(&self, id: u64) -> Option<Hit> {
+        if !self.hits_fresh || self.access.dirty.get() {
+            return None;
+        }
+        match self.access.tree.targets.get(&NodeId(id))? {
+            Target::Region { hit, .. }
+                if !matches!(hit, Hit::Slide(_) | Hit::Tone(_) | Hit::Handle(_)) =>
+            {
+                Some(*hit)
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolve only nodes in this frame's frontmost input scope. Return true for the window's Close button.
+    fn access_request(&mut self, request: Request) -> bool {
+        let id = request.node();
+        let Some(&target) = self
+            .access
+            .tree
+            .targets
+            .get(&id)
+            .filter(|_| self.access.tree.tree.accepts(id))
+        else {
+            return false;
+        };
+        if matches!(request, Request::Focus(_))
+            && let Some(window) = &self.window
+            && !window.has_focus()
+        {
+            window.focus_window();
+        }
+        match target {
+            Target::Region {
+                hit,
+                rect,
+                section,
+                expanded,
+            } => {
+                return self.access_region(hit, rect, section, expanded, request);
+            }
+            Target::Menu(i) => {
+                if let Some(menu) = &mut self.fx.menu
+                    && matches!(
+                        request,
+                        Request::Focus(_) | Request::ScrollIntoView(_) | Request::Click(_)
+                    )
+                    && menu.highlight(i)
+                {
+                    if matches!(request, Request::Click(_))
+                        && let Some(hit) = menu.chosen()
+                    {
+                        self.fx.menu = None;
+                        self.menu_down = false;
+                        self.activate_hit(hit);
+                    }
+                    self.redraw();
+                }
+            }
+            Target::SettingsPage(i) if matches!(request, Request::Focus(_) | Request::Click(_)) => {
+                if let Some(form) = &mut self.dialog {
+                    let rect = form.list_item_rect(i);
+                    self.access_dialog_pointer(rect, true);
+                }
+            }
+            Target::SettingsRow { id, rect } => match request {
+                Request::Click(_) => self.access_dialog_pointer(rect, true),
+                Request::Focus(_) => {
+                    if let Some(form) = &mut self.dialog
+                        && form.focus_row(id)
+                    {
+                        self.redraw();
+                    }
+                }
+                _ => {}
+            },
+            Target::SettingsClose if matches!(request, Request::Focus(_) | Request::Click(_)) => {
+                if let Some(form) = &mut self.dialog {
+                    let rect = form.close_rect();
+                    self.access_dialog_pointer(rect, matches!(request, Request::Click(_)));
+                }
+            }
+            Target::Picker(control) => {
+                let Some(picker) = &mut self.fx.pick else {
+                    return false;
+                };
+                let value = match request {
+                    Request::Focus(_) => {
+                        picker.focus_access(control);
+                        None
+                    }
+                    Request::SetValue(_, text) if control == access::PickerControl::Hex => {
+                        picker.set_hex_access(&text)
+                    }
+                    other => picker.set_range_access(control, |current| match other {
+                        Request::SetNumber(_, n) if n.is_finite() => Some(n),
+                        Request::Other(r) if r.action == Action::Increment => Some(current + 1.0),
+                        Request::Other(r) if r.action == Action::Decrement => Some(current - 1.0),
+                        _ => None,
+                    }),
+                };
+                if let Some(value) = value {
+                    self.write_colour(value, Phase::Click);
+                }
+                self.redraw();
+            }
+            Target::PickerClose(accept) if matches!(request, Request::Click(_)) => {
+                self.close_picker(accept)
+            }
+            Target::PickerClose(_) | Target::SettingsPage(_) | Target::SettingsClose => {}
+        }
+        false
+    }
+
+    fn access_dialog_pointer(&mut self, rect: Rect, click: bool) {
+        if let Some(form) = &mut self.dialog
+            && rect.w > 0.0
+            && rect.h > 0.0
+        {
+            let (x, y) = (rect.cx(), rect.cy());
+            let press = form.press(x, y, Mods::default(), 1);
+            if matches!(press, Outcome::Closed) {
+                return;
+            }
+            let result = if click {
+                form.release(x, y)
+            } else {
+                form.cancel()
+            };
+            self.dialog_outcome(result);
+        }
+    }
+
+    fn access_region(
+        &mut self,
+        hit: Hit,
+        rect: Rect,
+        section: Section,
+        expanded: Option<bool>,
+        request: Request,
+    ) -> bool {
+        if self.capture.is_some() || !self.hits_fresh {
+            return false;
+        }
+        if matches!(request, Request::Focus(_) | Request::ScrollIntoView(_)) {
+            if matches!(request, Request::Focus(_)) {
+                self.release_keys();
+                // Reuse the keyboard's identity when it resolves to this particular region.
+                self.focus = Focus::of(hit)
+                    .filter(|&f| self.hits.focused(f) == Some((hit, rect)))
+                    .or(Some(Focus::Accessible {
+                        node: request.node().0,
+                        slider: hit.slider_setting(),
+                    }));
+            }
+            self.reveal_access_region(rect, section);
+            self.redraw();
+            return false;
+        }
+        if let Some(open) = expanded {
+            let open_requested = match request {
+                Request::Expand(_) => true,
+                Request::Collapse(_) => false,
+                Request::Click(_) => !open,
+                _ => return false,
+            };
+            if open_requested == open {
+                return false;
+            }
+            if !open_requested && matches!(hit, Hit::Open(_)) {
+                if hit == Hit::Open(Setting::Colour) {
+                    self.close_picker(false);
+                } else {
+                    self.fx.menu = None;
+                    self.menu_down = false;
+                }
+                self.redraw();
+                return false;
+            }
+        } else if !matches!(request, Request::Click(_)) {
+            let shown = self.desk.shown(&self.model);
+            if let Some((setting, value)) = access::range_action(hit, &shown, &request) {
+                self.release_keys();
+                self.intent(setting, value, Phase::Click);
+            }
+            return false;
+        }
+        self.release_keys();
+        if matches!(hit, Hit::Open(_)) && self.reveal_access_region(rect, section) {
+            // Opening uses the same current visible anchor as a pointer click.
+            self.draw();
+        }
+        let stage = self.from_stage;
+        let close = self.activate_hit(hit);
+        // Same hand-over as Enter on a stage or its back button.
+        match hit {
+            Hit::Nav(_) => {
+                self.focus = Some(Focus::Accessible {
+                    node: request.node().0,
+                    slider: None,
+                })
+            }
+            Hit::Stage(page, _) if self.page == page => self.focus = Some(Focus::Back),
+            Hit::Back => self.focus = stage.map(|(page, id)| Focus::Stage(page, id)),
+            _ => {}
+        }
+        close
+    }
+
+    fn reveal_access_region(&mut self, rect: Rect, section: Section) -> bool {
+        if section != Section::Page {
+            return false;
+        }
+        let dy = if rect.y < self.view.y {
+            rect.y - self.view.y - 12.0
+        } else if rect.bottom() > self.view.bottom() {
+            rect.bottom() - self.view.bottom() + 12.0
+        } else {
+            return false;
+        };
+        self.scroll.jump_to(
+            self.access.scroll + dy,
+            self.max_scroll + self.view.h,
+            self.view.h,
+        );
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(app: &mut App) {
+        let mut bmp = Bitmap::new(1100, 720);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let shown = app.desk.shown(&app.model);
+        let input = FrameIn {
+            gear: None,
+            model: &shown,
+            pal: app.pal(),
+            page: app.page,
+            size: (1100.0, 720.0),
+            scroll: 0.0,
+            maximized: false,
+            hover: None,
+            pointer: None,
+            now: Instant::now(),
+            pressed: None,
+            dragging: None,
+            focus: app.focus,
+            back: false,
+            frosted: false,
+            meters: &app.meters,
+        };
+        let out =
+            crate::frame::draw_frame_with_hits(&mut p, &input, None, &mut app.fx, recording_hits());
+        app.hits = out.hits;
+        app.hits_fresh = true;
+        app.view = out.view;
+        app.max_scroll = out.max_scroll;
+        app.update_access(&shown);
+    }
+
+    #[test]
+    fn requests_send_the_same_writes_as_the_regions_and_refuse_stale_disabled_nodes() {
+        let (worker, writes) = Worker::idle();
+        let mut app = App::new(Prefs::default(), worker, LevelsHandle::idle(), None);
+        app.model = crate::sample::Sample::Busy.model();
+        app.model.effect = None;
+        app.page = Page::Playback;
+        app.fx = Fx::still();
+        app.access.active = true;
+        record(&mut app);
+
+        let direct = a11y::id("playback/Signal path/Direct Mode");
+        app.access_request(Request::Click(direct));
+        assert!(
+            matches!(writes.try_recv(), Ok(Cmd::Write(w)) if w.setting == Setting::DirectMode && w.val == Val::On(true))
+        );
+
+        record(&mut app);
+        let level = a11y::id("playback/Output/Volume");
+        app.access_request(Request::Focus(level));
+        assert_eq!(app.focus, Some(Focus::Slide(Setting::MasterVolume)));
+        app.access_request(Request::SetNumber(level, 31.0));
+        assert!(
+            matches!(writes.try_recv(), Ok(Cmd::Write(w)) if w.setting == Setting::MasterVolume && w.val == Val::Int(31))
+        );
+
+        app.model.conn = Conn::Away("Disconnected".into());
+        record(&mut app);
+        app.access_request(Request::Click(direct));
+        app.access_request(Request::SetNumber(level, 32.0));
+        assert!(writes.try_recv().is_err());
+    }
+}
