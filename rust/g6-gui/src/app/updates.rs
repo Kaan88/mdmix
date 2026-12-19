@@ -10,8 +10,9 @@ pub enum Event {
 impl App {
     pub(super) fn start_updates(&mut self, owns_instance: bool) {
         self.updates = update::State::new(Instant::now());
+        self.update_app = update::configuration();
         self.installation = if owns_instance {
-            Installation::open()
+            Installation::open(self.update_app)
         } else {
             Err("Reopen mdmix to update after it can lock this copy.")
         };
@@ -28,10 +29,11 @@ impl App {
             return;
         };
         if self.updates.begin_check(manual) {
+            let app = self.update_app;
             let spawn = std::thread::Builder::new()
                 .name("mdmix-update-check".into())
                 .spawn(move || {
-                    let result = update::check(&update::fetch);
+                    let result = update::check(&app, &update::fetch);
                     let _ = proxy.send_event(UserEvent::Update(Box::new(Event::Checked(result))));
                 });
             if let Err(error) = spawn {

@@ -9,12 +9,12 @@ use mdshared_app::updater::{self, Fetch, Guarded, InstallError, Offer};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES: &str = "https://github.com/Kaan88/mdmix/releases";
-const APP: updater::App = updater::App {
+pub const APP: updater::App = updater::App {
     name: crate::APP_NAME,
     version: VERSION,
     manifest_url: "https://github.com/Kaan88/mdmix/releases/latest/download/mdmix-update.txt",
     manifest_env: "MDMIX_UPDATE_MANIFEST",
-    engine: Some("g6"),
+    engine: None,
     extras: &[],
     uninstall_key: None,
 };
@@ -27,8 +27,21 @@ pub fn fetch(url: &str, limit: usize, timeout: Duration) -> Result<Vec<u8>, Stri
     mdshared_fetch::fetch_file(crate::APP_NAME, url, limit, timeout)
 }
 
-pub fn check(fetch: Fetch<'_>) -> Result<Option<Offer>, String> {
-    updater::check(&APP, fetch)
+pub fn configuration() -> updater::App {
+    #[cfg(windows)]
+    if let Ok(exe) = std::env::current_exe()
+        && windows::has_companion(&exe)
+    {
+        return updater::App {
+            engine: Some("g6"),
+            ..APP
+        };
+    }
+    APP
+}
+
+pub fn check(app: &updater::App, fetch: Fetch<'_>) -> Result<Option<Offer>, String> {
+    updater::check(app, fetch)
 }
 
 #[derive(Clone)]
@@ -41,9 +54,9 @@ pub struct Installation {
 }
 
 impl Installation {
-    pub fn open() -> Result<Self, &'static str> {
+    pub fn open(app: updater::App) -> Result<Self, &'static str> {
         let platform = Platform::current();
-        let files = updater::installed_files(&APP).ok_or_else(|| {
+        let files = updater::installed_files(&app).ok_or_else(|| {
             unavailable(
                 platform,
                 bundle::running_blocker(),
@@ -59,10 +72,8 @@ impl Installation {
         #[cfg(windows)]
         let app = updater::App {
             uninstall_key: windows::uninstall_key(&files.app),
-            ..APP
+            ..app
         };
-        #[cfg(not(windows))]
-        let app = APP;
         Self::from_files(app, files, target).map_err(|_| CHANGED)
     }
 
@@ -109,6 +120,8 @@ impl Installation {
         let held = std::cell::RefCell::new(None);
         if let Some(companion) = &self.companion {
             windows::reserve_companion(companion)?;
+        } else if windows::has_companion(&self.target) {
+            return Err(InstallError::InstallationChanged);
         }
         self.session.install(offer, &|url, cap, timeout| {
             let bytes = fetch(url, cap, timeout)?;
@@ -121,7 +134,7 @@ impl Installation {
                     .is_some_and(|engine| engine.url == url)
             {
                 *held.borrow_mut() =
-                    windows::reserve_companion(companion).map_err(|e| e.to_string())?;
+                    Some(windows::reserve_companion(companion).map_err(|e| e.to_string())?);
             }
             Ok(bytes)
         })

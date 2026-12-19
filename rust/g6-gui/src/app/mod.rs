@@ -351,6 +351,7 @@ pub fn run(page: Option<Page>, tray: bool, restarted: bool) -> i32 {
 
 struct App {
     updates: crate::update::State,
+    update_app: mdshared_app::updater::App,
     installation: Result<crate::update::Installation, &'static str>,
     restart: Option<(std::path::PathBuf, bool)>,
     update_peak: Peak,
@@ -473,6 +474,7 @@ impl App {
     fn new(prefs: Prefs, worker: Worker, levels: LevelsHandle, cached: Option<Cached>) -> App {
         App {
             updates: crate::update::State::new(Instant::now()),
+            update_app: crate::update::APP,
             installation: Err("This copy needs a manual update."),
             restart: None,
             update_peak: Peak::default(),

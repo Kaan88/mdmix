@@ -275,7 +275,10 @@ plus libudev) from the repository mounted read-only, the glibc they need checked
 `appimagetool` with the same pinned, hash-checked runtime (`type2-runtime` 20251108). Caches under
 `~/.cache/md-build/mdmix`. Inside, `AppRun` links to `usr/lib/mdmix/g6-gui` so the toolkit can verify the image
 for an in-place update. When the image starts through a link named `g6` or with `--cli` first, `g6-gui` immediately
-execs `usr/lib/mdmix/g6`. The image also holds `g6-gui.desktop`, the icon and `.DirIcon`, and
+execs `usr/lib/mdmix/g6`. The same launch forms work after extraction through `AppRun` or a link named `g6`.
+The GUI binary loads first, so these CLI launches need its shared libraries, including fontconfig and X11.
+Use the tar.gz's `g6` on headless systems without those libraries. The build lists the ELF `NEEDED` entries
+of both binaries. The image also holds `g6-gui.desktop`, the icon and `.DirIcon`, the licence and notices, and
 `usr/share/mdmix/` with the udev rule and `INSTALL-udev.txt` (also written next to the AppImage: an AppImage can't
 install a udev rule).
 

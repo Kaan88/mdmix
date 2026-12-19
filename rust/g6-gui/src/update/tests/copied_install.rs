@@ -25,6 +25,25 @@ fn a_running_copy_updates_both_executables() {
             assert!(fs::read(exe).unwrap().ends_with(MARKER));
             return;
         }
+        Ok("solo") => {
+            let app = configuration();
+            assert!(app.engine.is_none());
+            assert!(updater::installed_files(&app).unwrap().engine.is_none());
+            let manifest = format!(
+                "manifest: 1\nversion: 9999.0.0\n\
+                windows-x86_64.asset: g6-gui.exe\n\
+                windows-x86_64.url: {BASE}g6-gui.exe\n\
+                windows-x86_64.sha256: {hash}\n\
+                windows-x86_64.engine.url: {BASE}g6.exe\n\
+                windows-x86_64.engine.sha256: {hash}\n",
+                hash = "a".repeat(64),
+            );
+            let result = updater::offer(&app, manifest.as_bytes(), &app.current_version())
+                .unwrap()
+                .unwrap();
+            assert!(result.engine.is_none());
+            return;
+        }
         Ok("install") => {
             copied_install(dir);
             return;
@@ -42,6 +61,7 @@ fn a_running_copy_updates_both_executables() {
     let app = scratch.join("g6-gui.exe");
     let cli = scratch.join("g6.exe");
     fs::copy(&exe, &app).unwrap();
+    assert!(child(&app, "solo").status().unwrap().success());
     fs::copy(&exe, &cli).unwrap();
     let output = child(&app, "install").output().unwrap();
     assert!(
@@ -69,11 +89,19 @@ fn copied_install(dir: &Path) {
     let app = updater::App {
         manifest_url: "https://example.com/mdmix/manifest.txt",
         manifest_env: "MDMIX_TEST_UNUSED_MANIFEST",
-        ..APP
+        ..configuration()
     };
+    assert_eq!(app.engine, Some("g6"));
     let files = updater::installed_files(&app).unwrap();
     let target = dir.join("g6-gui.exe");
     let companion = dir.join("g6.exe");
+    let normal = format!("{}\\", dir.display());
+    let verbatim = format!("{}\\", dir.canonicalize().unwrap().display());
+    assert!(super::super::windows::normalized_directory(Path::new(&normal)).is_some());
+    assert_eq!(
+        super::super::windows::normalized_directory(Path::new(&normal)),
+        super::super::windows::normalized_directory(Path::new(&verbatim)),
+    );
     assert_eq!(files.app, target);
     assert_eq!(files.engine.as_ref(), Some(&companion));
     let installation = Installation::from_files(app, files, target.clone()).unwrap();

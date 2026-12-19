@@ -1,7 +1,7 @@
 use std::fs::{OpenOptions, remove_file};
 use std::io::ErrorKind;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use mdshared_app::updater::InstallError;
@@ -30,9 +30,21 @@ pub(super) fn uninstall_key(exe: &Path) -> Option<&'static str> {
             .strip_prefix("InstallLocation")?
             .trim_start();
         let value = rest.strip_prefix("REG_SZ")?.trim();
-        Path::new(value).canonicalize().ok()
+        normalized_directory(Path::new(value))
     })?;
-    (exe.parent()?.canonicalize().ok()? == installed).then_some(KEY)
+    (normalized_directory(exe.parent()?)? == installed).then_some(KEY)
+}
+
+pub(super) fn normalized_directory(path: &Path) -> Option<PathBuf> {
+    // Components drop trailing separators. Canonicalize both normal and verbatim paths
+    // to Windows' final absolute path before comparing the install locations.
+    path.components().collect::<PathBuf>().canonicalize().ok()
+}
+
+pub(super) fn has_companion(exe: &Path) -> bool {
+    exe.with_file_name("g6.exe")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
 }
 
 pub(super) fn writable(dir: &Path) -> bool {
@@ -44,7 +56,7 @@ pub(super) fn writable(dir: &Path) -> bool {
     remove_file(probe).is_ok()
 }
 
-pub(super) fn reserve_companion(path: &Path) -> Result<Option<std::fs::File>, InstallError> {
+pub(super) fn reserve_companion(path: &Path) -> Result<std::fs::File, InstallError> {
     use std::os::windows::fs::OpenOptionsExt;
 
     // Write access conflicts with a mapped executable. Allow the updater to rename
@@ -57,8 +69,8 @@ pub(super) fn reserve_companion(path: &Path) -> Result<Option<std::fs::File>, In
         .custom_flags(OPEN_REPARSE_POINT)
         .open(path)
     {
-        Ok(file) => Ok(Some(file)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Ok(file) => Ok(file),
+        Err(e) if e.kind() == ErrorKind::NotFound => Err(InstallError::InstallationChanged),
         Err(_) => Err(InstallError::Failed(super::CLI_LOCKED.into())),
     }
 }

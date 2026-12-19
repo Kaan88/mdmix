@@ -30,22 +30,27 @@ keep using the installed path.
 | All | `mdmix-update.txt` for Windows and Linux, `mdmix-update-macos.txt` for macOS, and `SHA256SUMS.txt` for every other asset. |
 
 The macOS update zip holds `mdmix.app` at its root. Its bundle ID is `io.github.kaan88.mdmix`, its
-main executable is `Contents/MacOS/mdmix`, and `Contents/MacOS/g6` is bundled with it. Both plist
+main executable is `Contents/MacOS/mdmix`, and `Contents/MacOS/g6` is bundled with it. The licence
+and third-party notices are in `Contents/Resources`. Both plist
 version keys, `CFBundleShortVersionString` and `CFBundleVersion`, use the workspace version. The
 helper and app are ad-hoc signed. The build extracts the zip with `ditto` and checks the signature.
 
 In the AppImage, `AppRun` links directly to `usr/lib/mdmix/g6-gui`. The GUI process handles CLI
 dispatch before logging or GUI startup. A launch through a link named `g6` passes every argument to
 the packed CLI. With other launch names, a leading `--cli` is consumed and the rest go to the CLI.
-Both paths use `exec` so the CLI supplies the exit status.
+Both paths use `exec` so the CLI supplies the exit status. The GUI binary loads first, so
+AppImage CLI launches need its shared libraries, including fontconfig and X11. Use the
+tarball's `g6` on headless systems without those libraries. The AppImage build logs the
+ELF `NEEDED` entries for both binaries. Its licence and notices are in `usr/share/mdmix`.
 
 ## Manifest and channel
 
 Set `updater::App::manifest_url` to
 `https://github.com/Kaan88/mdmix/releases/latest/download/mdmix-update.txt`. The toolkit changes
 the filename to `mdmix-update-macos.txt` on macOS. Use `env!("CARGO_PKG_VERSION")` as the running
-version, `engine: Some("g6")` for the Windows companion convention, and `extras: &[]`. The
-toolkit ignores the engine on Linux and macOS, where it is inside the package. The production
+version and `extras: &[]`. On Windows the app sets `engine: Some("g6")` at launch only
+when `g6.exe` is beside the GUI. A GUI-only copy checks and updates as a single file.
+Startup never restores a missing companion. Linux and macOS carry the CLI inside their package. The production
 transport should make unauthenticated HTTPS requests and accept only HTTPS redirects.
 
 GitHub's `latest` selects a published full release. A missing manifest (for example, when the
@@ -53,7 +58,8 @@ latest stable release predates these assets) is a failed check. Drafts and publi
 stay out of the default channel. The toolkit compares versions by SemVer precedence, so a newer
 prerelease may be offered through an explicit test override. The tag workflow verifies the
 version and uploads a draft. A tag with a prerelease suffix also gets the prerelease flag. A
-person reviews the files and publishes the draft. A manual workflow run produces artifacts.
+person reviews the files and publishes the draft. The workflow refuses an existing release for
+the tag and checks the draft's uploaded assets against the checksum list. A manual run produces artifacts.
 [GitHub's latest-release rules](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
 
 The manifests are UTF-8 text in toolkit format 1. This is an illustrative Windows entry with
@@ -81,7 +87,7 @@ GitHub's release description. The pinned parser at `6aef65ec` is identical to th
 
 | Install | In-place update and fallback |
 |---|---|
-| Windows Inno, per-user | Yes in a writable directory. Replace `g6-gui.exe` and `g6.exe` through the guarded session. |
+| Windows Inno, per-user | Yes in a writable directory. The guarded session replaces the GUI and the companion when present. |
 | Windows Inno, all-users in Program Files | A normal launch lacks write access. On `InstallerRequired`, offer a link to download the current Setup and tell the user to quit mdmix and run it with the same scope. |
 | Windows zip | Yes when extracted to a writable directory outside Cargo's output. For a protected directory, offer the zip and ask the user to replace the pair manually or move the extracted copy to a writable location. |
 | macOS copy in `/Applications` | Yes if the account can replace the bundle and write beside it. With a protected copy, point to the DMG and ask the user to quit and replace the app manually. |
@@ -95,19 +101,25 @@ Companion recovery is left to an explicit Update. A busy installation can be ret
 other copy finishes. For a changed installation, ask the user to reopen the app. On Linux
 `installed_files` uses the toolkit's runtime check, which includes resolving `AppRun` to the
 running executable. `APPIMAGE` alone is insufficient. Use the toolkit's AppImage update and
-relaunch paths so the new process starts from the image on disk. On Windows, a running or
-locked `g6.exe` makes Update ask the user to close it before trying again.
+relaunch paths so the new process starts from the image on disk. An in-place AppImage update
+keeps the old filename, including any version in it. On Windows, a running or locked `g6.exe`
+makes Update ask the user to close it before trying again. A process still using `g6.exe.old`
+from an earlier update can block the next one until it exits.
 
 ### Inno Setup and the installed version
 
 The per-user uninstall entry is
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{E6987463-1EB4-4632-8AD3-F59A4EEA153F}_is1`.
 Set `App::uninstall_key` to that entry only when its `InstallLocation` matches the running
-executable's directory. Use `None` for a zip or other unrecognized copy. The toolkit checks that
+executable's directory. Both paths are canonicalized after dropping trailing separators, so a
+verbatim path prefix or trailing backslash does not change the match. Use `None` for a zip or
+other unrecognized copy. The toolkit checks that
 `DisplayVersion` exists and tries to update it after both executables are swapped. If the write
 fails or the key is absent, Installed Apps continues to show the version last written by Setup.
 The toolkit changes only `DisplayVersion`; it leaves Setup's numeric version fields and uninstall
-log in place. All-users Setup owns the corresponding HKLM entry.
+log in place. All-users Setup owns the corresponding HKLM entry. An in-place Windows update
+refreshes the executables. Setup or a fresh zip refreshes the accompanying README, licence and
+third-party notices.
 
 Uninstall still removes both executables at their logged paths. Setup's uninstall rules also
 remove the updater's `.lck`, `.new` and `.old` files by name. Quit mdmix and any running `g6`
@@ -124,7 +136,8 @@ have no separate signature. An attacker who controls the release can change both
 macOS updater also checks the bundle ID and the ad-hoc code signature. That seal
 verifies bundle integrity and provides no publisher identity, Developer ID or notarization.
 
-The guarded paths lock and recheck installation identity. Windows rolls back earlier swaps on a
+The guarded paths lock and recheck installation identity. The macOS bundle identity check is
+included in the toolkit pinned at `1641f1e3`. Windows rolls back earlier swaps on a
 reported companion failure, but the two executables are replaced individually. An interruption
 between replacements can leave a mixed pair. The updater swaps macOS bundles and Linux images as
 units where the filesystem supports exchange. mdmix requires exchange on macOS. Linux follows
@@ -133,7 +146,7 @@ the toolkit's AppImage replacement rules. These checks assume the local account 
 ## Local verification
 
 1. Gather the release payloads for one workspace version in a scratch directory. With Python
-   3.11 or newer, run `python3 tools/write-update-manifests.py DIR`, then repeat with `--check`.
+   3.10 or newer, run `python3 tools/write-update-manifests.py DIR`, then repeat with `--check`.
    For tagged payloads, pass `--tag v<version>` to check the tag against the workspace version.
 2. From `rust/`, set `MDMIX_RELEASE_DIR` to the absolute directory and run
    `cargo test -p g6-gui --test release_manifest` to parse both production manifests with the
