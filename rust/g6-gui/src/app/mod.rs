@@ -29,7 +29,6 @@ use mdshared_ui::frost::{self, Frost};
 use mdshared_ui::gfx::{Gfx, Painter, Rect};
 use mdshared_ui::keys::{self, Mods};
 use mdshared_ui::knob::Knob;
-use mdshared_ui::menu::{Item as MenuItem, Menu};
 use mdshared_ui::platform;
 use mdshared_ui::scroll::SmoothScroll;
 use mdshared_ui::settings::pages::Form;

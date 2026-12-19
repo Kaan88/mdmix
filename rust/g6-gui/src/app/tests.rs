@@ -125,6 +125,7 @@ fn only_a_last_read_back_with_a_write_unsent_may_end_the_effect() {
 // ---- a press the window lost ----
 
 use crate::worker::EffectRun;
+use mdshared_ui::menu::{Item as MenuItem, Menu};
 use mdshared_ui::settings::Outcome as Out;
 use std::sync::mpsc::Receiver;
 
