@@ -3,7 +3,7 @@
 Controls a Creative SoundBlaster X G6 over USB (HID + USB Audio Control). It is a Rust workspace in `rust/` (the
 original Python version was removed on 2026-12-07 and lives in the git history). Layout: `rust/README.md`; plans:
 `doc/rust-port.md`, `doc/gui-plan.md`; Linux: `doc/linux.md`; changes since the last release:
-`doc/releases/` (the newest `v<version>.md`).
+`doc/releases/unreleased.md` and the latest `v<version>.md`. Release packages and update manifests: `doc/update.md`.
 
 ## Commands (run in `rust/`)
 

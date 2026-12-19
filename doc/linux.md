@@ -267,12 +267,14 @@ route (square corners chosen), GNOME, sway, a real X11 session.
 
 ## AppImage
 
-`tools/release-appimage.sh` builds `dist/mdmix-<version>-linux-x86_64.AppImage` the way mdview builds its own
+`bash tools/release-appimage.sh` builds `dist/mdmix-<version>-linux-x86_64.AppImage` locally or in the release workflow,
+the way mdview builds its own
 (`packaging/linux/build-appimage.sh` there): the binaries in `packaging/linux/Dockerfile` (Ubuntu 20.04, glibc 2.31,
 plus libudev) from the repository mounted read-only, the glibc they need checked (2.31 at most), an AppDir packed by
 `appimagetool` with the same pinned, hash-checked runtime (`type2-runtime` 20251108). Caches under
-`~/.cache/md-build/mdmix`. Inside: `usr/lib/mdmix/{g6-gui,g6}`, `AppRun` (a small script: `g6-gui`, or `g6` when
-started through a link named `g6` or with `--cli` first), `g6-gui.desktop`, the icon and `.DirIcon`, and
+`~/.cache/md-build/mdmix`. Inside, `AppRun` links to `usr/lib/mdmix/g6-gui` so the toolkit can verify the image
+for an in-place update. When the image starts through a link named `g6` or with `--cli` first, `g6-gui` immediately
+execs `usr/lib/mdmix/g6`. The image also holds `g6-gui.desktop`, the icon and `.DirIcon`, and
 `usr/share/mdmix/` with the udev rule and `INSTALL-udev.txt` (also written next to the AppImage: an AppImage can't
 install a udev rule).
 

@@ -9,6 +9,9 @@ released on GitHub). Windows is done. macOS comes next and Linux after it, and 1
 > says why. That code and the other macOS changes since 0.6.0 have not been compiled yet. Start at login is still to
 > do. Linux is next: see `doc/linux.md`. The brief below is kept as it was written.
 
+The current macOS release script builds a DMG and an update zip from the same ad-hoc signed universal
+app. The bundle identity and packaging requirements are in [the release contract](update.md).
+
 ## Where things stand
 
 - **Repo:** github.com/Kaan88/mdmix. Work branch `f/g0-proto`; GitHub's default branch `main` is far behind and is not
