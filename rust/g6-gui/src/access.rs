@@ -640,7 +640,7 @@ impl Access {
             // Inert rows have lost their binding. Only these rows in the open gear are endpoint settings.
             None if matches!(row.hit, Hit::Inert(_))
                 && matches!(
-                    name,
+                    name.as_str(),
                     "Balance"
                         | "Set as Default Device"
                         | "Set as Default Communication Device"
