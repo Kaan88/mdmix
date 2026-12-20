@@ -607,8 +607,8 @@ impl Desk {
     fn doubt_output(&self, m: &Model, s: &mut DeviceStatus, writes: &[WriteOutcome]) -> bool {
         let output_asked = self.pending.contains_key(&Setting::Output)
             || writes.iter().any(|w| w.setting == Setting::Output);
-        // Only a HID write can leave the G6 settling; a Windows mixer write does not touch it.
-        let hid = writes.iter().any(|w| !w.setting.is_mixer());
+        // Only a HID write can leave the G6 settling: a Windows mixer write does not touch it, nor one never sent.
+        let hid = writes.iter().any(|w| !w.setting.is_mixer() && !w.unsent());
         if m.have_status
             && hid
             && !output_asked
@@ -617,6 +617,12 @@ impl Desk {
             && s.output != m.status.output
         {
             s.output = None;
+            // Whose values these are is as doubtful: they answer nothing that was asked for the output shown.
+            s.sbx = None;
+            s.sbx_enabled = None;
+            s.eq_enabled = None;
+            s.eq_preamp_db = None;
+            s.eq_bands_db = None;
             return true;
         }
         false
@@ -657,6 +663,7 @@ impl Desk {
         {
             self.output_check = Some(now + SETTLE_AT[0]);
         }
+        let meant = self.output_meant(m);
         let before = crate::facts::output_of(&m.status);
         let was = before.filter(|_| m.conn == Conn::Connected);
         // A switch of our own still to be answered is said as that.
@@ -714,6 +721,7 @@ impl Desk {
         let bad = join_toasts(join_toasts(join_toasts(bad, follow_up), notice), muted);
         // A switch this turn failed (or the G6 contradicted) is no longer pending: what was waiting for it goes now.
         let dropped = self.drop_other_output(shown, &[]).or(dropped);
+        self.follow_meant(m, meant);
         // A loaded profile is said as a whole, once its last value is answered, not value by value.
         let good = match &self.profile {
             Some(load) => {
@@ -770,6 +778,16 @@ impl Desk {
         for s in gone {
             self.pending.remove(&s);
             self.settling.remove(&s);
+        }
+    }
+
+    /// The controls stood for `before`: where they stand for another output now (a switch of ours that failed or was given
+    /// up, say), what a slider of `before` still holds is let go, as [`Desk::leave_output`] does.
+    fn follow_meant(&mut self, m: &Model, before: Option<Output>) {
+        if let Some(now) = self.output_meant(m)
+            && before.is_some_and(|b| b != now)
+        {
+            self.leave_output(now, before);
         }
     }
 
@@ -1147,6 +1165,7 @@ impl Desk {
     /// The G6 stayed silent past the last follow-up: drop the pending value and say so once. What the device last
     /// reported stays on screen; when it never reported one, the value that was asked for stands.
     pub fn timed_out(&mut self, m: &mut Model, now: Instant) -> Option<Toast> {
+        let meant = self.output_meant(m);
         let due: Vec<Setting> = self
             .settling
             .iter()
@@ -1167,6 +1186,7 @@ impl Desk {
                 format!("{}: the G6 hasn't confirmed the change yet.", s.label()),
             ));
         }
+        self.follow_meant(m, meant);
         let done = self.profile_progress(m);
         toast.or(done)
     }

@@ -53,6 +53,8 @@ pub struct Known {
     pub there: Option<bool>,
     /// When something was last sent to the G6.
     sent_at: Option<Instant>,
+    /// The output the G6 named twice, a moment apart, when it was asked right before a write of this turn.
+    pub confirmed: Option<Output>,
     /// Playback muted for an output switch, and the unmute owed for it.
     pub quiet: Quiet,
 }
@@ -75,12 +77,14 @@ impl Known {
     }
 
     /// A read showed the G6 on `now`; `wrote`: the turn sent it something before. Another output than before is not
-    /// believed then, nor within [`AFTER_WRITE`] of a write: the watch asks again. Gives the output when the G6 was
+    /// believed then, nor within [`AFTER_WRITE`] of a write unless the G6 was just asked for it
+    /// ([`Known::confirmed`]): the watch asks again. Gives the output when the G6 was
     /// switched to it outside this window, and tells the per-output memory. Only the memory's file is written, never
     /// the G6.
     pub fn note(&mut self, dev: &mut dyn Device, now: Output, wrote: bool) -> Option<Output> {
         let moved = self.settled != Some(now);
-        let lately = self.sent_at.is_some_and(|at| at.elapsed() < AFTER_WRITE);
+        let lately = self.confirmed != Some(now)
+            && self.sent_at.is_some_and(|at| at.elapsed() < AFTER_WRITE);
         if moved && (wrote || lately) {
             return None;
         }

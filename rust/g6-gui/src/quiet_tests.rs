@@ -2,7 +2,7 @@
 
 use super::*;
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use g6_proto::plan::Action;
 use g6_proto::status::DeviceStatus;
@@ -34,8 +34,10 @@ struct G6 {
     other_muted: bool,
     /// A mute is made but says it failed.
     mute_lies: bool,
-    /// Every unmute fails while this is held.
-    busy: Option<Weak<()>>,
+    /// Every unmute fails until the window closes.
+    busy: bool,
+    /// The note can't be taken away this many times.
+    unmark_fails: usize,
     /// The output query answers Speakers this many times more.
     late: usize,
     queries: usize,
@@ -116,7 +118,8 @@ impl Fake {
             default: "Speakers",
             other_muted: false,
             mute_lies: false,
-            busy: None,
+            busy: false,
+            unmark_fails: 0,
             late: 0,
             queries: 0,
             frames: 0,
@@ -233,8 +236,14 @@ impl Device for Fake {
         g.note = Some(endpoint.into());
         Ok(())
     }
-    fn unmark_mute(&mut self) {
-        self.g6().note = None;
+    fn unmark_mute(&mut self) -> bool {
+        let mut g = self.g6();
+        if g.unmark_fails > 0 {
+            g.unmark_fails -= 1;
+            return false;
+        }
+        g.note = None;
+        true
     }
     fn marked_mute(&mut self) -> Option<String> {
         self.g6().note.clone()
@@ -265,24 +274,24 @@ impl Device for Fake {
         if g.unreadable || g.gone {
             return Err("no endpoint.".into());
         }
-        let name = endpoint.unwrap_or(g.default);
-        let muted = if name == "Speakers" {
-            g.muted
-        } else {
-            g.other_muted
-        };
-        Ok((name.into(), muted))
+        match endpoint.unwrap_or(g.default) {
+            "Speakers" => Ok(("Speakers".into(), g.muted)),
+            "SPDIF-Out" => Ok(("SPDIF-Out".into(), g.other_muted)),
+            _ => Err("no such endpoint.".into()),
+        }
     }
     fn set_playback_mute(&mut self, endpoint: &str, muted: bool) -> Result<(), String> {
-        assert_eq!(endpoint, "Speakers");
         let mut g = self.g6();
         assert_eq!(
             g.note.as_deref(),
-            Some("Speakers"),
+            Some(endpoint),
             "the note is on disk whenever the mute is written"
         );
+        if endpoint != "Speakers" {
+            return Err("no such endpoint.".into());
+        }
         let what = if muted { "mute" } else { "unmute" };
-        let busy = !muted && g.busy.as_ref().is_some_and(|b| b.upgrade().is_some());
+        let busy = !muted && g.busy && !g.leaving;
         let fails = if muted {
             &mut g.mute_fails
         } else {
@@ -428,8 +437,8 @@ fn a_mute_that_fails_does_not_stop_the_switch() {
     g6.g6().mute_fails = 1;
     let mut known = Known::default();
     let r = g6.turn_knowing(&mut known, vec![switch(Headphones)]);
-    // it reads unmuted: nothing is owed, and nothing waited for
-    assert_eq!(g6.told(), ["mute failed", "to Headphones"]);
+    // it reads unmuted: nothing is owed, and nothing waited for. One that lands late is undone in advance.
+    assert_eq!(g6.told(), ["mute failed", "unmute", "to Headphones"]);
     assert_eq!(g6.g6().queries, 0);
     assert!(!known.quiet.holds());
     assert_eq!(g6.g6().note, None);
@@ -819,8 +828,7 @@ fn a_mute_on_another_endpoint_leaves_ours_to_be_undone() {
 fn the_unmute_goes_first_as_the_window_closes() {
     use crate::worker::EffectRun;
     let g6 = Fake::new();
-    let open = Arc::new(());
-    g6.g6().busy = Some(Arc::downgrade(&open));
+    g6.g6().busy = true;
     let (cmds, rx) = mpsc::channel();
     let mut dev = g6.clone();
     let thread = thread::spawn(move || run(&mut dev, &rx, &Peak::default(), &mut |_| {}));
@@ -837,8 +845,12 @@ fn the_unmute_goes_first_as_the_window_closes() {
         assert!(t.elapsed() < LONG);
         thread::sleep(Duration::from_millis(1));
     }
-    drop(cmds);
-    drop(open);
+    {
+        // in one step for the worker, which needs the lock to unmute
+        let mut g = g6.g6();
+        g.leaving = true;
+        drop(cmds);
+    }
     thread.join().unwrap();
     let g = g6.g6();
     assert!(!g.muted);
@@ -965,5 +977,177 @@ fn the_note_names_its_endpoint_and_a_damaged_one_is_removed() {
     // a folder that can't be made
     std::fs::write(dir.join("file"), "x").unwrap();
     assert!(mark(&dir.join("file").join(FILE), "Speakers").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The default moved to another endpoint and the window closes before the person's mute is written: it would have gone
+/// there, so ours is undone.
+#[test]
+fn closing_leaves_only_the_endpoint_the_person_s_mute_was_for() {
+    let g6 = Fake::new();
+    g6.g6().at_read = vec![Event::Close];
+    assert!(looped(
+        &g6,
+        |tx| vec![
+            Event::Default("SPDIF-Out"),
+            Event::Ask(tx.clone(), mute(true)),
+        ],
+        |_| {},
+    ));
+    assert!(!g6.g6().muted);
+    assert_eq!(g6.g6().note, None);
+}
+
+/// A mute written to who knows where is no reason to leave ours.
+#[test]
+fn a_mute_written_to_an_unknown_endpoint_leaves_ours_to_be_undone() {
+    let g6 = Fake::new();
+    let mut dev = g6.clone();
+    let mut q = Quiet::default();
+    q.begin(&mut dev);
+    q.release(&mut dev, Some(true));
+    q.person(&mut dev, None);
+    assert!(q.holds());
+    assert_eq!(q.release(&mut dev, None), None);
+    assert!(!g6.g6().muted);
+}
+
+/// The G6 contradicts a switch, so nothing after it in the turn is sent: none of those mutes is waited for.
+#[test]
+fn refused_mutes_do_not_keep_playback_muted() {
+    let g6 = Fake::new();
+    g6.g6().stubborn = true;
+    let mut q = Queue::default();
+    for c in [switch(Headphones), mute(true), switch(Speakers), mute(true)] {
+        q.add(c);
+    }
+    let mut muted = Vec::new();
+    serve_parts_seen(&mut g6.clone(), q, &mut Known::default(), &mut |r| {
+        muted.push((r.writes[0].setting, g6.g6().muted));
+    });
+    assert_eq!(
+        muted[1..],
+        [
+            (Setting::MasterMute, false),
+            (Setting::Output, false),
+            (Setting::MasterMute, false)
+        ]
+    );
+}
+
+/// The endpoint muted was renamed or disabled since: it is said once, and switches are muted again.
+#[test]
+fn a_debt_for_an_endpoint_that_is_gone_ends() {
+    let g6 = Fake::new();
+    g6.g6().note = Some("Old name".into());
+    let (cmds, rx) = mpsc::channel();
+    let (tx, results) = mpsc::channel::<ReadResult>();
+    let mut dev = g6.clone();
+    let thread = thread::spawn(move || {
+        run(&mut dev, &rx, &Peak::default(), &mut |r| {
+            let _ = tx.send(r);
+        });
+    });
+    let said = results
+        .recv_timeout(LONG)
+        .expect("the worker says so on its own")
+        .mute_notice
+        .expect("a notice");
+    assert!(said.starts_with("Old name, which mdmix muted"), "{said}");
+    assert_eq!(g6.g6().note, None);
+    cmds.send(switch(Headphones)).unwrap();
+    let r = results.recv_timeout(LONG).unwrap();
+    assert_eq!(r.mute_notice, None, "said once");
+    assert_eq!(g6.told(), ["mute", "to Headphones", "unmute"]);
+    drop(cmds);
+    thread.join().unwrap();
+}
+
+/// A G6 plugged in brings its endpoints one by one: one that is late is not gone, and tries close together don't count
+/// as time passing.
+#[test]
+fn a_late_endpoint_is_not_gone() {
+    let g6 = Fake::new();
+    g6.g6().note = Some("Late".into());
+    let mut dev = g6.clone();
+    let mut q = Quiet::load(&mut dev);
+    let away = |away: bool| g6.g6().gone = away;
+    for _ in 0..GONE_TRIES {
+        // nothing of the G6 is there, over any time
+        away(true);
+        assert!(!q.is_gone(&mut dev, "Late", true));
+        thread::sleep(PRESENCE_EVERY);
+    }
+    away(false);
+    for _ in 1..GONE_TRIES {
+        assert!(!q.is_gone(&mut dev, "Late", true), "too few");
+    }
+    // found once: counted from the start again
+    assert!(!q.is_gone(&mut dev, "Late", false));
+    assert_eq!(q.missing, None);
+    for _ in 1..GONE_TRIES {
+        assert!(!q.is_gone(&mut dev, "Late", true));
+    }
+    thread::sleep(PRESENCE_EVERY * 2);
+    assert!(q.is_gone(&mut dev, "Late", true));
+    // often enough, but within a moment (the first is put in the future, so a slow machine changes nothing)
+    q.missing = Some((Instant::now() + LONG, GONE_TRIES));
+    assert!(!q.is_gone(&mut dev, "Late", true));
+}
+
+/// A note that can't be taken away would have the next start undo a mute of the person's: it is tried again while the
+/// worker idles, and as it ends.
+#[test]
+fn a_note_that_stays_is_taken_away_later() {
+    let g6 = Fake::new();
+    g6.g6().unmark_fails = 2;
+    assert!(looped(
+        &g6,
+        |_| Vec::new(),
+        |results| {
+            assert_eq!(results.recv_timeout(LONG).unwrap().mute_notice, None);
+            let t = Instant::now();
+            while g6.g6().note.is_some() {
+                assert!(t.elapsed() < LONG, "the idle worker left the note");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    ));
+    let g6 = Fake::new();
+    g6.g6().unmark_fails = 1;
+    let mut known = Known::default();
+    g6.turn_knowing(&mut known, vec![switch(Headphones)]);
+    assert!(g6.g6().note.is_some() && !g6.g6().muted);
+    assert!(!known.quiet.holds(), "nothing is owed for it");
+    known.quiet.end(&mut g6.clone());
+    assert_eq!(g6.g6().note, None);
+}
+
+#[test]
+fn a_note_that_cannot_be_removed_is_emptied_or_said_to_be_there() {
+    let dir = std::env::temp_dir().join(format!("g6-gui-unmark-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // a folder in its place can be neither removed as a file nor emptied
+    let path = dir.join(FILE);
+    std::fs::create_dir_all(&path).unwrap();
+    assert!(!unmark(&path));
+    std::fs::remove_dir(&path).unwrap();
+    assert!(unmark(&path), "not there");
+    // held by a program that lets it be written but not removed
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        mark(&path, "Speakers").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1 | 2)
+            .open(&path)
+            .unwrap();
+        assert!(unmark(&path));
+        drop(held);
+        assert!(path.exists());
+        assert_eq!(marked(&path), None, "it names nothing any more");
+        assert!(!path.exists());
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -117,6 +117,15 @@ pub struct WriteOutcome {
     pub recheck: bool,
 }
 
+impl WriteOutcome {
+    /// The worker refused it: nothing of it reached the G6. (One that failed may have, in part.)
+    pub fn unsent(&self) -> bool {
+        self.result
+            .as_ref()
+            .is_err_and(|e| e.starts_with("not sent: "))
+    }
+}
+
 /// What a turn of the worker gave: the writes it sent, then the status read after them (or why there isn't one), and
 /// the mixer when Windows gave one.
 #[derive(Debug)]
@@ -339,8 +348,10 @@ pub trait Device {
         let _ = endpoint;
         Ok(())
     }
-    /// Takes the note away.
-    fn unmark_mute(&mut self) {}
+    /// Takes the note away. False when it is still there.
+    fn unmark_mute(&mut self) -> bool {
+        true
+    }
     /// The endpoint an earlier run noted and never unmuted.
     fn marked_mute(&mut self) -> Option<String> {
         None
@@ -415,7 +426,8 @@ fn reports_with(action: &Action, before: Before) -> Result<Vec<HidReport>, Strin
 ///
 /// The output being left is taken from reads made here, never from the window's model or a read-back merged with a
 /// write. After an earlier write in the same turn the G6 may still be settling and answer the output wrongly, so it
-/// is read twice, and a third time when the two disagree; the last read is the one used.
+/// is read twice, and a third time when the two disagree; the last read is the one used. A read that failed is one that
+/// says nothing, not even the output: the memory must still hear of the switch, or keeps what is stale.
 fn read_before(dev: &mut dyn Device, action: &Action, after_write: bool) -> Before {
     match action {
         Action::SetOutput(to) => {
@@ -426,7 +438,12 @@ fn read_before(dev: &mut dyn Device, action: &Action, after_write: bool) -> Befo
                 s = if differs { dev.read().ok() } else { again };
             }
             Before {
-                restore: s.and_then(|s| dev.output_memory(&s, *to)),
+                // Closing cut it short: the switch isn't sent.
+                restore: if dev.leaving() {
+                    None
+                } else {
+                    dev.output_memory(&s.unwrap_or_default(), *to)
+                },
                 direct_on: None,
             }
         }
@@ -464,14 +481,23 @@ const ASK_AGAIN: Duration = Duration::from_millis(50);
 #[cfg(test)]
 const ASK_AGAIN: Duration = Duration::from_millis(1);
 
-/// The output the G6 is on right before a write meant for `meant`, when it answers.
-fn output_before(dev: &mut dyn Device, meant: Output) -> Option<Output> {
+/// The output the G6 is on right before a write meant for `meant`, when it answers, and whether it is another one and
+/// the G6 named it twice.
+fn output_before(dev: &mut dyn Device, meant: Output) -> Option<(Output, bool)> {
     let first = dev.output_now()?;
     if first == meant {
-        return Some(first);
+        return Some((first, false));
     }
     pause(dev, ASK_AGAIN);
-    dev.output_now().or(Some(first))
+    Some(match dev.output_now() {
+        Some(again) => (again, again == first),
+        None => (first, false),
+    })
+}
+
+/// The endpoint the window's Mute button sets now.
+fn muted_at(dev: &mut dyn Device) -> Option<String> {
+    dev.playback_mute(None).ok().map(|(name, _)| name)
 }
 
 /// The playback mute the last of `writes` that sets it asks for.
@@ -498,6 +524,7 @@ fn serve_checked(
     let mut wrote = false;
     // The G6 was asked for its output before the part's first write meant for one.
     let mut checked = false;
+    known.confirmed = None;
     // The output a switch that went out was to enter, and whether its send failed.
     let mut switched: Option<Output> = None;
     let mut switch_failed = false;
@@ -516,13 +543,15 @@ fn serve_checked(
                 && !dev.leaving()
             {
                 checked = true;
-                known.seen = output_before(dev, on).or(known.seen);
+                if let Some((at, sure)) = output_before(dev, on) {
+                    known.seen = Some(at);
+                    known.confirmed = sure.then_some(at);
+                }
             }
             let seen = known.seen;
             // Where the person's own mute goes, when ours is in place.
-            let mute_at = (w.setting == Setting::MasterMute && known.quiet.holds())
-                .then(|| dev.playback_mute(None).ok().map(|(name, _)| name))
-                .flatten();
+            let ours = w.setting == Setting::MasterMute && known.quiet.holds();
+            let mute_at = if ours { muted_at(dev) } else { None };
             let result = match &w.target {
                 _ if blocked.is_some() => Err(blocked.unwrap_or_default().to_string()),
                 _ if dev.leaving() => Err(NOT_SENT_LEAVING.into()),
@@ -598,7 +627,11 @@ fn serve_checked(
             };
             if let (Setting::MasterMute, Val::On(muted)) = (w.setting, w.val) {
                 match &result {
-                    Ok(()) => known.quiet.person(dev, muted, mute_at.as_deref()),
+                    Ok(()) if ours => {
+                        let at = mute_at.or_else(|| muted_at(dev));
+                        known.quiet.person(dev, at.as_deref());
+                    }
+                    Ok(()) => {}
                     // One not written only because the window closes is still what they asked for last.
                     Err(e) => known
                         .quiet
@@ -619,7 +652,9 @@ fn serve_checked(
     if let Some(to) = switched {
         known.quiet.wait_for(dev, to);
     }
-    let mute_notice = known.quiet.release(dev, asked(switch_failed));
+    let mute_notice = known
+        .quiet
+        .release(dev, asked(switch_failed || blocked.is_some()));
     let mut status = dev.read();
     // A turn that sent a Direct mode change has had the clock follow it already: a read right after could still
     // show the old Direct mode, and healing from it would turn the clock back.
@@ -876,6 +911,12 @@ impl<'a> Inbox<'a> {
     }
 }
 
+/// Whether a check due at `check` goes before the frame due at `frame`: it fits in before it, or it has been put off for
+/// so long, behind frames that run late, that it goes first.
+fn check_first(check: Option<Instant>, frame: Instant, now: Instant) -> bool {
+    check.is_some_and(|at| at + WATCH_EVERY <= now || (at <= now && now + HELD_WAIT <= frame))
+}
+
 /// Waits for the next command, the running effect's next frame or the next check (`check`; `None`: none is due while
 /// this effect runs), whichever comes first.
 fn next_wake(rx: &mut Inbox, running: Option<&Effector>, check: Option<Instant>) -> Wake {
@@ -896,9 +937,7 @@ fn next_wake(rx: &mut Inbox, running: Option<&Effector>, check: Option<Instant>)
         };
     };
     let due = e.next_due();
-    // The check fits in before the next frame; or it has been put off for so long, behind frames that run late, that
-    // it goes first.
-    if check.is_some_and(|at| at + WATCH_EVERY <= now || (at <= now && now + HELD_WAIT <= due)) {
+    if check_first(check, due, now) {
         return Wake::Check;
     }
     if due <= now {
@@ -998,12 +1037,13 @@ fn run_loop(
         match next_wake(rx, running.as_ref(), check) {
             Wake::Check => {
                 // An unmute that failed is tried again, the G6 being back perhaps; made, the window is told.
-                if known.quiet.due().is_some_and(|at| at <= Instant::now())
-                    && let Some(said) = known.quiet.release(dev, None)
-                {
-                    let mut r = read_quietly(dev, known);
-                    r.mute_notice = Some(said);
-                    deliver(r);
+                if known.quiet.due().is_some_and(|at| at <= Instant::now()) {
+                    known.quiet.tidy(dev);
+                    if let Some(said) = known.quiet.release(dev, None) {
+                        let mut r = read_quietly(dev, known);
+                        r.mute_notice = Some(said);
+                        deliver(r);
+                    }
                 }
                 if running.is_none() && look_at <= Instant::now() {
                     look_at = Instant::now() + PRESENCE_EVERY;
@@ -1183,16 +1223,25 @@ pub struct Worker {
 }
 
 /// How long [`Worker::stop`] waits for the thread to put a colour back and leave.
-#[cfg(not(test))]
 const STOP_WAIT: Duration = Duration::from_secs(1);
-#[cfg(test)]
-const STOP_WAIT: Duration = Duration::from_millis(50);
 /// How long it waits in all while playback is still muted for a switch: macOS can take 2 s for a mute, and Linux's
 /// `amixer` as long before it is given up. Past it the note on disk has the next start unmute.
-#[cfg(not(test))]
 const STOP_MUTED: Duration = Duration::from_secs(5);
-#[cfg(test)]
-const STOP_MUTED: Duration = Duration::from_secs(1);
+
+/// Waits for the thread to say it is `done`: `usual` at most, or `muted` while an unmute is `owed`.
+fn wait_left(done: &Receiver<()>, owed: &AtomicBool, usual: Duration, muted: Duration) {
+    let from = Instant::now();
+    while let Err(RecvTimeoutError::Timeout) = done.recv_timeout(Duration::from_millis(20)) {
+        let most = if owed.load(Ordering::SeqCst) {
+            muted
+        } else {
+            usual
+        };
+        if from.elapsed() >= most {
+            return;
+        }
+    }
+}
 
 impl Worker {
     /// `peak` is the meter thread's playback peak, read for the Music effect.
@@ -1276,19 +1325,8 @@ impl Worker {
     pub fn stop(&mut self) {
         self.leaving.store(true, Ordering::SeqCst);
         self.tx = None;
-        let Some(done) = self.done.take() else {
-            return;
-        };
-        let from = Instant::now();
-        while let Err(RecvTimeoutError::Timeout) = done.recv_timeout(Duration::from_millis(20)) {
-            let most = if self.owed.load(Ordering::SeqCst) {
-                STOP_MUTED
-            } else {
-                STOP_WAIT
-            };
-            if from.elapsed() >= most {
-                return;
-            }
+        if let Some(done) = self.done.take() {
+            wait_left(&done, &self.owed, STOP_WAIT, STOP_MUTED);
         }
     }
 }
@@ -1437,11 +1475,9 @@ impl Device for RealDevice {
         Ok(())
     }
 
-    fn unmark_mute(&mut self) {
-        if let Some(path) = crate::quiet::marker_path() {
-            crate::quiet::unmark(&path);
-        }
+    fn unmark_mute(&mut self) -> bool {
         self.owed.store(false, Ordering::SeqCst);
+        crate::quiet::marker_path().is_none_or(|path| crate::quiet::unmark(&path))
     }
 
     fn marked_mute(&mut self) -> Option<String> {

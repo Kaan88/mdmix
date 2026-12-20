@@ -1881,3 +1881,21 @@ fn still_muted_is_said_once_the_window_is_seen() {
     });
     assert_eq!(toasts(&app), [muted]);
 }
+
+/// The output switched from the tray while an EQ slider is held: the slider is out of the hand.
+#[test]
+fn a_switch_from_the_tray_takes_an_eq_slider_out_of_the_hand() {
+    for (s, page, let_go) in [
+        (Setting::EqPreamp, Page::Equalizer, true),
+        (Setting::MasterVolume, Page::Mixer, false),
+    ] {
+        let (mut app, _rx) = busy_app(page);
+        let r = app.hits.rect_of(Hit::Slide(s)).expect("the slider");
+        app.grab(s, r, r.cx(), r.cy());
+        assert!(app.capture.is_some());
+        let now = Setting::Output.current(&app.model);
+        let other = if now == Some(Val::Int(0)) { 1 } else { 0 };
+        app.intent(Setting::Output, Val::Int(other), Phase::Click);
+        assert_eq!(app.capture.is_none(), let_go, "{s:?}");
+    }
+}

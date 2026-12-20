@@ -48,6 +48,14 @@ impl App {
         }
     }
 
+    /// The controls stood for `before`: where they stand for another output now, [`App::output_left`].
+    pub(super) fn follow_output(&mut self, before: Option<g6_proto::model::Output>) {
+        let after = self.desk.output_meant(&self.model);
+        if before.is_some() && after.is_some() && before != after {
+            self.output_left();
+        }
+    }
+
     /// The controls stand for another output now: a slider of the one left is out of the hand (the desk drops what it
     /// still had to send), an arrow key held on one moves nothing until it is pressed again, and an open list of that
     /// output's choices closes.
@@ -77,10 +85,7 @@ impl App {
         if let Some(t) = self.desk.reconcile(&mut self.model, r, Instant::now()) {
             self.say(t);
         }
-        let after = self.desk.output_meant(&self.model);
-        if before.is_some() && after.is_some() && before != after {
-            self.output_left();
-        }
+        self.follow_output(before);
         // An effect the worker stopped by itself (a frame failed: the G6 went away), or one whose G6 is now away,
         // is gone from the window too. The worker is told to stop whenever the window drops the effect: a read can
         // fail while the frames still go (a status query timed out), and an effect chosen while the worker was
@@ -350,6 +355,7 @@ impl App {
             return false;
         }
         let mut wrote = false;
+        let meant = self.desk.output_meant(&self.model);
         // A slider value kept per output that still waits goes before the switch, on the output it was set on.
         if s == Setting::Output
             && let Some(cmd) = self.desk.before_switch(&self.model, Instant::now())
@@ -389,6 +395,8 @@ impl App {
             }
             Err(t) => self.say(t),
         }
+        // A switch chosen in the tray while a slider is held.
+        self.follow_output(meant);
         self.redraw();
         wrote
     }

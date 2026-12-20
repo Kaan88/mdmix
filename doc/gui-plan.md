@@ -916,6 +916,9 @@ long.
   until the person's own mute is written. A start that finds it unmutes, whenever the G6 is there and also with the
   option off, so a killed process, a logoff or a power cut leaves nothing muted for good. Where the file can't be
   written nothing is muted. A damaged one is removed.
+- A debt whose endpoint isn't found three times in a row, over 6 s or more, while another endpoint of the G6 answers (it
+  was renamed or disabled) ends: that is said once, and switches are muted again. A note that can't be deleted is
+  emptied, and tried again while the worker idles and as it ends.
 - Closing waits 1 s for the worker as before, and up to 5 s only while the unmute is still to be made. An `amixer` call
   is given 2 s.
 - A mute the person asks for in the window meanwhile wins: the worker looks at the commands waiting before it unmutes.

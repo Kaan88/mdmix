@@ -1360,10 +1360,12 @@ impl ApplicationHandler<UserEvent> for App {
             self.send(cmd);
             self.redraw();
         }
+        let meant = self.desk.output_meant(&self.model);
         if let Some(t) = self.desk.timed_out(&mut self.model, now) {
             self.sync_dialog();
             self.say(t);
         }
+        self.follow_output(meant);
         // Whichever toast's time is up goes, and its exit plays from the next frame.
         if self.fx.toasts.tick(now) {
             self.redraw();

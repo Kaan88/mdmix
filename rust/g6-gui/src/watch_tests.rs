@@ -275,9 +275,9 @@ fn one_wrong_answer_is_not_believed() {
 #[test]
 fn the_watch_does_not_look_for_the_g6_more_often() {
     let rig = Rig::new();
-    let from = Instant::now();
+    let (from, before) = (Instant::now(), rig.g6.g6().presents);
     rig.queries(20);
-    let looked = rig.g6.g6().presents;
+    let looked = rig.g6.g6().presents - before;
     let most = from.elapsed().as_millis() / PRESENCE_EVERY.as_millis() + 2;
     assert!(looked as u128 <= most, "{looked} of at most {most}");
     rig.close();
@@ -364,6 +364,7 @@ fn answers_that_never_agree_stop_asking_for_reads() {
         told: true,
         there: Some(true),
         sent_at: None,
+        confirmed: None,
         quiet: Quiet::default(),
     };
     let mut w = Watch::new(start);
@@ -435,10 +436,16 @@ fn a_read_soon_after_a_write_is_no_outside_switch() {
     let mut dev = Fake::new();
     let mut k = Known::default();
     k.note(&mut dev, Speakers, false);
-    k.sent(Instant::now());
+    // (a write in the future is always a recent one, however slow the machine)
+    k.sent(Instant::now() + LONG);
     assert_eq!(k.note(&mut dev, Headphones, false), None);
-    thread::sleep(AFTER_WRITE);
+    // unless the G6 named that output twice right before
+    k.confirmed = Some(Headphones);
     assert_eq!(k.note(&mut dev, Headphones, false), Some(Headphones));
+    k.confirmed = None;
+    k.sent(Instant::now());
+    thread::sleep(AFTER_WRITE);
+    assert_eq!(k.note(&mut dev, Speakers, false), Some(Speakers));
 }
 
 /// An answer from before a turn doesn't stand for the one after it.

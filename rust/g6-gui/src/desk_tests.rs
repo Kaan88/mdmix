@@ -2785,3 +2785,122 @@ fn an_output_the_worker_settled_on_is_not_doubted() {
     assert_eq!(rig.m.status.output.as_deref(), Some("Headphones"));
     assert!(rig.desk.output_check.is_none());
 }
+
+/// #31, through the worker and the desk: the headphones are unplugged while a slider of theirs is dragged, so a moment
+/// after its last write. The next one is refused, and the window shows the output the G6 is on at once.
+#[test]
+fn an_unplug_during_a_drag_shows_at_once() {
+    let mut rig = on_speakers();
+    rig.run(vec![Cmd::Read { user: false }]);
+    let s = Setting::EqPreamp;
+    let c = rig.act(s, Val::Int(20), Phase::Drag).expect("a write");
+    rig.run(vec![c]);
+    // the write was a moment ago, however slow the machine
+    rig.known.sent(Instant::now() + Duration::from_secs(60));
+    rig.dev.status.output = Some("Headphones".into());
+    rig.dev.status.eq_preamp_db = Some(-5.0);
+    let sent = rig.dev.writes.len();
+    rig.later(100);
+    let c = rig.act(s, Val::Int(30), Phase::Drag).expect("a write");
+    rig.run(vec![c]);
+    assert_eq!(rig.dev.writes.len(), sent, "refused");
+    assert_eq!(rig.m.status.output.as_deref(), Some("Headphones"));
+    assert_eq!(rig.m.status.eq_preamp_db, Some(-5.0));
+    assert_eq!(rig.desk.dragging(), None);
+    assert!(rig.desk.pending.is_empty());
+    assert!(rig.desk.output_check.is_none());
+    assert_eq!(rig.toast.as_deref(), Some("The G6 switched to Headphones."));
+}
+
+/// A write that was never sent leaves nothing settling, so the read after it is believed; one that was sent does.
+#[test]
+fn a_refused_write_casts_no_doubt_on_the_output() {
+    for (result, doubted) in [
+        (
+            Err("not sent: the G6 reports Headphones".to_string()),
+            false,
+        ),
+        (Err("The G6 did not take the write: x".to_string()), true),
+        (Ok(()), true),
+    ] {
+        let mut rig = on_speakers();
+        rig.dev.status.output = Some("Headphones".into());
+        let w = WriteOutcome {
+            setting: Setting::MicBoost,
+            val: Val::Int(1),
+            result: result.clone(),
+            follow_up: None,
+            recheck: false,
+        };
+        let r = plain_read(rig.dev.status.clone(), vec![w]);
+        rig.desk.reconcile(&mut rig.m, r, rig.t);
+        assert_eq!(rig.desk.output_check.is_some(), doubted, "{result:?}");
+        let shown = if doubted { "Speakers" } else { "Headphones" };
+        assert_eq!(rig.m.status.output.as_deref(), Some(shown), "{result:?}");
+    }
+}
+
+/// With the output in doubt, the read's EQ may be the other output's: it neither shows nor answers what was asked.
+#[test]
+fn a_doubted_output_s_values_answer_nothing() {
+    let mut rig = on_speakers();
+    let s = Setting::EqPreamp;
+    let c = rig.act(s, Val::Int(20), Phase::Click).expect("a write");
+    // the write went out, and the read after it is of the other output
+    let mut other = rig.dev.status.clone();
+    other.output = Some("Headphones".into());
+    other.eq_preamp_db = Some(-5.0);
+    let Cmd::Write(w) = c else { unreachable!() };
+    let w = WriteOutcome {
+        setting: w.setting,
+        val: w.val,
+        result: Ok(()),
+        follow_up: None,
+        recheck: false,
+    };
+    let t = rig
+        .desk
+        .reconcile(&mut rig.m, plain_read(other, vec![w]), rig.t);
+    assert_eq!(t, None, "no false word of it");
+    assert_eq!(s.current(&rig.desk.shown(&rig.m)), Some(Val::Int(20)));
+    assert_ne!(rig.m.status.eq_preamp_db, Some(-5.0));
+    // the read that settles it has the output and its value
+    rig.dev.status.eq_preamp_db = Some(2.0);
+    let r = plain_read(rig.dev.status.clone(), Vec::new());
+    let t = rig.desk.reconcile(&mut rig.m, r, rig.t).expect("a toast");
+    assert!(t.text.starts_with("EQ preamp set to"), "{}", t.text);
+}
+
+/// A slider dragged for the output of a switch that then fails, or is never confirmed, is let go: it was meant for an
+/// output the G6 isn't on.
+#[test]
+fn a_slider_for_a_switch_that_did_not_come_is_let_go() {
+    for fails in [true, false] {
+        let mut rig = on_speakers();
+        let out = rig
+            .act(Setting::Output, Val::Int(1), Phase::Click)
+            .expect("a write");
+        let s = Setting::EqPreamp;
+        if fails {
+            let c = rig.act(s, Val::Int(20), Phase::Drag).expect("a write");
+            rig.later(10);
+            assert!(rig.act(s, Val::Int(30), Phase::Drag).is_none());
+            rig.dev.refuse = true;
+            rig.run(vec![out, c]);
+        } else {
+            rig.dev.silent_output = usize::MAX;
+            rig.run(vec![out]);
+            rig.act(s, Val::Int(20), Phase::Drag).expect("a write");
+            rig.later(10);
+            assert!(rig.act(s, Val::Int(30), Phase::Drag).is_none());
+            assert_eq!(rig.desk.dragging(), Some(s));
+            rig.later(9000);
+            assert!(rig.desk.timed_out(&mut rig.m, rig.t).is_some());
+        }
+        assert_eq!(rig.desk.output_meant(&rig.m), Some(Output::Speakers));
+        assert_eq!(rig.desk.dragging(), None, "fails {fails}");
+        assert!(!rig.desk.pending.contains_key(&s), "fails {fails}");
+        rig.later(1000);
+        assert!(rig.desk.tick(&rig.m, rig.t).is_none(), "nothing is sent");
+    }
+}
