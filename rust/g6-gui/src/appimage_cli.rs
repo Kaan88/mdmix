@@ -40,6 +40,30 @@ pub(crate) fn dispatch() -> Option<ExitCode> {
     ))
 }
 
+fn packed_app_dir(exe: &Path) -> Option<&Path> {
+    let appdir = exe.ancestors().nth(4)?;
+    (exe.strip_prefix(appdir).ok()? == Path::new("usr/lib/mdmix/g6-gui")
+        && appdir.join("AppRun").canonicalize().ok()? == exe)
+        .then_some(appdir)
+}
+
+fn runtime_matches(appdir: &Path, runtime_dir: Option<&OsStr>) -> bool {
+    runtime_dir
+        .and_then(|dir| Path::new(dir).canonicalize().ok())
+        .is_some_and(|dir| dir == appdir)
+}
+
+pub(crate) fn launcher(
+    exe: &Path,
+    runtime_dir: Option<&OsStr>,
+    image: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if !runtime_matches(packed_app_dir(exe)?, runtime_dir) {
+        return None;
+    }
+    mdshared_app::appimage::path_from(image)
+}
+
 fn cli_target(
     exe: &Path,
     runtime_dir: Option<&OsStr>,
@@ -48,17 +72,9 @@ fn cli_target(
     first: Option<&OsStr>,
 ) -> Option<(PathBuf, usize)> {
     // The extracted AppDir works even without the runtime's environment.
-    let appdir = exe.ancestors().nth(4)?;
-    if exe.strip_prefix(appdir).ok()? != Path::new("usr/lib/mdmix/g6-gui")
-        || appdir.join("AppRun").canonicalize().ok()? != exe
-    {
-        return None;
-    }
+    let appdir = packed_app_dir(exe)?;
     // An unrelated parent AppImage may have exported these variables.
-    let from_runtime = runtime_dir
-        .and_then(|dir| Path::new(dir).canonicalize().ok())
-        .is_some_and(|dir| dir == appdir);
-    let name = if from_runtime {
+    let name = if runtime_matches(appdir, runtime_dir) {
         runtime_argv0.or(invoked)
     } else {
         invoked
@@ -105,6 +121,14 @@ mod tests {
         fs::write(&plain, []).unwrap();
         assert!(cli_target(&exe, None, None, None, Some("--cli".as_ref())).is_none());
         symlink("usr/lib/mdmix/g6-gui", dir.join("AppRun")).unwrap();
+        let image = dir.join("mdmix.AppImage");
+        fs::write(&image, []).unwrap();
+        assert_eq!(
+            launcher(&exe, Some(dir.as_os_str()), Some(image.as_os_str())),
+            Some(image.clone())
+        );
+        assert!(launcher(&plain, Some(dir.as_os_str()), Some(image.as_os_str())).is_none());
+        assert!(launcher(&exe, Some("/tmp".as_ref()), Some(image.as_os_str())).is_none());
         let cli = exe.with_file_name("g6");
         assert_eq!(
             cli_target(&exe, None, None, None, Some("--cli".as_ref())),

@@ -287,6 +287,7 @@ impl App {
     /// it again. The backdrop is asked for again on the new window.
     #[cfg(target_os = "linux")]
     pub(super) fn let_window_go(&mut self) {
+        self.focus_lost();
         // The window is made again from the prefs: its size, place and maximized state go there first.
         self.remember_geometry();
         // The pointer was over this window; the new one starts without one.
@@ -297,6 +298,8 @@ impl App {
         self.drawn_once = false;
         // winit says nothing more of a window that is gone, not that it lost the focus either.
         self.focused = false;
+        self.minimized = false;
+        self.occluded = false;
         self.frost = Frost::default();
         self.let_go = true;
     }

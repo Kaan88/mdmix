@@ -6,6 +6,55 @@ use crate::kit::{Saved, Side};
 mod keyboard;
 mod unmeant_keys;
 
+#[test]
+fn a_window_that_cannot_draw_ignores_frame_deadlines_but_expires_toasts() {
+    let (mut app, _) = test_app();
+    let past = Instant::now() - Duration::from_secs(1);
+    let toast_at = past + Duration::from_secs(10);
+    app.size = (760, 600);
+    app.deadline = Some(past);
+    assert_eq!(app.visual_deadline(true), Some(past));
+    assert_eq!(frame_deadline(true, None, Some(past)), Some(past));
+    assert_eq!(frame_deadline(false, None, Some(past)), None);
+    assert_eq!(app.visual_deadline(false), None);
+    app.fx.announce(Toast::plain("A message"), toast_at);
+    assert_eq!(app.visual_deadline(false), Some(toast_at));
+    app.hidden = true;
+    assert_eq!(app.visual_deadline(true), Some(toast_at));
+    app.hidden = false;
+    app.start_hidden = true;
+    assert_eq!(app.visual_deadline(true), Some(toast_at));
+    app.start_hidden = false;
+    app.minimized = true;
+    assert_eq!(app.visual_deadline(true), Some(toast_at));
+    app.minimized = false;
+    app.occluded = true;
+    assert_eq!(app.visual_deadline(true), Some(toast_at));
+    app.occluded = false;
+    app.size = (760, 0);
+    assert_eq!(app.visual_deadline(true), Some(toast_at));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn letting_the_wayland_window_go_releases_the_held_slider_and_press() {
+    let (mut app, _) = test_app();
+    app.page = Page::Sbx;
+    draw_now(&mut app);
+    let setting = Setting::EffectLevel(0);
+    let hit = Hit::Slide(setting);
+    let bounds = app.hits.rect_of(hit).expect("a live slider");
+    app.grab(setting, bounds, bounds.cx(), bounds.cy());
+    app.pressed = Some(hit);
+    assert!(app.capture.is_some());
+    assert_eq!(app.desk.dragging(), Some(setting));
+
+    app.let_window_go();
+    assert!(app.capture.is_none());
+    assert!(app.pressed.is_none());
+    assert_eq!(app.desk.dragging(), None);
+}
+
 /// The toolkit's slider, given the rectangle the kit drew it in, puts the value where the thumb is drawn (half a
 /// thumb, 9 px, in from each end), so a press on the thumb keeps the value and a press elsewhere takes the value
 /// under the pointer.

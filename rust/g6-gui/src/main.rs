@@ -17,11 +17,16 @@ pub const APP_NAME: &str = "mdmix";
 /// The program a launcher entry or start at sign-in runs: on Linux from an AppImage the AppImage itself (`$APPIMAGE`),
 /// not the temporary mount it runs from; otherwise this executable.
 pub fn program_path() -> std::io::Result<std::path::PathBuf> {
+    let executable = std::env::current_exe()?;
     #[cfg(target_os = "linux")]
-    if let Some(p) = mdshared_app::appimage::path() {
+    if let Some(p) = appimage_cli::launcher(
+        &executable,
+        std::env::var_os("APPDIR").as_deref(),
+        std::env::var_os("APPIMAGE").as_deref(),
+    ) {
         return Ok(p);
     }
-    std::env::current_exe()
+    Ok(executable)
 }
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 mod access;

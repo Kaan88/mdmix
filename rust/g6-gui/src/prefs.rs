@@ -103,6 +103,8 @@ pub struct Prefs {
     /// Started with Windows (`--tray`): stay in the notification area (off: open the window at sign-in).
     pub start_minimized: bool,
     pub check_updates: bool,
+    /// This session could not read the existing file. Do not replace it with defaults.
+    pub read_failed: bool,
     pub update_checked: u64,
     /// Playback is muted while the window switches the output (`crate::quiet`).
     pub mute_switch: bool,
@@ -128,6 +130,7 @@ impl Default for Prefs {
             minimize_to_tray: false,
             start_minimized: true,
             check_updates: true,
+            read_failed: false,
             update_checked: 0,
             mute_switch: true,
             effect: None,
@@ -277,22 +280,43 @@ impl Prefs {
         settings::default_settings_path(APP)
     }
 
-    /// The saved settings; the defaults when there are none or the file can't be read.
+    /// The saved settings; defaults for a first start or a read failure.
     pub fn load() -> Prefs {
-        Prefs::path()
-            .and_then(|p| settings::read(&p).ok().flatten())
-            .map(|t| Prefs::parse(&t))
-            .unwrap_or_default()
+        Self::path()
+            .as_deref()
+            .map_or_else(Self::default, Self::load_at)
+    }
+
+    fn load_at(path: &std::path::Path) -> Self {
+        match settings::read_patiently(path) {
+            Ok(Some(text)) => Self::parse(&text),
+            Ok(None) => Self::default(),
+            Err(error) => {
+                crate::log::report(&format!("settings not read: {error}"));
+                Self {
+                    check_updates: false,
+                    read_failed: true,
+                    ..Self::default()
+                }
+            }
+        }
+    }
+
+    pub fn automatic_updates(&self) -> bool {
+        self.check_updates && !self.read_failed
     }
 
     pub fn save(&self) {
         if let Some(path) = Prefs::path() {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Err(e) = settings::write_atomic(&path, &self.to_text()) {
-                eprintln!("g6-gui: settings not saved: {e}");
-            }
+            self.save_at(&path);
+        }
+    }
+
+    fn save_at(&self, path: &std::path::Path) {
+        if !self.read_failed
+            && let Err(e) = settings::write_atomic(path, &self.to_text())
+        {
+            eprintln!("g6-gui: settings not saved: {e}");
         }
     }
 }
@@ -408,6 +432,7 @@ backdrop=off
             minimize_to_tray: true,
             start_minimized: false,
             check_updates: false,
+            read_failed: false,
             update_checked: 123,
             mute_switch: false,
             effect: Some(SavedEffect {
@@ -418,6 +443,30 @@ backdrop=off
             }),
         };
         assert_eq!(Prefs::parse(&p.to_text()), p);
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_disables_automatic_checks_and_saves_for_the_run() {
+        let dir = std::env::temp_dir().join(format!("mdmix-prefs-read-{}", std::process::id()));
+        let path = dir.join("settings.ini");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(Prefs::load_at(&path), Prefs::default());
+        std::fs::create_dir(&path).unwrap();
+        let mut prefs = Prefs::load_at(&path);
+        assert!(prefs.read_failed);
+        assert!(!prefs.check_updates);
+        prefs.check_updates = true;
+        assert!(!prefs.automatic_updates());
+        prefs.save_at(&path);
+        assert!(path.is_dir());
+        // Even when the original becomes accessible again, this session loaded defaults.
+        std::fs::remove_dir(&path).unwrap();
+        let original = "[g6-gui]\ntheme=dark\n";
+        std::fs::write(&path, original).unwrap();
+        prefs.save_at(&path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     /// A file from before the option, or one it can't be read from, mutes while switching: that is the default.

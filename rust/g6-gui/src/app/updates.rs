@@ -86,9 +86,9 @@ impl App {
             self.prefs.update_checked = updater::unix_now();
             self.prefs.save();
         }
-        if let Some(text) = self
-            .updates
-            .checked(result, Instant::now(), self.prefs.check_updates)
+        if let Some(text) =
+            self.updates
+                .checked(result, Instant::now(), self.prefs.automatic_updates())
         {
             self.say(Toast::plain(text));
         }
@@ -196,7 +196,7 @@ impl App {
         if self.updates_initialized
             && self.updates.due(
                 now,
-                self.prefs.check_updates,
+                self.prefs.automatic_updates(),
                 self.prefs.update_checked,
                 updater::unix_now(),
             )
@@ -224,7 +224,7 @@ impl App {
             }
         }
         self.updates_initialized
-            .then(|| self.updates.deadline(self.prefs.check_updates))
+            .then(|| self.updates.deadline(self.prefs.automatic_updates()))
             .flatten()
     }
 

@@ -512,6 +512,7 @@ struct App {
     clock: SystemClock,
     /// When the next frame is due, as the last one said: `None` is "sleep until an event".
     deadline: Option<Instant>,
+    settings_read_warning: bool,
     drawn_once: bool,
     /// The effect the prefs remembered, started once the first read finds the G6 (and dropped when the user
     /// chooses an effect, a colour or the light off before that).
@@ -604,6 +605,7 @@ impl App {
             failed: false,
             page: prefs.page,
             resume: prefs.effect,
+            settings_read_warning: prefs.read_failed,
             #[cfg(test)]
             cached_out: None,
             prefs,
@@ -917,6 +919,12 @@ impl App {
         let (w, h) = self.size;
         if w == 0 || h == 0 {
             return;
+        }
+        if self.settings_read_warning && !self.hidden && !self.start_hidden {
+            self.settings_read_warning = false;
+            self.say(Toast::plain(
+                "Could not open your settings. Changes made this time will not be saved.",
+            ));
         }
         if (self.bmp.width, self.bmp.height) != (w, h) {
             self.bmp = Bitmap::new(w, h);
@@ -1870,6 +1878,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Occluded(o) => {
                 self.occluded = o;
+                if !o {
+                    self.redraw();
+                }
                 // macOS tells of a minimise (into the Dock) only by the window being covered.
                 #[cfg(target_os = "macos")]
                 {
@@ -2041,11 +2052,9 @@ impl ApplicationHandler<UserEvent> for App {
             update_wake,
             #[cfg(windows)]
             self.access_wake(now),
-            self.deadline,
+            self.visual_deadline(self.window.is_some()),
             (!paused).then(|| self.desk.due()).flatten(),
             (!paused).then(|| self.desk.settle_due()).flatten(),
-            self.fx.toasts.deadline(),
-            self.fx.tip.deadline(),
             meter_wake,
         ]
         .into_iter()
@@ -2056,6 +2065,32 @@ impl ApplicationHandler<UserEvent> for App {
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
+}
+
+impl App {
+    fn visual_deadline(&self, has_window: bool) -> Option<Instant> {
+        let can_draw = has_window
+            && !self.hidden
+            && !self.start_hidden
+            && !self.minimized
+            && !self.occluded
+            && self.size.0 > 0
+            && self.size.1 > 0;
+        frame_deadline(can_draw, self.deadline, self.fx.tip.deadline())
+            .into_iter()
+            .chain(self.fx.toasts.deadline())
+            .min()
+    }
+}
+
+fn frame_deadline(
+    can_draw: bool,
+    animation: Option<Instant>,
+    tooltip: Option<Instant>,
+) -> Option<Instant> {
+    can_draw
+        .then(|| animation.into_iter().chain(tooltip).min())
+        .flatten()
 }
 
 #[cfg(test)]

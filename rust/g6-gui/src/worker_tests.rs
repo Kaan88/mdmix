@@ -1982,11 +1982,10 @@ fn closing_waits_longer_for_an_unmute_only() {
     // owed: past the usual time, until it is done
     owed.store(true, Ordering::SeqCst);
     let made = Arc::new(AtomicBool::new(false));
-    let (made2, owed2) = (Arc::clone(&made), Arc::clone(&owed));
+    let made2 = Arc::clone(&made);
     let thread = thread::spawn(move || {
         thread::sleep(ms(100));
         made2.store(true, Ordering::SeqCst);
-        owed2.store(false, Ordering::SeqCst);
         done_tx.send(()).unwrap();
         done_tx
     });
