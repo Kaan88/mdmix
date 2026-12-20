@@ -120,7 +120,7 @@ impl App {
 
     /// Where what `s` opens hangs from: its control, where it stands once a scroll under way has ended (Tab may have
     /// just brought it into view).
-    fn open_anchor(&self, s: Setting) -> Option<Rect> {
+    pub(super) fn open_anchor(&self, s: Setting) -> Option<Rect> {
         let hit = Hit::Open(s);
         let whole = self.hits.focused(Focus::Open(s))?.rect;
         let landed = self.landed(whole);

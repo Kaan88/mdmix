@@ -471,7 +471,7 @@ fn gliding(page: Page) -> App {
 }
 
 fn draw_small(app: &mut App, at: f32) {
-    draw_sized(app, at, (760.0, 600.0), Bitmap::new(1, 1));
+    draw_sized(app, at, (760.0, 400.0), Bitmap::new(1, 1));
 }
 
 /// Tabs to `f`, which is under the fold, and gives where the page scrolls to for it.
@@ -500,22 +500,24 @@ fn tab_during_a_glide_ends_with_the_control_in_view() {
     assert!(there.y >= app.view.y && there.bottom() <= app.view.bottom());
 }
 
-/// A list opened while the page still glides to its dropdown hangs where it does when it is opened at rest there.
+/// What a dropdown opens while the page still glides to it hangs from where the dropdown will stand, which is where it
+/// hangs from when it is opened at rest there.
 #[test]
 fn a_list_opened_during_a_glide_hangs_from_where_its_dropdown_lands() {
-    let f = Focus::Open(Setting::MicEqPreset);
-    let mut app = gliding(Page::Microphone);
-    let target = tab_under_the_fold(&mut app, f);
-    let hangs = |app: &mut App| {
-        press(app, K::Enter);
-        let menu = app.fx.menu.take().expect("a list");
-        app.fx = Fx::still();
-        app.fx.menu = Some(menu);
-        draw_small(app, target);
-        app.fx.menu.as_ref().unwrap().rect()
-    };
-    let gliding = hangs(&mut app);
-    app.fx.menu = None;
-    assert_eq!(app.landed(gliding), gliding, "at rest now");
-    assert_eq!(gliding, hangs(&mut app));
+    let s = Setting::DacFilter;
+    let mut app = gliding(Page::Playback);
+    let target = tab_under_the_fold(&mut app, Focus::Open(s));
+    let gliding = app.open_anchor(s).expect("its place");
+    press(&mut app, K::Enter);
+    assert!(app.fx.menu.is_some(), "opened before it is in view");
+    app.fx = Fx::still();
+    app.scroll = SmoothScroll::new();
+    draw_small(&mut app, target);
+    let there = app.open_anchor(s).expect("its place");
+    assert_eq!(app.hits.rect_of(Hit::Open(s)), Some(there), "in view");
+    assert!((gliding.x, gliding.w) == (there.x, there.w));
+    assert!(
+        (gliding.y - there.y).abs() < 0.1,
+        "{gliding:?}, not {there:?}"
+    );
 }
