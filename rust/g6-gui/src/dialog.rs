@@ -628,19 +628,29 @@ mod tests {
         [bmp.pixels[i + 2], bmp.pixels[i + 1], bmp.pixels[i]]
     }
 
-    /// How many pixels of `rect` are within a few steps of `ink`.
-    fn ink_in(bmp: &Bitmap, rect: Rect, ink: [u8; 3]) -> usize {
-        let mut n = 0;
+    /// The sum of the channel differences between two colours.
+    fn dist(a: [u8; 3], b: [u8; 3]) -> f32 {
+        (0..3)
+            .map(|k| (i32::from(a[k]) - i32::from(b[k])).abs())
+            .sum::<i32>() as f32
+    }
+
+    /// How much of `ink`'s contrast against `bg` the strongest pixel of `rect` reaches: 1.0 where a stroke is
+    /// fully covered, less for thin antialiased ones, 0 for an empty rectangle. It does not need a pure-ink pixel,
+    /// so it holds for any font, and a faint or missing text stays far below.
+    fn strongest(bmp: &Bitmap, rect: Rect, bg: [u8; 3], ink: [u8; 3]) -> f32 {
+        let full = dist(ink, bg).max(1.0);
+        let mut best = 0.0_f32;
         for y in rect.y.max(0.0) as u32..rect.bottom() as u32 {
             for x in rect.x.max(0.0) as u32..rect.right() as u32 {
-                let px = rgb_at(bmp, x, y);
-                if (0..3).all(|k| (i32::from(px[k]) - i32::from(ink[k])).abs() < 20) {
-                    n += 1;
-                }
+                best = best.max(dist(rgb_at(bmp, x, y), bg) / full);
             }
         }
-        n
+        best
     }
+
+    /// The least `strongest` of a drawn text: readable, not the faint ink of a disabled row.
+    const DRAWN: f32 = 0.75;
 
     /// Firmware, Connection and Transport read as information, not as disabled fields: no field box, the label,
     /// the value and the help in readable inks (each apart), the dialog's border left alone, and the form still
@@ -668,9 +678,14 @@ mod tests {
                 let label_box = Rect::new(left, lines.0 - 8.0, 60.0, 16.0);
                 let value_box = Rect::new(c.right() - 60.0, c.cy() - 8.0, 60.0, 16.0);
                 let help_box = Rect::new(left, lines.1 - 6.0, 60.0, 12.0);
-                assert!(ink_in(&bmp, label_box, pal.text) > 8, "{label}: label ink");
-                assert!(ink_in(&bmp, value_box, pal.text) > 8, "{label}: value ink");
-                assert!(ink_in(&bmp, help_box, pal.muted) > 8, "{label}: help ink");
+                for (what, r, ink) in [
+                    ("label", label_box, pal.text),
+                    ("value", value_box, pal.text),
+                    ("help", help_box, pal.muted),
+                ] {
+                    let got = strongest(&bmp, r, pal.popup, ink);
+                    assert!(got >= DRAWN, "{label}: {what} ink reaches {got}");
+                }
                 // The help line is 16 px under the label's line in a 40 px row and 20 px in a taller one (stated
                 // here, not taken from `fact_lines`): the centres of the two lines' ink, which a font moves by a
                 // pixel or so.
@@ -678,14 +693,15 @@ mod tests {
                 // The label's ink is above the middle of the two lines, the help's below it.
                 let split = row.y as u32 + if row.h > 41.0 { 26 } else { 21 };
                 let centre = |ink: [u8; 3], rows: std::ops::Range<u32>| {
+                    // The rows with ink: some pixel at a third of its contrast against the page.
                     let ys: Vec<u32> = rows
                         .filter(|y| {
                             (left as u32..left as u32 + 40).any(|x| {
-                                let px = rgb_at(&bmp, x, *y);
-                                (0..3).all(|k| (i32::from(px[k]) - i32::from(ink[k])).abs() < 50)
+                                dist(rgb_at(&bmp, x, *y), pal.popup) >= 0.35 * dist(ink, pal.popup)
                             })
                         })
                         .collect();
+                    assert!(!ys.is_empty(), "{label}: no ink in its rows");
                     f64::from(ys[0] + ys[ys.len() - 1]) / 2.0
                 };
                 let apart = centre(pal.muted, split..row.bottom() as u32 - 1)
@@ -724,9 +740,14 @@ mod tests {
         let cy = fact_lines(row.y, row.h).0;
         let (left, band) = (row.x + FACT_PAD, Rect::new(0.0, cy - 8.0, 0.0, 16.0));
         let label = Rect::new(left, band.y, lw, band.h);
-        assert!(ink_in(&bmp, label, LIGHT.text) > 12, "the label is drawn");
+        let got = strongest(&bmp, label, LIGHT.popup, LIGHT.text);
+        assert!(got >= DRAWN, "the label is drawn (reaches {got})");
         let gap = Rect::new(left + lw + 1.0, band.y, 10.0, band.h);
-        assert_eq!(ink_in(&bmp, gap, LIGHT.text), 0, "the label keeps its room");
+        assert_eq!(
+            strongest(&bmp, gap, LIGHT.popup, LIGHT.text),
+            0.0,
+            "the label keeps its room"
+        );
         assert!(c.right() > gap.right());
         let shown = fit(&mut p, "Not connected: ".repeat(30).as_str(), 200.0);
         assert!(shown.ends_with('…') && p.measure(Face::Ui, FACT_SIZE, &shown) <= 200.0);
