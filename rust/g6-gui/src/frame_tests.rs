@@ -183,6 +183,69 @@ fn the_mixer_draws_a_level_only_when_there_is_a_meter() {
     assert_eq!(NO_METER, "no meter");
 }
 
+/// The mute buttons of the Mixer's three groups and its faders, as drawn.
+fn mixer_parts(out: &FrameOut) -> (Vec<(Setting, Rect)>, Vec<Rect>) {
+    let mutes = out
+        .hits
+        .iter()
+        .filter_map(|(h, r)| match h {
+            Hit::Set(
+                s @ (Setting::MasterMute | Setting::MonitoringMute(_) | Setting::RecordingMute(_)),
+                _,
+            ) if r.x >= out.view.x => Some((s, r)),
+            _ => None,
+        })
+        .collect();
+    (mutes, out.hits.slides().map(|(_, r)| r).collect())
+}
+
+#[test]
+fn the_mixer_at_the_smallest_window_shows_its_three_groups_whole() {
+    for pal in [DARK, LIGHT] {
+        let (_, out) = render(Page::Mixer, Sample::Busy, pal, (760.0, 600.0));
+        let (mutes, faders) = mixer_parts(&out);
+        let at = |f: fn(&Setting) -> bool| mutes.iter().find(|(s, _)| f(s)).unwrap().1;
+        let play = at(|s| matches!(s, Setting::MasterMute));
+        let mon = at(|s| matches!(s, Setting::MonitoringMute(0)));
+        let rec = at(|s| matches!(s, Setting::RecordingMute(_)));
+        assert_eq!(play.y, mon.y, "Playback and Monitoring are side by side");
+        assert!(rec.y > play.y, "Recording is under them");
+        // Every Mute button and every fader is inside the view, with the fader long enough to use.
+        for (s, r) in &mutes {
+            assert!(
+                r.y >= out.view.y && r.bottom() <= out.view.bottom(),
+                "{s:?} {r:?} is outside the view {:?}",
+                out.view
+            );
+        }
+        assert!(
+            faders.iter().filter(|f| f.x >= out.view.x).count() >= 10,
+            "{} faders",
+            faders.len()
+        );
+        for f in faders
+            .iter()
+            .filter(|f| f.x >= out.view.x && f.y < rec.bottom())
+        {
+            assert!(f.bottom() <= out.view.bottom(), "{f:?}");
+            assert!(f.h >= 60.0, "a fader {} px high", f.h);
+        }
+    }
+}
+
+#[test]
+fn the_mixer_in_a_large_window_is_as_it_was() {
+    let (_, out) = render(Page::Mixer, Sample::Busy, DARK, (1180.0, 780.0));
+    let (mutes, _) = mixer_parts(&out);
+    let ys: Vec<f32> = mutes.iter().map(|(_, r)| r.y).collect();
+    // One line of groups, each the full 340 px: the Mute buttons are all at one height.
+    assert!(ys.iter().all(|y| *y == ys[0]), "{ys:?}");
+    assert!(ys[0] - out.view.y > 340.0);
+    let (_, out2) = render(Page::Mixer, Sample::Busy, DARK, (1180.0, 1400.0));
+    let (mutes2, _) = mixer_parts(&out2);
+    assert_eq!(mutes2[0].1.y - out2.view.y, ys[0] - out.view.y);
+}
+
 #[test]
 fn every_page_draws_in_both_themes_without_a_device() {
     for pal in [LIGHT, DARK] {

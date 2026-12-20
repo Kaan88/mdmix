@@ -23,7 +23,7 @@ pub mod metrics;
 pub mod row;
 pub mod widgets;
 
-pub use card::{Card, Draw, Part, flow, strip_w};
+pub use card::{Card, Draw, Part, flow, strip_widths};
 pub use env::Env;
 pub use hit::{ALL_SPEAKERS, Bind, Focus, Hit, Hits, Job, Why};
 pub use metrics::*;

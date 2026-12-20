@@ -167,9 +167,12 @@ pub(crate) fn strips_rack(
     level: Option<(&LevelMeter, &LevelMeter, Instant)>,
 ) {
     let pal = env.pal;
-    let w = kit::strip_w(p, names, wide);
+    let widths = kit::strip_widths(p, names, wide, r.w);
+    let mut left = r.x;
     for (i, (name, st, fader_bind, mute_bind)) in strips.iter().enumerate() {
-        let col = Rect::new(r.x + w * i as f32, r.y, w, r.h);
+        let w = widths[i];
+        let col = Rect::new(left, r.y, w, r.h);
+        left += w;
         if i > 0 {
             widgets::vline(p, &pal, col.x, col.y, col.h);
         }

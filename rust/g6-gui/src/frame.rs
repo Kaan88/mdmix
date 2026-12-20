@@ -170,7 +170,8 @@ pub fn draw_frame(
         let window = Rect::new(0.0, 0.0, w, h);
         let anim = &mut *env.anim;
         pop(p, window, t, (0.0, 0.0), |p| {
-            form.draw_animated(p, &pal, window, false, anim, "settings")
+            form.draw_animated(p, &pal, window, false, anim, "settings");
+            crate::dialog::paint_facts(p, &pal, form);
         });
         if !shown && t <= 0.0 {
             *leaving = None;
@@ -648,7 +649,9 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
         crate::chain::draw_chain(p, env, Rect::new(x, y, w, 0.0))
     } else {
         let cards = pages::cards(page, input.model, input.meters, input.now, input.gear);
-        kit::flow(p, env, Rect::new(x, y, w, 0.0), &cards)
+        // What the view has left below the page's header, for the mixer groups to fit in.
+        let left = view.h - (y - (view.y - input.scroll)) - 12.0;
+        kit::flow(p, env, Rect::new(x, y, w, 0.0), &cards, left)
     };
     let content = (start + used + 24.0) - (view.y - input.scroll);
     let max_scroll = (content - view.h).max(0.0);
