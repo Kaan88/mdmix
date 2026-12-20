@@ -453,6 +453,8 @@ begin
       FindClose(Entry);
     end;
   end;
+  // RemoveDir takes empty folders only: a saved profile, or any other file, keeps its folder.
+  RemoveDir(Dir + 'profiles');
   RemoveDir(Data);
 end;
 
