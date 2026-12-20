@@ -394,6 +394,8 @@ struct App {
     /// A per-output slider had the keyboard when the output changed: a key held down since then is ignored until it is
     /// pressed again.
     stale_keys: bool,
+    /// What to say once the window is in sight again.
+    kept: Option<String>,
     /// Hidden into the tray or menu bar (closed or minimised to it): a window nobody can see polls no level either.
     hidden: bool,
     /// Motion: the animator and what is kept while it leaves (the toasts' texts, the tooltip's last anchor, the closed
@@ -490,6 +492,7 @@ impl App {
             meters: Meters::none(),
             minimized: false,
             stale_keys: false,
+            kept: None,
             hidden: false,
             occluded: false,
             fx: Fx::new(),
@@ -640,9 +643,14 @@ impl App {
         self.page == Page::Mixer && self.window.is_some() && self.on_screen()
     }
 
+    /// Whether nobody can see the window: hidden in the tray, minimised or covered.
+    fn out_of_sight(&self) -> bool {
+        self.minimized || self.occluded || self.hidden || self.start_hidden
+    }
+
     /// Whether a window there would be on screen: drawn, and neither minimised, covered nor hidden in the tray.
     fn on_screen(&self) -> bool {
-        self.drawn_once && !self.minimized && !self.occluded && !self.hidden && !self.start_hidden
+        self.drawn_once && !self.out_of_sight()
     }
 
     /// Starts or stops the live playback meter: it runs on the Mixer page of a window that is there for a person to
@@ -1337,6 +1345,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        self.say_kept();
         // A dragged slider's value that waited out the throttle goes now.
         if let Some(cmd) = self.desk.tick(&self.model, now) {
             self.send_ticked(cmd);

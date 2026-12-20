@@ -1845,3 +1845,39 @@ fn a_held_key_stops_at_the_output_s_change() {
         assert_eq!(app.focus, Some(Focus::Slide(s)), "the focus stays");
     }
 }
+
+/// With the window in the tray, that playback is still muted waits to be said until it is back, unless it was unmuted.
+#[test]
+fn still_muted_is_said_once_the_window_is_seen() {
+    let muted = "Playback is still muted: ...";
+    for unmuted_meanwhile in [false, true] {
+        let (mut app, _rx) = busy_app(Page::Playback);
+        let notice = |app: &App, text: &str| ReadResult {
+            mixer: app.model.mixer.clone(),
+            mute_notice: Some(text.into()),
+            ..first_read(None)
+        };
+        app.hidden = true;
+        let r = notice(&app, muted);
+        app.read_done(r);
+        app.say_kept();
+        assert!(toasts(&app).is_empty(), "nobody would see it");
+        if unmuted_meanwhile {
+            let r = notice(&app, crate::quiet::UNMUTED);
+            app.read_done(r);
+        }
+        app.hidden = false;
+        app.say_kept();
+        let want: &[&str] = if unmuted_meanwhile { &[] } else { &[muted] };
+        assert_eq!(toasts(&app), want);
+        app.say_kept();
+        assert_eq!(toasts(&app), want, "once");
+    }
+    // in sight it is said at once
+    let (mut app, _rx) = busy_app(Page::Playback);
+    app.read_done(ReadResult {
+        mute_notice: Some(muted.into()),
+        ..first_read(None)
+    });
+    assert_eq!(toasts(&app), [muted]);
+}

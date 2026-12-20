@@ -546,6 +546,12 @@ fn a_mute_asked_for_later_in_the_turn_wins() {
     );
     assert!(g6.g6().muted);
     assert_eq!(g6.g6().note, None, "theirs: no later start undoes it");
+    // the window shows (and saves) it only once it is theirs
+    let shown: Vec<_> = r
+        .iter()
+        .map(|r| r.mixer.as_ref().and_then(|v| v.master.muted))
+        .collect();
+    assert_eq!(shown, [Some(false), Some(true)]);
     assert!(r.iter().all(|r| r.mute_notice.is_none()));
     // theirs from now on: nothing unmutes it
     g6.turn_knowing(&mut known, vec![Cmd::Read { user: false }]);

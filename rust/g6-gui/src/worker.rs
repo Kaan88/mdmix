@@ -703,10 +703,17 @@ fn serve_checked(
             outside = known.note(dev, o, wrote);
         }
     }
+    let mut mixer = dev.mixer();
+    if let (Some(v), Some(held)) = (mixer.as_mut(), known.quiet.disguised())
+        && v.master_name.as_deref().is_none_or(|n| n == held)
+    {
+        v.master.muted = Some(false);
+        v.mix_muted = Some(false);
+    }
     let r = ReadResult {
         user: q.user,
         status,
-        mixer: dev.mixer(),
+        mixer,
         mixer_why: dev.mixer_why(),
         notice,
         writes,

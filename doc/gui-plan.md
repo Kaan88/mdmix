@@ -891,8 +891,10 @@ smallest window (760 x 600).
 - The per-output memory hears of the switch at once (`g6_device::note_output`): the left output's entry is dropped as
   stale. A switch made by `g6` through the same memory is told apart by its last target, and a switch of the window's
   own that shows late keeps the entry it just made.
-- The window says "The G6 switched to Speakers.", lets go of a slider of the output left without writing, and drops
-  an Undo step of that output.
+- The window says "The G6 switched to Speakers.", lets go of a slider of the output left without writing or judging it,
+  ignores a held arrow key until it is pressed again, and drops an Undo step of that output.
+- Right before a write that belongs to one output (the EQ, SBX, its levels) the worker asks for the output, and refuses
+  the write when the G6 is on the other one: the last read can be a second old. No answer: the last read stands.
 
 **Not verified on the G6:** the polling itself. The figures (1 s, 300 ms, 15 ms) are chosen, not measured.
 
@@ -900,19 +902,34 @@ smallest window (760 x 600).
 
 **Built** (`quiet.rs`, `worker.rs`, `g6_osaudio::playback_mute`): switching the output during playback could make a loud
 jump. The worker now mutes the G6's playback endpoint (the mute of the window's own Mute button) right before the switch
-goes out, with the restored EQ and SBX in the same batch, asks for the output until the G6 reports the new one (1.5 s
-at most), waits 150 ms and unmutes. The read-back comes after that, so a silent G6 keeps nothing muted for long.
+goes out (30 ms before it), with the restored EQ and SBX in the same batch, asks for the output until the G6 reports the
+new one (1.5 s at most), waits 150 ms and unmutes. The read-back comes after that, so a silent G6 keeps nothing muted for
+long.
 
-- Playback that is muted already, or whose mute can't be read, is left alone. A mute that fails doesn't stop the switch.
-- The unmute is made on every way out: a failed or unconfirmed switch, the window closing, a panic of the worker. It
-  is tried three times, then said ("Playback is still muted: …") and tried every 3 s, so a G6 unplugged half way is
-  unmuted when it is back.
-- A mute the person asks for meanwhile wins: the worker looks at the commands waiting before it unmutes.
-- The mixer is read after the unmute, so the window never shows the mute as the person's.
+- Playback that is muted already, or whose mute can't be read, is left alone. A mute that fails doesn't stop the switch,
+  and nothing is owed for it when the endpoint then reads unmuted.
+- The unmute is made on every way out: a failed or unconfirmed switch, the window closing (before a lighting effect's
+  colour is put back), a panic of the worker or of the window. It is tried three times, then said ("Playback is still
+  muted: …", kept until the window is in sight) and tried every 3 s, so a G6 unplugged half way is unmuted when it is
+  back.
+- `muted-for-switch.txt`, next to the settings file, names the endpoint from before the mute until the unmute is made, or
+  until the person's own mute is written. A start that finds it unmutes, whenever the G6 is there and also with the
+  option off, so a killed process, a logoff or a power cut leaves nothing muted for good. Where the file can't be
+  written nothing is muted. A damaged one is removed.
+- Closing waits 1 s for the worker as before, and up to 5 s only while the unmute is still to be made. An `amixer` call
+  is given 2 s.
+- A mute the person asks for in the window meanwhile wins: the worker looks at the commands waiting before it unmutes.
+  Asked for, taken back and closed, the last one counts. One that goes to another endpoint (the default moved) leaves
+  ours to be undone.
+- The mixer is read after the unmute, and a mute still held for the person's own write is shown unmuted until that write
+  is made, so the window never shows or saves ours as the person's.
+- A switch whose first read is cut short by the window closing is not sent.
 - Settings dialog, Device: "Mute while switching output", on by default (`mute_switch` in the settings file). The `g6`
   command line is unchanged.
 - Windows (`IAudioEndpointVolume`), macOS (Core Audio) and Linux (`amixer`, the Speaker switch) all read and write it.
   Elsewhere there is no playback mute, and the option is not shown.
 
-**Not verified on the G6:** whether the jump is gone. The 150 ms (`UNMUTE_SETTLE`) are not measured. A killed process
-can't unmute. A mute made in the system's own mixer during the switch can't be told from mdmix's and is undone.
+**Not verified on the G6:** whether the jump is gone. The 30 ms (`MUTE_LEAD`) and 150 ms (`UNMUTE_SETTLE`) are not measured.
+
+**Limits:** a mute made in the system's own mixer or with a media key during the switch can't be told from mdmix's and is
+undone; so is one made there between a kill and the next start.

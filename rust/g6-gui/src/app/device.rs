@@ -29,6 +29,25 @@ impl App {
         }
     }
 
+    /// Playback still muted for an output switch is said where it is seen: with the window out of sight the words wait
+    /// until it is back ([`App::say_kept`]), and go when the unmute was made meanwhile.
+    fn keep_for_later(&mut self, r: &mut ReadResult) {
+        if self.out_of_sight()
+            && let Some(text) = r.mute_notice.take()
+        {
+            self.kept = Some(text).filter(|t| t != crate::quiet::UNMUTED);
+        }
+    }
+
+    /// What waited for the window to be seen again.
+    pub(super) fn say_kept(&mut self) {
+        if !self.out_of_sight()
+            && let Some(text) = self.kept.take()
+        {
+            self.say(Toast::about(Setting::MasterMute, text));
+        }
+    }
+
     /// The controls stand for another output now: a slider of the one left is out of the hand (the desk drops what it
     /// still had to send), an arrow key held on one moves nothing until it is pressed again, and an open list of that
     /// output's choices closes.
@@ -48,11 +67,12 @@ impl App {
         }
     }
 
-    pub(super) fn read_done(&mut self, r: ReadResult) {
+    pub(super) fn read_done(&mut self, mut r: ReadResult) {
         // The writes of the turn are settled against its read; a read the user asked for says how it went.
         let read_ok = r.status.is_ok();
         let ended = r.effect_ended.clone();
         let may_end = r.may_end_effect();
+        self.keep_for_later(&mut r);
         let before = self.desk.output_meant(&self.model);
         if let Some(t) = self.desk.reconcile(&mut self.model, r, Instant::now()) {
             self.say(t);
