@@ -21,11 +21,7 @@ impl App {
                 } else {
                     (self.updates.error.unwrap_or_default(), "Update")
                 };
-                crate::update::view::settings_with_update(
-                    self.prefs.check_updates,
-                    status,
-                    Some(action),
-                )
+                crate::update::view::settings_with_update(&self.prefs, status, Some(action))
             });
         if let Some(f) = &mut self.dialog {
             let mut pages = dialog::pages(&self.prefs, &self.model, status);
@@ -143,8 +139,10 @@ impl App {
         if id == crate::update::view::CHECK_UPDATES
             && let Value::Bool(enabled) = value
         {
-            self.prefs.check_updates = *enabled;
-            self.prefs.save();
+            if !self.prefs.read_failed {
+                self.prefs.check_updates = *enabled;
+                self.prefs.save();
+            }
             self.redraw();
             return;
         }

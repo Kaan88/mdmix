@@ -4,6 +4,9 @@ mdmix, changes since 0.7.0 (not released yet). Rename this file to `v<version>.m
 
 ## What's new since 0.7.0
 
+- Windows uninstall keeps saved profiles, personal files and copies ending in `.old` or `.new`, even if you choose to delete mdmix settings and logs.
+- Settings shows automatic update checks as off for the session if mdmix could not read its settings. You can still check by hand.
+
 - **The window:**
   - A window hidden in the tray or minimized no longer keeps the processor busy waiting to draw. On Wayland,
     hiding the window releases a slider still in hand.

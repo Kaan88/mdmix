@@ -5,23 +5,36 @@ use mdshared_ui::settings::pages::{Item, Page};
 
 use super::{Action, Phase, State, VERSION};
 use crate::kit::{Env, Hit, Job};
+use crate::prefs::Prefs;
 
 pub const CHECK_UPDATES: u32 = 31;
 pub const CHECK_NOW: u32 = 32;
 pub(crate) const VERSION_ROW: u32 = 33;
 pub const INSTALL: u32 = 34;
 pub(crate) const DETAILS_ROW: u32 = 35;
+pub(crate) const CHECKS_UNAVAILABLE: &str =
+    "Settings could not be read. Automatic checks are off for this session.";
 
-pub fn settings(enabled: bool, last: &str) -> Page {
-    settings_with_update(enabled, last, None)
+pub fn settings(prefs: &Prefs, last: &str) -> Page {
+    settings_with_update(prefs, last, None)
 }
 
-pub fn settings_with_update(enabled: bool, last: &str, action: Option<(&str, &str)>) -> Page {
+pub fn settings_with_update(prefs: &Prefs, last: &str, action: Option<(&str, &str)>) -> Page {
+    let automatic = Row::toggle(
+        CHECK_UPDATES,
+        "Check automatically",
+        prefs.automatic_updates(),
+    );
+    let automatic = if prefs.read_failed {
+        Item::new(automatic.help(CHECKS_UNAVAILABLE)).disabled(CHECKS_UNAVAILABLE)
+    } else {
+        Item::new(automatic)
+    };
     Page::new(
         "Updates",
         vec![
             crate::dialog::fact(VERSION_ROW, format!("mdmix {VERSION}")),
-            Item::new(Row::toggle(CHECK_UPDATES, "Check automatically", enabled)),
+            automatic,
             Item::new(Row::action(CHECK_NOW, last, "Check now")),
         ]
         .into_iter()
@@ -38,6 +51,25 @@ pub fn settings_with_update(enabled: bool, last: &str, action: Option<(&str, &st
         )
         .collect(),
     )
+}
+
+#[cfg(test)]
+#[test]
+fn unreadable_settings_disable_only_the_automatic_check() {
+    let prefs = Prefs {
+        read_failed: true,
+        ..Prefs::default()
+    };
+    for action in [None, Some(("", "Update"))] {
+        let page = settings_with_update(&prefs, super::UNCHECKED, action);
+        let automatic = &page.items[1];
+        assert!(
+            matches!(automatic.row(), Row::Toggle { id: CHECK_UPDATES, value: false, help, .. }
+            if help == CHECKS_UNAVAILABLE)
+        );
+        assert!(automatic.is_disabled());
+        assert!(!page.items[2].is_disabled());
+    }
 }
 
 pub fn bar(state: &State, blocker: Option<&str>) -> Option<InfoBar> {

@@ -69,7 +69,7 @@ pub fn render(args: &ShotArgs) -> Result<Bitmap, String> {
             let mut pages = dialog::pages(&prefs, &model, "mdmix 0.8.0 is available.");
             if let Some(updates) = pages.last_mut() {
                 *updates = crate::update::view::settings_with_update(
-                    prefs.check_updates,
+                    &prefs,
                     "mdmix 0.8.0 is available.",
                     detail,
                 );

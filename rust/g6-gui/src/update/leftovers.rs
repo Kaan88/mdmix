@@ -108,17 +108,7 @@ impl Leftovers {
             temp,
             published: false,
         };
-        let result = (|| {
-            writeln!(file, "{NOTE_HEADER}")?;
-            for (target, digests) in records {
-                write!(file, "{target}")?;
-                for digest in digests {
-                    write!(file, " {digest}")?;
-                }
-                writeln!(file)?;
-            }
-            file.sync_all()
-        })();
+        let result = write_records(&mut file, records).and_then(|()| file.sync_all());
         drop(file);
         result.map(|()| pending)
     }
@@ -276,6 +266,18 @@ impl Leftovers {
     }
 }
 
+fn write_records(out: &mut impl Write, records: &Records) -> io::Result<()> {
+    writeln!(out, "{NOTE_HEADER}")?;
+    for (target, digests) in records {
+        write!(out, "{target}")?;
+        for digest in digests {
+            write!(out, " {digest}")?;
+        }
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
 fn failed(error: io::Error) -> InstallError {
     InstallError::Failed(error.to_string())
 }
@@ -350,7 +352,27 @@ fn plain(info: &fs::Metadata) -> bool {
 fn fingerprint(path: &Path) -> io::Result<String> {
     let mut hash = Sha256::new();
     fingerprint_entry(path, &mut hash)?;
-    Ok(sha256_hex(&hash.finish()))
+    Ok(final_digest(hash))
+}
+
+fn final_digest(hash: Sha256) -> String {
+    sha256_hex(&hash.finish())
+}
+
+fn hash_directory(hash: &mut Sha256, children: u64) {
+    hash.update(b"directory");
+    hash.update(&children.to_le_bytes());
+}
+
+fn hash_name(hash: &mut Sha256, name: &[u8]) {
+    hash.update(&(name.len() as u64).to_le_bytes());
+    hash.update(name);
+}
+
+fn hash_file_header(hash: &mut Sha256, modified: SystemTime, len: u64) {
+    hash.update(b"file");
+    hash_time(hash, modified);
+    hash.update(&len.to_le_bytes());
 }
 
 fn fingerprint_entry(path: &Path, hash: &mut Sha256) -> io::Result<()> {
@@ -372,15 +394,13 @@ fn fingerprint_entry(path: &Path, hash: &mut Sha256) -> io::Result<()> {
         }
     }
     if info.is_dir() {
-        hash.update(b"directory");
         let mut children = fs::read_dir(path)?
             .map(|child| child.map(|child| (name_bytes(&child.file_name()), child.path())))
             .collect::<io::Result<Vec<_>>>()?;
         children.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        hash.update(&(children.len() as u64).to_le_bytes());
+        hash_directory(hash, children.len() as u64);
         for (name, child) in children {
-            hash.update(&(name.len() as u64).to_le_bytes());
-            hash.update(&name);
+            hash_name(hash, &name);
             fingerprint_entry(&child, hash)?;
         }
     } else if info.is_symlink() {
@@ -388,12 +408,9 @@ fn fingerprint_entry(path: &Path, hash: &mut Sha256) -> io::Result<()> {
         let name = name_bytes(link.as_os_str());
         hash.update(b"link");
         hash_time(hash, info.modified()?);
-        hash.update(&(name.len() as u64).to_le_bytes());
-        hash.update(&name);
+        hash_name(hash, &name);
     } else if info.is_file() {
-        hash.update(b"file");
-        hash_time(hash, info.modified()?);
-        hash.update(&info.len().to_le_bytes());
+        hash_file_header(hash, info.modified()?, info.len());
         let mut file = File::open(path)?;
         let mut buffer = [0; 64 * 1024];
         loop {
@@ -431,6 +448,63 @@ fn remove_copy(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn format_two_record_matches_the_platform_fixture() {
+        #[cfg(unix)]
+        let (app, bundle, fixture) = (
+            "/opt/mdmix/g6-gui",
+            "/opt/mdmix/Example.app",
+            include_str!("tests/update-files-v2-unix.txt"),
+        );
+        #[cfg(windows)]
+        let (app, bundle, fixture) = (
+            r"C:\mdmix\g6-gui.exe",
+            r"C:\mdmix\Example.app",
+            include_str!("tests/update-files-v2-windows.txt"),
+        );
+        // Use synthetic filesystem identities and times so the golden files are portable.
+        let identity = |hash: &mut Sha256, id: u64| {
+            #[cfg(unix)]
+            hash.update(&3_u64.to_le_bytes());
+            hash.update(&id.to_le_bytes());
+        };
+        let file = |hash: &mut Sha256| {
+            identity(hash, 17);
+            hash_file_header(hash, UNIX_EPOCH - Duration::new(42, 123_456_789), 3);
+            hash.update(b"g6\n");
+        };
+        let mut app_hash = Sha256::new();
+        file(&mut app_hash);
+        let mut bundle_hash = Sha256::new();
+        identity(&mut bundle_hash, 11);
+        hash_directory(&mut bundle_hash, 1);
+        hash_name(&mut bundle_hash, &name_bytes(OsStr::new("g6")));
+        file(&mut bundle_hash);
+        let records = Records::from([
+            (
+                key(Path::new(app)),
+                BTreeSet::from([final_digest(app_hash)]),
+            ),
+            (
+                key(Path::new(bundle)),
+                BTreeSet::from([final_digest(bundle_hash)]),
+            ),
+        ]);
+        let mut encoded = Vec::new();
+        write_records(&mut encoded, &records).unwrap();
+        assert_eq!(
+            String::from_utf8(encoded).unwrap(),
+            fixture.replace("\r\n", "\n")
+        );
+        let dir = Scratch::new("format-two");
+        let note = dir.0.join("update-files.txt");
+        fs::write(&note, fixture).unwrap();
+        assert_eq!(
+            Leftovers::new(Some(note), Vec::new()).records().unwrap(),
+            records
+        );
+    }
 
     struct Scratch(PathBuf);
 
