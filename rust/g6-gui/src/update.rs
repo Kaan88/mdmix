@@ -238,10 +238,9 @@ pub const DRAIN_FINISHED: &str =
 pub const CLI_PLACEHOLDER: &str = "Use a local, extracted copy of g6.exe before updating mdmix.";
 pub const CHANGED: &str = "This installation changed. Close and reopen mdmix to update.";
 pub const CLI_LOCKED: &str = "Close any running g6 command and try again.";
-const FOREIGN_FILE: &str = "A file from another copy or an interrupted update is beside mdmix (its name ends in .old, .new, .zip or .unzip). Move it away, then try again.";
+const FOREIGN_FILE: &str = "A file ending in .old, .new, .zip or .unzip is beside mdmix, from another copy or an interrupted update. Move it away, then try again.";
 const FOREIGN_LOCK: &str = "An update lock file is beside mdmix. If no update is running, move the file ending in .update-lock away, then try again.";
-const UPDATE_RECORD: &str =
-    "Move update-files.txt out of your mdmix settings folder, then try again.";
+const UPDATE_RECORD: &str = "Could not save the update record. Check that your mdmix settings folder is writable, or move its update-files away, then try again.";
 
 fn unavailable(platform: Option<Platform>, blocker: Option<Blocker>, image: bool) -> &'static str {
     match platform {

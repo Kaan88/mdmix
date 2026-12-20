@@ -484,13 +484,14 @@ mod tests {
     #[test]
     fn the_timestamp_encoding_has_a_fixed_digest_on_either_side_of_the_epoch() {
         let mut hash = Sha256::new();
-        let offset = Duration::new(42, 123_456_789);
+        // Windows keeps times in steps of 100 ns: a finer one would come back cut, and give another digest there.
+        let offset = Duration::new(42, 123_456_700);
         hash_time(&mut hash, UNIX_EPOCH - offset);
         hash_time(&mut hash, UNIX_EPOCH + offset);
         let digest = hash.finish().map(|byte| format!("{byte:02x}")).concat();
         assert_eq!(
             digest,
-            "deb0c5bd786ca76bc87894547d9c334d9e033453ca24d2f67eb5e6706926ef43"
+            "941c9427960e86d6eb07cf2056eb2c44df7464a27d2fd8670c926f4d3b3b6abd"
         );
     }
 
