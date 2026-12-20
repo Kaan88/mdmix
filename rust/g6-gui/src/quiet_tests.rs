@@ -610,8 +610,7 @@ fn looped(
     cmds.send(switch(Headphones)).unwrap();
     then(&results);
     drop(cmds);
-    let ended = thread.join().is_ok();
-    ended
+    thread.join().is_ok()
 }
 
 #[test]
