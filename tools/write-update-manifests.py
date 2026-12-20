@@ -26,6 +26,19 @@ def workspace_version():
                 return value[1]
     raise ValueError("missing [workspace.package] version in rust/Cargo.toml")
 
+def valid_version(version):
+    core, separator, pre = version.partition("-")
+    number = r"(?:0|[1-9][0-9]{0,8})"
+    if not re.fullmatch(fr"{number}\.{number}\.{number}", core):
+        return False
+    if not separator:
+        return True
+    return len(pre) <= 32 and all(
+        re.fullmatch(r"[A-Za-z0-9-]+", part)
+        and (not part.isdigit() or re.fullmatch(number, part))
+        for part in pre.split(".")
+    )
+
 
 def fingerprint(path):
     """Return the digest and byte count of the same file stream."""
@@ -74,7 +87,7 @@ def main():
     try:
         version = workspace_version()
         # Keep asset names and URLs safe and reject build metadata, which the toolkit cannot parse.
-        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]{1,32})?", version):
+        if not valid_version(version):
             raise ValueError(f"unsupported release version {version}")
         tag = f"v{version}"
         if args.tag is not None and args.tag != tag:

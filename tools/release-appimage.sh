@@ -66,8 +66,8 @@ fi
 
 # 4. The AppDir.
 dist="$out_dir"
-appdir="$dist/AppDir"
-rm -rf "$appdir"
+appdir="$scratch/AppDir"
+mkdir -p "$dist"
 mkdir -p "$appdir/usr/lib/$app" "$appdir/usr/share/$app"
 install -m 644 LICENSE "$appdir/usr/share/$app/LICENSE.txt"
 install -m 644 "$scratch/THIRD-PARTY-LICENSES.txt" "$appdir/usr/share/$app/"
@@ -79,7 +79,7 @@ install -m 644 rust/g6-gui/assets/linux/g6-gui.png "$appdir/g6-gui.png"
 install -m 644 rust/g6-gui/assets/linux/g6-gui.png "$appdir/.DirIcon"
 install -m 644 rust/g6-gui/assets/linux/g6-gui.desktop "$appdir/g6-gui.desktop"
 # The rule g6 prints (UDEV_RULE in g6-cli), so the two can't differ, with how to install it.
-rule=$(grep -o 'r#"SUBSYSTEM[^#]*"#' rust/g6-cli/src/hid_transport.rs | head -n 1 | sed 's/^r#"//; s/"#$//')
+rule=$(grep -m 1 -o 'r#"SUBSYSTEM[^#]*"#' rust/g6-cli/src/hid_transport.rs | sed 's/^r#"//; s/"#$//')
 [ -n "$rule" ] || { echo "could not read UDEV_RULE from g6-cli/src/hid_transport.rs" >&2; exit 1; }
 printf '%s\n' "$rule" > "$appdir/usr/share/$app/50-soundblaster-x-g6.rules"
 cp "$appdir/usr/share/$app/50-soundblaster-x-g6.rules" "$dist/50-soundblaster-x-g6.rules"

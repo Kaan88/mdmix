@@ -102,6 +102,7 @@ Source: "{#LicensesFile}"; DestDir: "{app}"; DestName: "THIRD-PARTY-LICENSES.txt
 Type: files; Name: "{autodesktop}\{#AppName}.lnk"; Tasks: not desktopicon
 
 [UninstallDelete]
+Type: files; Name: "{app}\.mdmix-update-test-*"
 ; The in-place updater writes these beside the two installed executables.
 Type: files; Name: "{app}\g6-gui.exe.lck"
 Type: files; Name: "{app}\g6-gui.exe.new"
