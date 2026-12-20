@@ -43,18 +43,13 @@ impl App {
         let click = self.autostart_clicks;
         #[cfg(all(target_os = "macos", not(test)))]
         if let Some(proxy) = self.jobs.clone() {
-            // One thread for all of them, so two clicks reach the system in their order.
             let asks = self.autostart_asks.get_or_insert_with(|| {
-                let (tx, rx) = std::sync::mpsc::channel::<(u64, Option<bool>)>();
-                std::thread::spawn(move || {
-                    for (click, set) in rx {
-                        let answer = crate::autostart::ask(set);
-                        let _ = proxy.send_event(UserEvent::Autostart(click, answer));
-                    }
-                });
-                tx
+                crate::autostart::Asks::start(move |click, set| {
+                    let answer = crate::autostart::ask(set);
+                    let _ = proxy.send_event(UserEvent::Autostart(click, answer));
+                })
             });
-            let _ = asks.send((click, set));
+            asks.ask(click, set);
             return;
         }
         self.autostart_answer(click, crate::autostart::ask(set));

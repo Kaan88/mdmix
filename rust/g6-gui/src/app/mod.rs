@@ -174,6 +174,9 @@ pub enum UserEvent {
     /// Linux on Wayland: the window was let go to hide it (winit can't hide a Wayland window); make it again.
     #[cfg(target_os = "linux")]
     Reshow,
+    /// Linux on Wayland: the window quitting let go is off the screen; the rest of it follows ([`App::quit`]).
+    #[cfg(target_os = "linux")]
+    Quit,
     /// macOS: the app was opened again while it runs (its Dock icon, Finder): the window shows.
     #[cfg(target_os = "macos")]
     Reopen,
@@ -465,6 +468,10 @@ struct App {
     /// macOS: the window was shown from the menu bar and asks for the focus until it has it (`App::refocus`).
     #[cfg(target_os = "macos")]
     want_focus: bool,
+    /// Linux: Quit was asked for. On Wayland the loop comes round once more before the app's ending runs; nothing shows
+    /// the window again then, and a second start is left to the ending ([`App::refuse_starts`]).
+    #[cfg(target_os = "linux")]
+    quitting: bool,
     /// The app's ending ran (`App::tear_down`): it runs once.
     torn_down: bool,
     /// Started with `--tray`: the window stays hidden until the icon shows it.
@@ -494,8 +501,8 @@ struct App {
     /// The clicks made on the start at sign-in row: an answer asked for before the last one is out of date.
     autostart_clicks: u64,
     /// macOS: the thread that asks the system for that entry, once it was needed.
-    #[cfg(all(target_os = "macos", not(test)))]
-    autostart_asks: Option<std::sync::mpsc::Sender<(u64, Option<bool>)>>,
+    #[cfg(any(target_os = "macos", test))]
+    autostart_asks: Option<crate::autostart::Asks>,
 }
 
 impl App {
@@ -577,6 +584,8 @@ impl App {
             bundled: false,
             #[cfg(target_os = "macos")]
             want_focus: false,
+            #[cfg(target_os = "linux")]
+            quitting: false,
             torn_down: false,
             start_hidden: false,
             #[cfg(windows)]
@@ -592,7 +601,7 @@ impl App {
             answered: 0,
             start_again: None,
             autostart_clicks: 0,
-            #[cfg(all(target_os = "macos", not(test)))]
+            #[cfg(any(target_os = "macos", test))]
             autostart_asks: None,
         }
     }
@@ -954,6 +963,19 @@ impl App {
     }
 
     fn quit(&mut self, event_loop: &ActiveEventLoop) {
+        // Wayland: winit can't hide the window, and takes one let go off the screen only when the loop comes round,
+        // which what the ending waits for would hold up. So the window goes now, and the ending runs on the next turn.
+        #[cfg(target_os = "linux")]
+        {
+            self.quitting = true;
+            if self.window.as_ref().is_some_and(|w| tray::on_wayland(w)) {
+                self.let_window_go();
+                let next = self.jobs.as_ref();
+                if next.is_some_and(|p| p.send_event(UserEvent::Quit).is_ok()) {
+                    return;
+                }
+            }
+        }
         self.tear_down();
         event_loop.exit();
     }
@@ -983,6 +1005,13 @@ impl App {
         // poll interval at most, and the endpoint is let go before the window is.
         self.device_idle = self.worker.stop();
         self.levels.stop();
+        // A click on the start at sign-in row just before is still to be made. After the worker, whose unmute comes first.
+        #[cfg(any(target_os = "macos", test))]
+        if let Some(asks) = self.autostart_asks.take()
+            && !asks.finish(crate::autostart::QUIT_WAIT)
+        {
+            crate::log::append("quitting while the system is still asked about Open at login");
+        }
         // Counted only now: one accepted in the moment of the refusal has been counted by its thread since.
         self.start_again = if self.asked.load(SeqCst) > self.answered {
             Some(false)
@@ -1025,6 +1054,10 @@ impl App {
     /// background. Every one is taken, or the queue would fill and refuse the next.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn second_starts(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.quitting {
+            return;
+        }
         let asked: Vec<_> = self.handovers.iter().flat_map(|h| h.try_iter()).collect();
         self.answered += asked.len();
         if let Some(_args) = asked.iter().rfind(|args| !in_background(args)) {
@@ -1153,10 +1186,16 @@ fn claim_with(id: &str, wait: Duration) -> Option<mdshared_app::single_mutex::Gu
 
 /// How long a second start keeps asking a first copy that doesn't answer: it may be on its way out, and lets its lock
 /// go when its last write to the G6 is done. Longer than quitting can take: the device worker's longest wait (playback
-/// is still to be unmuted), the icon's thread on Windows, and some room for the meter's last poll and the rest.
+/// is still to be unmuted), the icon's thread on Windows, the changes to Open at login on macOS, and some room for the
+/// meter's last poll and the rest.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 const CLAIM_WAIT: Duration = crate::worker::STOP_MUTED
     .saturating_add(g6_osaudio::desktop::TRAY_STOP)
+    .saturating_add(if cfg!(target_os = "macos") {
+        crate::autostart::QUIT_WAIT
+    } else {
+        Duration::ZERO
+    })
     .saturating_add(Duration::from_secs(2));
 
 /// What makes this the one running copy on macOS and Linux, held until nothing of it writes to the G6 any more.
@@ -1548,6 +1587,11 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Tray(e) => self.tray_event(event_loop, e),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             UserEvent::MenuBar => self.menu_bar_events(event_loop),
+            #[cfg(target_os = "linux")]
+            UserEvent::Quit => self.quit(event_loop),
+            // Asked for before Quit was: the app ends without the window.
+            #[cfg(target_os = "linux")]
+            UserEvent::Reshow if self.quitting => {}
             #[cfg(target_os = "linux")]
             UserEvent::Reshow => {
                 self.let_go = false;

@@ -6,6 +6,9 @@
 //! `~/.config/autostart/mdmix-g6-gui.desktop`. macOS had none before.
 
 use mdshared_app::autostart::{self, Command, Identity};
+#[cfg(any(target_os = "macos", test))]
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::Duration;
 
 pub use mdshared_app::autostart::State;
 
@@ -82,9 +85,74 @@ fn set(on: bool) -> Result<(), String> {
     })
 }
 
+/// How long quitting waits for what was asked of [`Asks`]: as long as `launchctl` may take once. A change writes or
+/// removes the entry's file before it asks `launchctl`.
+pub const QUIT_WAIT: Duration = Duration::from_secs(3);
+
+/// macOS: the thread that asks for the entry, one for all of it, so two clicks reach the system in their order.
+#[cfg(any(target_os = "macos", test))]
+pub struct Asks {
+    asks: Sender<(u64, Option<bool>)>,
+    /// Hung up when the thread leaves.
+    left: Receiver<()>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Asks {
+    /// `take` is called on the thread with what each [`Asks::ask`] was given.
+    pub fn start(mut take: impl FnMut(u64, Option<bool>) + Send + 'static) -> Asks {
+        let (asks, rx) = mpsc::channel::<(u64, Option<bool>)>();
+        let (here, left) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let _here = here;
+            for (click, set) in rx {
+                take(click, set);
+            }
+        });
+        Asks { asks, left }
+    }
+
+    pub fn ask(&self, click: u64, set: Option<bool>) {
+        let _ = self.asks.send((click, set));
+    }
+
+    /// Asks no more, and waits `most` for what was asked already to be done. False when it took longer.
+    pub fn finish(self, most: Duration) -> bool {
+        drop(self.asks);
+        self.left.recv_timeout(most) != Err(RecvTimeoutError::Timeout)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finishing waits for all that was asked, in order, and not for ever.
+    #[test]
+    fn the_asking_thread_finishes_what_was_asked() {
+        let (tx, taken) = mpsc::channel();
+        let asks = Asks::start(move |click, set| {
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = tx.send((click, set));
+        });
+        for (click, set) in [(0, None), (1, Some(true)), (2, Some(false))] {
+            asks.ask(click, set);
+        }
+        assert!(asks.finish(Duration::from_secs(60)));
+        assert_eq!(
+            taken.try_iter().collect::<Vec<_>>(),
+            [(0, None), (1, Some(true)), (2, Some(false))]
+        );
+        // One that never answers, as long as `never` is there.
+        let (never, stuck) = mpsc::channel::<()>();
+        let asks = Asks::start(move |_, _| {
+            let _ = stuck.recv();
+        });
+        asks.ask(1, Some(true));
+        assert!(!asks.finish(Duration::from_millis(50)));
+        drop(never);
+    }
+
     use mdshared_app::autostart::{Plan, Target, classify, plan};
     use std::path::{Path, PathBuf};
 
