@@ -155,18 +155,16 @@ crates and how to build and test them are described in [rust/README.md](rust/REA
 
 ## Where it comes from
 
-- Nils Skowasch reverse-engineered the USB protocol from Wireshark / USBPcap captures, in
-  [soundblaster-x-g6-cli](https://github.com/nils-skowasch/soundblaster-x-g6-cli).
-- This repository continues that project, with its full history. It adds the GUI, status read-back, EQ presets,
-  lighting effects, profiles and a test suite that needs no hardware. The current code was rewritten from the owner's
-  own USB captures of Sound Blaster Command (`payloads/raw/g6-sbc-mit-*`), and no code from the original project
-  remains. The earlier Python version stays in the git history.
+- mdmix started from [soundblaster-x-g6-cli](https://github.com/nils-skowasch/soundblaster-x-g6-cli) by Nils
+  Skowasch, who first reverse-engineered the G6's USB protocol. Thank you!
+- It has since been rewritten in Rust, from the owner's own USB captures of Sound Blaster Command
+  (`payloads/raw/g6-sbc-mit-*`). No code from the original project remains in the current version. The old Python code
+  is only in the git history.
 - [USB protocol notes](doc/protocol.md) and the [GUI mockup](doc/mockups/01-sbc-sidebar.html).
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE), from this commit on. Earlier releases (up to and including alpha.2) and the earlier git
-history remain under GPL-2.0-only, as before.
+MIT for 0.5.0 and later, see [LICENSE](LICENSE). The alpha releases and the older git history stay under GPL-2.0-only.
 
 *Sound Blaster, Sound BlasterX, SBX and Sound Blaster Command are trademarks of Creative Technology Ltd. They're used
 here only to say which device this software works with.*

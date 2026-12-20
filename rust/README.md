@@ -1,7 +1,8 @@
-# Rust port
+# The Rust code
 
-The Rust implementation, a port of the original Python `soundblaster-x-g6-cli` (removed from the tree; see git history), following `doc/rust-port.md`. So far it covers
-phases 1 and 2 (the protocol and the command line) and the HID half of phase 3 (device access on Windows).
+All of mdmix's code. The part that talks to the G6 is written from the project's own USB captures of Sound Blaster
+Command (`payloads/raw/g6-sbc-mit-*`).
+`doc/rust-port.md` is the original plan; the Python version it mentions is only in the git history.
 
 - `g6-proto`: packet builders, value ranges, EQ presets, lighting effects, status parsers. No I/O.
 - `g6-device`: the G6 over HID through `hidapi`. It finds interface 4 the way Python does, sends `00` + 64-byte
