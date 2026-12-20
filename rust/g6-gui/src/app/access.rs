@@ -43,11 +43,18 @@ impl App {
     }
 
     pub(super) fn access_wake(&mut self, now: Instant) -> Option<Instant> {
-        let (setting, due) = self.access.range_release?;
+        let (_, due) = self.access.range_release?;
         if now < due {
             return Some(due);
         }
-        self.access.range_release = None;
+        self.access_finish_range(now);
+        None
+    }
+
+    fn access_finish_range(&mut self, now: Instant) {
+        let Some((setting, _)) = self.access.range_release.take() else {
+            return;
+        };
         if self.capture.is_none() && self.nudging.is_none() && self.desk.dragging() == Some(setting)
         {
             let (cmd, toast) = self.desk.end_gesture(&mut self.model, setting, now);
@@ -59,20 +66,11 @@ impl App {
             }
             self.redraw();
         }
-        None
     }
 
     pub(super) fn update_access(&mut self, shown: &Model) {
         if !self.access.active {
             return;
-        }
-        if let Some(menu) = &self.fx.menu
-            && !access::menu_available(&self.hits, menu)
-        {
-            self.fx.menu = None;
-            self.menu_down = false;
-            self.focus_back();
-            self.redraw();
         }
         let update = self.access.tree.build(&access::Frame {
             hits: &self.hits,
@@ -135,6 +133,13 @@ impl App {
 
     /// Resolve only nodes in this frame's frontmost input scope. Return true for the window's Close button.
     fn access_request(&mut self, request: Request) -> bool {
+        self.access_request_at(request, Instant::now())
+    }
+
+    fn access_request_at(&mut self, request: Request, now: Instant) -> bool {
+        if self.access.dirty.get() {
+            return false;
+        }
         let id = request.node();
         let Some(&target) = self
             .access
@@ -158,7 +163,7 @@ impl App {
                 expanded,
                 ..
             } => {
-                return self.access_region(hit, focus, expanded, request);
+                return self.access_region(hit, focus, expanded, request, now);
             }
             Target::Reveal(rect) if matches!(request, Request::ScrollIntoView(_)) => {
                 let rect = self.landed(rect);
@@ -235,6 +240,7 @@ impl App {
                 }
             }
             Target::Picker(control) => {
+                self.access_finish_range(now);
                 let Some(picker) = &mut self.fx.pick else {
                     return false;
                 };
@@ -248,6 +254,7 @@ impl App {
                     }
                     other => picker.set_range_access(control, |current| match other {
                         Request::SetNumber(_, n) if n.is_finite() => Some(n),
+                        Request::SetValue(_, text) => access::number(&text),
                         Request::Other(r) if r.action == Action::Increment => Some(current + 1.0),
                         Request::Other(r) if r.action == Action::Decrement => Some(current - 1.0),
                         _ => None,
@@ -255,8 +262,6 @@ impl App {
                 };
                 if let Some(value) = value {
                     self.write_colour(value, Phase::Drag);
-                    self.access.range_release =
-                        Some((Setting::Colour, Instant::now() + crate::desk::THROTTLE));
                 }
                 self.redraw();
             }
@@ -271,6 +276,7 @@ impl App {
 
     fn access_dialog_pointer(&mut self, rect: Rect, click: bool) {
         if let Some(form) = &mut self.dialog
+            && form.menu_rect().is_none()
             && rect.w > 0.0
             && rect.h > 0.0
         {
@@ -298,6 +304,7 @@ impl App {
         focus: Option<Focus>,
         expanded: Option<bool>,
         request: Request,
+        now: Instant,
     ) -> bool {
         if self.capture.is_some() || !self.hits_fresh {
             return false;
@@ -340,8 +347,17 @@ impl App {
                 if self.nudging.is_some() {
                     self.release_keys();
                 }
+                if self
+                    .access
+                    .range_release
+                    .is_some_and(|(old, _)| old != setting)
+                {
+                    self.access_finish_range(now);
+                }
                 self.intent(setting, value, Phase::Drag);
-                self.access.range_release = Some((setting, Instant::now() + crate::desk::THROTTLE));
+                if self.desk.dragging() == Some(setting) {
+                    self.access.range_release = Some((setting, now + crate::desk::THROTTLE));
+                }
             }
             return false;
         }
@@ -354,8 +370,15 @@ impl App {
                 self.draw();
             }
         }
+        self.access_finish_range(now);
         let stage = self.from_stage;
         let close = self.activate_hit(hit);
+        if matches!(hit, Hit::Open(_)) {
+            self.focus_open_popup(true);
+        }
+        if matches!(hit, Hit::Nav(_) | Hit::Stage(..) | Hit::Back) {
+            self.by_pointer = false;
+        }
         // Same hand-over as Enter on a stage or its back button.
         match hit {
             Hit::Nav(page) => self.focus = Some(Focus::Nav(page)),
@@ -394,8 +417,13 @@ mod tests {
             frosted: false,
             meters: &app.meters,
         };
-        let out =
-            crate::frame::draw_frame_with_hits(&mut p, &input, None, &mut app.fx, recording_hits());
+        let out = crate::frame::draw_frame_with_hits(
+            &mut p,
+            &input,
+            app.dialog.as_mut(),
+            &mut app.fx,
+            recording_hits(),
+        );
         app.hits = out.hits;
         app.hits_fresh = true;
         app.view = out.view;
@@ -426,6 +454,12 @@ mod tests {
         assert_eq!(app.focus, Some(Focus::Slide(Setting::MasterVolume)));
         app.access_request(Request::SetNumber(level, 31.0));
         assert!(
+            writes.try_recv().is_err(),
+            "a dirty tree could not be refreshed"
+        );
+        record(&mut app);
+        app.access_request(Request::SetNumber(level, 31.0));
+        assert!(
             matches!(writes.try_recv(), Ok(Cmd::Write(w)) if w.setting == Setting::MasterVolume && w.val == Val::Int(31))
         );
 
@@ -434,5 +468,230 @@ mod tests {
         app.access_request(Request::Click(direct));
         app.access_request(Request::SetNumber(level, 32.0));
         assert!(writes.try_recv().is_err());
+    }
+    fn app_at(page: Page) -> (App, std::sync::mpsc::Receiver<Cmd>) {
+        let (worker, writes) = Worker::idle();
+        let mut app = App::new(Prefs::default(), worker, LevelsHandle::idle(), None);
+        app.model = crate::sample::Sample::Busy.model();
+        app.model.effect = None;
+        app.page = page;
+        app.fx = Fx::still();
+        app.access.active = true;
+        record(&mut app);
+        (app, writes)
+    }
+
+    fn ack(app: &mut App, setting: Setting, value: Val, now: Instant) {
+        let read = ReadResult {
+            user: false,
+            status: Ok(app.model.status.clone()),
+            mixer: app.model.mixer.clone(),
+            mixer_why: None,
+            notice: None,
+            writes: vec![crate::worker::WriteOutcome {
+                setting,
+                val: value,
+                result: Ok(()),
+                follow_up: None,
+                recheck: false,
+            }],
+            effect_ended: None,
+            more: false,
+            mute_notice: None,
+            outside: None,
+        };
+        app.desk.reconcile(&mut app.model, read, now);
+    }
+
+    #[test]
+    fn picker_apply_is_one_undo_and_cancel_does_not_create_undo() {
+        for accept in [true, false] {
+            let (mut app, writes) = app_at(Page::Lighting);
+            app.model.colour = Some([255, 0, 0]);
+            record(&mut app);
+            let owner = a11y::id("lighting/Lighting/Colour");
+            let hex = a11y::id("colour-picker/hex");
+            let setting = Setting::Colour;
+            let original = intent::rgb_val([255, 0, 0]);
+            let first = intent::rgb_val([0, 255, 0]);
+            let last = intent::rgb_val([0, 255, 4]);
+            let now = Instant::now();
+            let later = now + crate::desk::THROTTLE * 2;
+            app.access_request_at(Request::Expand(owner), now);
+            assert!(app.fx.pick.as_ref().unwrap().look().ring);
+            record(&mut app);
+            app.access_request_at(Request::SetValue(hex, "#00ff00".into()), now);
+            assert!(matches!(writes.try_recv(), Ok(Cmd::Write(w)) if w.val == first));
+            ack(&mut app, setting, first, now);
+            assert_eq!(app.access_wake(later), None);
+            assert_eq!(
+                app.desk.dragging(),
+                Some(setting),
+                "an open picker holds the gesture"
+            );
+            assert!(app.fx.toasts.current().next().is_none());
+
+            record(&mut app);
+            app.access_request_at(Request::SetValue(hex, "#00ff04".into()), later);
+            if let Some(cmd) = app.desk.tick(&app.model, later) {
+                app.send_ticked(cmd);
+            }
+            assert!(
+                writes
+                    .try_iter()
+                    .any(|cmd| matches!(cmd, Cmd::Write(w) if w.val == last))
+            );
+            ack(&mut app, setting, last, later);
+            record(&mut app);
+            let label = if accept {
+                "Apply colour"
+            } else {
+                "Cancel colour picker"
+            };
+            app.access_request_at(
+                Request::Click(a11y::id(&format!("colour-picker/{label}"))),
+                later,
+            );
+            let final_value = if accept { last } else { original };
+            assert!(
+                writes
+                    .try_iter()
+                    .any(|cmd| matches!(cmd, Cmd::Write(w) if w.val == final_value))
+            );
+            ack(&mut app, setting, final_value, later);
+            assert!(app.fx.pick.is_none());
+            if accept {
+                assert!(
+                    matches!(app.desk.undo(&app.model, later), Ok(Some(Cmd::Write(w))) if w.val == original)
+                );
+            } else {
+                assert!(app.desk.undo(&app.model, later).ok().flatten().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_reader_range_releases_at_its_deadline_and_output_change_cancels_the_timer() {
+        let (mut app, writes) = app_at(Page::Equalizer);
+        let now = Instant::now();
+        let due = now + crate::desk::THROTTLE;
+        let setting = Setting::EqPreamp;
+        let before = setting.current(&app.model).unwrap();
+        let id = *app
+            .access
+            .tree
+            .targets
+            .iter()
+            .find(|(_, t)| {
+                matches!(
+                    t,
+                    Target::Region {
+                        hit: Hit::Slide(Setting::EqPreamp),
+                        ..
+                    }
+                )
+            })
+            .unwrap()
+            .0;
+        app.access_request_at(Request::SetNumber(id, 2.0), now);
+        let Cmd::Write(write) = writes.try_recv().unwrap() else {
+            panic!("expected a range write")
+        };
+        setting.put(write.val, &mut app.model);
+        ack(&mut app, setting, write.val, now);
+        assert_eq!(app.access_wake(now), Some(due));
+        assert_eq!(app.access_wake(due), None);
+        assert_eq!(app.desk.dragging(), None);
+        assert!(
+            matches!(app.desk.undo(&app.model, due), Ok(Some(Cmd::Write(w))) if w.val == before)
+        );
+        app.access.range_release = Some((setting, due));
+        app.access_output_left();
+        assert_eq!(app.access_wake(now), None);
+        assert!(app.access.dirty.get());
+    }
+
+    #[test]
+    fn dropdown_dispatch_enters_the_list_and_restores_the_owner() {
+        let (mut app, writes) = app_at(Page::Playback);
+        let owner = a11y::id("playback/Signal path/Filters");
+        app.access_request(Request::Expand(owner));
+        let menu = app.fx.menu.as_ref().unwrap();
+        assert!(menu.hover.is_some());
+        let index = menu
+            .items
+            .iter()
+            .position(|item| !item.checked && item.enabled)
+            .unwrap();
+        let expected = menu.items[index].id;
+        record(&mut app);
+        let option = *app
+            .access
+            .tree
+            .targets
+            .iter()
+            .find(|(_, target)| **target == Target::Menu(index))
+            .unwrap()
+            .0;
+        app.access_request(Request::Click(option));
+        assert!(app.fx.menu.is_none());
+        assert_eq!(app.focus, Some(Focus::Open(Setting::DacFilter)));
+        assert!(
+            matches!((expected, writes.try_recv()), (Hit::Set(s, v), Ok(Cmd::Write(w))) if w.setting == s && w.val == v)
+        );
+        record(&mut app);
+        app.access_request(Request::Expand(owner));
+        record(&mut app);
+        app.access_request(Request::Collapse(owner));
+        assert!(app.fx.menu.is_none());
+    }
+
+    #[test]
+    fn settings_requests_use_the_form_and_restore_window_focus() {
+        let (mut app, writes) = app_at(Page::Playback);
+        let settings = *app
+            .access
+            .tree
+            .targets
+            .iter()
+            .find(|(_, target)| {
+                matches!(
+                    target,
+                    Target::Region {
+                        hit: Hit::Settings,
+                        ..
+                    }
+                )
+            })
+            .unwrap()
+            .0;
+        app.access_request(Request::Click(settings));
+        record(&mut app);
+        let tab = a11y::item_id(a11y::id("settings-pages"), 1);
+        app.access_request(Request::Click(tab));
+        assert_eq!(app.dialog.as_ref().unwrap().page(), 1);
+        record(&mut app);
+        app.access_request(Request::Click(a11y::id(&format!(
+            "settings/{}",
+            crate::dialog::READ
+        ))));
+        assert!(matches!(writes.try_recv(), Ok(Cmd::Read { user: true })));
+        record(&mut app);
+        app.access_request(Request::Click(a11y::id("settings-close")));
+        assert!(app.dialog.is_none());
+        assert_eq!(app.focus, Some(Focus::Settings));
+    }
+
+    #[test]
+    fn a_timer_requests_paint_without_dirtying_accessibility() {
+        let (app, _) = app_at(Page::Mixer);
+        let now = Instant::now();
+        let redraws = app.redraws.get();
+        app.timer_redraw(StartCause::ResumeTimeReached {
+            start: now,
+            requested_resume: now,
+        });
+        assert_eq!(app.redraws.get(), redraws + 1);
+        assert!(!app.access.dirty.get());
     }
 }

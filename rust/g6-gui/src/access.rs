@@ -38,7 +38,7 @@ pub(crate) enum Kind {
     Popup(String),
     Expander(bool),
     Text,
-    Heading,
+    Heading(usize),
     Live,
 }
 
@@ -225,8 +225,8 @@ impl Hits {
         self.access_note(rect, Hit::Label, || (text(), Kind::Live));
     }
 
-    pub(crate) fn access_heading(&mut self, rect: Rect, text: &str) {
-        self.access_note(rect, Hit::Label, || (text.into(), Kind::Heading));
+    pub(crate) fn access_heading(&mut self, rect: Rect, text: &str, level: usize) {
+        self.access_note(rect, Hit::Label, || (text.into(), Kind::Heading(level)));
     }
 
     pub(crate) fn omit_access_region(&mut self) {
@@ -349,7 +349,7 @@ impl Access {
         let mut children = self.window_contents(frame, &mut focus, popup_setting);
         let overlay =
             frame.settings.is_some() || frame.fx.pick.is_some() || frame.fx.menu.is_some();
-        let mut front = if let Some(form) = frame.settings {
+        let front = if let Some(form) = frame.settings {
             let (dialog, selected) = self.settings(form);
             focus = selected;
             vec![dialog]
@@ -410,6 +410,24 @@ impl Access {
         } else {
             Vec::new()
         };
+        if overlay {
+            for id in &children {
+                if let Some(node) = self.tree.get_mut(*id) {
+                    node.set_hidden();
+                }
+            }
+        }
+        let connection = match &frame.model.conn {
+            crate::model::Conn::Away(_) => "G6 not connected",
+            crate::model::Conn::Reading | crate::model::Conn::Cached => "Reading the G6",
+            crate::model::Conn::Connected => "G6 connected",
+        };
+        let author = "window/connection";
+        let id = a11y::id(author);
+        let mut node = a11y::live_text(connection, author, Rect::default());
+        node.clear_bounds();
+        self.tree.add(id, node);
+        children.push(id);
         // Keep live regions reachable in the current scope and keep their IDs while the toast is current. Their
         // animated position and fade have no semantic effect.
         for (key, toast) in frame.fx.toasts.current() {
@@ -418,11 +436,7 @@ impl Access {
             let mut node = a11y::live_text(&toast.text, &author, Rect::default());
             node.clear_bounds();
             self.tree.add(id, node);
-            if overlay {
-                front.push(id);
-            } else {
-                children.push(id);
-            }
+            children.push(id);
         }
         if overlay {
             let author = "window-overlay";
@@ -430,7 +444,7 @@ impl Access {
             let mut group = a11y::group("", author, Rect::default(), front);
             group.clear_bounds();
             self.tree.add(id, group);
-            self.tree.hide_behind(id);
+
             children.push(id);
         }
         self.tree
@@ -438,6 +452,27 @@ impl Access {
         let update = self.tree.end(focus);
         let focus_changed = std::mem::replace(&mut self.focus, focus) != focus;
         (update.tree.is_some() || !update.nodes.is_empty() || focus_changed).then_some(update)
+    }
+
+    fn radio_group(&mut self, parent: NodeId, options: Vec<NodeId>) {
+        let mut bounds: Option<mdshared_ui::a11y::accesskit::Rect> = None;
+        for (i, id) in options.iter().enumerate() {
+            if let Some(node) = self.tree.get_mut(*id) {
+                node.set_position_in_set(i);
+                node.set_size_of_set(options.len());
+                if let Some(rect) = node.bounds() {
+                    bounds = Some(bounds.map_or(rect, |b| b.union(rect)));
+                }
+            }
+        }
+        if let Some(node) = self.tree.get_mut(parent) {
+            node.set_orientation(mdshared_ui::a11y::accesskit::Orientation::Horizontal);
+            node.set_size_of_set(options.len());
+            node.set_children(options);
+            if let Some(bounds) = bounds {
+                node.set_bounds(bounds);
+            }
+        }
     }
 
     fn window_contents(
@@ -470,8 +505,7 @@ impl Access {
                         }
                         if matches!(row.hit, Hit::Nav(_)) {
                             tabs.push(id);
-                        } else if row.focus.is_some_and(|f| f.choice().is_some())
-                            && let Some((name, Kind::Choice(_))) = &row.description
+                        } else if let Some((name, Kind::Choice(_))) = &row.description
                             && let Some((label, _)) = name.split_once(": ")
                         {
                             let author =
@@ -492,9 +526,7 @@ impl Access {
                     }
                 }
                 for (parent, options) in choices {
-                    if let Some(node) = self.tree.get_mut(parent) {
-                        node.set_children(options);
-                    }
+                    self.radio_group(parent, options);
                 }
                 if group.label.is_empty() {
                     if section_children.is_empty() {
@@ -622,16 +654,16 @@ impl Access {
                 expanded = Some(*open);
                 a11y::expander(name, &author, rect, *open)
             }
-            Kind::Live => a11y::live_text(name, &author, rect),
-            Kind::Heading | Kind::Text => {
+            Kind::Live => a11y::text(name, &author, rect),
+            Kind::Heading(level) => {
                 let mut node = a11y::text(name, &author, rect);
-                if matches!(kind, Kind::Heading) {
-                    node.set_role(Role::Heading);
-                    node.set_label(name.as_str());
-                    node.set_level(1);
-                }
+                node.clear_value();
+                node.set_role(Role::Heading);
+                node.set_label(name.as_str());
+                node.set_level(*level);
                 node
             }
+            Kind::Text => a11y::text(name, &author, rect),
         };
         if let Hit::Nav(page) = row.hit {
             let position = Page::ALL
@@ -641,7 +673,8 @@ impl Access {
             node = a11y::tab(name, &author, rect, frame.page == page, position);
             node.set_size_of_set(Page::ALL.len());
         }
-        if row.focus.is_none() {
+        let focus = row.focus.filter(|_| choice_takes_focus(frame, row));
+        if focus.is_none() {
             node.remove_action(Action::Focus);
         }
         if let Hit::Inert(why) = row.hit {
@@ -664,7 +697,7 @@ impl Access {
                 id,
                 Target::Region {
                     hit: row.hit,
-                    focus: row.focus,
+                    focus,
                     rect,
                     expanded,
                 },
@@ -706,11 +739,6 @@ fn region_author(page: Page, group: &Group, name: &str) -> String {
     format!("{}/{}/{}", group.section.key(page), group.label, name)
 }
 
-#[cfg(windows)]
-pub(crate) fn menu_available(hits: &Hits, menu: &mdshared_ui::menu::Menu<Hit>) -> bool {
-    matches!(menu.items.first().map(|item| item.id), Some(Hit::Set(s, _)) if opener(hits, s).is_some())
-}
-
 fn opener(hits: &Hits, setting: Setting) -> Option<(&Group, &Region)> {
     hits.access.iter().flat_map(|rs| &rs.0).find_map(|g| {
         g.rows
@@ -728,6 +756,10 @@ fn matches_focus(frame: &Frame<'_>, row: &Region, id: NodeId, previous: NodeId) 
     if frame.focus != row.focus {
         return false;
     }
+    choice_takes_focus(frame, row)
+}
+
+fn choice_takes_focus(frame: &Frame<'_>, row: &Region) -> bool {
     if let Some(f) = row.focus
         && let Some(setting) = f.choice()
         && let Some(segments) = frame.hits.choice(f)
@@ -812,6 +844,18 @@ fn tone_step(hit: Hit) -> Option<f32> {
     matches!(hit, Hit::Tone(_)).then_some(crate::app::TONE_STEP_DB)
 }
 
+pub(crate) fn number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let value: f64 = ["%", "dB", "degrees", "°"]
+        .iter()
+        .find_map(|unit| text.strip_suffix(unit))
+        .unwrap_or(text)
+        .trim()
+        .parse()
+        .ok()?;
+    value.is_finite().then_some(value)
+}
+
 pub(crate) fn range_action(hit: Hit, model: &Model, request: &Request) -> Option<(Setting, Val)> {
     let setting = hit.slider_setting()?;
     let current = setting.current(model)?;
@@ -820,11 +864,7 @@ pub(crate) fn range_action(hit: Hit, model: &Model, request: &Request) -> Option
         return None;
     }
     if let Request::SetValue(id, text) = request {
-        return range_action(
-            hit,
-            model,
-            &Request::SetNumber(*id, text.trim().parse().ok()?),
-        );
+        return range_action(hit, model, &Request::SetNumber(*id, number(text)?));
     }
     let result = match request {
         Request::SetNumber(_, number) if number.is_finite() => {
@@ -897,6 +937,7 @@ impl Access {
                 | Row::Number { help, .. } => help.as_str(),
                 _ => "",
             };
+            let children_before_row = children.len();
             let mut add = |row_id,
                            author: &str,
                            mut node: Node,
@@ -974,18 +1015,17 @@ impl Access {
                 } => {
                     let author = format!("settings/{id}");
                     let rect = form.control_rect(*id);
-                    add(
-                        *id,
-                        &author,
-                        a11y::text(
-                            &format!("{label}: {}", if *secret { "" } else { value }),
-                            &author,
-                            rect,
-                        ),
-                        rect,
-                        true,
-                        None,
-                    );
+                    let mut node = a11y::text(if *secret { "" } else { value }, &author, rect);
+                    node.set_label(label.as_str());
+                    if let Some(text) = reason
+                        .filter(|_| reason != Some("Unavailable"))
+                        .or_else(|| (!help.is_empty()).then_some(help))
+                    {
+                        node.set_description(text);
+                    }
+                    let id = a11y::id(&author);
+                    self.tree.add(id, node);
+                    children.push(id);
                 }
                 Row::Toggle {
                     id, label, value, ..
@@ -1048,6 +1088,17 @@ impl Access {
                         children.push(node_id);
                     }
                 }
+            }
+            if let Row::Choice { id, label, .. } = row {
+                let options = children.split_off(children_before_row);
+                let author = format!("settings/{id}/choices");
+                let parent = a11y::id(&author);
+                let mut node = Node::new(Role::RadioGroup);
+                node.set_label(label.as_str());
+                node.set_author_id(author);
+                self.tree.add(parent, node);
+                self.radio_group(parent, options);
+                children.push(parent);
             }
         }
         let close = a11y::id("settings-close");

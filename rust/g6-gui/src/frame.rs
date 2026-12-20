@@ -99,6 +99,7 @@ pub struct FrameIn<'a> {
 /// What a frame learned while it was drawn.
 pub struct FrameOut {
     pub hits: Hits,
+    pub menu_closed: bool,
     /// Chrome regions, logical px: where a backdrop shows through.
     pub chrome: Vec<Rect>,
     /// The most the page can scroll.
@@ -113,7 +114,7 @@ pub fn draw_frame(
     dialog: Option<&mut Form>,
     fx: &mut Fx,
 ) -> FrameOut {
-    draw_frame_with_hits(p, input, dialog, fx, Hits::default())
+    draw(p, input, dialog, fx, Hits::default(), false)
 }
 
 /// The live window can opt into recording semantics during the same layout pass.
@@ -123,6 +124,17 @@ pub(crate) fn draw_frame_with_hits(
     dialog: Option<&mut Form>,
     fx: &mut Fx,
     hits: Hits,
+) -> FrameOut {
+    draw(p, input, dialog, fx, hits, true)
+}
+
+fn draw(
+    p: &mut Painter,
+    input: &FrameIn,
+    dialog: Option<&mut Form>,
+    fx: &mut Fx,
+    hits: Hits,
+    validate_menu: bool,
 ) -> FrameOut {
     let (w, h) = input.size;
     let dialog_is_none = dialog.is_none();
@@ -194,11 +206,21 @@ pub(crate) fn draw_frame_with_hits(
         }
         let anim = &mut *env.anim;
         pop(p, window, t, (0.0, 0.0), |p| {
-            form.draw_animated(p, &pal, window, false, anim, "settings")
+            form.draw_animated(p, &pal, window, false, anim, "settings");
+            crate::dialog::paint_facts(p, &pal, form);
         });
         if !shown && t <= 0.0 {
             *leaving = None;
         }
+    }
+    // The current frame knows whether the list's owner still accepts input, even when scrolled away.
+    let menu_closed = validate_menu
+        && menu.as_ref().is_some_and(|m| {
+            !matches!(m.items.first().map(|item| item.id), Some(Hit::Set(s, _))
+            if env.hits.focused(Focus::Open(s)).is_some())
+        });
+    if menu_closed {
+        *menu = None;
     }
     // A dropdown's choices, over the page and the chrome.
     if let Some(m) = menu.as_mut().filter(|_| dialog_is_none) {
@@ -266,6 +288,7 @@ pub(crate) fn draw_frame_with_hits(
     }
     FrameOut {
         hits: env.hits,
+        menu_closed,
         chrome: vec![title, side],
         max_scroll,
         view,
@@ -298,26 +321,6 @@ fn draw_title(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         pal.text,
         260.0,
     );
-    let fw = input
-        .model
-        .status
-        .firmware
-        .as_deref()
-        .filter(|_| input.model.have_status);
-    if let Some(fw) = fw
-        && r.w > 620.0
-    {
-        x += 10.0;
-        x += p.text(
-            Face::Ui,
-            12.0,
-            x,
-            r.cy(),
-            &format!("firmware {fw}"),
-            pal.muted,
-            240.0,
-        );
-    }
     if matches!(input.model.conn, Conn::Away(_)) {
         x += 10.0;
         widgets::badge(p, &pal, x, r.cy(), "Not connected", Tone::Warn);
@@ -695,6 +698,7 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
     env.hits.access_heading(
         Rect::new(x_title, cy - 12.0, tw - back_w, 24.0),
         page.title(),
+        0,
     );
     let tags = pages::tags(page, input.model);
     let tags_w: f32 = tags
@@ -712,8 +716,6 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
         tag_x += width + 6.0;
     }
     let about = page.about();
-    env.hits
-        .access_text(Rect::new(x, cy, w, 0.0), || about.to_owned());
     let aw = p.measure(Face::Ui, kit::SIZE_SMALL, about);
     let room = w - tw - 12.0 - tags_w - 12.0;
     if aw <= room {
@@ -726,10 +728,16 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
             pal.muted,
             room,
         );
+        env.hits
+            .access_text(Rect::new(x + tw + 12.0, cy - 8.0, aw, 18.0), || {
+                about.to_owned()
+            });
         y += 2.0 + 23.0 + 12.0;
     } else {
         // Too long for the line: it goes under the title, wrapped.
         let h = widgets::note(p, &pal, x, y + 2.0 + 23.0, w, about);
+        env.hits
+            .access_text(Rect::new(x, y + 25.0, w, h), || about.to_owned());
         y += 2.0 + 23.0 + h + 10.0;
     }
 
@@ -753,7 +761,9 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
         crate::chain::draw_chain(p, env, Rect::new(x, y, w, 0.0))
     } else {
         let cards = pages::cards(page, input.model, input.meters, input.now, input.gear);
-        kit::flow(p, env, Rect::new(x, y, w, 0.0), &cards)
+        // What the view has left below the page's header, for the mixer groups to fit in.
+        let left = view.h - (y - (view.y - input.scroll)) - 12.0;
+        kit::flow(p, env, Rect::new(x, y, w, 0.0), &cards, left)
     };
     let content = (start + used + 24.0) - (view.y - input.scroll);
     let max_scroll = (content - view.h).max(0.0);

@@ -487,7 +487,7 @@ pub fn draw_chain(p: &mut Painter, env: &mut Env, area: Rect) -> f32 {
             area.w,
         );
         env.hits
-            .access_heading(Rect::new(area.x, y, area.w, 24.0), title);
+            .access_heading(Rect::new(area.x, y, area.w, 24.0), title, 1);
         y += 28.0;
         y += draw_lane(
             p,

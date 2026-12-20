@@ -775,7 +775,11 @@ pub fn draw_items(
                         room,
                     );
                     if let Some((t, tone)) = &r.badge {
-                        widgets::badge(p, pal, lay.label.x + used + 8.0, cy, t, *tone);
+                        let x = lay.label.x + used + 8.0;
+                        let w = widgets::badge(p, pal, x, cy, t, *tone);
+                        env.hits.access_text(Rect::new(x, cy - 10.0, w, 20.0), || {
+                            format!("{}: {t}", r.label)
+                        });
                     }
                     let lr = Rect::new(lay.label.x, cy - 10.0, used.max(1.0), 20.0);
                     tip_label(env, lr, &r.help);

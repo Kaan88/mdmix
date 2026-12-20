@@ -100,8 +100,7 @@ command that writes to the G6 needs `--dry-run` unless the owner asked for that 
   single-instance lock) build only on macOS. They changed after 0.6.0 and have not been built since. A Linux or
   Windows build does not catch their errors; CI's macOS job, or a Mac, will.
 - **Nothing since 0.6.0 run on a real G6** (see above).
-- **Design items deferred:** #26 the greyed-out device info in Settings, #27 the Mixer at the
-  smallest window (760 x 600).
+- **Design items deferred:** none.
 - The rest of the computer's sound settings on Linux (the plan below): default device, format, balance.
 - **Linux writes untried.** Volumes, mutes, monitoring and the clock source: tested with fakes only. First try, with
   sound playing: `g6 --playback-direct-mode Enabled`, then `g6 --status` (see "The clock source" below).

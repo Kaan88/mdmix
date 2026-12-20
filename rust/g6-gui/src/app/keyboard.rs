@@ -107,19 +107,29 @@ impl App {
             Hit::Back => self.focus = stage.map(|(page, id)| Focus::Stage(page, id)),
             Hit::Nav(page) => self.focus = Some(Focus::Nav(page)),
             // The list opens on the choice that is set, and the picker shows which part of it has the keys.
-            Hit::Open(_) => {
-                if let Some(m) = &mut self.fx.menu
-                    && let Some(i) = m.items.iter().position(|i| i.checked)
-                {
-                    m.highlight(i);
-                }
-                if let Some(pk) = &mut self.fx.pick {
-                    pk.show_ring();
-                }
-            }
+            Hit::Open(_) => self.focus_open_popup(false),
             _ => {}
         }
         true
+    }
+
+    pub(super) fn focus_open_popup(&mut self, first_enabled: bool) {
+        if let Some(menu) = &mut self.fx.menu
+            && let Some(i) = menu
+                .items
+                .iter()
+                .position(|item| item.checked && item.enabled)
+                .or_else(|| {
+                    first_enabled
+                        .then(|| menu.items.iter().position(|item| item.enabled))
+                        .flatten()
+                })
+        {
+            menu.highlight(i);
+        }
+        if let Some(picker) = &mut self.fx.pick {
+            picker.show_ring();
+        }
     }
 
     /// Left and Right on a segmented choice: the next segment that can be chosen, from the one shown now (a pending

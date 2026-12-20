@@ -166,7 +166,11 @@ fn every_acting_region_on_every_page_has_a_named_actionable_node() {
                         } else if row.hit.acts() {
                             assert!(access.tree.accepts(id));
                             assert!(access.targets.contains_key(&id));
-                            assert_eq!(node.supports_action(Action::Focus), row.focus.is_some());
+                            assert_eq!(
+                                node.supports_action(Action::Focus),
+                                row.focus.is_some()
+                                    && choice_takes_focus(&frame(&out, &input, &fx, None), row)
+                            );
                         }
                         match kind {
                             Kind::Switch(on) => {
@@ -198,7 +202,11 @@ fn every_acting_region_on_every_page_has_a_named_actionable_node() {
                             }
                             Kind::Button => assert_eq!(node.role(), Role::Button),
                             Kind::Text | Kind::Live => assert_eq!(node.role(), Role::Label),
-                            Kind::Heading => assert_eq!(node.role(), Role::Heading),
+                            Kind::Heading(level) => {
+                                assert_eq!(node.role(), Role::Heading);
+                                assert_eq!(node.level(), Some(level));
+                                assert!(node.value().is_none());
+                            }
                         }
                     }
                 }
@@ -217,11 +225,13 @@ fn focus_and_ids_survive_scrolling_and_meter_values_do_not_change_the_tree() {
     let setting = Setting::MasterVolume;
     let mut input = inputs(Page::Mixer, &model, &meters);
     input.focus = Some(Focus::Slide(setting));
+    input.size = (1100.0, 400.0);
     let out = draw(&input, None, &mut fx);
     let first = access.build(&frame(&out, &input, &fx, None)).unwrap();
     assert_eq!(first.focus, a11y::id("mixer/Playback/level"));
     let all_ids: HashSet<_> = first.nodes.into_iter().map(|(id, _)| id).collect();
 
+    assert!(out.max_scroll > 0.0);
     input.scroll = out.max_scroll;
     let out = draw(&input, None, &mut fx);
     let after_scroll = access.build(&frame(&out, &input, &fx, None)).unwrap();
@@ -249,6 +259,7 @@ fn focus_and_ids_survive_scrolling_and_meter_values_do_not_change_the_tree() {
     let mut input = inputs(Page::Mixer, &model, &meters);
     input.scroll = scroll;
     input.focus = Some(Focus::Slide(setting));
+    input.size = (1100.0, 400.0);
     let out = draw(&input, None, &mut fx);
     assert!(access.build(&frame(&out, &input, &fx, None)).is_none());
 }
@@ -293,7 +304,7 @@ fn slider_requests_use_setting_units_and_steps_and_reject_disabled_or_invalid_in
         Some((band, Val::Int(80)))
     );
     assert_eq!(
-        range_action(slider, &model, &Request::SetValue(id, "41".into())),
+        range_action(slider, &model, &Request::SetValue(id, "41 %".into())),
         Some((Setting::MasterVolume, Val::Int(41)))
     );
 }
@@ -332,7 +343,7 @@ fn open_menu_picker_settings_and_polite_toasts_have_their_own_nodes() {
     assert_eq!(
         nodes
             .values()
-            .filter(|n| n.live() == Some(Live::Polite))
+            .filter(|n| n.live() == Some(Live::Polite) && n.value() == Some("Read complete."))
             .count(),
         1
     );
@@ -361,7 +372,9 @@ fn open_menu_picker_settings_and_polite_toasts_have_their_own_nodes() {
     let nodes = node_map(access.tree.full(access.focus));
     assert_eq!(nodes[&a11y::id("settings-dialog")].role(), Role::Dialog);
     let firmware = a11y::id(&format!("settings/{}", crate::dialog::FIRMWARE));
-    assert!(nodes[&firmware].is_disabled());
+    assert!(!nodes[&firmware].is_disabled());
+    assert_eq!(nodes[&firmware].role(), Role::Label);
+    assert_eq!(nodes[&firmware].label(), Some("Firmware"));
     assert_eq!(nodes[&firmware].description(), Some("Read from the G6."));
     assert!(!access.tree.accepts(hex));
 }
@@ -502,5 +515,65 @@ fn a_queued_action_for_the_previous_output_has_no_target() {
             .targets
             .iter()
             .any(|(id, t)| *id != old && matches!(t, Target::Region {hit, ..} if *hit == target))
+    );
+}
+
+#[test]
+fn connection_and_toast_live_nodes_stay_put_while_the_view_changes() {
+    let mut model = Sample::Away.model();
+    let meters = Meters::none();
+    let mut fx = Fx::still();
+    let mut access = Access::default();
+    let mut input = inputs(Page::Playback, &model, &meters);
+    let now = input.now;
+    fx.announce(
+        crate::desk::Toast::plain("Keep this toast"),
+        now + Duration::from_secs(30),
+    );
+    let out = draw(&input, None, &mut fx);
+    let nodes = node_map(access.build(&frame(&out, &input, &fx, None)).unwrap());
+    let connection = a11y::id("window/connection");
+    assert_eq!(nodes[&connection].value(), Some("G6 not connected"));
+    let toast = *nodes
+        .iter()
+        .find(|(_, n)| n.value() == Some("Keep this toast"))
+        .unwrap()
+        .0;
+    input.page = Page::Lighting;
+    let mut dialog = crate::dialog::form_at(&Default::default(), &model, 1);
+    let out = draw(&input, Some(&mut dialog), &mut fx);
+    let changed = node_map(
+        access
+            .build(&frame(&out, &input, &fx, Some(&dialog)))
+            .unwrap(),
+    );
+    assert!(!changed.contains_key(&toast) && !changed.contains_key(&connection));
+    assert!(access.tree.accepts(toast) && access.tree.accepts(connection));
+    model.conn = crate::model::Conn::Connected;
+    let mut input = inputs(Page::Lighting, &model, &meters);
+    input.now = now;
+    let out = draw(&input, Some(&mut dialog), &mut fx);
+    let changed = node_map(
+        access
+            .build(&frame(&out, &input, &fx, Some(&dialog)))
+            .unwrap(),
+    );
+    assert_eq!(changed[&connection].value(), Some("G6 connected"));
+}
+
+#[test]
+fn a_visible_page_description_has_bounds() {
+    let meters = Meters::none();
+    let model = Sample::Busy.model();
+    let input = inputs(Page::Playback, &model, &meters);
+    let mut fx = Fx::still();
+    let out = draw(&input, None, &mut fx);
+    let mut access = Access::default();
+    let nodes = node_map(access.build(&frame(&out, &input, &fx, None)).unwrap());
+    assert!(
+        nodes
+            .values()
+            .any(|n| n.value() == Some(input.page.about())
+                && n.bounds().is_some_and(|r| r.y1 > r.y0))
     );
 }

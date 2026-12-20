@@ -1291,12 +1291,44 @@ fn settings_asks_for_the_sign_in_entry_only_where_it_shows_it() {
     }
 }
 
+/// Quitting right after clicks on the start at sign-in row waits for the thread that makes them (macOS), and only once
+/// the device worker was told to stop.
+#[test]
+fn quitting_makes_the_last_clicks_on_start_at_sign_in() {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (mut app, worker) = test_app();
+    let (tx, made) = std::sync::mpsc::channel();
+    let asks = crate::autostart::Asks::start(move |_, set| {
+        // The worker's commands end when it is stopped. Given up on before quitting gives up on this thread.
+        let end = loop {
+            match worker.recv_timeout(Duration::from_secs(2)) {
+                Ok(_) => {}
+                Err(e) => break e,
+            }
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = tx.send((set, end));
+    });
+    asks.ask(1, Some(true));
+    asks.ask(2, Some(false));
+    app.autostart_asks = Some(asks);
+    app.tear_down();
+    let stopped = RecvTimeoutError::Disconnected;
+    assert_eq!(
+        made.try_iter().collect::<Vec<_>>(),
+        [(Some(true), stopped), (Some(false), stopped)]
+    );
+}
+
 /// A start asks for longer than the copy before it can take to quit: the worker's wait while playback is still to be
-/// unmuted, then the icon's thread, with a good second over for the rest.
+/// unmuted, then the icon's thread, and on macOS the changes to Open at login, with a good second over for the rest.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_start_outwaits_the_longest_quit() {
-    let quit = crate::worker::STOP_MUTED + g6_osaudio::desktop::TRAY_STOP;
+    let mut quit = crate::worker::STOP_MUTED + g6_osaudio::desktop::TRAY_STOP;
+    if cfg!(target_os = "macos") {
+        quit += crate::autostart::QUIT_WAIT;
+    }
     assert!(CLAIM_WAIT >= quit + Duration::from_millis(1500));
 }
 
@@ -1499,6 +1531,24 @@ fn second_starts_are_answered_or_made_up_for() {
         assert_eq!(app.start_again, again, "{starts:?}");
         assert!(app.handovers.is_none() && app.device_idle);
     }
+}
+
+/// Linux: between Quit and the app's ending, while a Wayland window leaves the screen, a second start isn't answered:
+/// the app is started again for it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_while_the_window_leaves_is_made_up_for() {
+    let (mut app, _rx) = test_app();
+    let (tx, rx) = std::sync::mpsc::sync_channel(8);
+    app.handovers = Some(rx);
+    app.quitting = true;
+    app.let_window_go();
+    tx.send(vec![]).expect("room");
+    app.asked.fetch_add(1, SeqCst);
+    app.second_starts();
+    assert_eq!(app.answered, 0);
+    app.tear_down();
+    assert_eq!(app.start_again, Some(false));
 }
 
 /// Linux: a window that was let go had the focus taken with it, though winit doesn't say so, and a token that no window

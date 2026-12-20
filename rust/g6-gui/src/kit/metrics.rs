@@ -93,6 +93,8 @@ pub const GRID_GAP: f32 = 12.0;
 pub const COL_MIN: f32 = 280.0;
 /// A mixer group: its height, its header, and its strips' least widths.
 pub const RACK_H: f32 = 340.0;
+/// The least a group is as high as in a small window: its fader still has about 60 px (80 with a level meter).
+pub const RACK_MIN_H: f32 = 220.0;
 pub const RACK_HEAD: f32 = 34.0;
 pub const RACK_PAD: f32 = 12.0;
 pub const STRIP_W: f32 = 60.0;
