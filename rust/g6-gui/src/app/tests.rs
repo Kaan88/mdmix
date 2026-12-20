@@ -1533,6 +1533,24 @@ fn second_starts_are_answered_or_made_up_for() {
     }
 }
 
+/// Linux: between Quit and the app's ending, while a Wayland window leaves the screen, a second start isn't answered:
+/// the app is started again for it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_while_the_window_leaves_is_made_up_for() {
+    let (mut app, _rx) = test_app();
+    let (tx, rx) = std::sync::mpsc::sync_channel(8);
+    app.handovers = Some(rx);
+    app.quitting = true;
+    app.let_window_go();
+    tx.send(vec![]).expect("room");
+    app.asked.fetch_add(1, SeqCst);
+    app.second_starts();
+    assert_eq!(app.answered, 0);
+    app.tear_down();
+    assert_eq!(app.start_again, Some(false));
+}
+
 /// Linux: a window that was let go had the focus taken with it, though winit doesn't say so, and a token that no window
 /// was made with is not kept for a later one.
 #[cfg(target_os = "linux")]

@@ -174,6 +174,9 @@ pub enum UserEvent {
     /// Linux on Wayland: the window was let go to hide it (winit can't hide a Wayland window); make it again.
     #[cfg(target_os = "linux")]
     Reshow,
+    /// Linux on Wayland: the window quitting let go is off the screen; the rest of it follows ([`App::quit`]).
+    #[cfg(target_os = "linux")]
+    Quit,
     /// macOS: the app was opened again while it runs (its Dock icon, Finder): the window shows.
     #[cfg(target_os = "macos")]
     Reopen,
@@ -465,6 +468,10 @@ struct App {
     /// macOS: the window was shown from the menu bar and asks for the focus until it has it (`App::refocus`).
     #[cfg(target_os = "macos")]
     want_focus: bool,
+    /// Linux: Quit was asked for. On Wayland the loop comes round once more before the app's ending runs; nothing shows
+    /// the window again then, and a second start is left to the ending ([`App::refuse_starts`]).
+    #[cfg(target_os = "linux")]
+    quitting: bool,
     /// The app's ending ran (`App::tear_down`): it runs once.
     torn_down: bool,
     /// Started with `--tray`: the window stays hidden until the icon shows it.
@@ -577,6 +584,8 @@ impl App {
             bundled: false,
             #[cfg(target_os = "macos")]
             want_focus: false,
+            #[cfg(target_os = "linux")]
+            quitting: false,
             torn_down: false,
             start_hidden: false,
             #[cfg(windows)]
@@ -954,6 +963,19 @@ impl App {
     }
 
     fn quit(&mut self, event_loop: &ActiveEventLoop) {
+        // Wayland: winit can't hide the window, and takes one let go off the screen only when the loop comes round,
+        // which what the ending waits for would hold up. So the window goes now, and the ending runs on the next turn.
+        #[cfg(target_os = "linux")]
+        {
+            self.quitting = true;
+            if self.window.as_ref().is_some_and(|w| tray::on_wayland(w)) {
+                self.let_window_go();
+                let next = self.jobs.as_ref();
+                if next.is_some_and(|p| p.send_event(UserEvent::Quit).is_ok()) {
+                    return;
+                }
+            }
+        }
         self.tear_down();
         event_loop.exit();
     }
@@ -1032,6 +1054,10 @@ impl App {
     /// background. Every one is taken, or the queue would fill and refuse the next.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn second_starts(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.quitting {
+            return;
+        }
         let asked: Vec<_> = self.handovers.iter().flat_map(|h| h.try_iter()).collect();
         self.answered += asked.len();
         if let Some(_args) = asked.iter().rfind(|args| !in_background(args)) {
@@ -1561,6 +1587,11 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Tray(e) => self.tray_event(event_loop, e),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             UserEvent::MenuBar => self.menu_bar_events(event_loop),
+            #[cfg(target_os = "linux")]
+            UserEvent::Quit => self.quit(event_loop),
+            // Asked for before Quit was: the app ends without the window.
+            #[cfg(target_os = "linux")]
+            UserEvent::Reshow if self.quitting => {}
             #[cfg(target_os = "linux")]
             UserEvent::Reshow => {
                 self.let_go = false;
