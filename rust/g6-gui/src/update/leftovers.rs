@@ -471,7 +471,8 @@ mod tests {
         };
         let file = |hash: &mut Sha256| {
             identity(hash, 17);
-            hash_file_header(hash, UNIX_EPOCH - Duration::new(42, 123_456_789), 3);
+            // Windows keeps times in steps of 100 ns: a finer one would come back cut, and give another digest there.
+            hash_file_header(hash, UNIX_EPOCH - Duration::new(42, 123_456_700), 3);
             hash.update(b"g6\n");
         };
         let mut app_hash = Sha256::new();
