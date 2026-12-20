@@ -97,12 +97,12 @@ and splitting it by page would spread the "one control, one flag" check over eig
 
 ## What the toolkit lacks (candidates)
 
-Kept in g6-gui behind a module of its own, or worked round as noted.
+Kept in g6-gui behind a module of its own, or worked round as noted. The toolkit has since taken the slider filled from
+its middle and most of the icons (pin `1641f1e`), and mdmix's copies are gone.
 
 | Needed here | Where it lives now | What the toolkit would need |
 |---|---|---|
-| A slider filled from its middle (balance, EQ gains, Bass and Treble) | `kit/bipolar.rs` (toolkit sizes and colours; a test checks only the fill differs) | `Slider::bipolar()` as `Knob::bipolar()` has, drawn by `slider::draw` |
-| A slider or a knob with no value (a level not read yet) | `kit::bipolar::track`; `dial.rs` draws the knob's track alone | A "not known" look on `slider` and `knob` |
+| A knob with no value (a level not read yet) | `dial.rs` draws the knob's track alone | A "not known" look on `knob`, as `slider::draw_track` |
 | A switch with no value | A dash drawn in `kit::widgets::switch` | A third, indeterminate look for `toggle` |
 | A reading in the middle of a knob | `dial.rs` draws the number over `draw_knob` | `draw_knob_with(.., label)`; the pointer line then starts outside the label |
 | A control that is out of use but still works (an effect that is bypassed) | `kit::widgets::dimmed`, a palette mixed towards the ground | A `Look::quiet` beside `disabled`, on every control |
@@ -118,7 +118,7 @@ Kept in g6-gui behind a module of its own, or worked round as noted.
 | A dropdown's natural width | `kit::widgets::dropdown_w` repeats the field's 10 + 26 px | `dropdown::width(p, labels)` |
 | A card whose ground its controls are drawn for | `kit::widgets::card` calls `draw_card` with `pane` set to `popup` | `draw_card` fills `pane`, while a disabled switch is washed with `popup` and a slider's thumb is filled with it |
 | A labelled-row form outside a dialog | `kit/row.rs` on `Flex` | At this pin `settings::Form` draws its rows only as a dialog card over the window; a later toolkit draws a form inline (`docs/toolkit-suggestions-2026-12.md`), which would take over most of `kit/row.rs` |
-| Icons: speaker, muted speaker, microphone, cog, and the pages' marks | `icons.rs` | `glyph` additions |
+| Icons: the four-pointed star and the cog, drawn another way than the toolkit's | `icons.rs` | Nothing: a choice of looks |
 | A side list whose selection slides | `frame.rs` (the pixels of `pane::draw_row_fill`, animated) | `pane::draw_row_fill_animated` |
 | A tray icon that can take the one-instance hand-over while the window is hidden | `g6_osaudio::desktop::Tray` (its hidden window is what `single_mutex` publishes) | `tray::Tray` exposes no window handle |
 
@@ -131,10 +131,12 @@ Each of these is a reinvention too, and each needs the window on a desktop to ch
   window", which is this app. The feature should add no crate (softbuffer is already a dependency here; not
   built to check). It is the largest remaining piece.
 - **The tray icon** (`g6-osaudio/src/win_desktop.rs`, `Shell_NotifyIconW` by hand) against `mdshared_ui::tray`.
-  Blocked on the hand-over gap above; with it, `g6-osaudio` loses its tray and keeps only the autostart entry,
-  which the toolkit has no call for.
+  Blocked on the hand-over gap above; with it, `g6-osaudio` loses its tray. (Start at sign-in is the toolkit's `autostart` since
+  pin `1641f1e`.)
 - **Focus** (`kit::Focus`, `Hits::focus_order`, `app/keyboard.rs`) against `mdshared_ui::focus::Focus`: Tab order
-  declared each frame, rings on keyboard use only, scopes for the dialog and the menu.
+  declared each frame, rings on keyboard use only, scopes for the dialog and the menu. Not taken up with the keyboard
+  access of `f/keyboard-access` (`doc/gui-plan.md`): it gives a gone widget's focus to its neighbour, which here could
+  write to the G6 on the next Enter, and it has no way to give a control its focus back once it is live again.
 - **The page's scrolling** (`frame.rs`, `App::scroll_by`) against `scrollarea::ScrollArea`: clip, wheel, keys and
   bringing the focused control into view in one model.
 - **The window's saved place** (`prefs.rs`, `place_on`) against `window_state`. It changes two keys of the

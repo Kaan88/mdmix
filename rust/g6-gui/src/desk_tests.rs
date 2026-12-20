@@ -85,6 +85,10 @@ impl Device for Fake {
     fn direct_mode_now(&mut self) -> Option<bool> {
         self.status.direct_mode
     }
+    fn output_now(&mut self) -> Option<Output> {
+        let silent = self.gone || self.read_gone || self.silent_output > 0;
+        crate::facts::output_of(&self.status).filter(|_| !silent)
+    }
     fn follow_clock(&mut self, _direct: bool) -> Result<(), g6_osaudio::clock::ClockError> {
         self.clock_fail.clone().map_or(Ok(()), Err)
     }
@@ -298,6 +302,7 @@ fn a_read_that_leaves_values_out_is_read_again_quietly() {
         mute_notice: None,
         outside: None,
         outside_mdmix: false,
+        accepted_output: None,
         switch_attempted: None,
         presence: None,
     };
@@ -353,6 +358,7 @@ fn follow_up_reads_wait_for_an_effect_and_one_goes_when_it_stops() {
         mute_notice: None,
         outside: None,
         outside_mdmix: false,
+        accepted_output: None,
         switch_attempted: None,
         presence: None,
     };
@@ -1086,7 +1092,9 @@ fn a_read_the_user_asked_for_is_believed_and_a_mixer_write_casts_no_doubt() {
 #[test]
 fn an_output_changed_elsewhere_shows_after_the_follow_up_read() {
     let mut rig = Rig::new();
-    let s = Setting::EffectLevel(0);
+    // a setting of no output: one kept per output would be refused, and the output shown at once
+    let s = Setting::Aec;
+    let on = s.current(&rig.m) == Some(Val::On(true));
     let was = rig.m.status.output.clone();
     let other = if was.as_deref() == Some("Speakers") {
         "Headphones"
@@ -1094,7 +1102,8 @@ fn an_output_changed_elsewhere_shows_after_the_follow_up_read() {
         "Speakers"
     };
     rig.dev.status.output = Some(other.into());
-    rig.click(s, Val::Int(30));
+    rig.click(s, Val::On(!on));
+    assert_eq!(rig.dev.writes.len(), 1);
     assert_eq!(rig.m.status.output, was);
     rig.later(8000);
     while rig.follow() {
@@ -1199,7 +1208,7 @@ use crate::fx::Fx;
 use crate::intent::rgb_of;
 use crate::intent::rgb_val;
 use crate::intent::test_device::hex_reports;
-use crate::kit::{Hit, Why};
+use crate::kit::{Hit, Saved, Why};
 use crate::levels::Meters;
 use crate::model::Page;
 use crate::pick::{self, ColourPick, Press};
@@ -1410,8 +1419,8 @@ fn the_test_sounds_and_saved_lighting_have_their_buttons() {
         Job::SaveSwatch,
         Job::RemoveSwatch,
         Job::SaveLighting,
-        Job::ApplyLighting(0),
-        Job::DeleteLighting(0),
+        Job::ApplyLighting(Saved::of("A")),
+        Job::DeleteLighting(Saved::of("A")),
     ] {
         assert!(light.contains(&j), "{j:?}");
     }
@@ -2362,6 +2371,7 @@ fn an_unconfirmed_eq_edit_is_not_judged_against_the_output_switched_to() {
         mute_notice: None,
         outside: None,
         outside_mdmix: false,
+        accepted_output: None,
         switch_attempted: None,
         presence: None,
     };
@@ -2388,6 +2398,7 @@ fn plain_read(status: DeviceStatus, writes: Vec<WriteOutcome>) -> ReadResult {
         mute_notice: None,
         outside: None,
         outside_mdmix: false,
+        accepted_output: None,
         switch_attempted: None,
         presence: None,
     }
@@ -2546,6 +2557,7 @@ fn a_failed_heal_is_said_and_a_follow_up_does_not_hide_another_failure() {
         mute_notice: None,
         outside: None,
         outside_mdmix: false,
+        accepted_output: None,
         switch_attempted: None,
         presence: None,
     };
@@ -2598,6 +2610,7 @@ fn an_unconfirmed_direct_mode_asks_for_a_read_of_its_own() {
         mute_notice: None,
         outside: None,
         outside_mdmix: false,
+        accepted_output: None,
         switch_attempted: None,
         presence: None,
     };
@@ -2671,8 +2684,11 @@ fn a_slider_of_the_output_left_is_let_go_without_a_write() {
     assert!(rig.act(s, Val::Int(30), Phase::Drag).is_none(), "throttled");
     assert!(rig.desk.due().is_some());
     let sent = rig.dev.writes.len();
+    // Headphones have another preamp: the drag isn't judged by it
+    rig.dev.status.eq_preamp_db = Some(0.0);
     let r = jack_read(&mut rig, Output::Headphones);
-    rig.desk.reconcile(&mut rig.m, r, rig.t);
+    let t = rig.desk.reconcile(&mut rig.m, r, rig.t).expect("a toast");
+    assert_eq!(t.text, "The G6 switched to Headphones.");
     assert_eq!(rig.desk.dragging(), None);
     assert!(rig.desk.pending.is_empty(), "{:?}", rig.desk.pending);
     rig.later(1000);
@@ -2687,8 +2703,10 @@ fn a_slider_of_the_output_left_is_let_go_without_a_write() {
     rig.act(s, Val::Int(30), Phase::Drag);
     rig.act(Setting::MicBoost, Val::Int(1), Phase::Click);
     assert!(rig.desk.flush.is_some());
+    rig.dev.status.eq_preamp_db = Some(0.0);
     let r = jack_read(&mut rig, Output::Headphones);
-    rig.desk.reconcile(&mut rig.m, r, rig.t);
+    let t = rig.desk.reconcile(&mut rig.m, r, rig.t).expect("a toast");
+    assert_eq!(t.text, "The G6 switched to Headphones.");
     assert!(rig.desk.flush.is_none());
     assert!(!rig.desk.pending.contains_key(&s));
 
@@ -2719,13 +2737,197 @@ fn a_write_meant_for_the_output_left_is_refused_once_the_switch_was_seen() {
 
 #[test]
 fn undo_does_not_write_the_old_output_s_value_to_the_new_one() {
-    for (s, kept) in [(Setting::Eq, false), (Setting::Aec, true)] {
+    // the G6 was away in between, or wasn't
+    for (s, kept, away) in [
+        (Setting::Eq, false, false),
+        (Setting::Eq, false, true),
+        (Setting::Aec, true, false),
+        (Setting::Aec, true, true),
+    ] {
         let mut rig = on_speakers();
         let was = s.current(&rig.m) == Some(Val::On(true));
         rig.click(s, Val::On(!was));
         assert!(rig.desk.undo.is_some(), "{s:?}");
+        if away {
+            rig.dev.gone = true;
+            rig.run(vec![Cmd::Read { user: false }]);
+            assert!(matches!(rig.m.conn, Conn::Away(_)));
+        }
         let r = jack_read(&mut rig, Output::Headphones);
         rig.desk.reconcile(&mut rig.m, r, rig.t);
         assert_eq!(rig.desk.undo.is_some(), kept, "{s:?}");
+    }
+}
+
+/// The G6 keeps the SBX levels per output too (its dumps in `doc/protocol.md`, "Output").
+#[test]
+fn an_sbx_level_belongs_to_the_output_it_was_set_on() {
+    let mut rig = on_speakers();
+    let s = Setting::EffectLevel(0);
+    let c = rig.act(s, Val::Int(70), Phase::Click).expect("a write");
+    assert!(matches!(&c, Cmd::Write(w) if w.on == Some(Output::Speakers)));
+    rig.dev.status.output = Some("Headphones".into());
+    rig.known.seen = Some(Output::Headphones);
+    rig.run(vec![c]);
+    assert!(rig.dev.writes.is_empty());
+}
+
+/// A drag begun for the output of a switch on its way is not the old output's: the G6 being found there keeps it.
+#[test]
+fn a_slider_meant_for_the_new_output_stays_in_the_hand() {
+    let mut rig = on_speakers();
+    rig.dev.silent_output = usize::MAX;
+    rig.click(Setting::Output, Val::Int(1));
+    assert_eq!(rig.desk.output_meant(&rig.m), Some(Output::Headphones));
+    rig.act(Setting::EqPreamp, Val::Int(20), Phase::Drag);
+    rig.later(10);
+    rig.act(Setting::EqPreamp, Val::Int(30), Phase::Drag);
+    let r = jack_read(&mut rig, Output::Headphones);
+    rig.desk.reconcile(&mut rig.m, r, rig.t);
+    assert_eq!(rig.desk.dragging(), Some(Setting::EqPreamp));
+    assert_eq!(
+        rig.desk.pending.get(&Setting::EqPreamp).map(|p| p.val),
+        Some(Val::Int(30))
+    );
+    assert!(rig.desk.due().is_some(), "its waiting value still goes");
+}
+
+/// The worker refused a write because the G6 is on the other output: that output is shown, not doubted.
+#[test]
+fn an_output_the_worker_settled_on_is_not_doubted() {
+    let mut rig = on_speakers();
+    let was = Setting::Eq.current(&rig.m) == Some(Val::On(true));
+    rig.act(Setting::Eq, Val::On(!was), Phase::Click);
+    let r = ReadResult {
+        writes: vec![WriteOutcome {
+            setting: Setting::Eq,
+            val: Val::On(!was),
+            result: Err("not sent: the G6 reports Headphones".into()),
+            follow_up: None,
+            recheck: false,
+        }],
+        ..jack_read(&mut rig, Output::Headphones)
+    };
+    rig.desk.reconcile(&mut rig.m, r, rig.t);
+    assert_eq!(rig.m.status.output.as_deref(), Some("Headphones"));
+    assert!(rig.desk.output_check.is_none());
+}
+
+/// #31, through the worker and the desk: the headphones are unplugged while a slider of theirs is dragged, so a moment
+/// after its last write. The next one is refused, and the window shows the output the G6 is on at once.
+#[test]
+fn an_unplug_during_a_drag_shows_at_once() {
+    let mut rig = on_speakers();
+    rig.run(vec![Cmd::Read { user: false }]);
+    let s = Setting::EqPreamp;
+    let c = rig.act(s, Val::Int(20), Phase::Drag).expect("a write");
+    rig.run(vec![c]);
+    // the write was a moment ago, however slow the machine
+    rig.known.sent(Instant::now() + Duration::from_secs(60));
+    rig.dev.status.output = Some("Headphones".into());
+    rig.dev.status.eq_preamp_db = Some(-5.0);
+    let sent = rig.dev.writes.len();
+    rig.later(100);
+    let c = rig.act(s, Val::Int(30), Phase::Drag).expect("a write");
+    rig.run(vec![c]);
+    assert_eq!(rig.dev.writes.len(), sent, "refused");
+    assert_eq!(rig.m.status.output.as_deref(), Some("Headphones"));
+    assert_eq!(rig.m.status.eq_preamp_db, Some(-5.0));
+    assert_eq!(rig.desk.dragging(), None);
+    assert!(rig.desk.pending.is_empty());
+    assert!(rig.desk.output_check.is_none());
+    assert_eq!(rig.toast.as_deref(), Some("The G6 switched to Headphones."));
+}
+
+/// A write that was never sent leaves nothing settling, so the read after it is believed; one that was sent does.
+#[test]
+fn a_refused_write_casts_no_doubt_on_the_output() {
+    for (result, doubted) in [
+        (
+            Err("not sent: the G6 reports Headphones".to_string()),
+            false,
+        ),
+        (Err("The G6 did not take the write: x".to_string()), true),
+        (Ok(()), true),
+    ] {
+        let mut rig = on_speakers();
+        rig.dev.status.output = Some("Headphones".into());
+        let w = WriteOutcome {
+            setting: Setting::MicBoost,
+            val: Val::Int(1),
+            result: result.clone(),
+            follow_up: None,
+            recheck: false,
+        };
+        let r = plain_read(rig.dev.status.clone(), vec![w]);
+        rig.desk.reconcile(&mut rig.m, r, rig.t);
+        assert_eq!(rig.desk.output_check.is_some(), doubted, "{result:?}");
+        let shown = if doubted { "Speakers" } else { "Headphones" };
+        assert_eq!(rig.m.status.output.as_deref(), Some(shown), "{result:?}");
+    }
+}
+
+/// With the output in doubt, the read's EQ may be the other output's: it neither shows nor answers what was asked.
+#[test]
+fn a_doubted_output_s_values_answer_nothing() {
+    let mut rig = on_speakers();
+    let s = Setting::EqPreamp;
+    let c = rig.act(s, Val::Int(20), Phase::Click).expect("a write");
+    // the write went out, and the read after it is of the other output
+    let mut other = rig.dev.status.clone();
+    other.output = Some("Headphones".into());
+    other.eq_preamp_db = Some(-5.0);
+    let Cmd::Write(w) = c else { unreachable!() };
+    let w = WriteOutcome {
+        setting: w.setting,
+        val: w.val,
+        result: Ok(()),
+        follow_up: None,
+        recheck: false,
+    };
+    let t = rig
+        .desk
+        .reconcile(&mut rig.m, plain_read(other, vec![w]), rig.t);
+    assert_eq!(t, None, "no false word of it");
+    assert_eq!(s.current(&rig.desk.shown(&rig.m)), Some(Val::Int(20)));
+    assert_ne!(rig.m.status.eq_preamp_db, Some(-5.0));
+    // the read that settles it has the output and its value
+    rig.dev.status.eq_preamp_db = Some(2.0);
+    let r = plain_read(rig.dev.status.clone(), Vec::new());
+    let t = rig.desk.reconcile(&mut rig.m, r, rig.t).expect("a toast");
+    assert!(t.text.starts_with("EQ preamp set to"), "{}", t.text);
+}
+
+/// A slider dragged for the output of a switch that then fails, or is never confirmed, is let go: it was meant for an
+/// output the G6 isn't on.
+#[test]
+fn a_slider_for_a_switch_that_did_not_come_is_let_go() {
+    for fails in [true, false] {
+        let mut rig = on_speakers();
+        let out = rig
+            .act(Setting::Output, Val::Int(1), Phase::Click)
+            .expect("a write");
+        let s = Setting::EqPreamp;
+        if fails {
+            let c = rig.act(s, Val::Int(20), Phase::Drag).expect("a write");
+            rig.later(10);
+            assert!(rig.act(s, Val::Int(30), Phase::Drag).is_none());
+            rig.dev.refuse = true;
+            rig.run(vec![out, c]);
+        } else {
+            rig.dev.silent_output = usize::MAX;
+            rig.run(vec![out]);
+            rig.act(s, Val::Int(20), Phase::Drag).expect("a write");
+            rig.later(10);
+            assert!(rig.act(s, Val::Int(30), Phase::Drag).is_none());
+            assert_eq!(rig.desk.dragging(), Some(s));
+            rig.later(9000);
+            assert!(rig.desk.timed_out(&mut rig.m, rig.t).is_some());
+        }
+        assert_eq!(rig.desk.output_meant(&rig.m), Some(Output::Speakers));
+        assert_eq!(rig.desk.dragging(), None, "fails {fails}");
+        assert!(!rig.desk.pending.contains_key(&s), "fails {fails}");
+        rig.later(1000);
+        assert!(rig.desk.tick(&rig.m, rig.t).is_none(), "nothing is sent");
     }
 }

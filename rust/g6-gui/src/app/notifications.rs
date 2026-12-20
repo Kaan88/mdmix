@@ -1,12 +1,10 @@
-//! Deliver notices through the toolkit. Its pinned Linux backend can wait on D-Bus, so delivery
-//! and cleanup run on their own thread. The window only receives click events.
-//! At toolkit 1641f1e3, Linux show/close return before the server answers. Log failures via
-//! availability() on wakes then, and keep Drop off the UI thread (it can wait up to five seconds).
+//! Deliver notices on their own thread. Linux replies asynchronously, and dropping the notifier
+//! may wait up to five seconds. The window only receives click events.
 
 use std::sync::{Arc, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-use mdshared_ui::notify::{Event, Id, Identity, Notification, Notifier};
+use mdshared_ui::notify::{Availability, Event, Id, Identity, Notification, Notifier};
 use winit::event_loop::EventLoopProxy;
 
 use super::{APP_ID, App, UserEvent};
@@ -150,17 +148,22 @@ fn open_notifier(wake: Weak<mpsc::Sender<Command>>) -> std::io::Result<Notifier>
         app_id: if cfg!(windows) { TOAST_ID } else { APP_ID },
         icon: icon.as_deref(),
     };
-    Notifier::new(&identity, move || {
+    let wake = move || {
         if let Some(tx) = wake.upgrade() {
             let _ = tx.send(Command::Events);
         }
-    })
+    };
+    #[cfg(target_os = "linux")]
+    return Notifier::new_background(&identity, wake);
+    #[cfg(not(target_os = "linux"))]
+    Notifier::new(&identity, wake)
 }
 
 trait Backend {
     fn show(&mut self, notice: &Notification) -> std::io::Result<Id>;
     fn events(&mut self) -> Vec<Event>;
     fn close(&mut self, id: Id) -> std::io::Result<()>;
+    fn unavailable(&self) -> bool;
 }
 
 impl Backend for Notifier {
@@ -173,6 +176,9 @@ impl Backend for Notifier {
     fn close(&mut self, id: Id) -> std::io::Result<()> {
         Notifier::close(self, id)
     }
+    fn unavailable(&self) -> bool {
+        self.availability() == Availability::Unavailable
+    }
 }
 
 fn deliver<B: Backend>(
@@ -183,6 +189,7 @@ fn deliver<B: Backend>(
     let mut notifier = None;
     let mut shown = None;
     let mut enabled = Weak::new();
+    let mut unavailable = false;
     while let Ok(cmd) = rx.recv() {
         match cmd {
             Command::Show {
@@ -215,17 +222,27 @@ fn deliver<B: Backend>(
             Command::Show { .. } => {}
             Command::Events => {
                 if let Some(n) = &mut notifier {
+                    let before = unavailable;
+                    unavailable = n.unavailable();
+                    if unavailable && !before {
+                        crate::log::append("Desktop notifications unavailable");
+                    }
                     for event in n.events() {
-                        if matches!(event, Event::Clicked(_)) && enabled.strong_count() != 0 {
+                        if matches!(event, Event::Clicked(id) if Some(id) == shown)
+                            && enabled.strong_count() != 0
+                        {
                             clicked(enabled.clone());
                         }
                     }
                 }
             }
-            Command::Clear => close(&mut notifier, &mut shown),
+            Command::Clear => {
+                enabled = Weak::new();
+                close(notifier.as_mut(), &mut shown);
+            }
         }
     }
-    close(&mut notifier, &mut shown);
+    close(notifier.as_mut(), &mut shown);
 }
 
 fn message(notice: Notice) -> Notification {
@@ -238,8 +255,8 @@ fn message(notice: Notice) -> Notification {
     Notification::new(crate::APP_NAME, body).tagged(NOTICE_TAG)
 }
 
-fn close(notifier: &mut Option<impl Backend>, shown: &mut Option<Id>) {
-    if let (Some(mut n), Some(id)) = (notifier.take(), shown.take())
+fn close(notifier: Option<&mut impl Backend>, shown: &mut Option<Id>) {
+    if let (Some(n), Some(id)) = (notifier, shown.take())
         && let Err(e) = n.close(id)
     {
         crate::log::append(&format!("Desktop notification could not be closed: {e}"));
@@ -378,6 +395,9 @@ mod tests {
                 self.0.borrow_mut().push("close");
                 Ok(())
             }
+            fn unavailable(&self) -> bool {
+                false
+            }
         }
         let trace = Rc::new(RefCell::new(Vec::new()));
         let (tx, rx) = mpsc::channel();
@@ -402,6 +422,12 @@ mod tests {
         tx.send(Command::Events).unwrap();
         tx.send(Command::Events).unwrap(); // the click handler retired the enabled token
         tx.send(Command::Clear).unwrap();
+        let next_session = Arc::new(());
+        tx.send(show(
+            Arc::downgrade(&next_session),
+            Arc::downgrade(&next_session),
+        ))
+        .unwrap();
         drop(tx);
         let mut live = Some(live);
         let mut attempts = 0;
@@ -421,7 +447,10 @@ mod tests {
                 live.take();
             },
         );
-        assert_eq!(*trace.borrow(), ["open", "open", "show", "click", "close"]);
+        assert_eq!(
+            *trace.borrow(),
+            ["open", "open", "show", "click", "close", "show", "close"]
+        );
     }
 
     #[cfg(windows)]

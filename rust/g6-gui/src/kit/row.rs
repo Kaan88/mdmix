@@ -11,12 +11,13 @@
 
 use crate::os::Os;
 use mdshared_ui::controls::button::Kind;
+use mdshared_ui::focus::draw_ring;
 use mdshared_ui::gfx::{Face, Painter, Rect};
 use mdshared_ui::layout::{Align, Flex, Item as Cell};
 use mdshared_ui::theme::Palette;
 
 use super::env::Env;
-use super::hit::{Bind, Hit, Why};
+use super::hit::{Bind, Focus, Hit, Why};
 use super::metrics::*;
 use super::widgets::{self, SliderKind, Tone};
 
@@ -475,11 +476,18 @@ pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rec
             let rects = widgets::segmented(p, env, pal, seg_r, &refs, *sel, &hits);
             match gate {
                 Err(why) if live.is_none() => env.hits.add(Hit::Inert(why), seg_r),
-                _ => {
-                    for (h, rc) in hits.into_iter().zip(&rects) {
-                        env.hits.add(h, *rc);
+                // Steps to take, not a value to be at: each segment is pressed on its own, in one row.
+                Ok(s) if s.is_step() => {
+                    let (g, row) = (env.hits.begin_group(), env.hits.pick_rows(s));
+                    for (k, (h, rc)) in hits.into_iter().zip(&rects).enumerate() {
+                        let focus = Focus::Pick(s, row, k as u8);
+                        if env.on(focus) {
+                            widgets::ring_inside(p, env, *rc);
+                        }
+                        env.hits.add_in_group(g, focus, false, h, *rc);
                     }
                 }
+                _ => env.hits.add_choice(&hits, &rects, seg_r),
             }
         }
         Ctl::Slider {
@@ -537,6 +545,9 @@ pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rec
             } else {
                 pal.line
             };
+            if env.focused(hit) {
+                draw_ring(p, &env.pal, b, 5.0);
+            }
             p.frame(sw, 5.0, pal.field, edge);
             if let Some(c) = rgb {
                 p.rbox(sw.inset(1.0), 4.0, *c);
@@ -558,16 +569,30 @@ pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rec
                 .gap(PICK_GAP)
                 .align(Align::Center)
                 .layout(b, &vec![Cell::fixed(PICK).cross(PICK); colours.len()]);
-            for (c, sq) in colours.iter().zip(squares) {
-                let hit = match env.gate(*bind) {
-                    Ok(s) => Hit::Set(s, crate::intent::rgb_val(*c)),
-                    Err(why) => Hit::Inert(why),
+            // One row for Tab, entered at the colour that is set.
+            let gate = env.gate(*bind);
+            let g = env.hits.begin_group();
+            let row = gate.map_or(0, |s| env.hits.pick_rows(s));
+            for (k, (c, sq)) in colours.iter().zip(squares).enumerate() {
+                let s = match gate {
+                    Ok(s) => s,
+                    Err(why) => {
+                        p.rbox(sq, 4.0, *c);
+                        env.hits.add(Hit::Inert(why), sq);
+                        continue;
+                    }
                 };
+                let v = crate::intent::rgb_val(*c);
+                let (hit, focus) = (Hit::Set(s, v), Focus::Pick(s, row, k as u8));
+                if env.on(focus) {
+                    draw_ring(p, &env.pal, sq, 4.0);
+                }
                 if env.over(hit, sq) {
                     p.rbox(sq.inset(-2.0), 5.0, pal.accent);
                 }
                 p.rbox(sq, 4.0, *c);
-                env.hits.add(hit, sq);
+                let lead = s.current(env.model) == Some(v);
+                env.hits.add_in_group(g, focus, lead, hit, sq);
             }
         }
         Ctl::Value { text, mono } => {
@@ -578,8 +603,7 @@ pub fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, ctl: &Ctl, r: Rec
             let b = place(widgets::button_w(p, label), CTL_H);
             let live = env.pal;
             widgets::button(p, env, &live, b, label, Kind::Secondary, *hit);
-            // Tab reaches a button that runs a job, as it does a switch.
-            env.hits.add_focusable(*hit, b);
+            env.hits.add(*hit, b);
         }
     }
 }
@@ -595,7 +619,7 @@ fn draw_gear(p: &mut Painter, env: &mut Env, cell: Rect, i: u8, open: bool) {
         ICON_BTN,
     );
     widgets::icon_button(p, env, &pal, r, crate::icons::GEAR, open, hit);
-    env.hits.add_focusable(hit, r);
+    env.hits.add(hit, r);
     env.hits.add_tip(
         r,
         if open {
@@ -620,9 +644,9 @@ fn draw_mute(p: &mut Painter, env: &mut Env, cell: Rect, muted: Option<bool>, bi
     let hit = env.toggle_hit(muted, bind);
     let r = Rect::new(cell.x, cell.cy() - ICON_BTN / 2.0, ICON_BTN, ICON_BTN);
     let icon = if muted == Some(true) {
-        crate::icons::MUTED
+        mdshared_ui::glyph::MUTED
     } else {
-        crate::icons::SPEAKER
+        mdshared_ui::glyph::SPEAKER
     };
     widgets::icon_button(p, env, &pal, r, icon, false, hit);
     env.hits.add(hit, r);

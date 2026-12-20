@@ -23,10 +23,9 @@ use std::time::Instant;
 
 use crate::facts::{self, DASH};
 use crate::fx::Fx;
-use crate::icons;
 use crate::intent::Setting;
 use crate::kit::widgets;
-use crate::kit::{self, Bind, Env, Focus, Hit, Hits, SliderKind, Tone, Why, chrome_pal};
+use crate::kit::{self, Bind, Env, Focus, Hit, Hits, SliderKind, Tone, Why, Zone, chrome_pal};
 use crate::levels::Meters;
 use crate::model::{Conn, Model, Page};
 use crate::pages;
@@ -86,7 +85,7 @@ pub struct FrameIn<'a> {
     pub pressed: Option<Hit>,
     /// The slider in hand.
     pub dragging: Option<Setting>,
-    /// What the keyboard has: a slider or a button.
+    /// What the keyboard has, while its ring shows.
     pub focus: Option<Focus>,
     /// The page was opened from a stage of the Signal chain: its header has the "Signal chain" button back.
     pub back: bool,
@@ -144,9 +143,11 @@ pub fn draw_frame(
     page.apply(env.anim, p, view);
 
     let side = Rect::new(0.0, TITLE_H, SIDE_W, (h - TITLE_H).max(0.0));
+    env.hits.zone = Zone::Sidebar;
     draw_sidebar(p, &mut env, input, side);
     // The empty title row drags the window. It goes in after the page, which is clipped to its own view anyway, and
     // before the title's own buttons, which are on top of it.
+    env.hits.zone = Zone::Title;
     env.hits.add(Hit::Drag, title);
     if input.frosted {
         frost::mark(p.bmp, p.dev_rect(side));
@@ -178,6 +179,13 @@ pub fn draw_frame(
     }
     // A dropdown's choices, over the page and the chrome.
     if let Some(m) = menu.as_mut().filter(|_| dialog_is_none) {
+        let pal = crate::fx::list_pal(&pal, m);
+        // What moves under an open frosted list (a scroll or a page switch that runs out, the dialog fading away, a
+        // slider gliding to what was read) is blurred anew while it does. The animator says whether the last frame
+        // left something on its way, so the frame it arrives on counts too, and at rest nothing is blurred again.
+        if env.anim.animating() {
+            m.under_changed();
+        }
         m.draw_in(p, &pal, popup_area((w, h)));
     }
     // The colour picker and its card: over the page and the chrome, under the dialog and the toast. It is anchored to
@@ -398,9 +406,7 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         facts::output_index(&m.status),
         &out_hits,
     );
-    for (hit, rc) in out_hits.into_iter().zip(rects) {
-        env.hits.add(hit, rc);
-    }
+    env.hits.add_choice(&out_hits, &rects, out_r);
     y += kit::SEG_H + 10.0;
 
     // Master volume: the mute as an icon button, the slider, the reading. It is Core Audio's, so it is a dash
@@ -429,9 +435,9 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         &pal,
         mute_r,
         if muted == Some(true) {
-            icons::MUTED
+            glyph::MUTED
         } else {
-            icons::SPEAKER
+            glyph::SPEAKER
         },
         false,
         mute_hit,
@@ -501,6 +507,8 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
             live.accent,
         );
     }
+    // One list for Tab, entered at the page shown.
+    let list = env.hits.begin_group();
     for (page, row) in rows {
         let hit = Hit::Nav(page);
         let lit = env.fade(("nav-ink", page), page == input.page);
@@ -520,7 +528,11 @@ fn draw_sidebar(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
             mix(pal.muted, pal.text, lit),
             row.w - 52.0,
         );
-        env.hits.add(hit, row);
+        if env.focused(hit) {
+            widgets::ring_inside(p, env, row);
+        }
+        env.hits
+            .add_in_group(list, Focus::Nav(page), page == input.page, hit, row);
     }
 }
 
@@ -544,7 +556,14 @@ fn banner(
         .zip(button)
         .filter(|(hit, b)| env.over(*hit, *b))
         .map(|_| infobar::Hit::Action(0));
-    infobar::draw_infobar(p, &pal, r, bar, over);
+    let look = infobar::Look {
+        hover: over,
+        focused: action
+            .filter(|hit| env.focused(*hit))
+            .map(|_| infobar::Hit::Action(0)),
+        ..infobar::Look::default()
+    };
+    infobar::draw_infobar_with(p, &pal, r, bar, look);
     if let Some((hit, b)) = action.zip(button) {
         env.hits.add(hit, b);
     }
@@ -555,6 +574,7 @@ fn banner(
 fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Rect, f32) {
     let pal = env.pal;
     let mut top = main.y;
+    env.hits.zone = Zone::Banner;
     // The banner doesn't scroll: it is the first thing seen when the G6 is away.
     match &input.model.conn {
         Conn::Connected => {}
@@ -579,6 +599,7 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
     }
     let view = Rect::new(main.x, top, main.w, (main.bottom() - top).max(0.0));
     let old = p.clip(view);
+    env.hits.zone = Zone::Page;
     let hits_from = env.hits.len();
     let x = view.x + PAD;
     let w = (view.w - 2.0 * PAD).max(100.0);
@@ -604,7 +625,7 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
             pal.text,
             bw - 30.0,
         );
-        env.hits.add_focusable(Hit::Back, b);
+        env.hits.add(Hit::Back, b);
         bw + 12.0
     } else {
         0.0

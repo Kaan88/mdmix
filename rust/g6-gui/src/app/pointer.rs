@@ -103,19 +103,26 @@ impl App {
 
     /// Opens a dropdown's choices under it, the one the G6 has ticked.
     pub(super) fn open_menu(&mut self, s: Setting) {
-        let Some(r) = self.hits.rect_of(Hit::Open(s)) else {
+        let Some(r) = self.open_anchor(s) else {
             return;
         };
         let shown = self.desk.shown(&self.model);
-        let now = s.current(&shown);
-        let items: Vec<MenuItem<Hit>> = s
-            .options_in(&shown)
-            .into_iter()
-            .map(|(label, v)| MenuItem::new(Hit::Set(s, v), label).checked(now == Some(v)))
-            .collect();
-        self.fx.menu = Some(Menu::new(items, r.x, r.bottom() + 2.0, false));
+        self.fx.menu = Some(crate::fx::choices(s, &shown, r, self.frosted()));
         self.menu_down = false;
         self.redraw();
+    }
+
+    /// Where what `s` opens hangs from: its control, where it stands once a scroll under way has ended (Tab may have
+    /// just brought it into view).
+    pub(super) fn open_anchor(&self, s: Setting) -> Option<Rect> {
+        let hit = Hit::Open(s);
+        let whole = self.hits.focused(Focus::Open(s))?.rect;
+        let landed = self.landed(whole);
+        if landed == whole {
+            self.hits.rect_of(hit).or(Some(whole))
+        } else {
+            Some(landed)
+        }
     }
 
     // ---- the colour picker ---------------------------------------------------------------------
@@ -123,7 +130,7 @@ impl App {
     /// Opens the toolkit's colour picker on the Lighting page's Colour row, on the colour the row shows (or a mid
     /// grey when nothing has been set from here: the G6 can't be asked).
     pub(super) fn open_picker(&mut self) {
-        let Some(anchor) = self.hits.rect_of(Hit::Open(Setting::Colour)) else {
+        let Some(anchor) = self.open_anchor(Setting::Colour) else {
             return;
         };
         let original = Setting::Colour.current(&self.desk.shown(&self.model));
@@ -386,7 +393,9 @@ impl App {
     /// count starts again, so click, Alt-Tab, back, click is not a double click.
     pub(super) fn focus_lost(&mut self) {
         self.let_go();
-        self.drop_focus();
+        self.leave_keys();
+        self.held_over.clear();
+        self.spent = None;
         self.picker_release();
         self.pressed = None;
         self.menu_down = false;
@@ -413,6 +422,9 @@ impl App {
 
     pub(super) fn pressed_at(&mut self, x: f32, y: f32) {
         let clicks = self.clicks(x, y);
+        // Whatever the press is on, also in an open list or the dialog, the keyboard is let go of: no key presses
+        // a control that shows no ring.
+        self.focus_by_pointer(None);
         if let Some(f) = &mut self.dialog {
             let out = f.press(x, y, self.mods, clicks);
             self.dialog_outcome(out);
@@ -439,23 +451,24 @@ impl App {
             let _ = w.drag_resize_window(dir);
             return;
         }
+        let at = self.hits.stop_at(x, y);
         // Orientation and travel come from the whole slider, not the part of it the view left in sight.
         if let Some((Hit::Slide(s), cut)) = self.hits.at_rect(x, y) {
             let r = self.hits.whole_slider_at(Hit::Slide(s), cut, x, y);
-            self.release_keys();
-            self.focus = Some(Focus::Slide(s));
+            self.focus_by_pointer(at);
+            self.focus = at;
             self.grab(s, r, x, y);
             return;
         }
         if let Some((Hit::Tone(s), cut)) = self.hits.at_rect(x, y) {
             let r = self.hits.whole_slider_at(Hit::Tone(s), cut, x, y);
-            self.release_keys();
-            self.focus = Some(Focus::Tone(s));
+            self.focus_by_pointer(at);
+            self.focus = at;
             self.grab_tone(s, r, x, y);
             return;
         }
-        // A press anywhere else takes the keyboard off the slider (a handle on the EQ curve is a pointer-only control).
-        self.drop_focus();
+        // A press anywhere else takes the keyboard off what had it.
+        self.focus_by_pointer(at);
         if let Some(Hit::Handle(s)) = self.hits.at(x, y) {
             self.grab_handle(s, y);
             return;
@@ -522,12 +535,6 @@ impl App {
         false
     }
 
-    pub(super) fn activate(&mut self, event_loop: &ActiveEventLoop, hit: Hit) {
-        if self.activate_hit(hit) {
-            self.close_or_hide(event_loop);
-        }
-    }
-
     /// Acts on a hit. True when it was the close button: the caller owns the event loop that ends the run.
     pub(super) fn activate_hit(&mut self, hit: Hit) -> bool {
         if !hit.acts() {
@@ -535,7 +542,7 @@ impl App {
         }
         match hit {
             Hit::Nav(page) => self.set_page(page),
-            // From a stage, the page shows the way back (the keys hand the focus over, `slider_key`).
+            // From a stage, the page shows the way back (the keys hand the focus over, `press_focus`).
             Hit::Stage(page, id) => {
                 self.set_page(page);
                 if self.page == page {

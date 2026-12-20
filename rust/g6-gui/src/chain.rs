@@ -11,7 +11,6 @@ use mdshared_ui::gfx::{Face, Painter, Rect, mix};
 use mdshared_ui::glyph;
 
 use crate::facts::{self, DASH};
-use crate::icons;
 use crate::intent::Setting;
 use crate::kit::{self, Bind, Env, Hit};
 use crate::model::{Model, Page, Strip};
@@ -165,7 +164,7 @@ pub fn playback_nodes(m: &Model) -> Vec<Node> {
             Light::Live,
             Some(Page::Playback),
         ),
-        node(&out_name, out_sub, Light::Live, Some(Page::Playback)).icon(icons::SPEAKER),
+        node(&out_name, out_sub, Light::Live, Some(Page::Playback)).icon(glyph::SPEAKER),
     ]
 }
 
@@ -227,7 +226,7 @@ pub fn mic_nodes(m: &Model) -> Vec<Node> {
         "Off".into()
     };
     vec![
-        node("Mic in", "External Mic", Light::Live, None).icon(icons::MIC),
+        node("Mic in", "External Mic", Light::Live, None).icon(glyph::MIC),
         node(
             "Mic boost",
             s.mic_boost_db.map_or(DASH.into(), |d| format!("+{d} dB")),
@@ -270,7 +269,7 @@ pub fn mic_nodes(m: &Model) -> Vec<Node> {
             Light::Live,
             Some(Page::Mixer),
         )
-        .icon(icons::MIXER),
+        .icon(glyph::MIXER),
     ]
 }
 
@@ -291,7 +290,7 @@ pub fn device_nodes(m: &Model) -> Vec<Node> {
         Some(Page::Lighting),
     )
     .sw(s.rgb_enabled, pages::lighting_bind(m))
-    .icon(icons::BULB);
+    .icon(glyph::BULB);
     vec![
         light,
         node(
@@ -620,7 +619,7 @@ fn draw_lane(
             TOGGLE_SMALL.1,
         );
         kit::widgets::switch(p, env, &pal, sw, direct_state, hit);
-        env.hits.add_focusable(hit, pill);
+        env.hits.add(hit, pill);
         env.hits.add_tip(pill, pages::DIRECT_HELP);
     }
     laid.height
@@ -700,7 +699,7 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: 
     }
     // The stage opens its page; its switch is drawn over that region and added after it, so the switch wins.
     if let Some(pg) = n.page {
-        env.hits.add_focusable(Hit::Stage(pg, id), r);
+        env.hits.add(Hit::Stage(pg, id), r);
     }
     if let Some((on, bind)) = n.switch {
         let cy = if flow == Flow::Column {
@@ -718,7 +717,7 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: 
         let hit = env.toggle_hit(on, bind);
         kit::widgets::switch(p, env, &pal, b, on, hit);
         env.hits
-            .add_focusable(hit, Rect::new(b.x - 3.0, b.y - 3.0, b.w + 6.0, b.h + 6.0));
+            .add(hit, Rect::new(b.x - 3.0, b.y - 3.0, b.w + 6.0, b.h + 6.0));
     }
 }
 

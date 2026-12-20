@@ -607,8 +607,8 @@ impl Desk {
     fn doubt_output(&self, m: &Model, s: &mut DeviceStatus, writes: &[WriteOutcome]) -> bool {
         let output_asked = self.pending.contains_key(&Setting::Output)
             || writes.iter().any(|w| w.setting == Setting::Output);
-        // Only a HID write can leave the G6 settling; a Windows mixer write does not touch it.
-        let hid = writes.iter().any(|w| !w.setting.is_mixer());
+        // Only a HID write can leave the G6 settling: a Windows mixer write does not touch it, nor one never sent.
+        let hid = writes.iter().any(|w| !w.setting.is_mixer() && !w.unsent());
         if m.have_status
             && hid
             && !output_asked
@@ -617,6 +617,12 @@ impl Desk {
             && s.output != m.status.output
         {
             s.output = None;
+            // Whose values these are is as doubtful: they answer nothing that was asked for the output shown.
+            s.sbx = None;
+            s.sbx_enabled = None;
+            s.eq_enabled = None;
+            s.eq_preamp_db = None;
+            s.eq_bands_db = None;
             return true;
         }
         false
@@ -628,10 +634,7 @@ impl Desk {
         if !per_output(s) {
             return None;
         }
-        match self.pending.get(&Setting::Output) {
-            Some(p) => output_of_val(p.val),
-            None => crate::facts::output_of(&m.status),
-        }
+        self.output_meant(m)
     }
 
     /// The output a turn shows the G6 on: the read's, or, when the read gave none, that of a switch this turn sent.
@@ -652,19 +655,23 @@ impl Desk {
     /// its requested value pending and schedules follow-up reads (`follow_up`); nothing is said until one answers.
     /// A value kept per output that is still waiting when the G6 shows the other output is dropped, unjudged.
     pub fn reconcile(&mut self, m: &mut Model, mut r: ReadResult, now: Instant) -> Option<Toast> {
+        // An output the worker has settled on is not doubted again.
         if let Ok(s) = r.status.as_mut()
             && !r.user
+            && r.outside.is_none()
             && self.doubt_output(m, s, &r.writes)
         {
             self.output_check = Some(now + SETTLE_AT[0]);
         }
-        let was = crate::facts::output_of(&m.status).filter(|_| m.conn == Conn::Connected);
+        let meant = self.output_meant(m);
+        let before = crate::facts::output_of(&m.status);
+        let was = before.filter(|_| m.conn == Conn::Connected);
         // A switch of our own still to be answered is said as that.
         let outside = r.outside.filter(|o| {
             was.is_some_and(|w| w != *o) && !self.pending.contains_key(&Setting::Output)
         });
-        if r.outside.is_some() {
-            self.leave_output(now);
+        if let Some(o) = r.outside {
+            self.leave_output(o, before);
         }
         let shown = Self::shown_on(&r);
         for w in r.writes.iter().filter(|w| w.result.is_ok()) {
@@ -702,9 +709,10 @@ impl Desk {
             self.clock_check = Some(now + SETTLE_AT[0]);
         }
         let (bad, good) = self.reconcile_rest(m, r, now);
-        // An Undo step of the output left would write its old value to the one in use now.
-        if was.is_some()
-            && crate::facts::output_of(&m.status) != was
+        // An Undo step of the output left would write its old value to the one in use now, also when the G6 was away
+        // in between.
+        if before.is_some()
+            && crate::facts::output_of(&m.status) != before
             && self.undo.is_some_and(|u| per_output(u.setting))
         {
             self.undo = None;
@@ -713,6 +721,7 @@ impl Desk {
         let bad = join_toasts(join_toasts(join_toasts(bad, follow_up), notice), muted);
         // A switch this turn failed (or the G6 contradicted) is no longer pending: what was waiting for it goes now.
         let dropped = self.drop_other_output(shown, &[]).or(dropped);
+        self.follow_meant(m, meant);
         // A loaded profile is said as a whole, once its last value is answered, not value by value.
         let good = match &self.profile {
             Some(load) => {
@@ -737,17 +746,57 @@ impl Desk {
         bad.or(dropped).or(good)
     }
 
-    /// The G6 left the output in use on its own: a value kept per output that a slider still holds, or that still
-    /// waits to be sent, was meant for the output left. It is not sent; what of it went out is settled as usual.
-    fn leave_output(&mut self, now: Instant) {
-        if let Some((s, _)) = self.flush.filter(|(s, _)| per_output(*s)) {
+    /// The G6 is on `now`, switched outside this window (`before`: the output shown until now). A value kept per output
+    /// that a slider still holds, that still waits to be sent or that a follow-up read was to settle was meant for the
+    /// output left: it is dropped, neither sent nor judged by what the other output has. One meant for `now`, or for the
+    /// output a switch on its way goes to, stays.
+    fn leave_output(&mut self, now: Output, before: Option<Output>) {
+        let coming = self
+            .pending
+            .get(&Setting::Output)
+            .and_then(|p| output_of_val(p.val));
+        let left = |s: Setting| {
+            let on = self.pending.get(&s).map_or(before, |p| p.on);
+            per_output(s) && on.is_some_and(|on| on != now && Some(on) != coming)
+        };
+        let held = self.held.map(|h| h.setting).filter(|s| left(*s));
+        let flush = self.flush.map(|(s, _)| s).filter(|s| left(*s));
+        // One whose write came back sent is said by `drop_other_output`.
+        let mut gone: Vec<Setting> = self
+            .settling
+            .keys()
+            .copied()
+            .filter(|s| left(*s) && self.pending.get(s).is_some_and(|p| !p.out))
+            .collect();
+        gone.extend(held.into_iter().chain(flush));
+        if held.is_some() {
+            self.held = None;
+        }
+        if flush.is_some() {
             self.flush = None;
+        }
+        for s in gone {
             self.pending.remove(&s);
             self.settling.remove(&s);
         }
-        if let Some(h) = self.held.filter(|h| per_output(h.setting)) {
-            self.abandon(h.setting, now);
+    }
+
+    /// The controls stood for `before`: where they stand for another output now (a switch of ours that failed or was given
+    /// up, say), what a slider of `before` still holds is let go, as [`Desk::leave_output`] does.
+    fn follow_meant(&mut self, m: &Model, before: Option<Output>) {
+        if let Some(now) = self.output_meant(m)
+            && before.is_some_and(|b| b != now)
+        {
+            self.leave_output(now, before);
         }
+    }
+
+    /// The output the window's controls stand for: that of a switch on its way, or the one in use.
+    pub fn output_meant(&self, m: &Model) -> Option<Output> {
+        self.pending.get(&Setting::Output).map_or_else(
+            || crate::facts::output_of(&m.status),
+            |p| output_of_val(p.val),
+        )
     }
 
     /// Drops, unjudged, every value kept per output that was sent on another output than the G6 shows, unless a
@@ -1116,6 +1165,7 @@ impl Desk {
     /// The G6 stayed silent past the last follow-up: drop the pending value and say so once. What the device last
     /// reported stays on screen; when it never reported one, the value that was asked for stands.
     pub fn timed_out(&mut self, m: &mut Model, now: Instant) -> Option<Toast> {
+        let meant = self.output_meant(m);
         let due: Vec<Setting> = self
             .settling
             .iter()
@@ -1136,6 +1186,7 @@ impl Desk {
                 format!("{}: the G6 hasn't confirmed the change yet.", s.label()),
             ));
         }
+        self.follow_meant(m, meant);
         let done = self.profile_progress(m);
         toast.or(done)
     }
@@ -1167,13 +1218,15 @@ fn join_toasts(first: Option<Toast>, then: Option<Toast>) -> Option<Toast> {
     }
 }
 
-/// The settings the G6 keeps for each output on its own (`g6_proto::memory`): the SBX switches and the EQ, and the
-/// EQ preset and SBX profile, which are judged against the read of the output in use.
+/// The settings the G6 keeps for each output on its own: the SBX switches and the EQ (`g6_proto::memory`), the SBX
+/// levels (`doc/protocol.md`, "Output"), and the EQ preset and SBX profile, which are judged against the read of the
+/// output in use. Whether the Smart Volume mode is one is not known.
 pub fn per_output(s: Setting) -> bool {
     matches!(
         s,
         Setting::Sbx
             | Setting::EffectOn(_)
+            | Setting::EffectLevel(_)
             | Setting::Eq
             | Setting::EqPreset
             | Setting::EqPreamp

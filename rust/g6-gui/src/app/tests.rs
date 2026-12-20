@@ -1,6 +1,10 @@
 //! Tests of `app`.
 
 use super::*;
+use crate::kit::{Saved, Side};
+
+mod keyboard;
+mod unmeant_keys;
 
 /// The toolkit's slider, given the rectangle the kit drew it in, puts the value where the thumb is drawn (half a
 /// thumb, 9 px, in from each end), so a press on the thumb keeps the value and a press elsewhere takes the value
@@ -115,6 +119,7 @@ fn only_a_last_read_back_with_a_write_unsent_may_end_the_effect() {
         mute_notice: None,
         outside: None,
         outside_mdmix: false,
+        accepted_output: None,
         switch_attempted: None,
         presence: None,
     };
@@ -130,6 +135,7 @@ fn only_a_last_read_back_with_a_write_unsent_may_end_the_effect() {
 // ---- a press the window lost ----
 
 use crate::worker::EffectRun;
+use mdshared_ui::menu::{Item as MenuItem, Menu};
 use mdshared_ui::settings::Outcome as Out;
 use std::sync::mpsc::Receiver;
 
@@ -176,15 +182,18 @@ fn read_done_routes_external_output_and_a_listed_devices_implicit_effect_error()
     app.prefs.notifications = true;
     let mut baseline = first_read(None);
     baseline.status.as_mut().unwrap().output = Some("Headphones".into());
+    baseline.accepted_output = Some(Output::Headphones);
     app.read_done(baseline);
     let mut read = first_read(None);
     read.status.as_mut().unwrap().output = Some("Speakers".into());
     read.outside = Some(Output::Speakers);
+    read.accepted_output = Some(Output::Speakers);
     app.read_done(read);
     assert!(app.notices_sent.is_empty(), "the CLI switch is quiet");
     let mut read = first_read(None);
     read.status.as_mut().unwrap().output = Some("Headphones".into());
     read.outside = Some(Output::Headphones);
+    read.accepted_output = Some(Output::Headphones);
     read.outside_mdmix = true;
     app.read_done(read);
     assert_eq!(app.notices_sent, [Notice::Output(Output::Headphones)]);
@@ -236,14 +245,14 @@ fn saved_lighting_jobs_change_the_store_and_apply_writes_the_light() {
     assert!(app.model.saved.swatches.is_empty());
     app.model.colour = Some([9, 9, 9]);
     while rx.try_recv().is_ok() {}
-    app.run_job(Job::ApplyLighting(0));
+    app.run_job(Job::ApplyLighting(Saved::of("Profile 1")));
     let sent: Vec<Cmd> = rx.try_iter().collect();
     assert!(
         sent.iter()
             .any(|c| matches!(c, Cmd::Write(w) if format!("{w:?}").contains("Colour"))),
         "{sent:?}"
     );
-    app.run_job(Job::DeleteLighting(0));
+    app.run_job(Job::DeleteLighting(Saved::of("Profile 1")));
     assert!(app.model.saved.profiles.is_empty());
     app.run_job(Job::VoiceTest);
     assert!(!app.sounding);
@@ -294,7 +303,10 @@ fn saved_lighting_errors_abort_the_change_and_never_claim_success() {
         ["Saved the lighting as Profile 1."]
     );
     STORE_FAIL.with(|f| f.borrow_mut().load = Some("denied".into()));
-    assert_eq!(job_toasts(&mut app, Job::DeleteLighting(0)), read);
+    assert_eq!(
+        job_toasts(&mut app, Job::DeleteLighting(Saved::of("Profile 1"))),
+        read
+    );
     assert_eq!(
         app.model.saved.profiles.len(),
         1,
@@ -313,7 +325,10 @@ fn saved_lighting_errors_abort_the_change_and_never_claim_success() {
         1,
         "a failed save leaves no new profile"
     );
-    assert_eq!(job_toasts(&mut app, Job::DeleteLighting(0)), written);
+    assert_eq!(
+        job_toasts(&mut app, Job::DeleteLighting(Saved::of("Profile 1"))),
+        written
+    );
     assert_eq!(
         app.model.saved.profiles.len(),
         1,
@@ -356,7 +371,7 @@ fn a_default_speed_effect_is_saved_with_its_period() {
     assert_eq!(saved.period, Some(Effect::Pulsate.default_period()));
     app.model.effect_period = Some(5.0);
     while rx.try_recv().is_ok() {}
-    app.run_job(Job::ApplyLighting(0));
+    app.run_job(Job::ApplyLighting(Saved::of("Profile 1")));
     let runs: Vec<f64> = rx
         .try_iter()
         .filter_map(|c| match c {
@@ -398,7 +413,7 @@ fn applying_a_profile_starts_its_effect_at_the_saved_period() {
             ..Default::default()
         });
     while rx.try_recv().is_ok() {}
-    app.run_job(Job::ApplyLighting(0));
+    app.run_job(Job::ApplyLighting(Saved::of("Slow")));
     let runs: Vec<f64> = rx
         .try_iter()
         .filter_map(|c| match c {
@@ -432,17 +447,21 @@ fn draw_now(app: &mut App) {
 }
 
 fn draw_scrolled(app: &mut App, scroll: f32) {
+    draw_sized(app, scroll, (1100.0, 720.0), Bitmap::new(1100, 720));
+}
+
+/// A frame `size` large into `bmp` (which may be smaller, where only the hits matter), as the window draws it.
+fn draw_sized(app: &mut App, scroll: f32, size: (f32, f32), mut bmp: Bitmap) -> Bitmap {
     let shown = app.desk.shown(&app.model);
     let pal = app.pal();
-    let mut bmp = Bitmap::new(1100, 720);
     let mut gfx = Gfx::new();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
     let input = FrameIn {
-        gear: None,
+        gear: app.gear,
         model: &shown,
         pal,
         page: app.page,
-        size: (1100.0, 720.0),
+        size,
         scroll,
         maximized: false,
         hover: None,
@@ -450,14 +469,18 @@ fn draw_scrolled(app: &mut App, scroll: f32) {
         now: Instant::now(),
         pressed: None,
         dragging: None,
-        focus: app.focus,
+        focus: app.ringed(),
         back: app.from_stage.is_some(),
         frosted: false,
         meters: &app.meters,
     };
-    app.hits = draw_frame(&mut p, &input, app.dialog.as_mut(), &mut app.fx).hits;
+    let out = draw_frame(&mut p, &input, app.dialog.as_mut(), &mut app.fx);
+    app.hits = out.hits;
+    app.max_scroll = out.max_scroll;
+    app.view = out.view;
     app.hits_fresh = true;
     app.settle_focus();
+    bmp
 }
 
 /// A press on an EQ handle never moves the band: not on the handle, not 13 px off it, and not when the preamp has
@@ -550,22 +573,19 @@ fn arrow_keys_nudge_the_focused_slider_through_the_throttle() {
     let Some(Val::Int(was)) = s.current(&shown) else {
         panic!("a read value");
     };
-    assert!(
-        !app.slider_key(Some(&K::Right), false),
-        "no focus: not ours"
-    );
+    assert!(!app.focus_key(Some(&K::Right), false), "no focus: not ours");
     app.focus = Some(Focus::Slide(s));
     app.mods.ctrl = true;
-    assert!(!app.slider_key(Some(&K::Right), false), "Ctrl is not ours");
+    assert!(!app.focus_key(Some(&K::Right), false), "Ctrl is not ours");
     app.mods.ctrl = false;
-    assert!(app.slider_key(Some(&K::Left), false));
+    assert!(app.focus_key(Some(&K::Left), false));
     let Ok(Cmd::Write(w)) = rx.try_recv() else {
         panic!("the first key writes");
     };
     assert_eq!((w.setting, w.val), (s, Val::Int(was - 1)));
     // Two more at once: they build on the value shown and wait for their time.
-    assert!(app.slider_key(Some(&K::Left), false));
-    assert!(app.slider_key(Some(&K::Left), false));
+    assert!(app.focus_key(Some(&K::Left), false));
+    assert!(app.focus_key(Some(&K::Left), false));
     assert!(rx.try_recv().is_err());
     assert_eq!(
         s.current(&app.desk.shown(&app.model)),
@@ -577,8 +597,8 @@ fn arrow_keys_nudge_the_focused_slider_through_the_throttle() {
     };
     assert_eq!(w.val, Val::Int(was - 3));
     // Escape lets the slider go, and the keys are the page's again.
-    assert!(app.slider_key(Some(&K::Escape), false));
-    assert!(!app.slider_key(Some(&K::Left), false));
+    assert!(app.focus_key(Some(&K::Escape), false));
+    assert!(!app.focus_key(Some(&K::Left), false));
 }
 
 /// Bass and Treble are focused apart from their bands' upright sliders, and their keys move in whole dB (a page
@@ -590,12 +610,7 @@ fn bass_and_treble_have_their_own_focus_and_whole_db_keys() {
     app.page = Page::Equalizer;
     draw_now(&mut app);
     let s = Setting::EqBand(1);
-    let order: Vec<Focus> = app
-        .hits
-        .focus_order()
-        .into_iter()
-        .map(|(f, _, _)| f)
-        .collect();
+    let order = order(&app);
     assert!(order.contains(&Focus::Tone(s)) && order.contains(&Focus::Slide(s)));
     assert!(order.contains(&Focus::Tone(Setting::EqBand(8))));
     let cur = |app: &App| match s.current(&app.desk.shown(&app.model)) {
@@ -604,19 +619,19 @@ fn bass_and_treble_have_their_own_focus_and_whole_db_keys() {
     };
     let was = cur(&app);
     app.focus = Some(Focus::Tone(s));
-    assert!(app.slider_key(Some(&K::Right), false));
+    assert!(app.focus_key(Some(&K::Right), false));
     let Ok(Cmd::Write(w)) = rx.try_recv() else {
         panic!("the key writes");
     };
     assert_eq!(w.setting, s);
     assert_eq!(cur(&app), (was + 10).min(120));
     let before = cur(&app);
-    assert!(app.slider_key(Some(&K::PageDown), false));
+    assert!(app.focus_key(Some(&K::PageDown), false));
     assert_eq!(cur(&app), (before - 20).max(-120));
     app.drop_focus();
     let before = cur(&app);
     app.focus = Some(Focus::Slide(s));
-    assert!(app.slider_key(Some(&K::Left), false));
+    assert!(app.focus_key(Some(&K::Left), false));
     assert_eq!(cur(&app), (before - 5).max(-120));
 }
 
@@ -681,8 +696,150 @@ fn first_read(light: Option<bool>) -> ReadResult {
         mute_notice: None,
         outside: None,
         outside_mdmix: false,
+        accepted_output: None,
         switch_attempted: None,
         presence: None,
+    }
+}
+
+struct NoticeG6 {
+    output: g6_proto::model::Output,
+    listing: crate::worker::PresenceSample,
+    late: bool,
+    cli_target: Option<g6_proto::model::Output>,
+}
+
+impl crate::worker::Device for NoticeG6 {
+    fn send(
+        &mut self,
+        w: &crate::worker::Write,
+        _: &[g6_proto::wire::HidReport],
+    ) -> Result<(), String> {
+        if let intent::Target::Hid(g6_proto::plan::Action::SetOutput(to)) = &w.target
+            && !self.late
+        {
+            self.output = *to;
+        }
+        Ok(())
+    }
+    fn os_write(&mut self, _: &crate::worker::Write, _: &intent::OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<g6_proto::status::DeviceStatus, String> {
+        if self.listing.state == crate::worker::Presence::Absent {
+            return Err("not listed".into());
+        }
+        let mut status = crate::sample::live_status();
+        status.output = Some(self.output.name().into());
+        Ok(status)
+    }
+    fn read_presence(&self) -> Option<crate::worker::PresenceSample> {
+        Some(self.listing)
+    }
+    fn output_now(&mut self) -> Option<g6_proto::model::Output> {
+        Some(self.output)
+    }
+    fn found_on(&mut self, output: g6_proto::model::Output) -> bool {
+        self.cli_target != Some(output)
+    }
+    fn mixer(&mut self) -> Option<crate::model::MixerView> {
+        None
+    }
+    fn frame(&mut self, _: &[g6_proto::wire::HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_frames(&mut self) {}
+}
+
+#[test]
+fn worker_reads_drive_hidden_notices_only_for_external_output_changes() {
+    use crate::notices::Notice;
+    use crate::watch::Known;
+    use crate::worker::{Presence, PresenceSample, Queue, Write, serve_parts_seen};
+    use g6_proto::model::Output::{Headphones, Speakers};
+    use g6_proto::plan::Action;
+
+    for case in [
+        "jack",
+        "cli",
+        "own",
+        "late and replug",
+        "confirmed before write",
+    ] {
+        let (mut app, _rx) = test_app();
+        app.model.os = crate::os::Os::WINDOWS;
+        app.prefs.notifications = true;
+        app.hidden = true;
+        let at = Instant::now();
+        let mut g6 = NoticeG6 {
+            output: Speakers,
+            listing: PresenceSample {
+                state: Presence::Listed,
+                at,
+            },
+            late: case == "late and replug",
+            cli_target: (case == "cli").then_some(Headphones),
+        };
+        let mut known = Known::default();
+        let mut turn = |g6: &mut NoticeG6, known: &mut Known, cmd| {
+            let mut q = Queue::default();
+            q.add(cmd);
+            serve_parts_seen(g6, q, known, &mut |r| app.read_done(r));
+        };
+        let read = || Cmd::Read { user: false };
+        turn(&mut g6, &mut known, read());
+        if matches!(case, "own" | "late and replug") {
+            turn(
+                &mut g6,
+                &mut known,
+                Cmd::Write(Write {
+                    setting: Setting::Output,
+                    val: Val::Int(1),
+                    target: intent::Target::Hid(Action::SetOutput(Headphones)),
+                    on: None,
+                }),
+            );
+        }
+        if case == "late and replug" {
+            // A future stamp makes the recent-write window deterministic on slow test runners.
+            known.sent(at + Duration::from_secs(60));
+            g6.output = Headphones;
+            turn(&mut g6, &mut known, read()); // unsettled answer must not consume the attempted target
+            g6.output = Speakers;
+            turn(&mut g6, &mut known, read());
+            known.sent(at - Duration::from_secs(2));
+            g6.output = Headphones;
+            turn(&mut g6, &mut known, read()); // accepted late confirmation
+            known.sent(at + Duration::from_secs(60));
+            g6.listing.state = Presence::Absent;
+            turn(&mut g6, &mut known, read());
+            g6.listing.state = Presence::Listed;
+            g6.listing.at += crate::worker::PRESENCE_GAP;
+        } else {
+            g6.output = Headphones;
+        }
+        if case == "confirmed before write" {
+            known.sent(at + Duration::from_secs(60));
+            turn(
+                &mut g6,
+                &mut known,
+                Cmd::Write(Write {
+                    setting: Setting::Eq,
+                    val: Val::On(true),
+                    target: intent::Target::Hid(Action::Eq(true)),
+                    on: Some(Speakers),
+                }),
+            );
+        }
+        turn(&mut g6, &mut known, read());
+        g6.listing.at += crate::worker::PRESENCE_GAP;
+        turn(&mut g6, &mut known, read());
+        let expected = if matches!(case, "jack" | "confirmed before write") {
+            vec![Notice::Output(Headphones)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(app.notices_sent, expected, "{case}");
     }
 }
 
@@ -797,16 +954,31 @@ fn chain_app() -> (App, Receiver<Cmd>) {
     (app, rx)
 }
 
-/// Tab goes through the chain's stages, their switches and the Direct mode pill in drawing order, each once, and
-/// round again; Shift+Tab goes the other way. (The sample has no live sidebar slider; where there is one it
-/// comes last, as the sliders' own order test checks.)
+/// What Tab goes through from nowhere.
+fn order(app: &App) -> Vec<Focus> {
+    app.hits.tab_order(None).iter().map(|s| s.focus).collect()
+}
+
+/// Tab goes through the sidebar, then the chain's stages, their switches and the Direct mode pill in drawing order,
+/// each once, then the Settings button, and round again; Shift+Tab goes the other way.
 #[test]
 fn tab_goes_through_the_chain_in_drawing_order_and_back() {
     let (mut app, _rx) = chain_app();
-    let order: Vec<Focus> = app.hits.focus_order().iter().map(|(f, _, _)| *f).collect();
-    assert!(matches!(order[0], Focus::Stage(..)), "{order:?}");
+    let order = order(&app);
+    assert_eq!(order[0], Focus::Side(Side::Output), "{order:?}");
+    let nav = order
+        .iter()
+        .position(|f| *f == Focus::Nav(Page::Chain))
+        .unwrap();
     assert!(
-        matches!(order.last(), Some(Focus::Stage(Page::Profiles, _))),
+        matches!(order[nav + 1], Focus::Stage(..)),
+        "the page comes after the pages' list: {order:?}"
+    );
+    assert!(
+        matches!(
+            order[order.len() - 2..],
+            [Focus::Stage(Page::Profiles, _), Focus::Settings]
+        ),
         "{order:?}"
     );
     for want in [
@@ -836,8 +1008,8 @@ fn tab_goes_through_the_chain_in_drawing_order_and_back() {
     assert!(app.focus_next(true));
     assert_eq!(app.focus, Some(order[order.len() - 2]));
     // The Tab key itself takes the same path.
-    app.focus = None;
-    assert!(app.slider_key(Some(&keys::KeyName::Tab), false));
+    (app.focus, app.place) = (None, None);
+    assert!(app.focus_key(Some(&keys::KeyName::Tab), false));
     assert_eq!(app.focus, Some(order[0]));
 }
 
@@ -848,7 +1020,7 @@ fn enter_and_space_on_a_switch_write_what_a_click_writes() {
     use keys::KeyName as K;
     for key in [K::Enter, K::Space] {
         let (mut clicked, crx) = chain_app();
-        let (hit, r) = clicked
+        let Stop { hit, rect: r, .. } = clicked
             .hits
             .focused(Focus::Switch(Setting::Sbx))
             .expect("the SBX switch");
@@ -862,7 +1034,7 @@ fn enter_and_space_on_a_switch_write_what_a_click_writes() {
 
         let (mut keyed, krx) = chain_app();
         keyed.focus = Some(Focus::Switch(Setting::Sbx));
-        assert!(keyed.slider_key(Some(&key), false));
+        assert!(keyed.focus_key(Some(&key), false));
         let Ok(Cmd::Write(by_key)) = krx.try_recv() else {
             panic!("{key:?} writes");
         };
@@ -878,8 +1050,8 @@ fn enter_and_space_on_a_switch_write_what_a_click_writes() {
         );
         // Drawn again, the switch's hit asks for the other value, and the focus still names it.
         draw_now(&mut keyed);
-        let (again, _) = keyed.hits.focused(Focus::Switch(Setting::Sbx)).unwrap();
-        assert_ne!(again, hit);
+        let again = keyed.hits.focused(Focus::Switch(Setting::Sbx)).unwrap();
+        assert_ne!(again.hit, hit);
         assert_eq!(keyed.focus, Some(Focus::Switch(Setting::Sbx)));
     }
 }
@@ -892,19 +1064,20 @@ fn opening_a_page_from_a_stage_and_going_back_hand_the_focus_over() {
     let (mut app, rx) = chain_app();
     let stage = Focus::Stage(Page::Sbx, 2);
     app.focus = Some(stage);
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     assert_eq!(app.page, Page::Sbx);
     assert_eq!(app.focus, Some(Focus::Back));
     draw_now(&mut app);
-    let (hit, _) = app.hits.focused(Focus::Back).expect("the back button");
-    assert_eq!(hit, Hit::Back);
-    assert_eq!(
-        app.hits.focus_order()[0].0,
-        Focus::Back,
-        "first in the Tab order"
+    let back = app.hits.focused(Focus::Back).expect("the back button");
+    assert_eq!(back.hit, Hit::Back);
+    assert!(
+        order(&app)
+            .windows(2)
+            .any(|w| w == [Focus::Nav(Page::Sbx), Focus::Back]),
+        "the page's first stop"
     );
     assert_eq!(app.focus, Some(Focus::Back));
-    assert!(app.slider_key(Some(&K::Space), false));
+    assert!(app.focus_key(Some(&K::Space), false));
     assert_eq!(app.page, Page::Chain);
     assert_eq!(app.focus, Some(stage));
     draw_now(&mut app);
@@ -916,7 +1089,7 @@ fn opening_a_page_from_a_stage_and_going_back_hand_the_focus_over() {
     assert!(rx.try_recv().is_err(), "nothing written");
 
     // By the pointer the page opens with no focus (the click test below).
-    let (_, r) = app.hits.focused(stage).unwrap();
+    let r = app.hits.focused(stage).unwrap().rect;
     let (x, y) = (r.x + 8.0, r.y + 8.0);
     app.pressed_at(x, y);
     app.released_at(x, y);
@@ -939,18 +1112,10 @@ fn the_focus_leaves_a_gated_switch() {
     draw_now(&mut app);
     assert_eq!(app.focus, None, "dropped by the frame that drew it inert");
     app.focus = Some(Focus::Switch(Setting::Eq));
-    assert!(
-        !app.slider_key(Some(&K::Enter), false),
-        "gated: not pressed"
-    );
+    assert!(!app.focus_key(Some(&K::Enter), false), "gated: not pressed");
     assert_eq!(app.focus, None);
     assert!(app.hits.focused(Focus::Switch(Setting::Eq)).is_none());
-    assert!(
-        app.hits
-            .focus_order()
-            .iter()
-            .all(|(f, _, _)| !matches!(f, Focus::Switch(_)))
-    );
+    assert!(order(&app).iter().all(|f| !matches!(f, Focus::Switch(_))));
     app.focus = Some(Focus::Switch(Setting::Eq));
     draw_now(&mut app);
     assert_eq!(app.focus, None, "dropped after the frame too");
@@ -959,7 +1124,7 @@ fn the_focus_leaves_a_gated_switch() {
     assert_eq!(app.focus, Some(Focus::Stage(Page::Sbx, 2)));
     assert!(rx.try_recv().is_err());
     // Escape lets a button go, as it lets a slider go.
-    assert!(app.slider_key(Some(&K::Escape), false));
+    assert!(app.focus_key(Some(&K::Escape), false));
     assert_eq!(app.focus, None);
 }
 
@@ -970,12 +1135,12 @@ fn held_enter_or_space_presses_a_button_once() {
     use keys::KeyName as K;
     let (mut app, rx) = chain_app();
     app.focus = Some(Focus::Switch(Setting::Sbx));
-    assert!(app.slider_key(Some(&K::Space), false));
+    assert!(app.focus_key(Some(&K::Space), false));
     assert!(matches!(rx.try_recv(), Ok(Cmd::Write(_))));
     for _ in 0..5 {
         draw_now(&mut app);
         assert!(
-            app.slider_key(Some(&K::Space), true),
+            app.focus_key(Some(&K::Space), true),
             "the repeat is swallowed"
         );
     }
@@ -983,10 +1148,10 @@ fn held_enter_or_space_presses_a_button_once() {
 
     let (mut app, _rx) = chain_app();
     app.focus = Some(Focus::Stage(Page::Sbx, 2));
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     for _ in 0..5 {
         draw_now(&mut app);
-        assert!(app.slider_key(Some(&K::Enter), true));
+        assert!(app.focus_key(Some(&K::Enter), true));
     }
     assert_eq!((app.page, app.focus), (Page::Sbx, Some(Focus::Back)));
 }
@@ -999,10 +1164,10 @@ fn keys_before_the_next_frame_keep_the_hand_over() {
     let (mut app, rx) = chain_app();
     let stage = Focus::Stage(Page::Sbx, 2);
     app.focus = Some(stage);
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     assert_eq!(app.focus, Some(Focus::Back));
     assert!(
-        app.slider_key(Some(&K::Tab), false),
+        app.focus_key(Some(&K::Tab), false),
         "Tab waits for the page"
     );
     assert_eq!(
@@ -1010,15 +1175,15 @@ fn keys_before_the_next_frame_keep_the_hand_over() {
         Some(Focus::Back),
         "not walked through the chain's order"
     );
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     assert_eq!((app.page, app.focus), (Page::Chain, Some(stage)));
     // Stale hits: a switch focused now is neither pressed nor dropped; the frame then makes it live.
     app.focus = Some(Focus::Switch(Setting::Sbx));
-    assert!(app.slider_key(Some(&K::Space), false));
+    assert!(app.focus_key(Some(&K::Space), false));
     assert!(rx.try_recv().is_err());
     assert_eq!(app.focus, Some(Focus::Switch(Setting::Sbx)));
     draw_now(&mut app);
-    assert!(app.slider_key(Some(&K::Space), false));
+    assert!(app.focus_key(Some(&K::Space), false));
     assert!(matches!(rx.try_recv(), Ok(Cmd::Write(_))));
 }
 
@@ -1032,13 +1197,13 @@ fn a_keyed_switch_writes_the_opposite_of_what_is_shown_now() {
     let Some(Val::On(was)) = Setting::Eq.current(&app.desk.shown(&app.model)) else {
         panic!("read");
     };
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     let Ok(Cmd::Write(w)) = rx.try_recv() else {
         panic!("a write")
     };
     assert_eq!((w.setting, w.val), (Setting::Eq, Val::On(!was)));
     // No frame in between: the second press flips what is shown now (the pending value), back to `was`.
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     assert_eq!(
         Setting::Eq.current(&app.desk.shown(&app.model)),
         Some(Val::On(was))
@@ -1052,27 +1217,27 @@ fn a_click_opens_a_stage_without_focus_and_tab_starts_at_the_back_button() {
     use keys::KeyName as K;
     let (mut app, _rx) = chain_app();
     let stage = Focus::Stage(Page::Sbx, 2);
-    let (_, r) = app.hits.focused(stage).unwrap();
+    let r = app.hits.focused(stage).unwrap().rect;
     app.pressed_at(r.x + 8.0, r.y + 8.0);
     app.released_at(r.x + 8.0, r.y + 8.0);
     assert_eq!((app.page, app.focus), (Page::Sbx, None));
     assert!(
-        !app.slider_key(Some(&K::Space), false),
+        !app.focus_key(Some(&K::Space), false),
         "no hidden focus to press"
     );
     assert_eq!(app.page, Page::Sbx);
     draw_now(&mut app);
-    assert!(app.slider_key(Some(&K::Tab), false));
+    assert!(app.focus_key(Some(&K::Tab), false));
     assert_eq!(app.focus, Some(Focus::Back));
     // By the pointer, back leaves no focus.
-    let (_, b) = app.hits.focused(Focus::Back).unwrap();
+    let b = app.hits.focused(Focus::Back).unwrap().rect;
     app.pressed_at(b.cx(), b.cy());
     app.released_at(b.cx(), b.cy());
     assert_eq!((app.page, app.focus), (Page::Chain, None));
     // By the keyboard, the page opens with the focus on the back button.
     draw_now(&mut app);
     app.focus = Some(stage);
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     assert_eq!((app.page, app.focus), (Page::Sbx, Some(Focus::Back)));
 }
 
@@ -1173,6 +1338,216 @@ fn a_dropdown_chooses_only_for_a_press_that_began_on_its_list() {
     assert!(rx.try_recv().is_err() && app.desk.pending.is_empty());
 }
 
+/// A dropdown's list is frosted when the window's backdrop is really there, and follows the setting at the next
+/// opening: not with the backdrop off, not where the system can't show one or refuses it.
+#[test]
+fn a_dropdown_list_is_frosted_only_with_a_backdrop_in_effect() {
+    struct Sys {
+        available: bool,
+        takes: bool,
+    }
+    impl frost::System for Sys {
+        fn available(&mut self) -> bool {
+            self.available
+        }
+        fn set(&mut self, _: Backdrop) -> bool {
+            self.takes
+        }
+    }
+    let (mut app, _rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    app.page = Page::Equalizer;
+    draw_now(&mut app);
+    let s = Setting::EqPreset;
+    assert!(app.hits.rect_of(Hit::Open(s)).is_some());
+    let mut opened = |want, available, takes| {
+        app.frost = Frost::default();
+        let pal = app.pal();
+        app.frost
+            .sync(want, true, &pal, &mut Sys { available, takes });
+        app.open_menu(s);
+        app.fx.menu.take().expect("a list").look().glass
+    };
+    for want in [Backdrop::Mica, Backdrop::Acrylic] {
+        let glass = opened(want, true, true).expect("frosted");
+        assert!(glass != mdshared_ui::menu::Glass::DEFAULT, "fill only");
+        assert!(opened(want, false, true).is_none(), "no such system");
+        assert!(opened(want, true, false).is_none(), "refused");
+    }
+    assert!(opened(Backdrop::Off, true, true).is_none());
+}
+
+/// What a read brings is blurred anew under an open frosted list; a frame without news is not.
+#[test]
+fn a_read_renews_the_blur_under_an_open_list() {
+    let (mut app, _rx) = test_app();
+    app.fx.menu = Some(crate::fx::choices(
+        Setting::DacFilter,
+        &app.model,
+        Rect::new(300.0, 200.0, 200.0, 28.0),
+        true,
+    ));
+    let taken = |app: &App| app.fx.menu.as_ref().expect("a list").glass_taken();
+    draw_now(&mut app);
+    draw_now(&mut app);
+    assert_eq!(taken(&app), 1);
+    app.read_done(first_read(Some(true)));
+    draw_now(&mut app);
+    assert_eq!(taken(&app), 2);
+}
+
+/// Quitting in good time is heard by whoever waits: nothing was asked for, so nothing is started again, and the window's
+/// worker is told to leave. Once: a second ending changes nothing.
+#[test]
+fn quitting_with_nobody_waiting_starts_nothing() {
+    let (mut app, rx) = test_app();
+    app.tear_down();
+    assert_eq!(app.start_again, None);
+    assert!(matches!(
+        rx.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+    assert!(app.device_idle);
+    app.asked.fetch_add(1, SeqCst);
+    app.tear_down();
+    assert_eq!(app.start_again, None);
+}
+
+/// A start that ended because this copy was there, and whose window this copy never came to show, is made up for: the
+/// app is started again as this one ends. One whose window was shown is not.
+#[test]
+fn a_start_accepted_just_before_quitting_is_started_again() {
+    let (mut app, _rx) = test_app();
+    app.asked.fetch_add(1, SeqCst);
+    app.tear_down();
+    assert_eq!(app.start_again, Some(false));
+    let (mut app, _rx) = test_app();
+    app.asked.fetch_add(1, SeqCst);
+    app.answered += 1;
+    app.tear_down();
+    assert_eq!(app.start_again, None);
+}
+
+/// A window that could not be made again ends the loop, and the worker is stopped all the same: a running effect's
+/// colour is put back.
+#[test]
+fn a_failed_window_still_stops_the_worker() {
+    let (mut app, rx) = test_app();
+    app.failed = true;
+    app.loop_ended();
+    assert!(matches!(
+        rx.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+}
+
+/// Each loss of the icon has the whole grace period, also one just after the icon came: the wake set for the start finds
+/// time left and is set again.
+#[test]
+fn every_loss_of_the_icon_has_the_whole_grace_period() {
+    use mdshared_ui::tray::Presence;
+    let (mut app, _rx) = test_app();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    app.start_grace(start);
+    app.icon_seen(Presence::Shown, true, at(500));
+    app.icon_seen(Presence::Hidden, true, at(4800));
+    assert!(
+        !app.grace_over(at(5000), true, false),
+        "0.2 s after it went"
+    );
+    assert!(app.tray_grace, "and another wake is set");
+    app.icon_seen(Presence::Hidden, true, at(6000));
+    assert!(app.grace_over(at(9800), true, false), "still gone");
+    // One never taken shows the window at the end of the first; one that is there doesn't.
+    app.start_grace(at(20_000));
+    assert!(app.grace_over(at(25_000), true, false));
+    app.start_grace(at(30_000));
+    app.icon_seen(Presence::Shown, true, at(31_000));
+    assert!(!app.grace_over(at(35_000), true, true));
+    // A window on screen has no use for it.
+    app.icon_seen(Presence::Hidden, false, at(40_000));
+    assert!(app.grace_until.is_none());
+}
+
+/// The start at sign-in row follows the last click: an answer that was asked for before it changes nothing, whenever it
+/// comes, except that a failure is said.
+#[test]
+fn a_late_answer_does_not_undo_a_fresh_click() {
+    use crate::autostart::{Answer, State};
+    let (mut app, _rx) = test_app();
+    app.model.os = crate::os::Os::WINDOWS;
+    app.open_dialog(3);
+    let before = app.autostart_clicks;
+    app.apply_setting(dialog::AUTOSTART, &Value::Choice(1));
+    assert_eq!(app.model.autostart, State::Ours);
+    assert!(app.prefs.tray, "the icon goes on with it");
+    app.autostart_answer(
+        before,
+        Answer {
+            set: None,
+            state: State::Off,
+        },
+    );
+    assert_eq!(
+        app.model.autostart,
+        State::Ours,
+        "asked for before the click"
+    );
+    // The click's own answer counts, also when the system refused.
+    app.autostart_answer(
+        app.autostart_clicks,
+        Answer {
+            set: Some((true, Err("refused".into()))),
+            state: State::Disabled,
+        },
+    );
+    assert_eq!(app.model.autostart, State::Disabled);
+    assert!(app.fx.toasts.current().any(|(_, t)| t.text == "refused"));
+}
+
+/// The entry is asked for when Settings opens, and only where its row is.
+#[test]
+fn settings_asks_for_the_sign_in_entry_only_where_it_shows_it() {
+    use crate::autostart::State;
+    for (row, after) in [(true, State::Off), (false, State::Disabled)] {
+        let (mut app, _rx) = test_app();
+        app.model.os.autostart = row;
+        app.model.autostart = State::Disabled;
+        app.open_dialog(0);
+        assert_eq!(app.model.autostart, after);
+    }
+}
+
+/// A start asks for longer than the copy before it can take to quit: the worker's wait while playback is still to be
+/// unmuted, then the icon's thread, with a good second over for the rest.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_start_outwaits_the_longest_quit() {
+    let quit = crate::worker::STOP_MUTED + g6_osaudio::desktop::TRAY_STOP;
+    assert!(CLAIM_WAIT >= quit + Duration::from_millis(1500));
+}
+
+/// Windows: a start made while the first copy quits, which shows and publishes no window any more, waits for it and is
+/// then the first; one that never goes is given up on.
+#[cfg(windows)]
+#[test]
+fn a_start_waits_for_a_copy_that_quits() {
+    use mdshared_app::single_mutex::{Instance, acquire};
+    let id = format!("g6-gui-test-{}", std::process::id());
+    let Instance::First(first) = acquire(&id) else {
+        panic!("a name of this test's own");
+    };
+    assert!(claim_with(&id, Duration::from_millis(300)).is_none());
+    let quits = std::thread::spawn(move || {
+        // Longer than the worker's wait, its own bound on quitting.
+        std::thread::sleep(Duration::from_millis(1500));
+        drop(first);
+    });
+    assert!(claim_with(&id, CLAIM_WAIT).is_some());
+    quits.join().expect("quit");
+}
+
 /// Hidden into the tray, a window is not on screen and the meter stops polling, unless the Music effect follows the
 /// level; shown again, it is back on screen.
 #[test]
@@ -1231,29 +1606,214 @@ fn without_an_icon_the_window_never_hides() {
     assert!(super::tray::grace_shows(true, app.icon_shown()));
 }
 
-/// The macOS and Linux one-copy lock: a second claim on the same folder is refused while the first is held, and
-/// taken once it is let go.
+/// A folder of one test's own for the locks, and the id used in it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn lock_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("g6-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// A start as `run` makes it, with its locks in `dir` (the old versions' in `dir/data`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn start_in(
+    dir: &std::path::Path,
+    tray: bool,
+    args: &[&str],
+    wait: std::time::Duration,
+) -> Result<OneCopy, ()> {
+    let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+    claim_with(
+        || mdshared_app::single_local::acquire_in(dir, "g6-test"),
+        || match old_lock(&dir.join("data")) {
+            Ok(f) => Ok(Some(f)),
+            Err(None) => Err(()),
+            Err(Some(_)) => Ok(None),
+        },
+        tray,
+        &args,
+        wait,
+    )
+}
+
+/// macOS and Linux: a second start hands what it has to the first copy and ends, one with `--tray` says only that it
+/// is one in the background, and the lock is free again when the first copy is gone.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn the_instance_lock_admits_one_copy_at_a_time() {
-    let dir = std::env::temp_dir().join(format!("g6-gui-lock-test-{}", std::process::id()));
-    let first = instance_lock(&dir)
-        .expect("the first copy")
-        .expect("a lock");
-    assert!(instance_lock(&dir).is_err(), "a second copy is refused");
-    drop(first);
-    let again = instance_lock(&dir).expect("free again").expect("a lock");
-    drop(again);
+fn a_second_start_asks_the_first_for_its_window_and_ends() {
+    use std::time::Duration;
+    let dir = lock_dir("single");
+    let wait = Duration::from_secs(5);
+    let mut first = start_in(&dir, false, &[], wait).expect("runs");
+    let (woken, wakes) = std::sync::mpsc::channel();
+    let handovers = first
+        .guard
+        .as_mut()
+        .expect("a lock")
+        .listen(move || {
+            let _ = woken.send(());
+        })
+        .expect("listens");
+    assert!(
+        start_in(&dir, true, &["--x=1"], wait).is_err(),
+        "at sign-in"
+    );
+    assert!(wakes.recv_timeout(wait).is_ok());
+    assert_eq!(handovers.try_iter().last(), Some(vec![BACKGROUND.into()]));
+    assert!(start_in(&dir, false, &["--x=1"], wait).is_err());
+    assert!(wakes.recv_timeout(wait).is_ok(), "the first is asked");
+    assert_eq!(handovers.try_iter().last(), Some(vec!["--x=1".into()]));
+    first.let_go(true);
+    assert!(start_in(&dir, true, &[], wait).is_ok_and(|c| c.guard.is_some() && c._old.is_some()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A lock that can't be made (the data folder is a file) is not "another copy": the start runs, with the reason.
+/// A start made while the first copy is on its way out (it answers nobody any more) waits for its lock and runs, one in
+/// the background too.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn an_instance_lock_that_cannot_be_made_says_why() {
-    let file = std::env::temp_dir().join(format!("g6-gui-lock-file-{}", std::process::id()));
+fn a_start_while_the_first_copy_quits_runs_after_it() {
+    use std::time::Duration;
+    let wait = Duration::from_secs(5);
+    for tray in [false, true] {
+        let dir = lock_dir(if tray { "quitting-tray" } else { "quitting" });
+        let mut first = start_in(&dir, false, &[], wait).expect("runs");
+        // As `tear_down` does: the receiver goes first, the lock when the device worker is done.
+        drop(first.guard.as_mut().expect("a lock").listen(|| {}));
+        let quits = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            first.let_go(true);
+        });
+        assert!(start_in(&dir, tray, &[], wait).is_ok_and(|c| c.guard.is_some()));
+        quits.join().expect("quit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// What second starts handed over, at the window: one that isn't in the background shows it, and quitting takes the ones
+/// nobody came to: the app is started again for them, hidden if all were in the background.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn second_starts_are_answered_or_made_up_for() {
+    let app_with = |starts: &[&[&str]]| {
+        let (mut app, _) = test_app();
+        app.hidden = true;
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        for args in starts {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            tx.send(args).expect("room");
+            app.asked.fetch_add(1, SeqCst);
+        }
+        app.handovers = Some(rx);
+        (app, tx)
+    };
+    let (mut app, tx) = app_with(&[&[BACKGROUND]]);
+    app.second_starts();
+    assert!(app.hidden, "in the background: nothing shows");
+    tx.send(vec![]).expect("room");
+    app.asked.fetch_add(1, SeqCst);
+    app.second_starts();
+    assert!(!app.hidden);
+    app.tear_down();
+    assert_eq!(app.start_again, None, "all answered");
+    assert!(tx.send(vec![]).is_err(), "and refused from then on");
+    for (starts, again) in [
+        (&[&[BACKGROUND][..]][..], Some(true)),
+        (&[&[BACKGROUND][..], &[][..]][..], Some(false)),
+        (&[&["--activation-token=t"][..]][..], Some(false)),
+    ] {
+        let (mut app, _tx) = app_with(starts);
+        app.tear_down();
+        assert_eq!(app.start_again, again, "{starts:?}");
+        assert!(app.handovers.is_none() && app.device_idle);
+    }
+}
+
+/// Linux: a window that was let go had the focus taken with it, though winit doesn't say so, and a token that no window
+/// was made with is not kept for a later one.
+#[cfg(target_os = "linux")]
+#[test]
+fn nothing_of_a_window_let_go_is_kept_for_the_next() {
+    let (mut app, _rx) = test_app();
+    assert!(app.focused);
+    app.let_window_go();
+    assert!(!app.focused);
+    app.activation = Some("kwin-1".into());
+    app.window_shown();
+    assert_eq!(app.activation, None);
+}
+
+/// A first copy that never answers, or whose device worker never ended: the start gives up after its wait.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_start_gives_up_on_a_first_copy_that_does_not_answer() {
+    use std::time::Duration;
+    let dir = lock_dir("hung");
+    let first = start_in(&dir, false, &[], Duration::from_secs(5)).expect("runs");
+    // It never listens.
+    let asked = std::time::Instant::now();
+    assert!(start_in(&dir, false, &[], Duration::from_millis(600)).is_err());
+    let took = asked.elapsed();
+    assert!(took >= Duration::from_millis(600) && took < Duration::from_secs(4));
+    first.let_go(false);
+    assert!(
+        start_in(&dir, true, &[], Duration::ZERO).is_err(),
+        "a lock not let go stays with the process"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A copy of 0.7.0 holds only its lock file: a start beside it ends, and takes that file too once it is free, so an
+/// old copy started later ends.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_older_copy_and_this_one_do_not_run_side_by_side() {
+    use std::time::Duration;
+    let dir = lock_dir("older");
+    let wait = Duration::from_millis(200);
+    let old = old_lock(&dir.join("data")).expect("0.7.0 runs");
+    assert!(start_in(&dir, false, &[], wait).is_err());
+    assert!(start_in(&dir, true, &[], wait).is_err());
+    // One that quits just then is waited for.
+    let quits = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(old);
+    });
+    let _this = start_in(&dir, false, &[], Duration::from_secs(5)).expect("runs");
+    quits.join().expect("quit");
+    assert!(
+        matches!(old_lock(&dir.join("data")), Err(None)),
+        "0.7.0 would end"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Locks that can't be made (a file where their folder should be) are not "another copy": the start runs.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn locks_that_cannot_be_made_let_the_start_run() {
+    let file = std::env::temp_dir().join(format!("g6-single-file-{}", std::process::id()));
     std::fs::write(&file, b"").expect("a file");
-    let got = instance_lock(&file);
+    let got = start_in(&file, false, &[], std::time::Duration::ZERO);
+    assert!(matches!(old_lock(&file), Err(Some(why)) if !why.is_empty()));
     let _ = std::fs::remove_file(&file);
-    assert!(matches!(&got, Ok(Err(why)) if !why.is_empty()), "{got:?}");
+    assert!(got.is_ok_and(|c| c.guard.is_none() && c._old.is_none()));
+}
+
+/// Linux: the launcher's activation token comes out of what a second start hands over; anything else is left.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_starts_activation_token_is_read() {
+    let read = |a: &[&str]| activation_token(&a.iter().map(Into::into).collect::<Vec<_>>());
+    assert_eq!(read(&["--activation-token=kwin-1"]), Some("kwin-1".into()));
+    for none in [
+        &[][..],
+        &["--activation-token="],
+        &["--activation-token=a\nb"],
+        &["kwin-1"],
+    ] {
+        assert_eq!(read(none), None, "{none:?}");
+    }
 }
 
 // ---- the colour picker's writes ----
@@ -1498,7 +2058,7 @@ fn deleting_a_profile_gone_from_the_file_says_so() {
             ..Default::default()
         });
     STORE_FAIL.with(|f| f.borrow_mut().file = Some(Default::default()));
-    let toasts = job_toasts(&mut app, Job::DeleteLighting(0));
+    let toasts = job_toasts(&mut app, Job::DeleteLighting(Saved::of("Old")));
     STORE_FAIL.with(|f| *f.borrow_mut() = StoreFail::default());
     assert_eq!(toasts, ["Old is no longer saved."]);
     assert!(app.model.saved.profiles.is_empty());
@@ -1769,9 +2329,9 @@ fn the_profile_buttons_are_reached_by_tab_and_refuse_without_the_g6() {
     draw_now(&mut app);
     let order: Vec<Hit> = app
         .hits
-        .focus_order()
+        .tab_order(None)
         .into_iter()
-        .map(|(_, h, _)| h)
+        .map(|s| s.hit)
         .collect();
     for f in intent::ProfileFile::ALL {
         let hit = Hit::Run(Job::Profile(f));
@@ -1781,7 +2341,7 @@ fn the_profile_buttons_are_reached_by_tab_and_refuse_without_the_g6() {
     // says so), and nothing is written.
     app.focus = Some(Focus::Run(Job::Profile(intent::ProfileFile::Save)));
     app.fx = Fx::still();
-    assert!(app.slider_key(Some(&keys::KeyName::Enter), false));
+    assert!(app.focus_key(Some(&keys::KeyName::Enter), false));
     assert!(!toasts(&app).is_empty(), "the press is answered");
     app.model.conn = Conn::Away("No G6 could be found.".into());
     app.fx = Fx::still();
@@ -1820,13 +2380,11 @@ fn a_switch_outside_the_window_takes_an_eq_slider_out_of_the_hand() {
         let r = app.hits.rect_of(Hit::Slide(s)).expect("the slider");
         app.grab(s, r, r.cx(), r.cy());
         assert!(app.capture.is_some());
-        app.open_menu(Setting::EqPreset);
         while rx.try_recv().is_ok() {}
         let mut r2 = switched(&app);
         r2.mixer = app.model.mixer.clone();
         app.read_done(r2);
         assert_eq!(app.capture.is_none(), let_go, "{s:?}");
-        assert!(app.fx.menu.is_none());
         app.pointer_moved(r.x + 1.0, r.y + 1.0);
         app.let_go();
         let wrote = rx.try_iter().any(|c| matches!(c, Cmd::Write(_)));
@@ -1853,5 +2411,166 @@ fn muting_while_switching_follows_the_settings() {
         });
         assert_eq!(app.prefs.mute_switch, !on);
         assert_eq!(app.worker.mutes_switches(), !on);
+    }
+}
+
+/// What a read that finds the G6 on the other output gives.
+fn other_output(app: &App) -> ReadResult {
+    use g6_proto::model::Output;
+    let mut status = app.model.status.clone();
+    let to = if status.output.as_deref() == Some("Speakers") {
+        Output::Headphones
+    } else {
+        Output::Speakers
+    };
+    status.output = Some(to.name().into());
+    ReadResult {
+        status: Ok(status),
+        mixer: app.model.mixer.clone(),
+        outside: Some(to),
+        ..first_read(None)
+    }
+}
+
+fn busy_app(page: Page) -> (App, Receiver<Cmd>) {
+    let (mut app, rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    app.page = page;
+    draw_now(&mut app);
+    (app, rx)
+}
+
+/// Only a list of the output's own choices closes when the output changes, and only when it does.
+#[test]
+fn an_open_list_closes_only_for_the_output_it_belongs_to() {
+    for (s, page, meant, open) in [
+        (Setting::EqPreset, Page::Equalizer, false, false),
+        (Setting::DacFilter, Page::Playback, false, true),
+        // opened for the output a switch of ours is on its way to
+        (Setting::EqPreset, Page::Equalizer, true, true),
+    ] {
+        let (mut app, _rx) = busy_app(page);
+        let r = other_output(&app);
+        if meant {
+            let i = i64::from(r.outside == Some(g6_proto::model::Output::Headphones));
+            app.intent(Setting::Output, Val::Int(i), Phase::Click);
+        }
+        app.open_menu(s);
+        assert!(app.fx.menu.is_some(), "{s:?}");
+        app.read_done(r);
+        assert_eq!(app.fx.menu.is_some(), open, "{s:?}, meant {meant}");
+    }
+}
+
+/// An arrow key held down while the output changes, by itself or from the tray, moves nothing on the new output until it
+/// is pressed again. The focus stays on the slider.
+#[test]
+fn a_held_key_stops_at_the_output_s_change() {
+    use keys::KeyName as K;
+    for (s, page, stops, tray) in [
+        (Setting::EqPreamp, Page::Equalizer, true, false),
+        (Setting::EqPreamp, Page::Equalizer, true, true),
+        (Setting::MasterVolume, Page::Mixer, false, false),
+    ] {
+        let case = format!("{s:?}, tray {tray}");
+        let (mut app, rx) = busy_app(page);
+        app.focus = Some(Focus::Slide(s));
+        let wrote = || {
+            rx.try_iter()
+                .any(|c| matches!(c, Cmd::Write(w) if w.setting == s))
+        };
+        let val = |app: &App| s.current(&app.desk.shown(&app.model));
+        let held = |app: &mut App| app.focus_key(Some(&K::Right), true);
+        assert!(app.focus_key(Some(&K::Right), false));
+        assert!(wrote(), "{case}: pressed");
+        assert!(held(&mut app));
+        if tray {
+            let now = Setting::Output.current(&app.model);
+            let other = if now == Some(Val::Int(0)) { 1 } else { 0 };
+            app.intent(Setting::Output, Val::Int(other), Phase::Click);
+            assert!(wrote(), "{case}: what was held goes ahead of the switch");
+        } else {
+            let r = other_output(&app);
+            app.read_done(r);
+        }
+        assert_eq!(app.desk.dragging(), (!stops).then_some(s), "{case}");
+        let before = val(&app);
+        assert!(held(&mut app), "{case}: the key stays the slider's");
+        assert_eq!(val(&app) == before, stops, "{case}");
+        // neither the held key nor its coming up sends anything to the new output
+        let due = app.desk.tick(&app.model, Instant::now() + LATER);
+        assert_eq!(due.is_none(), stops, "{case}");
+        app.release_keys();
+        if stops {
+            assert!(!wrote(), "{case}");
+        }
+        assert_eq!(app.focus, Some(Focus::Slide(s)), "{case}");
+        assert!(!app.lost, "{case}");
+        // pressed again it moves the new output's value, and goes on as it is held
+        let before = val(&app);
+        assert!(app.focus_key(Some(&K::Right), false));
+        let one = val(&app);
+        assert_ne!(one, before, "{case}");
+        assert!(held(&mut app));
+        assert_ne!(val(&app), one, "{case}");
+    }
+}
+
+/// Past the throttle's wait.
+const LATER: Duration = Duration::from_secs(1);
+
+/// With the window in the tray, that playback is still muted waits to be said until it is back, unless it was unmuted.
+#[test]
+fn still_muted_is_said_once_the_window_is_seen() {
+    let muted = "Playback is still muted: ...";
+    for unmuted_meanwhile in [false, true] {
+        let (mut app, _rx) = busy_app(Page::Playback);
+        let notice = |app: &App, text: &str| ReadResult {
+            mixer: app.model.mixer.clone(),
+            mute_notice: Some(text.into()),
+            ..first_read(None)
+        };
+        app.hidden = true;
+        app.prefs.notifications = true;
+        let r = notice(&app, muted);
+        app.read_done(r);
+        app.say_kept();
+        assert!(toasts(&app).is_empty(), "nobody would see it");
+        if unmuted_meanwhile {
+            let r = notice(&app, crate::quiet::UNMUTED);
+            app.read_done(r);
+        }
+        app.hidden = false;
+        app.say_kept();
+        let want: &[&str] = if unmuted_meanwhile { &[] } else { &[muted] };
+        assert_eq!(toasts(&app), want);
+        app.say_kept();
+        assert_eq!(toasts(&app), want, "once");
+        assert!(app.notices_sent.is_empty());
+    }
+    // in sight it is said at once
+    let (mut app, _rx) = busy_app(Page::Playback);
+    app.read_done(ReadResult {
+        mute_notice: Some(muted.into()),
+        ..first_read(None)
+    });
+    assert_eq!(toasts(&app), [muted]);
+}
+
+/// The output switched from the tray while an EQ slider is held: the slider is out of the hand.
+#[test]
+fn a_switch_from_the_tray_takes_an_eq_slider_out_of_the_hand() {
+    for (s, page, let_go) in [
+        (Setting::EqPreamp, Page::Equalizer, true),
+        (Setting::MasterVolume, Page::Mixer, false),
+    ] {
+        let (mut app, _rx) = busy_app(page);
+        let r = app.hits.rect_of(Hit::Slide(s)).expect("the slider");
+        app.grab(s, r, r.cx(), r.cy());
+        assert!(app.capture.is_some());
+        let now = Setting::Output.current(&app.model);
+        let other = if now == Some(Val::Int(0)) { 1 } else { 0 };
+        app.intent(Setting::Output, Val::Int(other), Phase::Click);
+        assert_eq!(app.capture.is_none(), let_go, "{s:?}");
     }
 }

@@ -27,6 +27,12 @@ const WATCH_CONFIRM: Duration = Duration::from_millis(300);
 #[cfg(test)]
 const WATCH_CONFIRM: Duration = Duration::from_millis(3);
 
+/// How long after a write a read can still show a wrong output, in a turn of its own too. Not measured on the hardware.
+#[cfg(not(test))]
+const AFTER_WRITE: Duration = Duration::from_millis(500);
+#[cfg(test)]
+const AFTER_WRITE: Duration = Duration::from_millis(5);
+
 /// At most this many reads of the whole status in [`READS_SPAN`] on the watch's account, so answers that never agree
 /// (or a jack with a loose contact) don't keep the G6 busy.
 const READS_MAX: usize = 20;
@@ -45,11 +51,18 @@ pub struct Known {
     told: bool,
     /// Whether the G6 was there at the last read or check; `None` before the first.
     pub there: Option<bool>,
+    /// When something was last sent to the G6.
+    sent_at: Option<Instant>,
+    /// The output the G6 named twice, a moment apart, when it was asked right before a write of this turn.
+    pub confirmed: Option<Output>,
     /// Playback muted for an output switch, and the unmute owed for it.
     pub quiet: Quiet,
 }
 
 impl Known {
+    pub fn settled_output(&self) -> Option<Output> {
+        self.settled
+    }
     /// Our own switch to `to` was seen made. The memory was written with it.
     pub fn switched(&mut self, to: Output) {
         self.settled = Some(to);
@@ -61,7 +74,14 @@ impl Known {
         self.told = false;
     }
 
-    /// A read showed the G6 on `now`; `wrote`: the turn sent it something before. Gives the output when the G6 was
+    /// Something was sent to the G6.
+    pub fn sent(&mut self, at: Instant) {
+        self.sent_at = Some(at);
+    }
+
+    /// A read showed the G6 on `now`; `wrote`: the turn sent it something before. Another output than before is not
+    /// believed then, nor within [`AFTER_WRITE`] of a write unless the G6 was just asked for it
+    /// ([`Known::confirmed`]): the watch asks again. Gives the output when the G6 was
     /// switched to it outside this window, and tells the per-output memory. Only the memory's file is written, never
     /// the G6.
     pub fn note(
@@ -71,7 +91,9 @@ impl Known {
         wrote: bool,
     ) -> Option<(Output, bool)> {
         let moved = self.settled != Some(now);
-        if moved && wrote {
+        let lately = self.confirmed != Some(now)
+            && self.sent_at.is_some_and(|at| at.elapsed() < AFTER_WRITE);
+        if moved && (wrote || lately) {
             return None;
         }
         // After an unconfirmed switch the output left keeps its fresh entry, until it is written to again.
@@ -109,6 +131,12 @@ impl Watch {
             heard: None,
             reads: Vec::new(),
         }
+    }
+
+    /// The status was just read: the next query is an interval away, and an answer from before it counts for nothing.
+    pub fn rest(&mut self, now: Instant) {
+        self.heard = None;
+        self.next = now + WATCH_EVERY;
     }
 
     /// Asks for the output. True when it has changed since the last read, so the whole status is to be read.

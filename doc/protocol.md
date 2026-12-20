@@ -80,7 +80,10 @@ All values below are bytes in hex. "F32" is a little-endian float32.
   the same for both directions), and nothing relies on it. `5a 2c 01 02` answered `5a 2c 0a 02 82 02 00 00 00 04`
   with the headphones in and out, so it is not the jack's state. No query for the jack is known.
   The window asks for the output alone about once a second (`g6-gui::watch`) and reads everything when it has
-  changed. The per-output memory then treats the switch as one made outside mdmix: the left output's entry is dropped,
+  changed. The dumps of the two outputs differ in the SBX levels as well: Surround (`96 01`) was 0.50 on Headphones and
+  0.64 on Speakers, Smart Volume's level (`96 05`) 0.74 and 0.49. So the G6 keeps the levels per output, and the window
+  treats them so. The Smart Volume mode (`96 06`) read 0.0 on both: whether it is per output is unknown.
+  The per-output memory then treats the switch as one made outside mdmix: the left output's entry is dropped,
   and the G6's own values stand. Nothing is written to the G6.
 
 ### Playback: Direct mode and friends
