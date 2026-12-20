@@ -604,27 +604,16 @@ mod tests {
     fn preparing_an_update_sends_the_readers_waiting_slider_value() {
         let (mut app, writes) = app_at(Page::Equalizer);
         let now = Instant::now();
-        let id = *app
-            .access
-            .tree
-            .targets
-            .iter()
-            .find_map(|(id, target)| {
-                matches!(
-                    target,
-                    Target::Region {
-                        hit: Hit::Slide(Setting::EqPreamp),
-                        ..
-                    }
-                )
-                .then_some(id)
-            })
-            .unwrap();
-        app.access_request_at(Request::SetNumber(id, 2.0), now);
-        assert!(matches!(writes.try_recv(), Ok(Cmd::Write(_))));
-        record(&mut app);
-        app.access_request_at(Request::SetNumber(id, 3.0), now);
-        assert!(writes.try_recv().is_err());
+        let setting = Setting::EqPreamp;
+        let first = app
+            .desk
+            .intent(&app.model, setting, Val::Int(20), Phase::Drag, now);
+        assert!(matches!(first, Ok(Some(Cmd::Write(_)))));
+        let waiting = app
+            .desk
+            .intent(&app.model, setting, Val::Int(30), Phase::Drag, now);
+        assert!(matches!(waiting, Ok(None)));
+        app.access.range_release = Some((setting, now + crate::desk::THROTTLE));
         let payload = super::super::tests::downloaded_fixture(&mut app);
         app.prepare_swap(payload);
         assert!(app.access.range_release.is_none());
