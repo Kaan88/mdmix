@@ -74,6 +74,7 @@ struct G6 {
     close_at_mute_read: bool,
     markers: usize,
     committed: bool,
+    quick_answers: std::collections::VecDeque<Option<Output>>,
 }
 
 impl G6 {
@@ -156,6 +157,7 @@ impl Fake {
             close_at_mute_read: false,
             markers: 0,
             committed: false,
+            quick_answers: Default::default(),
         })))
     }
     fn g6(&self) -> MutexGuard<'_, G6> {
@@ -294,6 +296,9 @@ impl Device for Fake {
         g.queries += 1;
         let events = std::mem::take(&mut g.at_query);
         g.happen(events);
+        if let Some(answer) = g.quick_answers.pop_front() {
+            return answer;
+        }
         if g.late > 0 {
             g.late -= 1;
             return Some(Speakers);
@@ -445,6 +450,7 @@ fn an_unconfirmed_or_interrupted_restore_never_leaves_playback_muted() {
         "restoring",
         "unplug",
         "moved",
+        "silent-other",
     ] {
         let g6 = Fake::new();
         {
@@ -458,6 +464,10 @@ fn an_unconfirmed_or_interrupted_restore_never_leaves_playback_muted() {
                 "restoring" => g.close_in_restore = true,
                 "unplug" => g.before_restore = Some(Event::Unplug),
                 "moved" => g.before_restore = Some(Event::Speakers),
+                "silent-other" => {
+                    g.stubborn = true;
+                    g.quick_answers = [Some(Headphones), None].into();
+                }
                 _ => unreachable!(),
             }
         }
@@ -469,10 +479,7 @@ fn an_unconfirmed_or_interrupted_restore_never_leaves_playback_muted() {
                 .iter()
                 .filter(|s| s.as_str() == "restore")
                 .count(),
-            usize::from(matches!(
-                stage,
-                "query" | "settling" | "restoring" | "unplug"
-            )),
+            usize::from(matches!(stage, "query" | "settling" | "restoring")),
             "{stage}"
         );
         if matches!(stage, "query" | "settling") {
@@ -487,7 +494,6 @@ fn an_unconfirmed_or_interrupted_restore_never_leaves_playback_muted() {
             assert!(r[0].mute_notice.is_some());
             assert!(r[0].writes[0].follow_up.is_some());
             assert!(known.quiet.holds());
-            assert_eq!(known.seen, Some(Headphones));
             assert!(g6.g6().note.is_some());
             g6.g6().gone = false;
             let mut dev = g6.clone();
@@ -498,6 +504,31 @@ fn an_unconfirmed_or_interrupted_restore_never_leaves_playback_muted() {
         }
         assert!(!g6.g6().muted, "{stage}");
         assert_eq!(g6.g6().note, None, "{stage}");
+    }
+}
+
+#[test]
+fn a_full_read_decides_whether_to_restore_after_a_doubtful_quick_answer() {
+    for quick in [Some(Speakers), None] {
+        let g6 = Fake::new();
+        {
+            let mut g = g6.g6();
+            g.clock = Some(Instant::now());
+            g.saved_eq = true;
+            g.quick_answers = [Some(Headphones), quick].into();
+        }
+        let r = g6.turn(vec![switch(Headphones)]);
+        let g = g6.g6();
+        let restores: Vec<_> = g
+            .log
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| *s == "restore")
+            .collect();
+        assert_eq!(restores.len(), 1);
+        assert!(g.log.iter().position(|s| s == "unmute").unwrap() < restores[0].0);
+        assert!(g.committed && g.note.is_none() && !g.muted);
+        assert!(r[0].writes[0].follow_up.is_none());
     }
 }
 

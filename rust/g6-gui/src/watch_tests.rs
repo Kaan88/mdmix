@@ -248,10 +248,14 @@ fn grouped_output_checks_retry_silence_and_refresh_without_querying_every_write(
         let q = crate::worker::Queue {
             writes: (0..10)
                 .map(|i| Write {
-                    setting: Setting::EqBand(i),
+                    setting: if i == 3 {
+                        Setting::ScoutMode
+                    } else {
+                        Setting::EqBand(i)
+                    },
                     val: Val::Int(10),
                     target: Target::Hid(Action::Eq(true)),
-                    on: Some(Speakers),
+                    on: (i != 3 || crate::desk::per_output(Setting::ScoutMode)).then_some(Speakers),
                 })
                 .collect(),
             ..Default::default()

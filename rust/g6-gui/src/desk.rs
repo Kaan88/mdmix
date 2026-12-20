@@ -215,6 +215,7 @@ impl Desk {
                 Some((_, v)) => {
                     if let Some(p) = self.pending.get_mut(&s) {
                         p.val = v;
+                        p.out = true;
                         self.settling.entry(s).or_insert(Settle {
                             start: now,
                             reads: 0,
@@ -654,6 +655,7 @@ impl Desk {
             // Whose values these are is as doubtful: they answer nothing that was asked for the output shown.
             s.sbx = None;
             s.sbx_enabled = None;
+            s.scout_mode = None;
             s.smart_volume_mode = None;
             s.eq_enabled = None;
             s.eq_preamp_db = None;
@@ -890,7 +892,7 @@ impl Desk {
         if output.is_some() && output != before {
             for (&s, p) in &mut self.pending {
                 if per_output(s) && p.on == output {
-                    p.before = s.current(m);
+                    p.before = s.confirmed(p.val, m).and_then(|_| s.current(m));
                 }
             }
         }
@@ -1139,7 +1141,9 @@ impl Desk {
                 self.settling.remove(&s);
                 continue;
             };
-            self.answer(m, s, p, now, good, bad);
+            if p.out {
+                self.answer(m, s, p, now, good, bad);
+            }
         }
     }
 
@@ -1272,6 +1276,7 @@ pub fn per_output(s: Setting) -> bool {
     matches!(
         s,
         Setting::Sbx
+            | Setting::ScoutMode
             | Setting::EffectOn(_)
             | Setting::EffectLevel(_)
             | Setting::SmartMode

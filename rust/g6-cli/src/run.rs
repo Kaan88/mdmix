@@ -23,6 +23,7 @@ use g6_proto::model::Output;
 use g6_proto::numtext::float_text;
 use g6_proto::plan::{Action, Host};
 use g6_proto::sbx_profiles::find_sbx_profile;
+use g6_proto::status::DeviceStatus;
 use g6_proto::wire::{Batch, ProtoError};
 
 /// Why `--status` fails when the G6 answered none of its queries.
@@ -462,7 +463,24 @@ impl CliHost<'_> {
             return Ok(None);
         };
         // the memory keeps every setting of the output being left, so this one needs the whole status
-        let status = self.env.read_status().map_err(|e| e.to_string())?;
+        let mut status = DeviceStatus::default();
+        for attempt in 0..3 {
+            let read = match self.env.read_status() {
+                Ok(read) => read,
+                Err(e) if attempt == 0 => return Err(e.to_string()),
+                Err(_) => break,
+            };
+            if read.output.as_deref().is_none_or(|output| {
+                self.env
+                    .read_output()
+                    .ok()
+                    .flatten()
+                    .is_none_or(|at| at.name() == output)
+            }) {
+                status = read;
+                break;
+            }
+        }
         // one held from an earlier switch lets go of the memory's lock first (asking again while holding it waits)
         self.pending = None;
         let (restore, pending) = g6_device::switch_output_memory(&path, &status, target);
@@ -674,51 +692,63 @@ pub fn apply_requested_changes(
         };
         let mut uncertain = false;
         let mut restore_error = None;
-        if let (Some(to), [switch, restore]) = (output, batches.as_slice()) {
+        if let (Some(to), Some((switch, rest))) = (output, batches.split_first())
+            && !cli.dry_run
+        {
             send(device, switch, io.out)?;
-            if cli.dry_run {
-                send(device, restore, io.out)?;
+            let restore = rest.first();
+            let later = later_options(cli, actions.as_slice());
+            let mut settle = restore.is_some() || !later.is_empty();
+            let skipped_restore = if restore.is_some() {
+                " Saved EQ and SBX were not sent."
             } else {
-                let until = env.monotonic() + 1.5;
-                let mut seen = None;
-                loop {
-                    seen = env.read_output().ok().flatten().or(seen);
-                    if seen == Some(to) {
-                        env.sleep(0.15);
-                        seen = env.read_output().ok().flatten().or(seen);
+                ""
+            };
+            let until = env.monotonic() + 1.5;
+            let mut seen = None;
+            loop {
+                seen = env.read_output().ok().flatten().or(seen);
+                if seen == Some(to) {
+                    if !settle {
                         break;
                     }
-                    let left = until - env.monotonic();
-                    if left <= 0.0 {
-                        break;
-                    }
-                    env.sleep(left.min(0.05));
+                    settle = false;
+                    seen = None;
+                    env.sleep(0.15);
+                    continue;
                 }
-                match seen {
-                    Some(at) if at == to => {
+                let left = until - env.monotonic();
+                if left <= 0.0 {
+                    break;
+                }
+                env.sleep(left.min(0.05));
+            }
+            match seen {
+                Some(at) if at == to => {
+                    if let Some(restore) = restore {
                         restore_error = send(device, restore, io.out).err();
-                        uncertain = restore_error.is_some();
                     }
-                    Some(at) => {
-                        if let Some(Err(e)) = pending.map(PendingMemory::commit_unsure) {
-                            writeln!(
-                                io.out,
-                                "warning: the output settings could not be saved ({e})"
-                            )?;
-                        }
-                        return Err(CliError::Msg(format!(
-                            "The G6 reports {}. Saved EQ and SBX were not sent. {}",
-                            at.name(),
-                            not_sent(&later_options(cli, actions.as_slice()))
-                        )));
-                    }
-                    None => {
-                        uncertain = true;
+                    uncertain = restore_error.is_some();
+                }
+                Some(at) => {
+                    if let Some(Err(e)) = pending.map(PendingMemory::commit_unsure) {
                         writeln!(
                             io.out,
-                            "warning: the G6 did not report its output; saved EQ and SBX were not sent"
+                            "warning: the output settings could not be saved ({e})"
                         )?;
                     }
+                    return Err(CliError::Msg(format!(
+                        "The G6 reports {}.{skipped_restore} {}",
+                        at.name(),
+                        not_sent(&later)
+                    )));
+                }
+                None => {
+                    uncertain = true;
+                    writeln!(
+                        io.out,
+                        "warning: the G6 did not report its output.{skipped_restore}"
+                    )?;
                 }
             }
         } else {

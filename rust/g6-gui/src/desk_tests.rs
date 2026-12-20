@@ -720,6 +720,31 @@ fn a_key_up_before_the_read_back_leaves_it_to_the_answer() {
     assert_eq!(s.current(&rig.m), Some(Val::Int(10)));
 }
 
+#[test]
+fn overlapping_key_taps_wait_for_their_own_read_backs() {
+    for s in [Setting::EqBand(0), Setting::MasterVolume] {
+        let mut rig = Rig::new();
+        let original = s.current(&rig.m).unwrap();
+        let (one, two) = if s == Setting::EqBand(0) {
+            (10, 20)
+        } else {
+            (45, 46)
+        };
+        let first = rig.act(s, Val::Int(one), Phase::Drag).unwrap();
+        assert!(rig.desk.end_gesture(&mut rig.m, s, rig.t).0.is_none());
+        rig.run(vec![Cmd::Read { user: false }]);
+        assert!(rig.toast.is_none() && rig.desk.pending.contains_key(&s));
+        let second = rig.act(s, Val::Int(two), Phase::Drag).unwrap();
+        assert!(rig.desk.end_gesture(&mut rig.m, s, rig.t).0.is_none());
+        rig.run(vec![first]);
+        assert!(rig.toast.is_none());
+        assert_eq!(rig.desk.pending[&s].val, Val::Int(two));
+        rig.run(vec![second]);
+        assert!(rig.toast.is_some() && !rig.desk.pending.contains_key(&s));
+        assert_eq!(rig.desk.undo.unwrap().before, original);
+    }
+}
+
 /// A value waiting when the keyboard leaves: it goes as the release.
 #[test]
 fn a_key_up_sends_a_waiting_value() {
@@ -2785,43 +2810,54 @@ fn pending_switch_keeps_undo_on_its_original_output_until_the_switch_is_known() 
 
 #[test]
 fn undo_after_a_switch_uses_the_new_outputs_value_before_the_edit() {
-    let mut rig = on_speakers();
-    let band = Setting::EqBand(0);
-    band.put(Val::Int(0), &mut rig.m);
-    assert!(
-        rig.act(Setting::Output, Val::Int(1), Phase::Click)
-            .is_some()
-    );
-    let same_as_old_output = rig.act(band, Val::Int(0), Phase::Click).unwrap();
-    assert!(matches!(same_as_old_output, Cmd::Write(w) if w.on == Some(Output::Headphones)));
-    let mut incoming = rig.m.clone();
-    incoming.status.output = Some("Headphones".into());
-    band.put(Val::Int(50), &mut incoming);
-    let answer = |s, v| WriteOutcome {
-        setting: s,
-        val: v,
-        result: Ok(()),
-        follow_up: None,
-        recheck: false,
-    };
-    rig.desk.reconcile(
-        &mut rig.m,
-        plain_read(
-            incoming.status.clone(),
-            vec![answer(Setting::Output, Val::Int(1))],
-        ),
-        rig.t,
-    );
-    band.put(Val::Int(0), &mut incoming);
-    rig.desk.reconcile(
-        &mut rig.m,
-        plain_read(incoming.status, vec![answer(band, Val::Int(0))]),
-        rig.t,
-    );
-    let undo = rig.desk.undo(&rig.m, rig.t).unwrap().unwrap();
-    assert!(
-        matches!(undo, Cmd::Write(w) if w.val == Val::Int(50) && w.on == Some(Output::Headphones))
-    );
+    for answered in [true, false] {
+        let mut rig = on_speakers();
+        let band = Setting::EqBand(0);
+        band.put(Val::Int(0), &mut rig.m);
+        assert!(
+            rig.act(Setting::Output, Val::Int(1), Phase::Click)
+                .is_some()
+        );
+        let edit = Val::Int(if answered { 0 } else { 20 });
+        let same_as_old_output = rig.act(band, edit, Phase::Click).unwrap();
+        assert!(matches!(same_as_old_output, Cmd::Write(w) if w.on == Some(Output::Headphones)));
+        let mut incoming = rig.m.clone();
+        incoming.status.output = Some("Headphones".into());
+        if answered {
+            band.put(Val::Int(50), &mut incoming);
+        } else {
+            incoming.status.eq_bands_db = None;
+        }
+        let answer = |s, v| WriteOutcome {
+            setting: s,
+            val: v,
+            result: Ok(()),
+            follow_up: None,
+            recheck: false,
+        };
+        rig.desk.reconcile(
+            &mut rig.m,
+            plain_read(
+                incoming.status.clone(),
+                vec![answer(Setting::Output, Val::Int(1))],
+            ),
+            rig.t,
+        );
+        band.put(edit, &mut incoming);
+        rig.desk.reconcile(
+            &mut rig.m,
+            plain_read(incoming.status, vec![answer(band, edit)]),
+            rig.t,
+        );
+        if answered {
+            let undo = rig.desk.undo(&rig.m, rig.t).unwrap().unwrap();
+            assert!(
+                matches!(undo, Cmd::Write(w) if w.val == Val::Int(50) && w.on == Some(Output::Headphones))
+            );
+        } else {
+            assert!(rig.desk.undo.is_none());
+        }
+    }
 }
 
 #[test]

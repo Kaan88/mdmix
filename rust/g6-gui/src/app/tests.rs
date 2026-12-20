@@ -55,6 +55,23 @@ fn letting_the_wayland_window_go_releases_the_held_slider_and_press() {
     assert_eq!(app.desk.dragging(), None);
 }
 
+#[test]
+fn releasing_without_a_pointer_sends_the_held_volume_and_ends_capture() {
+    let (mut app, rx) = test_app();
+    app.model.mixer = Some(crate::sample::busy_mixer());
+    let setting = Setting::MasterVolume;
+    let bounds = Rect::new(20.0, 20.0, 200.0, 28.0);
+    app.grab(setting, bounds, bounds.cx(), bounds.cy());
+    app.pointer_moved(bounds.right() - 10.0, bounds.cy());
+    let value = app.capture.as_ref().unwrap().val();
+    app.pointer = None;
+    app.release_without_position();
+    assert!(app.capture.is_none());
+    assert!(
+        matches!(rx.try_iter().last(), Some(Cmd::Write(w)) if w.setting == setting && w.val == value)
+    );
+}
+
 /// The toolkit's slider, given the rectangle the kit drew it in, puts the value where the thumb is drawn (half a
 /// thumb, 9 px, in from each end), so a press on the thumb keeps the value and a press elsewhere takes the value
 /// under the pointer.
@@ -2861,6 +2878,13 @@ fn a_failed_read_discards_the_waiting_slider_value_and_stale_device_press() {
     app.read_done_at(
         ReadResult {
             status: Err("gone".into()),
+            writes: vec![crate::worker::WriteOutcome {
+                setting: s,
+                val: Val::Int(20),
+                result: Ok(()),
+                follow_up: None,
+                recheck: false,
+            }],
             ..first_read(None)
         },
         at,

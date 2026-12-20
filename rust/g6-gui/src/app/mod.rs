@@ -1951,7 +1951,12 @@ impl ApplicationHandler<UserEvent> for App {
                 button: MouseButton::Left,
                 ..
             } => {
-                let Some((x, y)) = self.pointer else { return };
+                let Some((x, y)) = self.pointer else {
+                    if state == ElementState::Released {
+                        self.release_without_position();
+                    }
+                    return;
+                };
                 match state {
                     ElementState::Pressed => self.pressed_at(x, y),
                     ElementState::Released => {

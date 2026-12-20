@@ -526,6 +526,17 @@ impl App {
         }
     }
 
+    pub(super) fn release_without_position(&mut self) {
+        self.let_go();
+        self.picker_release();
+        self.pressed = None;
+        self.menu_down = false;
+        if let Some(dialog) = &mut self.dialog {
+            let _ = dialog.cancel();
+        }
+        self.redraw();
+    }
+
     /// A release at `x`, `y`. True when it asked to close the window.
     pub(super) fn released_at(&mut self, x: f32, y: f32) -> bool {
         if self.capture.is_some() {

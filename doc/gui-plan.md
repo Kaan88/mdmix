@@ -988,9 +988,10 @@ G5, for `Hit::Slide` and `travel_rect` (they take the cut region as the slider's
 **Built** (`quiet.rs`, `worker.rs`, `g6_osaudio::playback_mute`): switching the output during playback could make a loud
 jump. The worker now mutes the G6's playback endpoint (the mute of the window's own Mute button) right before the switch
 goes out (30 ms before it), asks for the output until the G6 reports the new one (1.5 s at most), waits 150 ms and
-sends the saved EQ and SBX before unmuting. Same confirmation with muting disabled when there are values to restore.
-A missing confirmation releases the mute before the full read-back. A late read-back that confirms the switch can
-still restore the settings once. A restore failure is reported without undoing a confirmed switch.
+sends the saved EQ and SBX before unmuting only if a fresh query still names the target. The same confirmation
+applies with muting disabled when there are values to restore. Silence or another output releases the mute
+before the full read-back, which can still confirm the target and allow one restore. A skipped or failed
+restore is reported and leaves the saved settings intact.
 
 - Playback that is muted already, or whose mute can't be read, is left alone. A mute that fails doesn't stop the switch,
   and nothing is owed for it when the endpoint then reads unmuted.

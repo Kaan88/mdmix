@@ -135,7 +135,7 @@ enum Device {
         RecordingTransport,
         Option<Option<g6_proto::model::Output>>,
         f64,
-        Option<g6_proto::model::Output>,
+        Option<Option<g6_proto::model::Output>>,
     ),
     /// A real G6 whose every HID write fails, as an open or write error does.
     Failing,
@@ -222,10 +222,15 @@ impl Env for TestEnv {
                         .any(|r| r == reports)
                 })
             {
-                if *now >= 0.15 && after_settle.is_some() {
-                    return Ok(*after_settle);
+                if *now >= 0.15
+                    && let Some(answer) = after_settle
+                {
+                    return Ok(*answer);
                 }
                 return Ok(scripted.unwrap_or(Some(to)));
+            }
+            if let Some(output) = BEFORE_SWITCH_OUTPUT.with(std::cell::Cell::get) {
+                return Ok(Some(output));
             }
         }
         match &self.status {
@@ -297,6 +302,8 @@ thread_local! {
     static G6_UNPLUGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How many output reads fail before they answer, as a G6 that times out once does.
     static OUTPUT_READ_FAILS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static BEFORE_SWITCH_OUTPUT: std::cell::Cell<Option<g6_proto::model::Output>> =
+        const { std::cell::Cell::new(None) };
     /// The error a status read meets part way, as a G6 unplugged mid-read gives.
     static STATUS_READ_ERROR: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
@@ -977,7 +984,7 @@ fn a_preset_after_a_toggle_goes_to_the_toggle_s_target() {
     std::fs::write(&toggle, "Headphones").unwrap();
     let rec = RecordingTransport::default();
     let mut env = TestEnv {
-        device: Device::Recording(rec.clone()),
+        device: Device::Switching(rec.clone(), None, 0.0, None),
         status: Some(Vec::new()),
         toggle: toggle.clone(),
     };
@@ -996,7 +1003,7 @@ fn a_preset_after_a_toggle_goes_to_the_toggle_s_target() {
     std::fs::create_dir(&toggle).unwrap();
     let rec = RecordingTransport::default();
     let mut env = TestEnv {
-        device: Device::Recording(rec.clone()),
+        device: Device::Switching(rec.clone(), None, 0.0, None),
         status: Some(Vec::new()),
         toggle: toggle.clone(),
     };
@@ -1016,7 +1023,7 @@ fn a_toggle_goes_where_the_preflight_pinned_the_preset() {
     std::fs::write(&toggle, "Speakers").unwrap();
     let rec = RecordingTransport::default();
     let mut env = TestEnv {
-        device: Device::Recording(rec.clone()),
+        device: Device::Switching(rec.clone(), None, 0.0, None),
         status: Some(live_on(0x04)),
         toggle: toggle.clone(),
     };
@@ -1766,10 +1773,21 @@ Headphones sbx=-,-,-,-,- master=- eq=1 preamp=- bands=-,-,-,-,-,-,-,-,-,-
 #[test]
 fn cli_does_not_restore_when_the_switch_is_refused_unanswered_or_reversed() {
     use g6_proto::{commands::select_output, model::Output};
-    for (name, output, after_settle) in [
-        ("refused", Some(Output::Speakers), None),
-        ("unanswered", None, None),
-        ("reversed", Some(Output::Headphones), Some(Output::Speakers)),
+    for (name, output, after_settle, refused) in [
+        ("refused", Some(Output::Speakers), None, true),
+        ("unanswered", None, None, false),
+        (
+            "reversed",
+            Some(Output::Headphones),
+            Some(Some(Output::Speakers)),
+            true,
+        ),
+        (
+            "silent-after-wait",
+            Some(Output::Headphones),
+            Some(None),
+            false,
+        ),
     ] {
         let tmp = TempDir::new(name);
         let memory = tmp.0.join("output-memory.txt");
@@ -1784,9 +1802,9 @@ fn cli_does_not_restore_when_the_switch_is_refused_unanswered_or_reversed() {
         };
         let result = run(&argv(&["--set-output", "Headphones"]), &mut env);
         assert_eq!(rec.log.borrow().hid, select_output(Output::Headphones));
-        assert_eq!(result.result.is_err(), output.is_some());
-        if output.is_none() {
-            assert!(result.out.contains("saved EQ and SBX were not sent"));
+        assert_eq!(result.result.is_err(), refused);
+        if !refused {
+            assert!(result.out.contains("Saved EQ and SBX were not sent"));
         }
         assert!(
             !std::fs::read_to_string(&memory)
@@ -1794,6 +1812,61 @@ fn cli_does_not_restore_when_the_switch_is_refused_unanswered_or_reversed() {
                 .contains("last Headphones")
         );
     }
+}
+
+#[test]
+fn an_unsaved_toggle_only_sends_the_preset_if_the_switch_is_not_contradicted() {
+    use g6_proto::{commands::select_output, model::Output};
+    for refused in [true, false] {
+        let tmp = TempDir::new(if refused {
+            "toggle-refused"
+        } else {
+            "toggle-accepted"
+        });
+        let toggle = tmp.0.join("toggle");
+        std::fs::write(&toggle, "Speakers").unwrap();
+        let rec = RecordingTransport::default();
+        let mut env = TestEnv {
+            device: Device::Switching(
+                rec.clone(),
+                refused.then_some(Some(Output::Speakers)),
+                0.0,
+                None,
+            ),
+            status: Some(live_on(0x02)),
+            toggle: toggle.clone(),
+        };
+        let (_, err, code) = shown(run(
+            &argv(&["--toggle-output", "--eq-preset", "Rock"]),
+            &mut env,
+        ));
+        let sent = &rec.log.borrow().hid;
+        let switch = select_output(Output::Headphones);
+        assert!(sent.starts_with(&switch));
+        if refused {
+            assert_eq!(code, 1);
+            assert!(err.contains("--eq-preset") && !err.contains("Saved EQ"));
+            assert_eq!(sent, &switch);
+        } else {
+            assert_eq!(code, 0, "{err}");
+            assert!(sent.len() > switch.len());
+        }
+        assert_eq!(
+            std::fs::read_to_string(toggle).unwrap(),
+            if refused { "Speakers" } else { "Headphones" }
+        );
+    }
+}
+
+#[test]
+fn a_status_contradicted_by_the_output_query_is_not_saved_as_the_old_output() {
+    use g6_proto::model::Output;
+    let tmp = TempDir::new("memory-contradicted");
+    BEFORE_SWITCH_OUTPUT.with(|output| output.set(Some(Output::Headphones)));
+    let _ = real_run(&["--set-output", "Headphones"], &tmp, live_on(0x02));
+    BEFORE_SWITCH_OUTPUT.with(|output| output.set(None));
+    let memory = std::fs::read_to_string(tmp.0.join("output-memory.txt")).unwrap();
+    assert!(!memory.lines().any(|line| line.starts_with("Speakers ")));
 }
 
 #[test]
@@ -1974,8 +2047,29 @@ fn a_preset_whose_output_is_unknown_stops_the_run_before_the_volume_is_set() {
         assert!(rec.log.borrow().hid.is_empty(), "{preset:?}");
         assert!(OS_WRITES.with(|w| w.borrow().is_empty()), "{preset:?}");
     }
-    // after --set-output the preset is for the output selected, not the one the G6 reports (Headphones)
+    // A refused switch prevents the preset. After a successful switch the preset is for the selected output.
     env.status = Some(live_on(0x04));
+    env.device = Device::Switching(
+        rec.clone(),
+        Some(Some(g6_proto::model::Output::Headphones)),
+        0.0,
+        None,
+    );
+    let (_, _, code) = shown(run(
+        &argv(&[
+            "--set-output",
+            "Speakers",
+            "--eq-preset",
+            "AdventureAndAction",
+        ]),
+        &mut env,
+    ));
+    assert_eq!(code, 1);
+    assert_eq!(
+        rec.log.borrow().hid,
+        g6_proto::commands::select_output(g6_proto::model::Output::Speakers)
+    );
+    env.device = Device::Switching(rec.clone(), None, 0.0, None);
     let mut sent = Vec::new();
     for args in [
         &[
