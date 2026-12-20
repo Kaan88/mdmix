@@ -13,6 +13,7 @@ pub(super) struct WindowAccess {
     pub adapter: Option<accesskit_winit::Adapter>,
     pub active: bool,
     pub dirty: Cell<bool>,
+    pub last_scroll: Option<f32>,
     tree: Access,
     range_release: Option<(Setting, Instant)>,
 }
@@ -30,6 +31,17 @@ pub(super) fn recording_hits() -> Hits {
 }
 
 impl App {
+    pub(super) fn access_output_left(&mut self) {
+        if self
+            .access
+            .range_release
+            .is_some_and(|(setting, _)| crate::desk::per_output(setting))
+        {
+            self.access.range_release = None;
+        }
+        self.access.dirty.set(true);
+    }
+
     pub(super) fn access_wake(&mut self, now: Instant) -> Option<Instant> {
         let (setting, due) = self.access.range_release?;
         if now < due {
@@ -97,6 +109,7 @@ impl App {
         match event.window_event {
             Event::InitialTreeRequested => {
                 self.access.active = true;
+                self.access.dirty.set(true);
                 self.draw();
             }
             Event::ActionRequested(raw)

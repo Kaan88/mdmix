@@ -446,6 +446,21 @@ pub fn set_endpoint_mute(
     }
 }
 
+/// `playback_mute`: the endpoint's short name and `IAudioEndpointVolume::GetMute`.
+pub fn playback_mute(short: Option<&str>) -> std::result::Result<(String, bool), String> {
+    let _com = ComGuard::new();
+    let dev = endpoint_of(eRender, short)?;
+    let Ok(Prop::Text(name)) = property(&dev, &PKEY_Device_FriendlyName) else {
+        return Err("Windows did not give the endpoint's name.".into());
+    };
+    // SAFETY: as `set_endpoint_volume`: an owned interface pointer used on this thread only.
+    let muted = unsafe {
+        let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).map_err(core_error)?;
+        vol.GetMute().map_err(core_error)?
+    };
+    Ok((crate::short_name(&name).to_string(), muted.as_bool()))
+}
+
 /// The monitoring part with this mixer label: the ' Mute' part for a mute, the one with a level for a level.
 fn monitoring_part(strip: &str, mute: bool) -> std::result::Result<IPart, String> {
     let en = enumerator().map_err(core_error)?;

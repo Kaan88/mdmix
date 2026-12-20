@@ -27,6 +27,7 @@ pub fn program_path() -> std::io::Result<std::path::PathBuf> {
 mod access;
 mod app;
 mod args;
+mod autostart;
 mod cache;
 mod chain;
 mod desk;
@@ -45,8 +46,10 @@ mod os;
 mod pages;
 mod pick;
 mod prefs;
+mod quiet;
 mod sample;
 mod shot;
+mod watch;
 mod worker;
 
 use std::path::Path;

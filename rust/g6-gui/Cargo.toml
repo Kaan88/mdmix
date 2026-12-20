@@ -28,9 +28,9 @@ g6-cli = { path = "../g6-cli" }
 serde_json = { workspace = true }
 # The toolkit (markdown-shared-rs), pinned to one commit like mdview and mdedit pin it. For work on both
 # sides at once, a local [patch] goes in `.cargo/config.local.toml`, which git ignores.
-mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9" }
-mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9" }
-mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9", features = ["a11y"] }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1641f1e35dbfbe541d337f03bdef5a869335a8a6" }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1641f1e35dbfbe541d337f03bdef5a869335a8a6" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1641f1e35dbfbe541d337f03bdef5a869335a8a6", features = ["a11y"] }
 
 [target.'cfg(windows)'.dependencies]
 accesskit_winit = { version = "=0.34.2", default-features = false, features = ["rwh_06"] }
@@ -39,7 +39,7 @@ softbuffer = { version = "=0.4.8", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Linux only: the shadow's client-drawn margin and rounded corners (needs the [patch.crates-io] of the workspace root).
-mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "6aef65ec3b56039ff8cbc7b4dd81de6720f5d0b9", features = ["client-margin"] }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1641f1e35dbfbe541d337f03bdef5a869335a8a6", features = ["client-margin"] }
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
 

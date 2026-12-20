@@ -12,12 +12,15 @@ use std::time::{Duration, Instant};
 
 use mdshared_ui::anim::{Animator, Edge, PageEffect, PageTransition, Policy, Stack};
 use mdshared_ui::gfx::{Painter, Rect};
-use mdshared_ui::menu::Menu;
+use mdshared_ui::menu::{Glass, Item, Look, Menu};
 use mdshared_ui::settings::pages::Form;
+use mdshared_ui::theme::Palette;
 use mdshared_ui::tooltip::Tooltip;
 
 use crate::desk::Toast;
+use crate::intent::Setting;
 use crate::kit::Hit;
+use crate::model::Model;
 use crate::pick::ColourPick;
 
 /// The new page rises into place from this far below, in logical px (WinUI's entrance moves a page about this far).
@@ -44,6 +47,41 @@ pub struct Fx {
     /// The Lighting page's colour picker, while it is open.
     pub pick: Option<ColourPick>,
 }
+
+/// The open list of the dropdown of `s`, under its closed field `r`: the choices it has in `shown`, the one the G6 has
+/// ticked. `frosted` says a window backdrop (Mica, Acrylic) is in effect: the list is then frosted as the chrome is,
+/// showing the page under it blurred (the toolkit's [`Glass`]). The list takes its blurred copy once, at its first
+/// draw; what changes the page under an open list calls [`Menu::under_changed`].
+pub fn choices(s: Setting, shown: &Model, r: Rect, frosted: bool) -> Menu<Hit> {
+    let now = s.current(shown);
+    let items = s
+        .options_in(shown)
+        .into_iter()
+        .map(|(label, v)| Item::new(Hit::Set(s, v), label).checked(now == Some(v)))
+        .collect();
+    let mut look = Look::ROUNDED;
+    // The row under the pointer is marked by its fill alone, as in the plain list; the keyboard's row keeps the mark
+    // the toolkit adds where the fill is faint.
+    look.glass = frosted.then_some(Glass::DEFAULT.with_pointer_hover_fill_only());
+    Menu::new(items, r.x, r.bottom() + 2.0, false).with_look(look)
+}
+
+/// The palette a list is drawn in. The toolkit lays the highlight of a frosted list on at [`GLASS_HOVER`] of its
+/// strength, which leaves a row under the pointer hard to see in the dark theme: the colour given it is as much
+/// further from the list's own, so the row stands out as in the plain list.
+pub fn list_pal(pal: &Palette, menu: &Menu<Hit>) -> Palette {
+    if menu.look().glass.is_none() {
+        return *pal;
+    }
+    let hover = std::array::from_fn(|i| {
+        let (from, to) = (f32::from(pal.popup[i]), f32::from(pal.hover[i]));
+        (from + (to - from) / GLASS_HOVER).round().clamp(0.0, 255.0) as u8
+    });
+    Palette { hover, ..*pal }
+}
+
+/// The share of the highlight's colour the toolkit lays on a frosted list (its `menu_glass::LIT`, not public).
+const GLASS_HOVER: f32 = 0.62;
 
 impl Fx {
     /// The motion of the running window: it animates unless the system asks for less.

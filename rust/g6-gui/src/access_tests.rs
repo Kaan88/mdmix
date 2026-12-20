@@ -134,7 +134,11 @@ fn every_acting_region_on_every_page_has_a_named_actionable_node() {
                                 panic!("{sample:?} {page:?}: missing metadata for {row:?}")
                             });
                         let (name, kind) = description;
-                        let id = a11y::id(&control_author(page, group, row, &name, &kind));
+                        let author = control_author(page, group, row, &name, &kind);
+                        let id = access
+                            .output_authors
+                            .get(&author)
+                            .map_or_else(|| a11y::id(&author), |a| a11y::id(a));
                         let node = &nodes[&id];
                         assert!(
                             !name.trim().is_empty() && !["On", "Off"].contains(&name.as_str()),
@@ -319,8 +323,11 @@ fn open_menu_picker_settings_and_polite_toasts_have_their_own_nodes() {
     );
     let out = draw(&input, None, &mut fx);
     let nodes = node_map(access.build(&frame(&out, &input, &fx, None)).unwrap());
-    let owner = a11y::id("playback/Signal path/Filters");
-    assert_eq!(nodes[&owner].is_expanded(), Some(true));
+    assert!(
+        nodes
+            .values()
+            .any(|node| node.label() == Some("Filters") && node.is_expanded() == Some(true))
+    );
     assert!(nodes.values().any(|n| n.role() == Role::MenuItemRadio));
     assert_eq!(
         nodes
@@ -450,6 +457,11 @@ fn settings_pages_from_all_platform_models_and_new_toggle_rows_are_readable() {
                     .values()
                     .any(|n| n.role() == Role::Tab && n.is_selected() == Some(true))
             );
+            if form.pages()[i].name == "Device" {
+                let mute = &nodes[&a11y::id(&format!("settings/{}/0", crate::dialog::MUTE_SWITCH))];
+                assert_eq!(mute.label(), Some("Mute while switching output: Off"));
+                assert!(mute.supports_action(Action::Click));
+            }
             if form.pages()[i].name == "Updates" {
                 let toggle = &nodes[&a11y::id("settings/777")];
                 assert_eq!(toggle.toggled(), Some(Toggled::True));
@@ -461,4 +473,34 @@ fn settings_pages_from_all_platform_models_and_new_toggle_rows_are_readable() {
             }
         }
     }
+}
+
+#[test]
+fn a_queued_action_for_the_previous_output_has_no_target() {
+    let meters = Meters::none();
+    let mut fx = Fx::still();
+    let mut access = Access::default();
+    let mut model = Sample::Busy.model();
+    let input = inputs(Page::Equalizer, &model, &meters);
+    let out = draw(&input, None, &mut fx);
+    access.build(&frame(&out, &input, &fx, None));
+    let target = Hit::Slide(Setting::EqPreamp);
+    let old = *access
+        .targets
+        .iter()
+        .find(|(_, t)| matches!(t, Target::Region {hit, ..} if *hit == target))
+        .unwrap()
+        .0;
+
+    model.status.output = Some("Speakers".into());
+    let input = inputs(Page::Equalizer, &model, &meters);
+    let out = draw(&input, None, &mut fx);
+    access.build(&frame(&out, &input, &fx, None));
+    assert!(!access.tree.accepts(old));
+    assert!(
+        access
+            .targets
+            .iter()
+            .any(|(id, t)| *id != old && matches!(t, Target::Region {hit, ..} if *hit == target))
+    );
 }

@@ -192,7 +192,8 @@ impl App {
     }
 
     /// A repeat only goes on with a gesture the key began on this slider: a key held since before the slider had the
-    /// keyboard (scrolling the page, or down when the window got the focus) never starts to move it.
+    /// keyboard (scrolling the page, or down when the window got the focus) never starts to move it. Nor does it go on
+    /// once the gesture was ended under it: the output changed, and the slider stands for the other one's value now.
     fn slider_key(&mut self, f: Focus, name: &K, repeat: bool) -> bool {
         let Some(s) = f.slider().filter(|_| self.hits.has_slider(f)) else {
             return false;

@@ -298,6 +298,7 @@ pub(crate) struct Access {
     pub tree: Tree,
     pub targets: HashMap<NodeId, Target>,
     focus: NodeId,
+    output_authors: HashMap<String, String>,
 }
 
 impl Default for Access {
@@ -307,6 +308,7 @@ impl Default for Access {
             tree: Tree::new(root),
             targets: HashMap::new(),
             focus: root,
+            output_authors: HashMap::new(),
         }
     }
 }
@@ -374,6 +376,7 @@ impl Access {
                     .map_or("Choices", |(name, _)| name.as_str());
                 // A queued selection from an older list must never select the item that took its place.
                 let mut hash = DefaultHasher::new();
+                owner.hash(&mut hash);
                 for item in &menu.items {
                     item.id.hash(&mut hash);
                 }
@@ -552,7 +555,21 @@ impl Access {
                 &default
             }
         };
-        let author = control_author(frame.page, group, row, name, kind);
+        let key = control_author(frame.page, group, row, name, kind);
+        let author = if let Some(setting) = match row.hit {
+            Hit::Open(s) | Hit::Set(s, _) => Some(s),
+            hit => hit.slider_setting(),
+        } && crate::desk::per_output(setting)
+        {
+            let output = frame.model.status.output.as_deref().unwrap_or("unknown");
+            let author = format!("{key}/output/{output}");
+            self.output_authors.insert(key, author.clone());
+            author
+        } else if matches!(row.hit, Hit::Inert(_)) {
+            self.output_authors.get(&key).cloned().unwrap_or(key)
+        } else {
+            key
+        };
         let id = a11y::id(&author);
         let rect = row.rect;
         let disabled = matches!(row.hit, Hit::Inert(_));

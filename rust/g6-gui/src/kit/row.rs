@@ -718,9 +718,9 @@ fn draw_mute(
     let hit = env.toggle_hit(muted, bind);
     let r = Rect::new(cell.x, cell.cy() - ICON_BTN / 2.0, ICON_BTN, ICON_BTN);
     let icon = if muted == Some(true) {
-        crate::icons::MUTED
+        mdshared_ui::glyph::MUTED
     } else {
-        crate::icons::SPEAKER
+        mdshared_ui::glyph::SPEAKER
     };
     widgets::icon_button(p, env, &pal, r, icon, false, hit);
     env.hits.add(hit, r);

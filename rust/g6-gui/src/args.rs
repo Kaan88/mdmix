@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use mdshared_app::backdrop::Backdrop;
 
+use crate::intent::Setting;
 use crate::model::Page;
 use crate::prefs::Theme;
 use crate::sample::Sample;
@@ -25,6 +26,11 @@ USAGE
         --dialog <appearance|device|profiles|windows|macos> the settings dialog over the page (windows and
                                      macos: the desktop page, in this system's words)
         --picker                     the Lighting page's colour picker open over it
+        --menu <setting>             that dropdown open on the page that has it: smart-volume-mode, sbx-profile,
+                                     eq-preset, dac-filter, mic-eq-preset, voice-morph-voice, playback-quality,
+                                     recording-quality-<0-3> (the last two with their --gear); frosted with a
+                                     backdrop, as in the window
+        --row <n>                    that list's n-th choice highlighted as the arrow keys do it
         --gear <0-5>                 the Windows settings of that endpoint open (0 playback, then Line In,
                                      External Mic, SPDIF In, What U Hear, Mic)
         --focus <n>                  the keyboard's ring where Tab pressed n times takes it
@@ -76,6 +82,10 @@ pub struct ShotArgs {
     pub desk: bool,
     /// The endpoint whose gear is open (`model::OS_ENDPOINTS`).
     pub gear: Option<u8>,
+    /// The dropdown whose choices are open, by its name (`dropdown`).
+    pub menu: Option<String>,
+    /// The choice of that list the arrow keys are on, from 1.
+    pub row: Option<usize>,
     /// The keyboard's ring, on the control that Tab pressed this many times reaches.
     pub focus: Option<usize>,
 }
@@ -94,6 +104,8 @@ impl ShotArgs {
             scale: 1.0,
             desk: false,
             gear: None,
+            menu: None,
+            row: None,
             focus: None,
         }
     }
@@ -128,6 +140,12 @@ impl ShotArgs {
         if let Some(g) = self.gear {
             s += &format!("gear{g}-");
         }
+        if let Some(m) = &self.menu {
+            s += &format!("menu-{m}-");
+        }
+        if let Some(n) = self.row {
+            s += &format!("row{n}-");
+        }
         if let Some(n) = self.focus {
             s += &format!("focus{n}-");
         }
@@ -138,6 +156,27 @@ impl ShotArgs {
         }
         s + ".png"
     }
+}
+
+/// macOS: given to the copy that a start beside an older version may open (`app::reopen_bundle`), so that one doesn't
+/// open another. Not in the help: nobody types it.
+pub const NO_REOPEN: &str = "--no-reopen";
+
+/// Every dropdown of the window by the name `--menu` takes.
+pub fn dropdown(name: &str) -> Option<Setting> {
+    Some(match name {
+        "smart-volume-mode" => Setting::SmartMode,
+        "sbx-profile" => Setting::SbxProfile,
+        "eq-preset" => Setting::EqPreset,
+        "dac-filter" => Setting::DacFilter,
+        "mic-eq-preset" => Setting::MicEqPreset,
+        "voice-morph-voice" => Setting::VoiceMorphVoice,
+        "playback-quality" => Setting::PlaybackQuality,
+        _ => {
+            let i = name.strip_prefix("recording-quality-")?.parse().ok()?;
+            (i < 4).then_some(Setting::RecordingQuality(i))?
+        }
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,6 +209,8 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             "--help" | "-h" => return Ok(Mode::Help),
             "--remove-launcher" => return Ok(Mode::RemoveLauncher),
             "--tray" => tray = true,
+            // Read by `app::claim_single_instance`; a start with it is an ordinary one otherwise.
+            NO_REOPEN => {}
             "--page" => {
                 let v = value(&mut it, a)?;
                 page = Some(Page::from_key(&v).ok_or_else(|| format!("unknown page {v:?}"))?);
@@ -197,7 +238,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             }
             "--shots" => shots = Some(PathBuf::from(value(&mut it, a)?)),
             "--backdrop" | "--sample" | "--dialog" | "--out" | "--size" | "--scale" | "--gear"
-            | "--focus" => {
+            | "--menu" | "--row" | "--focus" => {
                 let v = value(&mut it, a)?;
                 let s = shot
                     .as_mut()
@@ -231,6 +272,18 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                                 })?,
                         )
                     }
+                    "--menu" => {
+                        dropdown(&v).ok_or_else(|| format!("unknown dropdown {v:?}"))?;
+                        s.menu = Some(v);
+                    }
+                    "--row" => {
+                        s.row = Some(
+                            v.parse::<usize>()
+                                .ok()
+                                .filter(|n| *n > 0)
+                                .ok_or_else(|| format!("--row is 1 or more, not {v:?}"))?,
+                        )
+                    }
                     "--focus" => {
                         s.focus = Some(
                             v.parse::<usize>()
@@ -251,6 +304,20 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             }
             other => return Err(format!("unknown argument {other:?}")),
         }
+    }
+    if shot
+        .as_ref()
+        .is_some_and(|s| s.menu.is_some() && (s.dialog.is_some() || s.picker))
+    {
+        return Err(
+            "--menu doesn't go with --dialog or --picker: only one is open at a time".into(),
+        );
+    }
+    if shot
+        .as_ref()
+        .is_some_and(|s| s.row.is_some() && s.menu.is_none())
+    {
+        return Err("--row is a choice of the list that --menu opens".into());
     }
     Ok(match (shot, shots) {
         (Some(_), Some(_)) => return Err("--shot and --shots don't go together".into()),
@@ -318,6 +385,18 @@ mod tests {
         );
     }
 
+    /// A start opened beside an older version is an ordinary one: its window shows.
+    #[test]
+    fn a_reopened_start_is_not_hidden() {
+        assert_eq!(
+            parse(&[NO_REOPEN.to_string()]),
+            Ok(Mode::Run {
+                page: None,
+                tray: false
+            })
+        );
+    }
+
     #[test]
     fn a_shot_takes_its_options() {
         let Ok(Mode::Shot(s)) = parse(&args(
@@ -345,6 +424,12 @@ mod tests {
             "--shot sbx dark --focus 2 --dialog device",
             "--shot lighting dark --picker --focus 2",
             "--shot sbx dark --shots out",
+            "--shot sbx dark --menu nope",
+            "--shot eq dark --menu eq-preset --row 0",
+            "--shot eq dark --row 2",
+            "--shot eq dark --menu eq-preset --dialog device",
+            "--shot lighting dark --picker --menu eq-preset",
+            "--shot sbx dark --menu recording-quality-4",
             "--wat",
             "--page",
         ] {

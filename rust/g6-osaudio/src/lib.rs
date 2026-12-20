@@ -606,6 +606,30 @@ pub fn set_endpoint_mute(flow: Flow, endpoint: Option<&str>, muted: bool) -> Res
     }
 }
 
+/// The playback endpoint a write to `endpoint` goes to (`None`: the default, or first, as for
+/// [`set_endpoint_volume`]) and whether it is muted now: one short read, for a caller that mutes it and puts it back.
+/// The name is what the write is given then, so both reach the same endpoint. Channels muted apart are an error: an
+/// unmute would not put them back.
+pub fn playback_mute(endpoint: Option<&str>) -> Result<(String, bool), String> {
+    #[cfg(windows)]
+    {
+        win::playback_mute(endpoint)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        mac_logic::playback_mute(&mut mac::CoreAudio, endpoint)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        alsa::playback_mute(&mut alsa_sys::System, endpoint)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = endpoint;
+        Err(NOT_AVAILABLE.into())
+    }
+}
+
 /// Sets the mute of a monitoring topology part, found by the label [`group_monitoring`] gives it ('Line In',
 /// 'External Mic', ...).
 pub fn set_monitoring_mute(strip: &str, muted: bool) -> Result<(), String> {
@@ -1751,6 +1775,7 @@ mod tests {
         assert!(open_output_meter().is_none());
         assert!(set_endpoint_volume(Flow::Playback, None, 50).is_err());
         assert!(set_endpoint_mute(Flow::Recording, None, true).is_err());
+        assert!(playback_mute(None).is_err());
         assert!(set_monitoring_mute("Line In", true).is_err());
         assert!(set_monitoring_level("Line In", -6.0).is_err());
         assert!(read_formats(Flow::Playback, None, &mut FormatCache::default(), true).is_none());

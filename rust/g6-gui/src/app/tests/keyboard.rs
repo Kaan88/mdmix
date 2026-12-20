@@ -617,6 +617,7 @@ fn the_settings_dialog_is_opened_walked_and_closed_with_the_keys() {
         dialog::THEME,
         dialog::CORNERS,
         dialog::READ,
+        dialog::MUTE_SWITCH,
         dialog::PROFILE_SAVE,
         dialog::PROFILE_LOAD,
         dialog::AUTOSTART,

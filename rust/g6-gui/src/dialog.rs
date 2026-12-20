@@ -7,6 +7,7 @@ use mdshared_ui::corners::{self, Corners};
 use mdshared_ui::settings::Row;
 use mdshared_ui::settings::pages::{Form, Item, Page};
 
+use crate::autostart::State as Autostart;
 use crate::facts::DASH;
 use crate::model::{Conn, Model};
 use crate::prefs::{Prefs, Theme};
@@ -20,6 +21,7 @@ pub const TRANSPORT: u32 = 12;
 pub const READ: u32 = 13;
 pub const PROFILE_SAVE: u32 = 14;
 pub const PROFILE_LOAD: u32 = 15;
+pub const MUTE_SWITCH: u32 = 16;
 pub const AUTOSTART: u32 = 20;
 pub const TRAY: u32 = 21;
 pub const CLOSE_TRAY: u32 = 22;
@@ -52,6 +54,10 @@ struct DesktopWords {
     page: &'static str,
     autostart: &'static str,
     autostart_help: &'static str,
+    /// The entry is there but turned off in the system's own list.
+    turned_off: &'static str,
+    /// The entry starts another copy of the app.
+    another: &'static str,
     start_min: &'static str,
     start_min_help: &'static str,
     tray: &'static str,
@@ -66,6 +72,8 @@ const WINDOWS_WORDS: DesktopWords = DesktopWords {
     page: "Windows",
     autostart: "Start with Windows",
     autostart_help: "Runs the app at sign-in, with the icon in the notification area.",
+    turned_off: "Turned off in Task Manager's Startup apps. Turn on to start it again.",
+    another: "Another copy starts at sign-in",
     start_min: "Start minimized",
     start_min_help: "At sign-in, stay in the notification area instead of opening the window.",
     tray: "Icon in the notification area",
@@ -82,6 +90,8 @@ const LINUX_WORDS: DesktopWords = DesktopWords {
     page: "Desktop",
     autostart: "Start at sign-in",
     autostart_help: "Runs the app at sign-in (an entry in ~/.config/autostart).",
+    turned_off: "Turned off in the desktop's autostart settings. Turn on to start it again.",
+    another: "Another copy starts at sign-in",
     start_min: "Start in the tray",
     start_min_help: "At sign-in, stay in the tray instead of opening the window. Where the desktop shows no tray icon, the window opens.",
     tray: "Icon in the tray",
@@ -95,7 +105,9 @@ const LINUX_WORDS: DesktopWords = DesktopWords {
 const MACOS_WORDS: DesktopWords = DesktopWords {
     page: "macOS",
     autostart: "Open at login",
-    autostart_help: "Opens the app at login, with the window hidden in the menu bar.",
+    autostart_help: "Opens the app at login, with its item in the menu bar.",
+    turned_off: "Turned off in System Settings, under Login Items. Turn on to open it again.",
+    another: "Another copy opens at login",
     start_min: "Start hidden",
     start_min_help: "Started in the background, stay in the menu bar instead of opening the window.",
     tray: "Show in menu bar",
@@ -106,18 +118,12 @@ const MACOS_WORDS: DesktopWords = DesktopWords {
     needs_icon: "Needs the menu-bar item.",
 };
 
-/// The file name of the program a start-at-sign-in entry runs (its command: the program quoted, then arguments), so
-/// the help stays short; the whole command when it has none.
-fn stale_program(cmd: &str) -> &str {
-    let program = match cmd.strip_prefix('"').and_then(|r| r.split_once('"')) {
-        Some((p, _)) => p,
-        None => cmd.split_whitespace().next().unwrap_or(cmd),
-    };
-    program
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|n| !n.is_empty())
-        .unwrap_or(cmd)
+/// The name of the program a start at sign-in entry runs: the file's, or the app bundle's it is in. Empty when the
+/// entry names none.
+fn program_name(program: &str) -> &str {
+    let mut parts = program.rsplit(['/', '\\']);
+    let file = parts.next().unwrap_or_default();
+    parts.find(|p| p.ends_with(".app")).unwrap_or(file)
 }
 
 pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
@@ -159,22 +165,34 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
         Conn::Cached => "Reading… (the last values are shown)".to_string(),
         Conn::Away(why) => format!("Not connected: {why}"),
     };
-    let device = Page::new(
-        "Device",
-        vec![
-            Item::new(Row::text(
-                FIRMWARE,
-                "Firmware",
-                model.status.firmware.clone().unwrap_or_else(|| DASH.into()),
-            ))
-            .disabled(FIRMWARE_REASON),
-            Item::new(Row::text(CONNECTION, "Connection", connection)).disabled(CONNECTION_REASON),
-            Item::new(Row::text(TRANSPORT, "Transport", "HID, interface 4"))
-                .disabled(TRANSPORT_REASON),
+    let mut device = vec![
+        Item::new(Row::text(
+            FIRMWARE,
+            "Firmware",
+            model.status.firmware.clone().unwrap_or_else(|| DASH.into()),
+        ))
+        .disabled(FIRMWARE_REASON),
+        Item::new(Row::text(CONNECTION, "Connection", connection)).disabled(CONNECTION_REASON),
+        Item::new(Row::text(TRANSPORT, "Transport", "HID, interface 4")).disabled(TRANSPORT_REASON),
+        Item::gap(),
+        Item::new(Row::action(READ, "Status", "Read again")),
+    ];
+    // Only where the G6's playback can be muted.
+    if model.os.api.is_some() {
+        device.extend([
             Item::gap(),
-            Item::new(Row::action(READ, "Status", "Read again")),
-        ],
-    );
+            Item::new(
+                Row::choice(
+                    MUTE_SWITCH,
+                    "Mute while switching output",
+                    &OFF_ON,
+                    usize::from(prefs.mute_switch),
+                )
+                .help("Mutes playback for a moment, so a jump in volume isn't heard."),
+            ),
+        ]);
+    }
+    let device = Page::new("Device", device);
     let profiles = Page::new(
         "Profiles",
         crate::intent::ProfileFile::ALL
@@ -190,15 +208,6 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
             })
             .collect(),
     );
-    use g6_osaudio::desktop::Autostart;
-    // The tests read no entry of this machine's.
-    let autostart = if cfg!(test) {
-        Autostart::Off
-    } else {
-        crate::program_path()
-            .map(|exe| g6_osaudio::desktop::autostart_state(&exe))
-            .unwrap_or(Autostart::Off)
-    };
     let words = if model.os.menu_bar {
         &MACOS_WORDS
     } else if model.os.name == crate::os::Os::LINUX.name {
@@ -206,11 +215,15 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
     } else {
         &WINDOWS_WORDS
     };
-    let autostart_help = match &autostart {
-        Autostart::Stale(cmd) => format!(
-            "Another copy starts at sign-in ({}). Turn on to start this one.",
-            stale_program(cmd)
-        ),
+    let autostart_help = match &model.autostart {
+        Autostart::Other(program) => {
+            let name = match program_name(program) {
+                "" => String::new(),
+                name => format!(" ({name})"),
+            };
+            format!("{}{name}. Turn on to start this one.", words.another)
+        }
+        Autostart::Disabled => words.turned_off.to_string(),
         _ => words.autostart_help.to_string(),
     };
     let needs_icon = |item: Item| {
@@ -221,15 +234,15 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
         }
     };
     let mut items = Vec::new();
-    // Left out where starting at sign-in can't be set yet (macOS: until the toolkit's login-item module), and with it
-    // starting hidden, which only such a start does.
+    // Left out where starting at sign-in can't be set (macOS outside an app bundle), and with it starting hidden,
+    // which only such a start does.
     if model.os.autostart {
         items.push(Item::new(
             Row::choice(
                 AUTOSTART,
                 words.autostart,
                 &OFF_ON,
-                usize::from(autostart == Autostart::Ours),
+                usize::from(model.autostart.is_on()),
             )
             .help(&autostart_help),
         ));
@@ -299,8 +312,22 @@ mod tests {
 
     #[test]
     fn both_pages_fit_the_sizes_the_window_allows() {
-        for sample in [Sample::Live, Sample::Away] {
-            let f = form(&Prefs::default(), &sample.model());
+        use crate::os::Os;
+        let mut cases = vec![Sample::Live.model(), Sample::Away.model()];
+        // Every system's desktop page, with each help the sign-in row can have.
+        for os in [Os::WINDOWS, Os::MACOS, Os::LINUX] {
+            for autostart in [
+                Autostart::Ours,
+                Autostart::Disabled,
+                Autostart::Other("/Applications/mdmix-0.7.0-linux-x86_64.AppImage".into()),
+            ] {
+                let mut m = Sample::Live.model();
+                (m.os, m.autostart) = (os, autostart);
+                cases.push(m);
+            }
+        }
+        for model in &cases {
+            let f = form(&Prefs::default(), model);
             let mut bmp = Bitmap::new(8, 8);
             let mut gfx = Gfx::new();
             let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
@@ -311,17 +338,44 @@ mod tests {
         }
     }
 
+    /// The row and its help by the state of the entry: on only when it starts this copy and the system will run it.
     #[test]
-    fn a_stale_entry_names_its_program_only() {
-        assert_eq!(
-            stale_program("\"/home/u/Applications/mdmix-0.6.0.AppImage\" --tray"),
-            "mdmix-0.6.0.AppImage"
+    fn the_sign_in_row_says_what_the_entry_does() {
+        let mut m = Sample::Live.model();
+        m.os = crate::os::Os::WINDOWS;
+        let mut seen = |state: Autostart| {
+            m.autostart = state;
+            let pages = pages(&Prefs::default(), &m);
+            format!("{:?}", pages[3].items[0])
+        };
+        let (off, on) = (seen(Autostart::Off), seen(Autostart::Ours));
+        assert!(off.contains(WINDOWS_WORDS.autostart_help), "{off}");
+        assert_ne!(off, on);
+        let other = seen(Autostart::Other("D:\\old\\g6-gui.exe".into()));
+        assert!(
+            other.contains(
+                "Another copy starts at sign-in (g6-gui.exe). Turn on to start this one."
+            ),
+            "{other}"
         );
-        assert_eq!(
-            stale_program("\"C:\\Apps\\g6-gui.exe\" --tray"),
-            "g6-gui.exe"
-        );
-        assert_eq!(stale_program("g6-gui --tray"), "g6-gui");
+        assert!(seen(Autostart::Other(String::new())).contains("at sign-in. Turn on"));
+        assert!(seen(Autostart::Disabled).contains("Task Manager"));
+    }
+
+    #[test]
+    fn another_copy_is_named_by_its_file_or_its_bundle() {
+        for (program, name) in [
+            (
+                "/home/u/Applications/mdmix-0.6.0.AppImage",
+                "mdmix-0.6.0.AppImage",
+            ),
+            ("C:\\Apps\\g6-gui.exe", "g6-gui.exe"),
+            ("/Old/mdmix.app/Contents/MacOS/mdmix", "mdmix.app"),
+            ("g6-gui", "g6-gui"),
+            ("", ""),
+        ] {
+            assert_eq!(program_name(program), name);
+        }
     }
 
     #[test]
@@ -334,6 +388,7 @@ mod tests {
             ["Appearance", "Device", "Profiles", "Windows"]
         );
         assert_eq!(f.page_of(READ), Some(1));
+        assert_eq!(f.page_of(MUTE_SWITCH), Some(1));
         assert_eq!(f.page_of(PROFILE_SAVE), Some(2));
         assert_eq!(f.page_of(PROFILE_LOAD), Some(2));
         assert_eq!(f.page_of(AUTOSTART), Some(3));
@@ -343,19 +398,23 @@ mod tests {
         }
         // Windows offers the backdrop.
         assert_eq!(f.page_of(BACKDROP), Some(0));
-        // macOS has its own page, in its words, without opening at login until that can be set.
+        // macOS has its own page, in its words.
         m.os = crate::os::Os::MACOS;
         let f = form(&Prefs::default(), &m);
         assert_eq!(
             f.page_names(),
             ["Appearance", "Device", "Profiles", "macOS"]
         );
-        for id in [AUTOSTART, START_MIN] {
-            assert_eq!(f.page_of(id), None);
-        }
-        for id in [TRAY, CLOSE_TRAY, MIN_TRAY] {
+        for id in [AUTOSTART, START_MIN, TRAY, CLOSE_TRAY, MIN_TRAY] {
             assert_eq!(f.page_of(id), Some(3));
         }
+        // Outside an app bundle (`app::run`) it has no opening at login.
+        m.os.autostart = false;
+        let bare = form(&Prefs::default(), &m);
+        for id in [AUTOSTART, START_MIN] {
+            assert_eq!(bare.page_of(id), None);
+        }
+        assert_eq!(bare.page_of(TRAY), Some(3));
         assert_eq!(f.page_of(BACKDROP), Some(0));
         // Linux has its page, start at sign-in included.
         m.os = crate::os::Os::LINUX;
@@ -372,6 +431,7 @@ mod tests {
         let f = form(&Prefs::default(), &m);
         assert_eq!(f.page_names(), ["Appearance", "Device", "Profiles"]);
         assert_eq!(f.page_of(AUTOSTART), None);
+        assert_eq!(f.page_of(MUTE_SWITCH), None, "no playback mute there");
         assert_eq!(f.page_of(THEME), Some(0));
     }
 
@@ -418,6 +478,8 @@ mod tests {
             w.page,
             w.autostart,
             w.autostart_help,
+            w.turned_off,
+            w.another,
             w.start_min,
             w.start_min_help,
             w.tray,

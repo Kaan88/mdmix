@@ -11,7 +11,6 @@ use mdshared_ui::gfx::{Face, Painter, Rect, mix};
 use mdshared_ui::glyph;
 
 use crate::facts::{self, DASH};
-use crate::icons;
 use crate::intent::Setting;
 use crate::kit::{self, Bind, Env, Hit};
 use crate::model::{Model, Page, Strip};
@@ -165,7 +164,7 @@ pub fn playback_nodes(m: &Model) -> Vec<Node> {
             Light::Live,
             Some(Page::Playback),
         ),
-        node(&out_name, out_sub, Light::Live, Some(Page::Playback)).icon(icons::SPEAKER),
+        node(&out_name, out_sub, Light::Live, Some(Page::Playback)).icon(glyph::SPEAKER),
     ]
 }
 
@@ -227,7 +226,7 @@ pub fn mic_nodes(m: &Model) -> Vec<Node> {
         "Off".into()
     };
     vec![
-        node("Mic in", "External Mic", Light::Live, None).icon(icons::MIC),
+        node("Mic in", "External Mic", Light::Live, None).icon(glyph::MIC),
         node(
             "Mic boost",
             s.mic_boost_db.map_or(DASH.into(), |d| format!("+{d} dB")),
@@ -270,7 +269,7 @@ pub fn mic_nodes(m: &Model) -> Vec<Node> {
             Light::Live,
             Some(Page::Mixer),
         )
-        .icon(icons::MIXER),
+        .icon(glyph::MIXER),
     ]
 }
 
@@ -291,7 +290,7 @@ pub fn device_nodes(m: &Model) -> Vec<Node> {
         Some(Page::Lighting),
     )
     .sw(s.rgb_enabled, pages::lighting_bind(m))
-    .icon(icons::BULB);
+    .icon(glyph::BULB);
     vec![
         light,
         node(

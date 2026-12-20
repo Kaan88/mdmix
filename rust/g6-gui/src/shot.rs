@@ -26,8 +26,8 @@ use crate::prefs::{Prefs, Theme};
 use crate::sample::Sample;
 use mdshared_ui::gfx::Rgb;
 
-/// Renders a shot to a bitmap.
-pub fn render(args: &ShotArgs) -> Bitmap {
+/// Renders a shot to a bitmap. `Err` when the page as it is has no such dropdown to open.
+pub fn render(args: &ShotArgs) -> Result<Bitmap, String> {
     let mut model = args.sample.model();
     if args.picker && model.colour.is_none() {
         // The picker shot shows a colour set from here: the G6 can't be asked which colour it shows.
@@ -99,11 +99,30 @@ pub fn render(args: &ShotArgs) -> Bitmap {
             let out = draw_frame(&mut p, &input, form.as_mut(), &mut fx);
             areas = chrome_areas(&p, &out);
         }
+        // A dropdown's choices, opened where its field just drew, as a click opens them.
+        if let Some(name) = &args.menu {
+            let setting = crate::args::dropdown(name);
+            let field = setting.and_then(|s| Some((s, out.hits.rect_of(Hit::Open(s))?)));
+            let Some((s, r)) = field else {
+                return Err(format!(
+                    "no dropdown {name:?} to open here: it is on another page, under a gear, or out of use in this sample"
+                ));
+            };
+            let mut list = crate::fx::choices(s, &model, r, input.frosted);
+            if let Some(n) = args.row
+                && !list.highlight(n - 1)
+            {
+                return Err(format!("the list of {name:?} has no choice {n}"));
+            }
+            fx.menu = Some(list);
+            let out = draw_frame(&mut p, &input, form.as_mut(), &mut fx);
+            areas = chrome_areas(&p, &out);
+        }
     }
     if args.backdrop == Backdrop::Off && !args.desk {
-        return bmp;
+        return Ok(bmp);
     }
-    over_wallpaper(
+    Ok(over_wallpaper(
         &bmp,
         &areas,
         Key::new(frost::key_colour(&pal), frost::veil(args.backdrop)),
@@ -121,7 +140,7 @@ pub fn render(args: &ShotArgs) -> Bitmap {
             scale: args.scale,
             chrome: args.backdrop != Backdrop::Off,
         },
-    )
+    ))
 }
 
 /// The chrome's rectangles in device pixels, for the frost simulation.
@@ -275,7 +294,7 @@ pub fn write(args: &ShotArgs, default_dir: &Path) -> Result<PathBuf, String> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    render(args)
+    render(args)?
         .write_png(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
@@ -363,7 +382,8 @@ mod tests {
             size: (800, 600),
             scale: 1.5,
             ..ShotArgs::new(Page::Equalizer, true)
-        });
+        })
+        .unwrap();
         assert_eq!((b.width, b.height), (1200, 900));
         let distinct: std::collections::HashSet<_> = b
             .pixels
@@ -380,11 +400,13 @@ mod tests {
         let flat = render(&ShotArgs {
             backdrop: Backdrop::Off,
             ..ShotArgs::new(Page::Sbx, true)
-        });
+        })
+        .unwrap();
         let mica = render(&ShotArgs {
             backdrop: Backdrop::Mica,
             ..ShotArgs::new(Page::Sbx, true)
-        });
+        })
+        .unwrap();
         let at = |b: &Bitmap, x: usize, y: usize| {
             let o = (y * b.width as usize + x) * 4;
             [b.pixels[o + 2], b.pixels[o + 1], b.pixels[o]]
@@ -403,10 +425,45 @@ mod tests {
                 size: (300, 200),
                 scale,
                 ..ShotArgs::new(Page::Sbx, true)
-            });
+            })
+            .unwrap();
             let m = (18.0 * scale).round() as u32;
             assert_eq!(b.width, (300.0 * scale).round() as u32 + 2 * m);
         }
+    }
+
+    /// Every dropdown opens on its page under its field, with its choices over the page; one that is out of use or on
+    /// another page is an error, not a shot without it.
+    #[test]
+    fn a_menu_shot_opens_the_dropdown() {
+        let shot = |page, menu: Option<&str>| {
+            render(&ShotArgs {
+                menu: menu.map(String::from),
+                sample: Sample::Busy,
+                backdrop: Backdrop::Off,
+                ..ShotArgs::new(page, true)
+            })
+        };
+        for (page, name) in [
+            (Page::Sbx, "sbx-profile"),
+            (Page::Equalizer, "eq-preset"),
+            (Page::Playback, "dac-filter"),
+            (Page::Microphone, "mic-eq-preset"),
+        ] {
+            let (shut, open) = (shot(page, None).unwrap(), shot(page, Some(name)));
+            assert!(open.is_ok_and(|b| b.pixels != shut.pixels), "{name}");
+        }
+        assert!(shot(Page::Mixer, Some("eq-preset")).is_err());
+        let row = |row| {
+            render(&ShotArgs {
+                menu: Some("eq-preset".into()),
+                row,
+                sample: Sample::Busy,
+                ..ShotArgs::new(Page::Equalizer, true)
+            })
+        };
+        assert!(row(Some(2)).unwrap().pixels != row(None).unwrap().pixels);
+        assert!(row(Some(999)).is_err(), "no such choice");
     }
 
     #[test]

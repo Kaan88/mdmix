@@ -55,6 +55,8 @@ struct Remembers {
     asked: Option<(Option<String>, Output)>,
     /// The next reads answer Headphones, as a G6 settling after a write might (the live sample is on Speakers).
     wrong_reads: usize,
+    /// The next reads find the G6 silent.
+    failed_reads: usize,
 }
 
 impl Device for Remembers {
@@ -66,6 +68,10 @@ impl Device for Remembers {
         Ok(())
     }
     fn read(&mut self) -> Result<DeviceStatus, String> {
+        if self.failed_reads > 0 {
+            self.failed_reads -= 1;
+            return Err(NO_ANSWER.into());
+        }
         let mut s = sample::live_status();
         if self.wrong_reads > 0 {
             self.wrong_reads -= 1;
@@ -97,6 +103,7 @@ fn spdif_direct_on_turns_direct_off_when_it_was_on() {
         sent: Vec::new(),
         asked: None,
         wrong_reads: 0,
+        failed_reads: 0,
     };
     let mut q = Queue::default();
     q.add(Cmd::Write(Write {
@@ -318,6 +325,7 @@ fn an_output_switch_writes_back_what_was_kept_for_the_output() {
         sent: Vec::new(),
         asked: None,
         wrong_reads: 0,
+        failed_reads: 0,
     };
     let mut q = Queue::default();
     q.add(Cmd::Write(Write {
@@ -344,6 +352,7 @@ fn after_another_write_the_output_left_is_read_again_until_two_reads_agree() {
         asked: None,
         // The first read before the switch answers wrongly.
         wrong_reads: 1,
+        failed_reads: 0,
     };
     let mut q = Queue::default();
     q.add(Cmd::Write(Write {
@@ -623,15 +632,40 @@ fn music_follows_the_peak_and_fades_as_the_cli_does() {
 #[test]
 fn a_waiting_command_goes_before_a_frame_that_is_due() {
     let (tx, rx) = mpsc::channel();
+    let mut rx = Inbox::new(&rx);
     let late = Effector::new(cycle(), Instant::now() - Duration::from_secs(1));
     tx.send(Cmd::StopEffect { restore: true }).unwrap();
     assert!(matches!(
-        next_wake(&rx, Some(&late)),
+        next_wake(&mut rx, Some(&late), None),
         Wake::Cmd(Cmd::StopEffect { restore: true })
     ));
-    assert!(matches!(next_wake(&rx, Some(&late)), Wake::Frame));
+    assert!(matches!(next_wake(&mut rx, Some(&late), None), Wake::Frame));
     drop(tx);
-    assert!(matches!(next_wake(&rx, Some(&late)), Wake::HungUp));
+    assert!(matches!(
+        next_wake(&mut rx, Some(&late), None),
+        Wake::HungUp
+    ));
+}
+
+/// The output query goes out only where it can't make a frame late: with room for it before the next one, or once it
+/// has waited a whole interval behind frames that run late.
+#[test]
+fn a_check_during_an_effect_waits_for_room_between_frames() {
+    let now = Instant::now();
+    let ms = Duration::from_millis;
+    let first = |check, frame| check_first(check, frame, now);
+    assert!(!first(Some(now), now), "a frame that is due goes first");
+    assert!(first(Some(now - WATCH_EVERY), now), "put off for too long");
+    assert!(first(Some(now), now + HELD_WAIT), "there is room");
+    assert!(!first(Some(now), now + HELD_WAIT - ms(1)), "too close");
+    assert!(!first(Some(now + ms(1)), now + HELD_WAIT * 2), "not due");
+    assert!(!first(None, now + HELD_WAIT * 2));
+    // without an effect the check is waited for
+    let (_tx, rx) = mpsc::channel::<Cmd>();
+    let at = Instant::now() + ms(20);
+    let wake = next_wake(&mut Inbox::new(&rx), None, Some(at));
+    assert!(matches!(wake, Wake::Check));
+    assert!(Instant::now() >= at);
 }
 
 #[test]
@@ -1477,11 +1511,11 @@ fn a_switch_no_read_back_shows_is_not_committed_as_made() {
 #[test]
 fn a_write_for_the_output_a_switch_failed_to_reach_is_refused_in_the_next_turn() {
     let mut dev = lagging(usize::MAX);
-    let mut seen = None;
+    let mut known = Known::default();
     let mut q = Queue::default();
     q.add(output_write(Output::Headphones));
-    serve_parts_seen(&mut dev, q, &mut seen, &mut |_| {});
-    assert_eq!(seen, Some(Output::Speakers));
+    serve_parts_seen(&mut dev, q, &mut known, &mut |_| {});
+    assert_eq!(known.seen, Some(Output::Speakers));
     let mut q = Queue::default();
     q.add(Cmd::Write(Write {
         setting: Setting::Eq,
@@ -1490,7 +1524,7 @@ fn a_write_for_the_output_a_switch_failed_to_reach_is_refused_in_the_next_turn()
         on: Some(Output::Headphones),
     }));
     let mut got = Vec::new();
-    serve_parts_seen(&mut dev, q, &mut seen, &mut |r| got.push(r));
+    serve_parts_seen(&mut dev, q, &mut known, &mut |r| got.push(r));
     assert_eq!(dev.sent, [Setting::Output]);
     assert_eq!(
         got[0].writes[0].result,
@@ -1572,4 +1606,104 @@ fn an_unconfirmed_direct_mode_leaves_the_clock_and_the_next_read_heals() {
             .unwrap()
             .contains("could not be counted")
     );
+}
+
+/// `stop` says whether the thread is done: it tells another copy that the G6 is free. Not when it is still at work after
+/// the wait, however often it is asked, and yes when it ended, also by a panic (its end of the channel is gone).
+#[test]
+fn stopping_says_whether_the_thread_is_done() {
+    let worker = |done| Worker {
+        tx: None,
+        done: Some(done),
+        leaving: Arc::default(),
+        mute_switches: Arc::default(),
+        owed: Arc::default(),
+        ended: true,
+    };
+    let (at_work, done) = mpsc::channel::<()>();
+    let mut w = worker(done);
+    assert!(!w.stop(), "still at work");
+    assert!(!w.stop(), "and nothing is known of it since");
+    drop(at_work);
+    let (ended, done) = mpsc::channel::<()>();
+    ended.send(()).expect("told");
+    let mut w = worker(done);
+    assert!(w.stop() && w.stop());
+    let (panicked, done) = mpsc::channel::<()>();
+    drop(panicked);
+    assert!(worker(done).stop());
+}
+
+/// Closing waits past its usual time only while playback is still muted for a switch, and not for ever.
+#[test]
+fn closing_waits_longer_for_an_unmute_only() {
+    let ms = Duration::from_millis;
+    let (done_tx, done) = mpsc::channel::<()>();
+    let owed = Arc::new(AtomicBool::new(false));
+    // nothing is owed: the usual time, though the thread never says it is done
+    let t = Instant::now();
+    assert!(!wait_left(&done, &owed, ms(30), LONG * 6));
+    assert!(t.elapsed() < LONG * 3);
+    // owed: past the usual time, until it is done
+    owed.store(true, Ordering::SeqCst);
+    let made = Arc::new(AtomicBool::new(false));
+    let (made2, owed2) = (Arc::clone(&made), Arc::clone(&owed));
+    let thread = thread::spawn(move || {
+        thread::sleep(ms(100));
+        made2.store(true, Ordering::SeqCst);
+        owed2.store(false, Ordering::SeqCst);
+        done_tx.send(()).unwrap();
+        done_tx
+    });
+    assert!(wait_left(&done, &owed, ms(1), LONG * 6));
+    assert!(made.load(Ordering::SeqCst), "the unmute was waited for");
+    let _open = thread.join().unwrap();
+    // owed and never made
+    owed.store(true, Ordering::SeqCst);
+    let t = Instant::now();
+    assert!(!wait_left(&done, &owed, ms(1), ms(50)));
+    assert!(t.elapsed() >= ms(50) && t.elapsed() < LONG * 3);
+}
+
+/// A panic on the window's thread drops the worker without a `stop`.
+#[test]
+fn a_dropped_worker_is_waited_for() {
+    let (tx, rx) = mpsc::channel::<Cmd>();
+    let (done_tx, done) = mpsc::channel::<()>();
+    let left = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&left);
+    thread::spawn(move || {
+        while rx.recv().is_ok() {}
+        thread::sleep(Duration::from_millis(10));
+        flag.store(true, Ordering::SeqCst);
+        let _ = done_tx.send(());
+    });
+    let w = Worker {
+        tx: Some(tx),
+        done: Some(done),
+        leaving: Arc::default(),
+        mute_switches: Arc::default(),
+        owed: Arc::new(AtomicBool::new(true)),
+        ended: true,
+    };
+    let leaving = Arc::clone(&w.leaving);
+    drop(w);
+    assert!(left.load(Ordering::SeqCst));
+    assert!(leaving.load(Ordering::SeqCst));
+}
+
+/// The read before a switch finds the G6 silent: the output memory hears of the switch all the same, with no output, so
+/// it drops what is stale.
+#[test]
+fn a_switch_after_a_failed_read_is_told_to_the_memory() {
+    let mut dev = Remembers {
+        sent: Vec::new(),
+        asked: None,
+        wrong_reads: 0,
+        failed_reads: 1,
+    };
+    let mut q = Queue::default();
+    q.add(output_write(Output::Headphones));
+    serve(&mut dev, &q);
+    assert_eq!(dev.asked, Some((None, Output::Headphones)));
 }

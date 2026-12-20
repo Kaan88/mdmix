@@ -101,6 +101,8 @@ pub struct Prefs {
     pub minimize_to_tray: bool,
     /// Started with Windows (`--tray`): stay in the notification area (off: open the window at sign-in).
     pub start_minimized: bool,
+    /// Playback is muted while the window switches the output (`crate::quiet`).
+    pub mute_switch: bool,
     /// The lighting effect that was running (kind and period in seconds), started again when the app opens and
     /// finds the G6. A static colour or Off clears it; closing the window or unplugging the G6 does not.
     pub effect: Option<SavedEffect>,
@@ -121,6 +123,7 @@ impl Default for Prefs {
             close_to_tray: true,
             minimize_to_tray: false,
             start_minimized: true,
+            mute_switch: true,
             effect: None,
         }
     }
@@ -167,6 +170,7 @@ impl Prefs {
                 "close_to_tray" => p.close_to_tray = v != "false",
                 "minimize_to_tray" => p.minimize_to_tray = v == "true",
                 "start_minimized" => p.start_minimized = v != "false",
+                "mute_switch" => p.mute_switch = v != "false",
                 "effect" => effect = Effect::from_name(v).ok(),
                 "effect_period" => period = v.parse::<f64>().ok(),
                 "effect_colour" => colour = Some(parse_hex(v)),
@@ -226,6 +230,9 @@ impl Prefs {
         }
         if !self.start_minimized {
             w.line("start_minimized", "false");
+        }
+        if !self.mute_switch {
+            w.line("mute_switch", "false");
         }
         if let Some(e) = self.effect {
             w.line("effect", e.effect.name());
@@ -370,6 +377,7 @@ backdrop=off
             close_to_tray: false,
             minimize_to_tray: true,
             start_minimized: false,
+            mute_switch: false,
             effect: Some(SavedEffect {
                 effect: Effect::Pulsate,
                 period: 1.5,
@@ -378,6 +386,15 @@ backdrop=off
             }),
         };
         assert_eq!(Prefs::parse(&p.to_text()), p);
+    }
+
+    /// A file from before the option, or one it can't be read from, mutes while switching: that is the default.
+    #[test]
+    fn muting_while_switching_is_on_unless_turned_off() {
+        let got = |line: &str| Prefs::parse(&format!("[g6-gui]\n{line}\n")).mute_switch;
+        assert!(got("") && got("mute_switch=true") && got("mute_switch=maybe"));
+        assert!(!got("mute_switch=false"));
+        assert!(!Prefs::default().to_text().contains("mute_switch"));
     }
 
     #[test]

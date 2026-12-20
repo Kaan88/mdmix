@@ -372,7 +372,7 @@ tests and shots, not by resizing the live window.
 - **Screen readers:** Windows serves the window through the toolkit's AccessKit tree. The frame records control
   names, states and whole rectangles alongside its hits when UI Automation first asks. Card and page labels give
   stable node IDs. Scrolled controls stay in the tree with clipped bounds. Windows keeps the adapter active after
-  the first request. Meter redraws can rebuild the tree and send only semantic changes.
+  the first request. Frames prompted only by meter values leave the tree alone.
   Requests use the same focus, hit and intent paths as keyboard and pointer input. The tree also builds in
   headless tests on macOS and Linux. Narrator and NVDA still need a hands-on check.
 
@@ -523,6 +523,15 @@ shows rest only. Reduced motion was not tried live.
   switches and chosen segments slide, its list's hover fills fade) inside the app's own open/close fade; at rest, and
   under `Policy::Never`, it draws exactly what `Form::draw` draws (`dialog.rs` holds the two pixel for pixel). The
   dialog still fades as one picture: the form draws its own dimming, so the dimming cannot be separated from the card.
+- **Frosted lists (2026-12-20):** a dropdown's open list takes the toolkit's `menu::Glass` while a backdrop is in effect
+  (`App::frosted`: Mica or Acrylic chosen, the system shows it, the window has the focus), decided as it opens
+  (`fx::choices`). The page under it is blurred once, at the list's first draw, and again only after a device read
+  (`Menu::under_changed`), not per frame. The toolkit lays the highlight on thinner over glass, so `fx::list_pal` gives
+  it a stronger colour: the row under the pointer stands out as in the plain list, by its fill alone; the keyboard's row
+  also gets the toolkit's line where the fill would not show. Still plain: a choice list inside the Settings dialog (the
+  toolkit's `settings::pages::Form` keeps its menu to itself and takes no look for it; every choice there is drawn as
+  segments today) and the colour picker's card (the toolkit has no frosted card for a `flyout`). `--shot --menu` follows
+  `--backdrop`.
 - **Scrolling:** wheel and keys move a `SmoothScroll` target and the page glides on a spring. There is no thumb drag in
   the window yet; when there is, it uses `jump_to`.
 - **Reduced motion:** `platform::motion_reduced()` (on Windows, Settings, Accessibility, Visual effects, "Animation
@@ -931,3 +940,64 @@ G5, for `Hit::Slide` and `travel_rect` (they take the cut region as the slider's
 
 **Deferred design items:** #26 the greyed-out device info in Settings, #27 the Mixer at the
 smallest window (760 x 600).
+
+### After 0.7.0: the output switched outside the window (#31, 2026-12-20)
+
+**Built** (`watch.rs`, `worker.rs`, `desk.rs`): the G6 follows its headphone jack by itself (`doc/protocol.md`,
+"Output"), and the window only read it on a command.
+
+- The worker asks for the output alone, one query, every second when it is idle and between an effect's frames. It asks
+  once more after 300 ms when the answer differs from the last read, then reads the whole status. Nothing else polls:
+  the path comes from the last lookup, so the G6 is listed every 3 s as before. While an effect runs the query uses the
+  frames' open handle, waits at most 15 ms, and goes out only when that fits before the next frame.
+- No answer is neither a switch nor an unplug; the next query then waits 3 s. At most 20 such reads a minute.
+- A read in a turn that wrote to the G6 can show a wrong output, so it settles nothing (`watch::Known`).
+- The per-output memory hears of the switch at once (`g6_device::note_output`): the left output's entry is dropped as
+  stale. A switch made by `g6` through the same memory is told apart by its last target, and a switch of the window's
+  own that shows late keeps the entry it just made.
+- The window says "The G6 switched to Speakers.", lets go of a slider of the output left without writing or judging it,
+  ignores a held arrow key until it is pressed again (the desk ends the slider's gesture, and a key's repeats only go on
+  with one), and drops an Undo step of that output.
+- Right before a write that belongs to one output (the EQ, SBX, its levels) the worker asks for the output, and refuses
+  the write when the G6 is on the other one: the last read can be a second old. No answer: the last read stands.
+
+**Not verified on the G6:** the polling itself. The figures (1 s, 300 ms, 15 ms) are chosen, not measured.
+
+### After 0.7.0: playback muted while the output is switched (#30, 2026-12-20)
+
+**Built** (`quiet.rs`, `worker.rs`, `g6_osaudio::playback_mute`): switching the output during playback could make a loud
+jump. The worker now mutes the G6's playback endpoint (the mute of the window's own Mute button) right before the switch
+goes out (30 ms before it), with the restored EQ and SBX in the same batch, asks for the output until the G6 reports the
+new one (1.5 s at most), waits 150 ms and unmutes. The read-back comes after that, so a silent G6 keeps nothing muted for
+long.
+
+- Playback that is muted already, or whose mute can't be read, is left alone. A mute that fails doesn't stop the switch,
+  and nothing is owed for it when the endpoint then reads unmuted.
+- The unmute is made on every way out: a failed or unconfirmed switch, the window closing (before a lighting effect's
+  colour is put back), a panic of the worker or of the window. It is tried three times, then said ("Playback is still
+  muted: …", kept until the window is in sight) and tried every 3 s, so a G6 unplugged half way is unmuted when it is
+  back.
+- `muted-for-switch.txt`, next to the settings file, names the endpoint from before the mute until the unmute is made, or
+  until the person's own mute is written. A start that finds it unmutes, whenever the G6 is there and also with the
+  option off, so a killed process, a logoff or a power cut leaves nothing muted for good. Where the file can't be
+  written nothing is muted. A damaged one is removed.
+- A debt whose endpoint isn't found three times in a row, over 6 s or more, while another endpoint of the G6 answers (it
+  was renamed or disabled) ends: that is said once, and switches are muted again. A note that can't be deleted is
+  emptied, and tried again while the worker idles and as it ends.
+- Closing waits 1 s for the worker as before, and up to 5 s only while the unmute is still to be made. An `amixer` call
+  is given 2 s.
+- A mute the person asks for in the window meanwhile wins: the worker looks at the commands waiting before it unmutes.
+  Asked for, taken back and closed, the last one counts. One that goes to another endpoint (the default moved) leaves
+  ours to be undone.
+- The mixer is read after the unmute, and a mute still held for the person's own write is shown unmuted until that write
+  is made, so the window never shows or saves ours as the person's.
+- A switch whose first read is cut short by the window closing is not sent.
+- Settings dialog, Device: "Mute while switching output", on by default (`mute_switch` in the settings file). The `g6`
+  command line is unchanged.
+- Windows (`IAudioEndpointVolume`), macOS (Core Audio) and Linux (`amixer`, the Speaker switch) all read and write it.
+  Elsewhere there is no playback mute, and the option is not shown.
+
+**Not verified on the G6:** whether the jump is gone. The 30 ms (`MUTE_LEAD`) and 150 ms (`UNMUTE_SETTLE`) are not measured.
+
+**Limits:** a mute made in the system's own mixer or with a media key during the switch can't be told from mdmix's and is
+undone; so is one made there between a kill and the next start.

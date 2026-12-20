@@ -30,14 +30,65 @@ impl App {
         }
     }
 
-    pub(super) fn read_done(&mut self, r: ReadResult) {
+    /// Playback still muted for an output switch is said where it is seen: with the window out of sight the words wait
+    /// until it is back ([`App::say_kept`]), and go when the unmute was made meanwhile.
+    fn keep_for_later(&mut self, r: &mut ReadResult) {
+        if self.out_of_sight()
+            && let Some(text) = r.mute_notice.take()
+        {
+            self.kept = Some(text).filter(|t| t != crate::quiet::UNMUTED);
+        }
+    }
+
+    /// What waited for the window to be seen again.
+    pub(super) fn say_kept(&mut self) {
+        if !self.out_of_sight()
+            && let Some(text) = self.kept.take()
+        {
+            self.say(Toast::about(Setting::MasterMute, text));
+        }
+    }
+
+    /// The controls stood for `before`: where they stand for another output now, [`App::output_left`].
+    pub(super) fn follow_output(&mut self, before: Option<g6_proto::model::Output>) {
+        let after = self.desk.output_meant(&self.model);
+        if before.is_some() && after.is_some() && before != after {
+            self.output_left();
+        }
+    }
+
+    /// The controls stand for another output now: a slider of the one left is out of the hand, and an open list of that
+    /// output's choices closes. The desk has ended the gesture on such a slider and dropped what it still had to send,
+    /// so a key held on one moves nothing until it is pressed again ([`App::slider_key`]); the focus stays on it.
+    fn output_left(&mut self) {
+        #[cfg(windows)]
+        self.access_output_left();
+        let of_output = crate::desk::per_output;
+        if self.capture.as_ref().is_some_and(|c| of_output(c.setting)) {
+            self.capture = None;
+        }
+        let list = self.fx.menu.as_ref().is_some_and(|m| {
+            m.items
+                .iter()
+                .any(|i| matches!(i.id, Hit::Set(s, _) if of_output(s)))
+        });
+        if list {
+            self.fx.menu = None;
+            self.menu_down = false;
+        }
+    }
+
+    pub(super) fn read_done(&mut self, mut r: ReadResult) {
         // The writes of the turn are settled against its read; a read the user asked for says how it went.
         let read_ok = r.status.is_ok();
         let ended = r.effect_ended.clone();
         let may_end = r.may_end_effect();
+        self.keep_for_later(&mut r);
+        let before = self.desk.output_meant(&self.model);
         if let Some(t) = self.desk.reconcile(&mut self.model, r, Instant::now()) {
             self.say(t);
         }
+        self.follow_output(before);
         // An effect the worker stopped by itself (a frame failed: the G6 went away), or one whose G6 is now away,
         // is gone from the window too. The worker is told to stop whenever the window drops the effect: a read can
         // fail while the frames still go (a status query timed out), and an effect chosen while the worker was
@@ -71,6 +122,7 @@ impl App {
             self.fx.menu = None;
             self.menu_down = false;
         }
+        self.page_changed();
         self.sync_meter();
         self.sync_dialog();
         self.redraw();
@@ -325,6 +377,7 @@ impl App {
             return false;
         }
         let mut wrote = false;
+        let meant = self.desk.output_meant(&self.model);
         // A slider value kept per output that still waits goes before the switch, on the output it was set on.
         if s == Setting::Output
             && let Some(cmd) = self.desk.before_switch(&self.model, Instant::now())
@@ -364,6 +417,8 @@ impl App {
             }
             Err(t) => self.say(t),
         }
+        // A switch chosen in the tray while a slider is held.
+        self.follow_output(meant);
         self.redraw();
         wrote
     }
