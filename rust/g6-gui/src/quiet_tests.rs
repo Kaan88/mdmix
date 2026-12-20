@@ -1053,7 +1053,10 @@ fn a_debt_for_an_endpoint_that_is_gone_ends() {
         .expect("the worker says so on its own")
         .mute_notice
         .expect("a notice");
-    assert!(said.starts_with("Old name, which mdmix muted"), "{said}");
+    assert!(
+        said.starts_with("Old name was renamed or turned off"),
+        "{said}"
+    );
     assert_eq!(g6.g6().note, None);
     cmds.send(switch(Headphones)).unwrap();
     let r = results.recv_timeout(LONG).unwrap();

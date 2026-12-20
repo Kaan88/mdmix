@@ -200,8 +200,8 @@ impl Quiet {
             if self.is_gone(dev, &name, now.is_err()) {
                 self.clear(dev);
                 let text = format!(
-                    "{name}, which mdmix muted for an output switch, is no longer among the G6's playback devices. If \
-                     it is silent when it is back, unmute it in {}'s sound settings.",
+                    "{name} was renamed or turned off while mdmix had it muted. If the G6 is silent, unmute it in {}'s \
+                     sound settings.",
                     g6_osaudio::OS_NAME
                 );
                 crate::log::append(&text);
