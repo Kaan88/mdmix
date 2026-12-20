@@ -782,9 +782,16 @@ fn worker_reads_drive_hidden_notices_only_for_external_output_changes() {
         };
         let mut known = Known::default();
         let mut turn = |g6: &mut NoticeG6, known: &mut Known, cmd| {
+            let now = g6.listing.at;
+            known.test_time = Some(now);
             let mut q = Queue::default();
             q.add(cmd);
-            serve_parts_seen(g6, q, known, &mut |r| app.read_done(r));
+            let mut result = None;
+            serve_parts_seen(g6, q, known, &mut |r| {
+                result = Some((r.accepted_output, r.outside_mdmix));
+                app.read_done_at(r, now);
+            });
+            result
         };
         let read = || Cmd::Read { user: false };
         turn(&mut g6, &mut known, read());
@@ -801,16 +808,16 @@ fn worker_reads_drive_hidden_notices_only_for_external_output_changes() {
             );
         }
         if case == "late and replug" {
-            // A future stamp makes the recent-write window deterministic on slow test runners.
-            known.sent(at + Duration::from_secs(60));
             g6.output = Headphones;
-            turn(&mut g6, &mut known, read()); // unsettled answer must not consume the attempted target
-            g6.output = Speakers;
-            turn(&mut g6, &mut known, read());
-            known.sent(at - Duration::from_secs(2));
-            g6.output = Headphones;
-            turn(&mut g6, &mut known, read()); // accepted late confirmation
-            known.sent(at + Duration::from_secs(60));
+            // An unsettled answer cannot consume the attempted target.
+            assert_eq!(turn(&mut g6, &mut known, read()), Some((None, false)));
+            // The first accepted output confirms the write after more than ten seconds.
+            g6.listing.at += Duration::from_secs(11);
+            assert_eq!(
+                turn(&mut g6, &mut known, read()),
+                Some((Some(Headphones), true))
+            );
+            known.sent(g6.listing.at);
             g6.listing.state = Presence::Absent;
             turn(&mut g6, &mut known, read());
             g6.listing.state = Presence::Listed;
@@ -819,7 +826,7 @@ fn worker_reads_drive_hidden_notices_only_for_external_output_changes() {
             g6.output = Headphones;
         }
         if case == "confirmed before write" {
-            known.sent(at + Duration::from_secs(60));
+            known.sent(at);
             turn(
                 &mut g6,
                 &mut known,

@@ -76,9 +76,12 @@ impl App {
         }
     }
 
-    pub(super) fn read_done(&mut self, mut r: ReadResult) {
+    pub(super) fn read_done(&mut self, r: ReadResult) {
+        self.read_done_at(r, Instant::now());
+    }
+
+    pub(super) fn read_done_at(&mut self, mut r: ReadResult, now: Instant) {
         // The writes of the turn are settled against its read; a read the user asked for says how it went.
-        let now = Instant::now();
         let read_ok = r.status.is_ok();
         let ended = r.effect_ended.clone();
         let may_end = r.may_end_effect();

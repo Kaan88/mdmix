@@ -394,6 +394,7 @@ fn answers_that_never_agree_stop_asking_for_reads() {
         told: true,
         there: Some(true),
         sent_at: None,
+        test_time: None,
         confirmed: None,
         quiet: Quiet::default(),
     };
@@ -464,10 +465,13 @@ fn a_write_for_the_output_just_left_is_not_sent() {
 #[test]
 fn a_read_soon_after_a_write_is_no_outside_switch() {
     let mut dev = Fake::new();
-    let mut k = Known::default();
+    let at = Instant::now();
+    let mut k = Known {
+        test_time: Some(at),
+        ..Known::default()
+    };
     k.note(&mut dev, Speakers, false);
-    // (a write in the future is always a recent one, however slow the machine)
-    k.sent(Instant::now() + LONG);
+    k.sent(at);
     assert_eq!(k.note(&mut dev, Headphones, false), None);
     // unless the G6 named that output twice right before
     k.confirmed = Some(Headphones);
@@ -476,7 +480,7 @@ fn a_read_soon_after_a_write_is_no_outside_switch() {
         Some((Headphones, true))
     );
     k.confirmed = None;
-    k.sent(Instant::now() - AFTER_WRITE);
+    k.test_time = Some(at + AFTER_WRITE);
     assert_eq!(k.note(&mut dev, Speakers, false), Some((Speakers, true)));
 }
 

@@ -642,7 +642,7 @@ fn serve_checked(
                             switch_attempted = Some(*to);
                         }
                         let sent = dev.send(w, &r);
-                        known.sent(Instant::now());
+                        known.sent(known.clock());
                         sent?;
                         // Linux: the ALSA clock source follows the Direct mode just sent. One that doesn't is said
                         // apart: the Direct mode write itself went out.

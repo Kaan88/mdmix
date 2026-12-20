@@ -1303,8 +1303,11 @@ fn failed_listings_fall_back_to_normal_polling_and_recover() {
         next = following;
     }
     watch.after_check(limit, true, false);
-    assert_eq!(watch.due(true), Some(limit + PRESENCE_EVERY));
-    let recovery = limit + PRESENCE_EVERY;
+    let next_normal = limit + PRESENCE_EVERY;
+    assert_eq!(watch.due(true), Some(next_normal));
+    watch.after_check(next_normal, false, false);
+    let recovery = next_normal + PRESENCE_EVERY;
+    assert_eq!(watch.due(true), Some(recovery));
     watch.after_check(recovery, false, true);
     assert_eq!(watch.due(true), Some(recovery + PRESENCE_RECHECK));
 }
@@ -1507,7 +1510,7 @@ fn a_read_back_that_failed_after_a_write_is_read_again() {
 
 /// A G6 that stays listed while its reads fail at first, and whose lighting frames fail.
 struct Listed {
-    failing: Arc<std::sync::atomic::AtomicUsize>,
+    failing: bool,
 }
 
 impl Device for Listed {
@@ -1518,9 +1521,7 @@ impl Device for Listed {
         Ok(())
     }
     fn read(&mut self) -> Result<DeviceStatus, String> {
-        let left = self.failing.load(Ordering::SeqCst);
-        if left > 0 {
-            self.failing.store(left - 1, Ordering::SeqCst);
+        if std::mem::take(&mut self.failing) {
             Err("no answer".into())
         } else {
             Ok(sample::live_status())
@@ -1540,32 +1541,36 @@ impl Device for Listed {
 
 #[test]
 fn a_listed_g6_whose_read_failed_is_read_again() {
-    let failing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (cmds, rx) = mpsc::channel::<Cmd>();
-    let (res_tx, results) = mpsc::channel::<ReadResult>();
-    let mut dev = Listed {
-        failing: Arc::clone(&failing),
-    };
-    let thread = thread::spawn(move || {
-        run(&mut dev, &rx, &Peak::default(), &mut |r| {
-            if !matches!(r.presence, Some(PresenceReading::Check(_))) {
-                let _ = res_tx.send(r);
-            }
-        });
-    });
-    cmds.send(Cmd::Read { user: false }).unwrap();
-    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
+    let at = Instant::now();
+    let mut dev = Listed { failing: false };
+    let mut known = Known::default();
+    let mut watch = PresenceWatch::new(at);
+    let first = read_quietly(&mut dev, &mut known);
+    assert!(first.status.is_ok());
+    watch.deliver_at(at, first, false, &mut |_| {});
     // the effect's frame fails and so does the read with it: the presence state must see that read
-    failing.store(1, Ordering::SeqCst);
-    cmds.send(Cmd::Effect(cycle())).unwrap();
-    let ended = results.recv_timeout(LONG).unwrap();
+    dev.failing = true;
+    let mut running = Some(Effector::new(cycle(), at));
+    let mut ended = None;
+    stop_without_restore(
+        &mut dev,
+        &mut running,
+        &mut |r| ended = Some(r),
+        &mut known,
+        "frame failed".into(),
+    );
+    let ended = ended.unwrap();
     assert!(ended.effect_ended.is_some());
     assert!(ended.status.is_err());
+    watch.deliver_at(at, ended, false, &mut |_| {});
     // still listed, so a recovery read follows without being asked
-    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
-    assert!(results.recv_timeout(PRESENCE_EVERY * 5).is_err());
-    drop(cmds);
-    thread.join().unwrap();
+    let next = watch.due(false).unwrap();
+    assert!(watch.poll(&mut dev, &mut known, false, || next, &mut |_| {}));
+    let read = read_quietly(&mut dev, &mut known);
+    assert!(read.status.is_ok());
+    watch.deliver_at(next, read, false, &mut |_| {});
+    let next = watch.due(false).unwrap();
+    assert!(!watch.poll(&mut dev, &mut known, false, || next, &mut |_| {}));
 }
 
 /// A G6 that answers nothing (or isn't found), and the window starts closing once `close_after` writes went out.
