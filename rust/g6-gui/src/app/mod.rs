@@ -53,7 +53,7 @@ use crate::dialog;
 use crate::frame::{FrameIn, FrameOut, draw_frame, popup_area};
 use crate::fx::{Fx, TOAST_FOR};
 use crate::intent::{self, Nudge, Setting, Val};
-use crate::kit::{Focus, Hit, Hits, Job};
+use crate::kit::{Focus, Hit, Hits, Job, Place, Stop, Zone};
 use crate::levels::{self, LevelsHandle, MeterEvent, Meters};
 use crate::model::{Conn, Model, Page};
 use crate::pick::{self, ColourPick, Press};
@@ -378,10 +378,32 @@ struct App {
     desk: Desk,
     /// The slider in hand, which has the pointer until it is let go.
     capture: Option<Capture>,
-    /// What the keyboard has: a slider (a press on it or Tab gives it, and the arrow keys then move it) or a button
-    /// of the chain (Tab gives it, Enter and Space press it). One focus for both, so the slider's key gesture ends
-    /// whenever the focus moves anywhere.
+    /// What the keyboard has: a slider (a press on it or Tab gives it, and the arrow keys then move it) or any other
+    /// control (Tab gives it; Enter and Space press a button, the arrow keys change a choice). One focus for all, so
+    /// the slider's key gesture ends whenever the focus moves anywhere.
     focus: Option<Focus>,
+    /// The focus was taken with the pointer (a slider pressed), not with a key: it is let go when the window loses its
+    /// own focus, where one taken with Tab is kept.
+    by_pointer: bool,
+    /// Where the keyboard is or was last, or what the pointer pressed last: Tab goes on from there.
+    place: Option<Place>,
+    /// The control at `place` had the keyboard and went out of use under it: it gets it back when it is live again.
+    lost: bool,
+    /// Keys that were down already when the window got the focus: their next press is not a new one (X11 reports the
+    /// first repeat as a press).
+    held_over: Vec<keys::KeyName>,
+    /// The key that closed a menu: its repeats do nothing more until it comes up or another is pressed.
+    spent: Option<keys::KeyName>,
+    /// The key that moves the focused slider, pressed last of those held: the gesture ends when it comes up, not when an
+    /// earlier one does.
+    nudging: Option<keys::KeyName>,
+    /// The Windows key (Super) is held. The toolkit's `Mods` leaves it out; on a Mac it is Command, its `ctrl`.
+    logo: bool,
+    /// What had the keyboard when the settings dialog opened: it has it again when a key closes the dialog.
+    dialog_from: Option<Focus>,
+    /// How many frames were asked for, for the tests, which have no window.
+    #[cfg(test)]
+    redraws: std::cell::Cell<u32>,
     /// The chain stage the page was opened from: the page shows the "Signal chain" button, which goes back to it.
     from_stage: Option<(Page, u8)>,
     /// The endpoint whose gear is open on the page.
@@ -485,6 +507,16 @@ impl App {
             desk: Desk::default(),
             capture: None,
             focus: None,
+            by_pointer: false,
+            place: None,
+            lost: false,
+            held_over: Vec::new(),
+            spent: None,
+            nudging: None,
+            logo: false,
+            dialog_from: None,
+            #[cfg(test)]
+            redraws: Default::default(),
             from_stage: None,
             gear: None,
             hits_fresh: false,
@@ -531,6 +563,8 @@ impl App {
     fn redraw(&self) {
         #[cfg(windows)]
         self.access.dirty.set(true);
+        #[cfg(test)]
+        self.redraws.set(self.redraws.get() + 1);
         if let Some(w) = &self.window {
             w.request_redraw();
         }
@@ -672,6 +706,8 @@ impl App {
             let p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
             self.fx.begin_page(&p, self.view);
             self.drop_focus();
+            // Tab goes on from the page's entry in the sidebar: to the page's first control.
+            self.place = Some(Place::nav(page));
             self.from_stage = None;
             self.gear = None;
             self.hits_fresh = false;
@@ -728,7 +764,7 @@ impl App {
             now,
             pressed: self.pressed,
             dragging: self.capture.as_ref().map(|c| c.setting),
-            focus: self.focus,
+            focus: self.ringed(),
             back: self.from_stage.is_some(),
             frosted: self.frost.key().is_some(),
             meters: &self.meters,
@@ -772,7 +808,6 @@ impl App {
         self.view = out.view;
         #[cfg(windows)]
         {
-            self.access.scroll = scroll;
             self.update_access(&shown);
         }
         self.present();
@@ -1296,7 +1331,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.sync_frost();
                 self.redraw();
             }
-            WindowEvent::ModifiersChanged(m) => self.mods = Mods::from_winit(m.state()),
+            WindowEvent::ModifiersChanged(m) => {
+                self.mods = Mods::from_winit(m.state());
+                self.logo = !keys::MAC && m.state().super_key();
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 // Surface px to content px: on the shadow's resize band negative or past the content (an edge).
                 #[cfg(target_os = "linux")]
@@ -1353,7 +1391,11 @@ impl ApplicationHandler<UserEvent> for App {
                     self.scroll_by(dy);
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => self.key(event_loop, &event),
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => self.key(event_loop, &event, is_synthetic),
             _ => {}
         }
     }
@@ -1405,6 +1447,8 @@ impl ApplicationHandler<UserEvent> for App {
             None
         };
         let due = [
+            #[cfg(windows)]
+            self.access_wake(now),
             self.deadline,
             self.desk.due(),
             self.desk.settle_due(),

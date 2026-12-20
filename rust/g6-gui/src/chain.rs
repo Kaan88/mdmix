@@ -487,6 +487,8 @@ pub fn draw_chain(p: &mut Painter, env: &mut Env, area: Rect) -> f32 {
             env.pal.text,
             area.w,
         );
+        env.hits
+            .access_heading(Rect::new(area.x, y, area.w, 24.0), title);
         y += 28.0;
         y += draw_lane(
             p,
@@ -620,7 +622,7 @@ fn draw_lane(
             TOGGLE_SMALL.1,
         );
         kit::widgets::switch(p, env, &pal, sw, direct_state, hit);
-        env.hits.add_focusable(hit, pill);
+        env.hits.add(hit, pill);
         env.hits.describe(|| {
             (
                 BYPASS_LABEL.into(),
@@ -706,9 +708,13 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: 
     }
     // The stage opens its page; its switch is drawn over that region and added after it, so the switch wins.
     if let Some(pg) = n.page {
-        env.hits.add_focusable(Hit::Stage(pg, id), r);
+        env.hits.add(Hit::Stage(pg, id), r);
         env.hits
             .describe(|| (format!("Open {}", n.title), crate::access::Kind::Button));
+        env.hits.access_help(&n.sub);
+    } else {
+        env.hits
+            .access_text(r, || format!("{}: {}", n.title, n.sub));
     }
     if let Some((on, bind)) = n.switch {
         let cy = if flow == Flow::Column {
@@ -726,7 +732,7 @@ fn draw_node(p: &mut Painter, env: &mut Env, n: &Node, r: Rect, flow: Flow, id: 
         let hit = env.toggle_hit(on, bind);
         kit::widgets::switch(p, env, &pal, b, on, hit);
         env.hits
-            .add_focusable(hit, Rect::new(b.x - 3.0, b.y - 3.0, b.w + 6.0, b.h + 6.0));
+            .add(hit, Rect::new(b.x - 3.0, b.y - 3.0, b.w + 6.0, b.h + 6.0));
         env.hits
             .describe(|| (n.title.clone(), crate::access::Kind::Switch(on)));
     }

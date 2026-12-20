@@ -11,6 +11,7 @@ use mdshared_ui::controls::button::{self, Kind};
 use mdshared_ui::controls::display::{self, Axis, Badge};
 use mdshared_ui::controls::icon_button;
 use mdshared_ui::dropdown::{self, Dropdown};
+use mdshared_ui::focus::draw_ring;
 use mdshared_ui::gfx::{Face, Painter, Rect, Rgb, mix};
 use mdshared_ui::segments;
 use mdshared_ui::slider::{self, Slider};
@@ -67,6 +68,20 @@ pub fn switch(p: &mut Painter, env: &mut Env, pal: &Palette, r: Rect, on: Option
         disabled: !hit.acts(),
     };
     toggle::draw_toggle_animated(p, pal, env.anim, id, r, &Toggle::new(on), look);
+    full_ring(p, env, pal, hit, r, r.h / 2.0);
+}
+
+/// Whether the control whose click is `hit` has the keyboard and is drawn in a palette that is dimmed: the toolkit
+/// then draws its ring faint too, and the ring of a control that works is to be seen like any other.
+fn faint_ring(env: &Env, pal: &Palette, hit: Hit) -> bool {
+    env.focused(hit) && pal.accent != env.pal.accent
+}
+
+/// Draws the ring of a dimmed control again, where the toolkit's is, in the full accent.
+fn full_ring(p: &mut Painter, env: &Env, pal: &Palette, hit: Hit, r: Rect, radius: f32) {
+    if faint_ring(env, pal, hit) {
+        draw_ring(p, &env.pal, r, radius);
+    }
 }
 
 /// The width a segmented choice of these labels wants.
@@ -88,8 +103,24 @@ pub fn segmented(
     // Named by its first option: the options of one choice write one setting.
     let id = env.id_of(hits.first().copied().unwrap_or(Hit::Label));
     let hovered = env.seg_hover(hits, r);
+    // The toolkit's bar has no focused look of its own: its ring goes round the whole bar, as round its dropdown.
+    if hits.iter().any(|h| env.focused(*h)) {
+        draw_ring(p, &env.pal, r, FIELD_RADIUS);
+    }
     segments::draw_selector_animated(p, pal, env.anim, id, r, labels, sel, hovered)
 }
+
+/// The corner radius of the toolkit's selector bar and dropdown field, which it does not export.
+const FIELD_RADIUS: f32 = 6.0;
+
+/// The ring on a part of something drawn already (one segment of a bar, an entry of the sidebar's list), inside `r`,
+/// so it covers no neighbour.
+pub fn ring_inside(p: &mut Painter, env: &Env, r: Rect) {
+    draw_ring(p, &env.pal, r.inset(RING_OUT), 3.0);
+}
+
+/// How far the toolkit's ring reaches out of the rectangle it marks.
+const RING_OUT: f32 = 1.0 + mdshared_ui::focus::RING;
 
 /// How a slider lies and where its fill starts.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -148,7 +179,10 @@ pub fn slide(
         buffered: None,
     };
     if kind.bipolar {
-        super::bipolar::draw_animated(p, pal, env.anim, id, r, &s, look);
+        let (x, y) = super::bipolar::draw_animated(p, pal, env.anim, id, r, &s, look);
+        if faint_ring(env, pal, hit) {
+            p.ring(x, y, slider::THUMB / 2.0 + 2.5, 1.5, env.pal.accent, 1.0);
+        }
     } else {
         slider::draw_animated(p, pal, env.anim, id, r, &s, look);
     }
@@ -175,6 +209,7 @@ pub fn dropdown(p: &mut Painter, env: &mut Env, pal: &Palette, r: Rect, text: &s
         disabled: !hit.acts(),
     };
     dropdown::draw_dropdown_animated(p, pal, env.anim, id, r, &model, look);
+    full_ring(p, env, pal, hit, r, FIELD_RADIUS);
 }
 
 /// The width a push button with `label` wants.

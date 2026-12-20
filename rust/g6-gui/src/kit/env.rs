@@ -26,7 +26,7 @@ pub struct Env<'a> {
     pub anim: &'a mut Animator,
     /// The slider in hand: it follows the pointer without gliding.
     pub dragging: Option<Setting>,
-    /// What the keyboard has: ringed; a slider is what the arrow keys move.
+    /// What the keyboard has, while its ring shows.
     pub focus: Option<Focus>,
     /// What the page's widgets are named under, so a switch of page never moves one page's knob into the next's.
     scope: Id,
@@ -162,7 +162,12 @@ impl<'a> Env<'a> {
 
     /// Whether the keyboard is on the control whose click is `hit`. An inert control never has it.
     pub fn focused(&self, hit: Hit) -> bool {
-        hit.acts() && self.focus.is_some() && self.focus == Focus::of(hit)
+        hit.acts() && self.hits.name(hit).is_some_and(|f| self.on(f))
+    }
+
+    /// Whether the keyboard is on the control called `f`.
+    pub fn on(&self, f: Focus) -> bool {
+        self.focus == Some(f)
     }
 
     /// Whether the slider whose region is `hit` is the one in hand.

@@ -64,6 +64,11 @@ pub fn draw(
     };
     if shown.is_some() {
         knob::draw_knob(p, &pal, r, &model, look);
+        // A faint dial works like any other, so its ring is drawn again, where the toolkit's is, in the full accent.
+        if look.focused && !lit {
+            let radius = r.w.min(r.h) / 2.0;
+            p.ring(r.cx(), r.cy(), radius - 0.75, 1.5, live.accent, 1.0);
+        }
         // The knob's pointer runs from near the centre to the body's edge, through where the number goes. The
         // middle of the body is painted over in the body's own fill (the three `draw_knob` uses), wide enough
         // for the number, so the pointer is a tick outside it.

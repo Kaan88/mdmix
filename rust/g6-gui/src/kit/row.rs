@@ -12,12 +12,13 @@
 use crate::access::Kind as AccessKind;
 use crate::os::Os;
 use mdshared_ui::controls::button::Kind;
+use mdshared_ui::focus::draw_ring;
 use mdshared_ui::gfx::{Face, Painter, Rect};
 use mdshared_ui::layout::{Align, Flex, Item as Cell};
 use mdshared_ui::theme::Palette;
 
 use super::env::Env;
-use super::hit::{Bind, Hit, Job, Why};
+use super::hit::{Bind, Focus, Hit, Job, Why};
 use super::metrics::*;
 use super::widgets::{self, SliderKind, Tone};
 
@@ -450,7 +451,16 @@ fn note_height(p: &mut Painter, text: &str, w: f32) -> f32 {
 }
 
 /// Draws a control into `r` (left aligned, centred on its height) and records its region.
-fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, name: &str, ctl: &Ctl, r: Rect) {
+fn draw_ctl(
+    p: &mut Painter,
+    env: &mut Env,
+    pal: &Palette,
+    name: &str,
+    help: &str,
+    ctl: &Ctl,
+    r: Rect,
+) {
+    let from = env.hits.len();
     let place = |w: f32, h: f32| Rect::new(r.x, r.cy() - h / 2.0, w.min(r.w), h);
     match ctl {
         Ctl::Toggle(on, bind) => {
@@ -481,16 +491,27 @@ fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, name: &str, ctl: &Ctl
                     env.hits.add(Hit::Inert(why), seg_r);
                     env.hits.describe_choices(name, labels, *sel, &rects);
                 }
-                _ => {
-                    for (i, (h, rc)) in hits.into_iter().zip(&rects).enumerate() {
-                        env.hits.add(h, *rc);
-                        env.hits.describe(|| {
-                            (
-                                format!("{name}: {}", labels[i]),
-                                AccessKind::Choice(*sel == Some(i)),
-                            )
-                        });
+                // Steps to take, not a value to be at: each segment is pressed on its own, in one row.
+                Ok(s) if s.is_step() => {
+                    let (g, row) = (env.hits.begin_group(), env.hits.pick_rows(s));
+                    for (k, (h, rc)) in hits.into_iter().zip(&rects).enumerate() {
+                        let focus = Focus::Pick(s, row, k as u8);
+                        if env.on(focus) {
+                            widgets::ring_inside(p, env, *rc);
+                        }
+                        env.hits.add_in_group(g, focus, false, h, *rc);
+                        env.hits
+                            .describe(|| (format!("{name}: {}", labels[k]), AccessKind::Button));
                     }
+                }
+                _ => {
+                    env.hits.add_choice(&hits, &rects, seg_r);
+                    env.hits.describe_segments(hits.len(), |i| {
+                        (
+                            format!("{name}: {}", labels[i]),
+                            AccessKind::Choice(*sel == Some(i)),
+                        )
+                    });
                 }
             }
         }
@@ -561,6 +582,9 @@ fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, name: &str, ctl: &Ctl
             } else {
                 pal.line
             };
+            if env.focused(hit) {
+                draw_ring(p, &env.pal, b, 5.0);
+            }
             p.frame(sw, 5.0, pal.field, edge);
             if let Some(c) = rgb {
                 p.rbox(sw.inset(1.0), 4.0, *c);
@@ -584,24 +608,40 @@ fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, name: &str, ctl: &Ctl
                 .gap(PICK_GAP)
                 .align(Align::Center)
                 .layout(b, &vec![Cell::fixed(PICK).cross(PICK); colours.len()]);
-            for (i, (c, sq)) in colours.iter().zip(squares).enumerate() {
-                let hit = match env.gate(*bind) {
-                    Ok(s) => Hit::Set(s, crate::intent::rgb_val(*c)),
-                    Err(why) => Hit::Inert(why),
-                };
-                if env.over(hit, sq) {
-                    p.rbox(sq.inset(-2.0), 5.0, pal.accent);
-                }
-                p.rbox(sq, 4.0, *c);
-                env.hits.add(hit, sq);
-                env.hits.describe(|| {
+            // One row for Tab, entered at the colour that is set.
+            let gate = env.gate(*bind);
+            let g = env.hits.begin_group();
+            let row = gate.map_or(0, |s| env.hits.pick_rows(s));
+            for (k, (c, sq)) in colours.iter().zip(squares).enumerate() {
+                let describe = || {
                     let mut label = format!("{name}: {}", crate::intent::hex_of(*c));
-                    let duplicates = colours[..i].iter().filter(|rgb| *rgb == c).count();
+                    let duplicates = colours[..k].iter().filter(|rgb| *rgb == c).count();
                     if duplicates > 0 {
                         label.push_str(&format!(" ({})", duplicates + 1));
                     }
                     (label, AccessKind::Choice(env.model.colour == Some(*c)))
-                });
+                };
+                let s = match gate {
+                    Ok(s) => s,
+                    Err(why) => {
+                        p.rbox(sq, 4.0, *c);
+                        env.hits.add(Hit::Inert(why), sq);
+                        env.hits.describe(describe);
+                        continue;
+                    }
+                };
+                let v = crate::intent::rgb_val(*c);
+                let (hit, focus) = (Hit::Set(s, v), Focus::Pick(s, row, k as u8));
+                if env.on(focus) {
+                    draw_ring(p, &env.pal, sq, 4.0);
+                }
+                if env.over(hit, sq) {
+                    p.rbox(sq.inset(-2.0), 5.0, pal.accent);
+                }
+                p.rbox(sq, 4.0, *c);
+                let lead = s.current(env.model) == Some(v);
+                env.hits.add_in_group(g, focus, lead, hit, sq);
+                env.hits.describe(describe);
             }
         }
         Ctl::Value { text, mono } => {
@@ -613,15 +653,15 @@ fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, name: &str, ctl: &Ctl
             let b = place(widgets::button_w(p, label), CTL_H);
             let live = env.pal;
             widgets::button(p, env, &live, b, label, Kind::Secondary, *hit);
-            // Tab reaches a button that runs a job, as it does a switch.
-            env.hits.add_focusable(*hit, b);
+            env.hits.add(*hit, b);
             env.hits.describe(|| {
                 let name = match hit {
                     Hit::Run(Job::ApplyLighting(i) | Job::DeleteLighting(i)) => env
                         .model
                         .saved
                         .profiles
-                        .get(usize::from(*i))
+                        .iter()
+                        .find(|p| super::hit::Saved::of(&p.name) == *i)
                         .map_or_else(|| label.clone(), |p| format!("{label} {}", p.name)),
                     _ if name.is_empty() => label.clone(),
                     _ => format!("{name}: {label}"),
@@ -630,6 +670,7 @@ fn draw_ctl(p: &mut Painter, env: &mut Env, pal: &Palette, name: &str, ctl: &Ctl
             });
         }
     }
+    env.hits.access_help_from(from, help);
 }
 
 /// An endpoint's gear: a click shows or hides its Windows settings under the row.
@@ -643,7 +684,7 @@ fn draw_gear(p: &mut Painter, env: &mut Env, cell: Rect, name: &str, i: u8, open
         ICON_BTN,
     );
     widgets::icon_button(p, env, &pal, r, crate::icons::GEAR, open, hit);
-    env.hits.add_focusable(hit, r);
+    env.hits.add(hit, r);
     env.hits
         .describe(|| (format!("{name} settings"), AccessKind::Expander(open)));
     env.hits.add_tip(
@@ -743,7 +784,7 @@ pub fn draw_items(
                     draw_mute(p, env, lay.lead, &r.label, muted, bind);
                 }
                 let from = env.hits.len();
-                draw_ctl(p, env, pal, &r.label, &r.ctl, lay.ctl);
+                draw_ctl(p, env, pal, &r.label, &r.help, &r.ctl, lay.ctl);
                 // A switch says what it switches by its row's tip too (the label can sit a column away).
                 if matches!(r.ctl, Ctl::Toggle(..))
                     && !r.help.is_empty()
@@ -796,7 +837,7 @@ pub fn draw_items(
                     }
                     let c = Rect::new(x, cell.y, cell.right() - x, cell.h);
                     let from = env.hits.len();
-                    draw_ctl(p, env, pal, &e.label, &e.ctl, c);
+                    draw_ctl(p, env, pal, &e.label, &e.help, &e.ctl, c);
                     // The control says the same as its label, where it has nothing of its own to say.
                     if !e.help.is_empty()
                         && let Some((hit, cr)) = env.hits.last_from(from)

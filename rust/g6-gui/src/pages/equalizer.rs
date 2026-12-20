@@ -193,12 +193,7 @@ pub(crate) fn eq_curve(
             env.hits.add_whole(hit, col);
         }
         env.hits.add(hit, col);
-        env.hits.describe(|| {
-            (
-                format!("{} curve handle", Setting::EqBand(i as u8).label()),
-                crate::access::Kind::Slider(b.map_or_else(|| DASH.into(), facts::db)),
-            )
-        });
+        env.hits.omit_access_region();
     }
 }
 

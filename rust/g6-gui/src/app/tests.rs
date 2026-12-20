@@ -1,6 +1,10 @@
 //! Tests of `app`.
 
 use super::*;
+use crate::kit::{Saved, Side};
+
+mod keyboard;
+mod unmeant_keys;
 
 /// The toolkit's slider, given the rectangle the kit drew it in, puts the value where the thumb is drawn (half a
 /// thumb, 9 px, in from each end), so a press on the thumb keeps the value and a press elsewhere takes the value
@@ -155,14 +159,14 @@ fn saved_lighting_jobs_change_the_store_and_apply_writes_the_light() {
     assert!(app.model.saved.swatches.is_empty());
     app.model.colour = Some([9, 9, 9]);
     while rx.try_recv().is_ok() {}
-    app.run_job(Job::ApplyLighting(0));
+    app.run_job(Job::ApplyLighting(Saved::of("Profile 1")));
     let sent: Vec<Cmd> = rx.try_iter().collect();
     assert!(
         sent.iter()
             .any(|c| matches!(c, Cmd::Write(w) if format!("{w:?}").contains("Colour"))),
         "{sent:?}"
     );
-    app.run_job(Job::DeleteLighting(0));
+    app.run_job(Job::DeleteLighting(Saved::of("Profile 1")));
     assert!(app.model.saved.profiles.is_empty());
     app.run_job(Job::VoiceTest);
     assert!(!app.sounding);
@@ -213,7 +217,10 @@ fn saved_lighting_errors_abort_the_change_and_never_claim_success() {
         ["Saved the lighting as Profile 1."]
     );
     STORE_FAIL.with(|f| f.borrow_mut().load = Some("denied".into()));
-    assert_eq!(job_toasts(&mut app, Job::DeleteLighting(0)), read);
+    assert_eq!(
+        job_toasts(&mut app, Job::DeleteLighting(Saved::of("Profile 1"))),
+        read
+    );
     assert_eq!(
         app.model.saved.profiles.len(),
         1,
@@ -232,7 +239,10 @@ fn saved_lighting_errors_abort_the_change_and_never_claim_success() {
         1,
         "a failed save leaves no new profile"
     );
-    assert_eq!(job_toasts(&mut app, Job::DeleteLighting(0)), written);
+    assert_eq!(
+        job_toasts(&mut app, Job::DeleteLighting(Saved::of("Profile 1"))),
+        written
+    );
     assert_eq!(
         app.model.saved.profiles.len(),
         1,
@@ -275,7 +285,7 @@ fn a_default_speed_effect_is_saved_with_its_period() {
     assert_eq!(saved.period, Some(Effect::Pulsate.default_period()));
     app.model.effect_period = Some(5.0);
     while rx.try_recv().is_ok() {}
-    app.run_job(Job::ApplyLighting(0));
+    app.run_job(Job::ApplyLighting(Saved::of("Profile 1")));
     let runs: Vec<f64> = rx
         .try_iter()
         .filter_map(|c| match c {
@@ -317,7 +327,7 @@ fn applying_a_profile_starts_its_effect_at_the_saved_period() {
             ..Default::default()
         });
     while rx.try_recv().is_ok() {}
-    app.run_job(Job::ApplyLighting(0));
+    app.run_job(Job::ApplyLighting(Saved::of("Slow")));
     let runs: Vec<f64> = rx
         .try_iter()
         .filter_map(|c| match c {
@@ -351,17 +361,21 @@ fn draw_now(app: &mut App) {
 }
 
 fn draw_scrolled(app: &mut App, scroll: f32) {
+    draw_sized(app, scroll, (1100.0, 720.0), Bitmap::new(1100, 720));
+}
+
+/// A frame `size` large into `bmp` (which may be smaller, where only the hits matter), as the window draws it.
+fn draw_sized(app: &mut App, scroll: f32, size: (f32, f32), mut bmp: Bitmap) -> Bitmap {
     let shown = app.desk.shown(&app.model);
     let pal = app.pal();
-    let mut bmp = Bitmap::new(1100, 720);
     let mut gfx = Gfx::new();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
     let input = FrameIn {
-        gear: None,
+        gear: app.gear,
         model: &shown,
         pal,
         page: app.page,
-        size: (1100.0, 720.0),
+        size,
         scroll,
         maximized: false,
         hover: None,
@@ -369,14 +383,18 @@ fn draw_scrolled(app: &mut App, scroll: f32) {
         now: Instant::now(),
         pressed: None,
         dragging: None,
-        focus: app.focus,
+        focus: app.ringed(),
         back: app.from_stage.is_some(),
         frosted: false,
         meters: &app.meters,
     };
-    app.hits = draw_frame(&mut p, &input, app.dialog.as_mut(), &mut app.fx).hits;
+    let out = draw_frame(&mut p, &input, app.dialog.as_mut(), &mut app.fx);
+    app.hits = out.hits;
+    app.max_scroll = out.max_scroll;
+    app.view = out.view;
     app.hits_fresh = true;
     app.settle_focus();
+    bmp
 }
 
 /// A press on an EQ handle never moves the band: not on the handle, not 13 px off it, and not when the preamp has
@@ -469,22 +487,19 @@ fn arrow_keys_nudge_the_focused_slider_through_the_throttle() {
     let Some(Val::Int(was)) = s.current(&shown) else {
         panic!("a read value");
     };
-    assert!(
-        !app.slider_key(Some(&K::Right), false),
-        "no focus: not ours"
-    );
+    assert!(!app.focus_key(Some(&K::Right), false), "no focus: not ours");
     app.focus = Some(Focus::Slide(s));
     app.mods.ctrl = true;
-    assert!(!app.slider_key(Some(&K::Right), false), "Ctrl is not ours");
+    assert!(!app.focus_key(Some(&K::Right), false), "Ctrl is not ours");
     app.mods.ctrl = false;
-    assert!(app.slider_key(Some(&K::Left), false));
+    assert!(app.focus_key(Some(&K::Left), false));
     let Ok(Cmd::Write(w)) = rx.try_recv() else {
         panic!("the first key writes");
     };
     assert_eq!((w.setting, w.val), (s, Val::Int(was - 1)));
     // Two more at once: they build on the value shown and wait for their time.
-    assert!(app.slider_key(Some(&K::Left), false));
-    assert!(app.slider_key(Some(&K::Left), false));
+    assert!(app.focus_key(Some(&K::Left), false));
+    assert!(app.focus_key(Some(&K::Left), false));
     assert!(rx.try_recv().is_err());
     assert_eq!(
         s.current(&app.desk.shown(&app.model)),
@@ -496,8 +511,8 @@ fn arrow_keys_nudge_the_focused_slider_through_the_throttle() {
     };
     assert_eq!(w.val, Val::Int(was - 3));
     // Escape lets the slider go, and the keys are the page's again.
-    assert!(app.slider_key(Some(&K::Escape), false));
-    assert!(!app.slider_key(Some(&K::Left), false));
+    assert!(app.focus_key(Some(&K::Escape), false));
+    assert!(!app.focus_key(Some(&K::Left), false));
 }
 
 /// Bass and Treble are focused apart from their bands' upright sliders, and their keys move in whole dB (a page
@@ -509,12 +524,7 @@ fn bass_and_treble_have_their_own_focus_and_whole_db_keys() {
     app.page = Page::Equalizer;
     draw_now(&mut app);
     let s = Setting::EqBand(1);
-    let order: Vec<Focus> = app
-        .hits
-        .focus_order()
-        .into_iter()
-        .map(|(f, _, _)| f)
-        .collect();
+    let order = order(&app);
     assert!(order.contains(&Focus::Tone(s)) && order.contains(&Focus::Slide(s)));
     assert!(order.contains(&Focus::Tone(Setting::EqBand(8))));
     let cur = |app: &App| match s.current(&app.desk.shown(&app.model)) {
@@ -523,19 +533,19 @@ fn bass_and_treble_have_their_own_focus_and_whole_db_keys() {
     };
     let was = cur(&app);
     app.focus = Some(Focus::Tone(s));
-    assert!(app.slider_key(Some(&K::Right), false));
+    assert!(app.focus_key(Some(&K::Right), false));
     let Ok(Cmd::Write(w)) = rx.try_recv() else {
         panic!("the key writes");
     };
     assert_eq!(w.setting, s);
     assert_eq!(cur(&app), (was + 10).min(120));
     let before = cur(&app);
-    assert!(app.slider_key(Some(&K::PageDown), false));
+    assert!(app.focus_key(Some(&K::PageDown), false));
     assert_eq!(cur(&app), (before - 20).max(-120));
     app.drop_focus();
     let before = cur(&app);
     app.focus = Some(Focus::Slide(s));
-    assert!(app.slider_key(Some(&K::Left), false));
+    assert!(app.focus_key(Some(&K::Left), false));
     assert_eq!(cur(&app), (before - 5).max(-120));
 }
 
@@ -711,16 +721,31 @@ fn chain_app() -> (App, Receiver<Cmd>) {
     (app, rx)
 }
 
-/// Tab goes through the chain's stages, their switches and the Direct mode pill in drawing order, each once, and
-/// round again; Shift+Tab goes the other way. (The sample has no live sidebar slider; where there is one it
-/// comes last, as the sliders' own order test checks.)
+/// What Tab goes through from nowhere.
+fn order(app: &App) -> Vec<Focus> {
+    app.hits.tab_order(None).iter().map(|s| s.focus).collect()
+}
+
+/// Tab goes through the sidebar, then the chain's stages, their switches and the Direct mode pill in drawing order,
+/// each once, then the Settings button, and round again; Shift+Tab goes the other way.
 #[test]
 fn tab_goes_through_the_chain_in_drawing_order_and_back() {
     let (mut app, _rx) = chain_app();
-    let order: Vec<Focus> = app.hits.focus_order().iter().map(|(f, _, _)| *f).collect();
-    assert!(matches!(order[0], Focus::Stage(..)), "{order:?}");
+    let order = order(&app);
+    assert_eq!(order[0], Focus::Side(Side::Output), "{order:?}");
+    let nav = order
+        .iter()
+        .position(|f| *f == Focus::Nav(Page::Chain))
+        .unwrap();
     assert!(
-        matches!(order.last(), Some(Focus::Stage(Page::Profiles, _))),
+        matches!(order[nav + 1], Focus::Stage(..)),
+        "the page comes after the pages' list: {order:?}"
+    );
+    assert!(
+        matches!(
+            order[order.len() - 2..],
+            [Focus::Stage(Page::Profiles, _), Focus::Settings]
+        ),
         "{order:?}"
     );
     for want in [
@@ -750,8 +775,8 @@ fn tab_goes_through_the_chain_in_drawing_order_and_back() {
     assert!(app.focus_next(true));
     assert_eq!(app.focus, Some(order[order.len() - 2]));
     // The Tab key itself takes the same path.
-    app.focus = None;
-    assert!(app.slider_key(Some(&keys::KeyName::Tab), false));
+    (app.focus, app.place) = (None, None);
+    assert!(app.focus_key(Some(&keys::KeyName::Tab), false));
     assert_eq!(app.focus, Some(order[0]));
 }
 
@@ -762,7 +787,7 @@ fn enter_and_space_on_a_switch_write_what_a_click_writes() {
     use keys::KeyName as K;
     for key in [K::Enter, K::Space] {
         let (mut clicked, crx) = chain_app();
-        let (hit, r) = clicked
+        let Stop { hit, rect: r, .. } = clicked
             .hits
             .focused(Focus::Switch(Setting::Sbx))
             .expect("the SBX switch");
@@ -776,7 +801,7 @@ fn enter_and_space_on_a_switch_write_what_a_click_writes() {
 
         let (mut keyed, krx) = chain_app();
         keyed.focus = Some(Focus::Switch(Setting::Sbx));
-        assert!(keyed.slider_key(Some(&key), false));
+        assert!(keyed.focus_key(Some(&key), false));
         let Ok(Cmd::Write(by_key)) = krx.try_recv() else {
             panic!("{key:?} writes");
         };
@@ -792,8 +817,8 @@ fn enter_and_space_on_a_switch_write_what_a_click_writes() {
         );
         // Drawn again, the switch's hit asks for the other value, and the focus still names it.
         draw_now(&mut keyed);
-        let (again, _) = keyed.hits.focused(Focus::Switch(Setting::Sbx)).unwrap();
-        assert_ne!(again, hit);
+        let again = keyed.hits.focused(Focus::Switch(Setting::Sbx)).unwrap();
+        assert_ne!(again.hit, hit);
         assert_eq!(keyed.focus, Some(Focus::Switch(Setting::Sbx)));
     }
 }
@@ -806,19 +831,20 @@ fn opening_a_page_from_a_stage_and_going_back_hand_the_focus_over() {
     let (mut app, rx) = chain_app();
     let stage = Focus::Stage(Page::Sbx, 2);
     app.focus = Some(stage);
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     assert_eq!(app.page, Page::Sbx);
     assert_eq!(app.focus, Some(Focus::Back));
     draw_now(&mut app);
-    let (hit, _) = app.hits.focused(Focus::Back).expect("the back button");
-    assert_eq!(hit, Hit::Back);
-    assert_eq!(
-        app.hits.focus_order()[0].0,
-        Focus::Back,
-        "first in the Tab order"
+    let back = app.hits.focused(Focus::Back).expect("the back button");
+    assert_eq!(back.hit, Hit::Back);
+    assert!(
+        order(&app)
+            .windows(2)
+            .any(|w| w == [Focus::Nav(Page::Sbx), Focus::Back]),
+        "the page's first stop"
     );
     assert_eq!(app.focus, Some(Focus::Back));
-    assert!(app.slider_key(Some(&K::Space), false));
+    assert!(app.focus_key(Some(&K::Space), false));
     assert_eq!(app.page, Page::Chain);
     assert_eq!(app.focus, Some(stage));
     draw_now(&mut app);
@@ -830,7 +856,7 @@ fn opening_a_page_from_a_stage_and_going_back_hand_the_focus_over() {
     assert!(rx.try_recv().is_err(), "nothing written");
 
     // By the pointer the page opens with no focus (the click test below).
-    let (_, r) = app.hits.focused(stage).unwrap();
+    let r = app.hits.focused(stage).unwrap().rect;
     let (x, y) = (r.x + 8.0, r.y + 8.0);
     app.pressed_at(x, y);
     app.released_at(x, y);
@@ -853,18 +879,10 @@ fn the_focus_leaves_a_gated_switch() {
     draw_now(&mut app);
     assert_eq!(app.focus, None, "dropped by the frame that drew it inert");
     app.focus = Some(Focus::Switch(Setting::Eq));
-    assert!(
-        !app.slider_key(Some(&K::Enter), false),
-        "gated: not pressed"
-    );
+    assert!(!app.focus_key(Some(&K::Enter), false), "gated: not pressed");
     assert_eq!(app.focus, None);
     assert!(app.hits.focused(Focus::Switch(Setting::Eq)).is_none());
-    assert!(
-        app.hits
-            .focus_order()
-            .iter()
-            .all(|(f, _, _)| !matches!(f, Focus::Switch(_)))
-    );
+    assert!(order(&app).iter().all(|f| !matches!(f, Focus::Switch(_))));
     app.focus = Some(Focus::Switch(Setting::Eq));
     draw_now(&mut app);
     assert_eq!(app.focus, None, "dropped after the frame too");
@@ -873,7 +891,7 @@ fn the_focus_leaves_a_gated_switch() {
     assert_eq!(app.focus, Some(Focus::Stage(Page::Sbx, 2)));
     assert!(rx.try_recv().is_err());
     // Escape lets a button go, as it lets a slider go.
-    assert!(app.slider_key(Some(&K::Escape), false));
+    assert!(app.focus_key(Some(&K::Escape), false));
     assert_eq!(app.focus, None);
 }
 
@@ -884,12 +902,12 @@ fn held_enter_or_space_presses_a_button_once() {
     use keys::KeyName as K;
     let (mut app, rx) = chain_app();
     app.focus = Some(Focus::Switch(Setting::Sbx));
-    assert!(app.slider_key(Some(&K::Space), false));
+    assert!(app.focus_key(Some(&K::Space), false));
     assert!(matches!(rx.try_recv(), Ok(Cmd::Write(_))));
     for _ in 0..5 {
         draw_now(&mut app);
         assert!(
-            app.slider_key(Some(&K::Space), true),
+            app.focus_key(Some(&K::Space), true),
             "the repeat is swallowed"
         );
     }
@@ -897,10 +915,10 @@ fn held_enter_or_space_presses_a_button_once() {
 
     let (mut app, _rx) = chain_app();
     app.focus = Some(Focus::Stage(Page::Sbx, 2));
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     for _ in 0..5 {
         draw_now(&mut app);
-        assert!(app.slider_key(Some(&K::Enter), true));
+        assert!(app.focus_key(Some(&K::Enter), true));
     }
     assert_eq!((app.page, app.focus), (Page::Sbx, Some(Focus::Back)));
 }
@@ -913,10 +931,10 @@ fn keys_before_the_next_frame_keep_the_hand_over() {
     let (mut app, rx) = chain_app();
     let stage = Focus::Stage(Page::Sbx, 2);
     app.focus = Some(stage);
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     assert_eq!(app.focus, Some(Focus::Back));
     assert!(
-        app.slider_key(Some(&K::Tab), false),
+        app.focus_key(Some(&K::Tab), false),
         "Tab waits for the page"
     );
     assert_eq!(
@@ -924,15 +942,15 @@ fn keys_before_the_next_frame_keep_the_hand_over() {
         Some(Focus::Back),
         "not walked through the chain's order"
     );
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     assert_eq!((app.page, app.focus), (Page::Chain, Some(stage)));
     // Stale hits: a switch focused now is neither pressed nor dropped; the frame then makes it live.
     app.focus = Some(Focus::Switch(Setting::Sbx));
-    assert!(app.slider_key(Some(&K::Space), false));
+    assert!(app.focus_key(Some(&K::Space), false));
     assert!(rx.try_recv().is_err());
     assert_eq!(app.focus, Some(Focus::Switch(Setting::Sbx)));
     draw_now(&mut app);
-    assert!(app.slider_key(Some(&K::Space), false));
+    assert!(app.focus_key(Some(&K::Space), false));
     assert!(matches!(rx.try_recv(), Ok(Cmd::Write(_))));
 }
 
@@ -946,13 +964,13 @@ fn a_keyed_switch_writes_the_opposite_of_what_is_shown_now() {
     let Some(Val::On(was)) = Setting::Eq.current(&app.desk.shown(&app.model)) else {
         panic!("read");
     };
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     let Ok(Cmd::Write(w)) = rx.try_recv() else {
         panic!("a write")
     };
     assert_eq!((w.setting, w.val), (Setting::Eq, Val::On(!was)));
     // No frame in between: the second press flips what is shown now (the pending value), back to `was`.
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     assert_eq!(
         Setting::Eq.current(&app.desk.shown(&app.model)),
         Some(Val::On(was))
@@ -966,27 +984,27 @@ fn a_click_opens_a_stage_without_focus_and_tab_starts_at_the_back_button() {
     use keys::KeyName as K;
     let (mut app, _rx) = chain_app();
     let stage = Focus::Stage(Page::Sbx, 2);
-    let (_, r) = app.hits.focused(stage).unwrap();
+    let r = app.hits.focused(stage).unwrap().rect;
     app.pressed_at(r.x + 8.0, r.y + 8.0);
     app.released_at(r.x + 8.0, r.y + 8.0);
     assert_eq!((app.page, app.focus), (Page::Sbx, None));
     assert!(
-        !app.slider_key(Some(&K::Space), false),
+        !app.focus_key(Some(&K::Space), false),
         "no hidden focus to press"
     );
     assert_eq!(app.page, Page::Sbx);
     draw_now(&mut app);
-    assert!(app.slider_key(Some(&K::Tab), false));
+    assert!(app.focus_key(Some(&K::Tab), false));
     assert_eq!(app.focus, Some(Focus::Back));
     // By the pointer, back leaves no focus.
-    let (_, b) = app.hits.focused(Focus::Back).unwrap();
+    let b = app.hits.focused(Focus::Back).unwrap().rect;
     app.pressed_at(b.cx(), b.cy());
     app.released_at(b.cx(), b.cy());
     assert_eq!((app.page, app.focus), (Page::Chain, None));
     // By the keyboard, the page opens with the focus on the back button.
     draw_now(&mut app);
     app.focus = Some(stage);
-    assert!(app.slider_key(Some(&K::Enter), false));
+    assert!(app.focus_key(Some(&K::Enter), false));
     assert_eq!((app.page, app.focus), (Page::Sbx, Some(Focus::Back)));
 }
 
@@ -1412,7 +1430,7 @@ fn deleting_a_profile_gone_from_the_file_says_so() {
             ..Default::default()
         });
     STORE_FAIL.with(|f| f.borrow_mut().file = Some(Default::default()));
-    let toasts = job_toasts(&mut app, Job::DeleteLighting(0));
+    let toasts = job_toasts(&mut app, Job::DeleteLighting(Saved::of("Old")));
     STORE_FAIL.with(|f| *f.borrow_mut() = StoreFail::default());
     assert_eq!(toasts, ["Old is no longer saved."]);
     assert!(app.model.saved.profiles.is_empty());
@@ -1683,9 +1701,9 @@ fn the_profile_buttons_are_reached_by_tab_and_refuse_without_the_g6() {
     draw_now(&mut app);
     let order: Vec<Hit> = app
         .hits
-        .focus_order()
+        .tab_order(None)
         .into_iter()
-        .map(|(_, h, _)| h)
+        .map(|s| s.hit)
         .collect();
     for f in intent::ProfileFile::ALL {
         let hit = Hit::Run(Job::Profile(f));
@@ -1695,7 +1713,7 @@ fn the_profile_buttons_are_reached_by_tab_and_refuse_without_the_g6() {
     // says so), and nothing is written.
     app.focus = Some(Focus::Run(Job::Profile(intent::ProfileFile::Save)));
     app.fx = Fx::still();
-    assert!(app.slider_key(Some(&keys::KeyName::Enter), false));
+    assert!(app.focus_key(Some(&keys::KeyName::Enter), false));
     assert!(!toasts(&app).is_empty(), "the press is answered");
     app.model.conn = Conn::Away("No G6 could be found.".into());
     app.fx = Fx::still();

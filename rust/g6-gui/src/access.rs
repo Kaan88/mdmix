@@ -38,6 +38,7 @@ pub(crate) enum Kind {
     Expander(bool),
     Text,
     Heading,
+    Live,
 }
 
 impl Kind {
@@ -49,6 +50,8 @@ impl Kind {
 #[derive(Clone, Debug)]
 struct Region {
     hit: Hit,
+    focus: Option<Focus>,
+    help: String,
     rect: Rect,
     visible: Option<Rect>,
     hit_index: usize,
@@ -68,17 +71,29 @@ struct Group {
 pub(crate) struct Regions(Vec<Group>);
 
 impl Regions {
-    pub(crate) fn record(&mut self, hit: Hit, rect: Rect, hit_index: usize) {
+    pub(crate) fn record(&mut self, hit: Hit, rect: Rect, hit_index: usize, focus: Option<Focus>) {
         if !matches!(hit, Hit::Drag | Hit::Blocked | Hit::Label)
             && let Some(group) = self.0.last_mut()
         {
             group.rows.push(Region {
                 hit,
+                focus,
+                help: String::new(),
                 rect,
                 visible: Some(rect),
                 hit_index,
                 description: None,
             });
+        }
+    }
+
+    pub(crate) fn help_at(&mut self, rect: Rect, help: &str) {
+        if let Some(region) = self
+            .0
+            .last_mut()
+            .and_then(|g| g.rows.iter_mut().rev().find(|r| r.rect == rect))
+        {
+            region.help = help.into();
         }
     }
 
@@ -95,8 +110,47 @@ impl Regions {
 }
 
 impl Hits {
+    pub(crate) fn describe_segments(
+        &mut self,
+        count: usize,
+        describe: impl Fn(usize) -> (String, Kind),
+    ) {
+        if let Some(group) = self.access.as_mut().and_then(|rs| rs.0.last_mut()) {
+            let start = group.rows.len().saturating_sub(count);
+            for (i, row) in group.rows[start..].iter_mut().enumerate() {
+                row.description = Some(describe(i));
+            }
+        }
+    }
+
+    pub(crate) fn access_help_from(&mut self, from: usize, help: &str) {
+        if !help.is_empty()
+            && let Some(group) = self.access.as_mut().and_then(|rs| rs.0.last_mut())
+        {
+            for row in group
+                .rows
+                .iter_mut()
+                .rev()
+                .take_while(|r| r.hit_index >= from)
+            {
+                row.help = help.into();
+            }
+        }
+    }
+
+    pub(crate) fn access_help(&mut self, help: &str) {
+        if let Some(row) = self
+            .access
+            .as_mut()
+            .and_then(|rs| rs.0.last_mut())
+            .and_then(|g| g.rows.last_mut())
+        {
+            row.help = help.into();
+        }
+    }
+
     pub(crate) fn access_section(&mut self, section: Section, bounds: Rect) {
-        if let Some(regions) = &mut self.5 {
+        if let Some(regions) = &mut self.access {
             regions.0.push(Group {
                 section,
                 label: String::new(),
@@ -107,7 +161,7 @@ impl Hits {
     }
 
     pub(crate) fn access_card(&mut self, label: &str, bounds: Rect) {
-        if let Some(regions) = &mut self.5 {
+        if let Some(regions) = &mut self.access {
             regions.0.push(Group {
                 section: Section::Page,
                 label: label.into(),
@@ -120,7 +174,7 @@ impl Hits {
     /// Attach the label and state where the drawing model knows them, including when the hit only carries a Why.
     pub(crate) fn describe(&mut self, description: impl FnOnce() -> (String, Kind)) {
         if let Some(r) = self
-            .5
+            .access
             .as_mut()
             .and_then(|rs| rs.0.last_mut())
             .and_then(|g| g.rows.last_mut())
@@ -136,7 +190,7 @@ impl Hits {
         selected: Option<usize>,
         rects: &[Rect],
     ) {
-        if let Some(group) = self.5.as_mut().and_then(|rs| rs.0.last_mut())
+        if let Some(group) = self.access.as_mut().and_then(|rs| rs.0.last_mut())
             && let Some(row) = group.rows.pop()
         {
             group.rows.extend(
@@ -151,6 +205,7 @@ impl Hits {
                             format!("{name}: {label}"),
                             Kind::Choice(selected == Some(i)),
                         )),
+                        help: row.help.clone(),
                         ..row
                     }),
             );
@@ -161,13 +216,23 @@ impl Hits {
         self.access_note(rect, Hit::Label, || (text(), Kind::Text));
     }
 
+    pub(crate) fn access_live(&mut self, rect: Rect, text: impl FnOnce() -> String) {
+        self.access_note(rect, Hit::Label, || (text(), Kind::Live));
+    }
+
     pub(crate) fn access_heading(&mut self, rect: Rect, text: &str) {
         self.access_note(rect, Hit::Label, || (text.into(), Kind::Heading));
     }
 
+    pub(crate) fn omit_access_region(&mut self) {
+        if let Some(group) = self.access.as_mut().and_then(|rs| rs.0.last_mut()) {
+            group.rows.pop();
+        }
+    }
+
     pub(crate) fn access_bounds(&mut self, rect: Rect) {
         if let Some(row) = self
-            .5
+            .access
             .as_mut()
             .and_then(|rs| rs.0.last_mut())
             .and_then(|g| g.rows.last_mut())
@@ -178,9 +243,11 @@ impl Hits {
 
     fn access_note(&mut self, rect: Rect, hit: Hit, description: impl FnOnce() -> (String, Kind)) {
         let hit_index = self.len();
-        if let Some(group) = self.5.as_mut().and_then(|rs| rs.0.last_mut()) {
+        if let Some(group) = self.access.as_mut().and_then(|rs| rs.0.last_mut()) {
             group.rows.push(Region {
                 hit,
+                focus: None,
+                help: String::new(),
                 rect,
                 visible: Some(rect),
                 hit_index,
@@ -194,15 +261,20 @@ impl Hits {
 pub(crate) enum Target {
     Region {
         hit: Hit,
+        focus: Option<Focus>,
         rect: Rect,
-        section: Section,
         expanded: Option<bool>,
     },
+    Reveal(Rect),
     Menu(usize),
     SettingsPage(usize),
     SettingsRow {
         id: u32,
         rect: Rect,
+    },
+    SettingsChoice {
+        id: u32,
+        index: usize,
     },
     SettingsClose,
     Picker(PickerControl),
@@ -241,6 +313,7 @@ pub(crate) struct Frame<'a> {
     pub scale: f32,
     pub maximized: bool,
     pub focus: Option<Focus>,
+    pub lost: bool,
     pub settings: Option<&'a mdshared_ui::settings::pages::Form>,
     pub fx: &'a Fx,
 }
@@ -326,29 +399,50 @@ impl Access {
 
     fn window_contents(&mut self, frame: &Frame<'_>, focus: &mut NodeId) -> Vec<NodeId> {
         let mut children = Vec::new();
-        let Some(regions) = &frame.hits.5 else {
+        let Some(regions) = &frame.hits.access else {
             return children;
         };
-        for section in [Section::Title, Section::Sidebar, Section::Page] {
+        for section in [Section::Sidebar, Section::Page, Section::Title] {
             let mut section_children = Vec::new();
             let mut tabs = Vec::new();
             let mut section_bounds = Rect::default();
             for group in regions.0.iter().filter(|g| g.section == section) {
                 let mut rows = Vec::new();
+                let mut choices = HashMap::<Focus, (String, Vec<NodeId>)>::new();
                 for row in &group.rows {
                     if let Some(id) = self.region(frame, group, row, false) {
                         if *focus == self.tree.root()
                             && frame.focus.is_some()
-                            && row.hit.acts()
-                            && matches_focus(frame, row, id)
+                            && matches_focus(frame, row, id, self.focus)
                         {
                             *focus = id;
                         }
                         if matches!(row.hit, Hit::Nav(_)) {
                             tabs.push(id);
+                        } else if let Some(f) = row.focus.filter(|f| f.choice().is_some())
+                            && let Some((name, Kind::Choice(_))) = &row.description
+                            && let Some((label, _)) = name.split_once(": ")
+                        {
+                            let author =
+                                format!("{}/choices", region_author(frame.page, group, label));
+                            let parent = a11y::id(&author);
+                            let (_, options) = choices.entry(f).or_insert_with(|| {
+                                let mut node = Node::new(Role::RadioGroup);
+                                node.set_label(label);
+                                node.set_author_id(author.as_str());
+                                self.tree.add(parent, node);
+                                rows.push(parent);
+                                (author, Vec::new())
+                            });
+                            options.push(id);
                         } else {
                             rows.push(id);
                         }
+                    }
+                }
+                for (_, (author, options)) in choices {
+                    if let Some(node) = self.tree.get_mut(a11y::id(&author)) {
+                        node.set_children(options);
                     }
                 }
                 if group.label.is_empty() {
@@ -463,10 +557,12 @@ impl Access {
                 expanded = Some(*open);
                 a11y::expander(name, &author, rect, *open)
             }
+            Kind::Live => a11y::live_text(name, &author, rect),
             Kind::Heading | Kind::Text => {
                 let mut node = a11y::text(name, &author, rect);
                 if matches!(kind, Kind::Heading) {
                     node.set_role(Role::Heading);
+                    node.set_label(name.as_str());
                     node.set_level(1);
                 }
                 node
@@ -480,9 +576,22 @@ impl Access {
             node = a11y::tab(name, &author, rect, frame.page == page, position);
             node.set_size_of_set(Page::ALL.len());
         }
+        if row.focus.is_none() {
+            node.remove_action(Action::Focus);
+        }
         if let Hit::Inert(why) = row.hit {
-            disable(&mut node, why.text());
-        } else if row.hit.acts() {
+            disable(
+                &mut node,
+                &if row.help.is_empty() {
+                    why.text().into()
+                } else {
+                    format!("{} {}", why.text(), row.help)
+                },
+            );
+        } else if !row.help.is_empty() {
+            node.set_description(row.help.as_str());
+        }
+        if row.hit.acts() {
             if group.section == Section::Page {
                 node.add_action(Action::ScrollIntoView);
             }
@@ -490,11 +599,15 @@ impl Access {
                 id,
                 Target::Region {
                     hit: row.hit,
+                    focus: row.focus,
                     rect,
-                    section: group.section,
                     expanded,
                 },
             );
+        }
+        if !row.hit.acts() && group.section == Section::Page && row.visible.is_none() {
+            node.add_action(Action::ScrollIntoView);
+            self.targets.insert(id, Target::Reveal(row.rect));
         }
         if let Some(bounds) = row.visible {
             node.set_bounds(a11y::bounds(bounds));
@@ -511,6 +624,7 @@ fn control_author(page: Page, group: &Group, row: &Region, name: &str, kind: &Ki
         return format!("{}/stage/{i}", page.key());
     }
     let key = match (row.hit, kind) {
+        (_, Kind::Live) => "connection",
         (Hit::Max, _) => "maximise-restore",
         (_, Kind::Slider(_)) if page == Page::Mixer && group.label == "Playback" => "level",
         (_, Kind::Switch(_))
@@ -527,8 +641,13 @@ fn region_author(page: Page, group: &Group, name: &str) -> String {
     format!("{}/{}/{}", group.section.key(page), group.label, name)
 }
 
+#[cfg(windows)]
+pub(crate) fn menu_available(hits: &Hits, menu: &mdshared_ui::menu::Menu<Hit>) -> bool {
+    matches!(menu.items.first().map(|item| item.id), Some(Hit::Set(s, _)) if opener(hits, s).is_some())
+}
+
 fn opener(hits: &Hits, setting: Setting) -> Option<(&Group, &Region)> {
-    hits.5.iter().flat_map(|rs| &rs.0).find_map(|g| {
+    hits.access.iter().flat_map(|rs| &rs.0).find_map(|g| {
         g.rows
             .iter()
             .find(|r| r.hit == Hit::Open(setting))
@@ -537,12 +656,26 @@ fn opener(hits: &Hits, setting: Setting) -> Option<(&Group, &Region)> {
 }
 
 /// Extend Focus::of when the keyboard learns a new kind of region. The fallback is kept in the same focus model.
-fn matches_focus(frame: &Frame<'_>, row: &Region, _id: NodeId) -> bool {
-    #[cfg(windows)]
-    if let Some(Focus::Accessible { node: id, .. }) = frame.focus {
-        return _id == NodeId(id);
+fn matches_focus(frame: &Frame<'_>, row: &Region, id: NodeId, previous: NodeId) -> bool {
+    if frame.lost {
+        return id == previous && matches!(row.hit, Hit::Inert(_));
     }
-    frame.focus.and_then(|f| frame.hits.focused(f)) == Some((row.hit, row.rect))
+    if frame.focus != row.focus {
+        return false;
+    }
+    if let Some(f) = row.focus
+        && let Some(setting) = f.choice()
+        && let Some(segments) = frame.hits.choice(f)
+    {
+        let selected = setting.current(frame.model).map(|v| Hit::Set(setting, v));
+        return segments
+            .iter()
+            .copied()
+            .find(|hit| Some(*hit) == selected)
+            .or_else(|| segments.iter().copied().find(|hit| hit.acts()))
+            == Some(row.hit);
+    }
+    true
 }
 
 /// These names already exist in the frame's title or navigation, or are labels for the chrome icons.
@@ -621,6 +754,13 @@ pub(crate) fn range_action(hit: Hit, model: &Model, request: &Request) -> Option
     if !(lo.is_finite() && hi.is_finite() && lo <= hi && own_step.is_finite() && own_step > 0.0) {
         return None;
     }
+    if let Request::SetValue(id, text) = request {
+        return range_action(
+            hit,
+            model,
+            &Request::SetNumber(*id, text.trim().parse().ok()?),
+        );
+    }
     let result = match request {
         Request::SetNumber(_, number) if number.is_finite() => {
             let step = tone_step(hit).unwrap_or(own_step);
@@ -665,6 +805,9 @@ impl Access {
                 id,
                 a11y::tab(&page.name, &author, form.list_item_rect(i), chosen, i),
             );
+            if !chosen {
+                self.tree.get_mut(id).unwrap().remove_action(Action::Focus);
+            }
             self.targets.insert(id, Target::SettingsPage(i));
             if chosen && form.focus_in_list() {
                 focus = id;
@@ -682,20 +825,43 @@ impl Access {
         for item in &page.items {
             let row = item.row();
             let reason = crate::dialog::access_disabled_reason(item, &page.name);
-            let mut add = |row_id, author: &str, mut node, rect, selected| {
-                let id = a11y::id(author);
-                if let Some(reason) = reason {
-                    disable(&mut node, reason);
-                } else {
-                    self.targets
-                        .insert(id, Target::SettingsRow { id: row_id, rect });
-                    if selected && form.focus_id() == Some(row_id) {
-                        focus = id;
-                    }
-                }
-                self.tree.add(id, node);
-                children.push(id);
+            let help = match row {
+                Row::Choice { help, .. }
+                | Row::Toggle { help, .. }
+                | Row::Text { help, .. }
+                | Row::Number { help, .. } => help.as_str(),
+                _ => "",
             };
+            let mut add =
+                |row_id, author: &str, mut node: Node, rect, selected, target: Option<Target>| {
+                    let id = a11y::id(author);
+                    if let Some(reason) = reason {
+                        disable(
+                            &mut node,
+                            &if help.is_empty() {
+                                reason.into()
+                            } else {
+                                format!("{reason} {help}")
+                            },
+                        );
+                    } else {
+                        if !selected {
+                            node.remove_action(Action::Focus);
+                        }
+                        if !help.is_empty() {
+                            node.set_description(help);
+                        }
+                        self.targets.insert(
+                            id,
+                            target.unwrap_or(Target::SettingsRow { id: row_id, rect }),
+                        );
+                        if selected && form.focus_id() == Some(row_id) {
+                            focus = id;
+                        }
+                    }
+                    self.tree.add(id, node);
+                    children.push(id);
+                };
             match row {
                 Row::Choice {
                     id,
@@ -708,13 +874,13 @@ impl Access {
                         let author = format!("settings/{id}/{i}");
                         let name = format!("{label}: {option}");
                         let rect = form.segment_rect(*id, i);
-                        add(
-                            *id,
-                            &author,
-                            choice(&name, &author, rect, i == *value, reason.is_some()),
-                            rect,
-                            i == *value,
-                        );
+                        let mut node = choice(&name, &author, rect, i == *value, reason.is_some());
+                        let target =
+                            (rect.w <= 0.0).then_some(Target::SettingsChoice { id: *id, index: i });
+                        if target.is_some() {
+                            node.clear_bounds();
+                        }
+                        add(*id, &author, node, rect, i == *value, target);
                     }
                 }
                 Row::Action { id, label, button } => {
@@ -727,6 +893,7 @@ impl Access {
                         a11y::button(&name, &author, rect, reason.is_some()),
                         rect,
                         true,
+                        None,
                     );
                 }
                 Row::Text {
@@ -741,24 +908,65 @@ impl Access {
                     add(
                         *id,
                         &author,
-                        a11y::text_input(
-                            label,
+                        a11y::text(
+                            &format!("{label}: {}", if *secret { "" } else { value }),
                             &author,
                             rect,
-                            if *secret { "" } else { value },
-                            *secret,
                         ),
                         rect,
                         true,
+                        None,
                     );
                 }
-                Row::Header(_) => {}
-                Row::Toggle { .. } | Row::Number { .. } => {
-                    debug_assert!(
-                        false,
-                        "add an accessibility route for this new Settings row"
+                Row::Toggle {
+                    id, label, value, ..
+                } => {
+                    let author = format!("settings/{id}");
+                    let rect = form.control_rect(*id);
+                    add(
+                        *id,
+                        &author,
+                        a11y::switch(label, &author, rect, *value, reason.is_some()),
+                        rect,
+                        true,
+                        None,
                     );
                 }
+                Row::Number {
+                    id,
+                    label,
+                    value,
+                    unit,
+                    ..
+                } => {
+                    let (minus, reading, plus) = form.stepper_parts(*id);
+                    let author = format!("settings/{id}");
+                    let node = a11y::text(&format!("{label}: {value} {unit}"), &author, reading);
+                    add(*id, &author, node, reading, false, None);
+                    for (rect, direction) in [(minus, "Decrease"), (plus, "Increase")] {
+                        let author = format!("settings/{id}/{direction}");
+                        add(
+                            *id,
+                            &author,
+                            a11y::button(
+                                &format!("{direction} {label}"),
+                                &author,
+                                rect,
+                                reason.is_some(),
+                            ),
+                            rect,
+                            false,
+                            None,
+                        );
+                    }
+                }
+                Row::Header(text) if !text.is_empty() => {
+                    let author = format!("settings/header/{text}");
+                    let id = a11y::id(&author);
+                    self.tree.add(id, a11y::text(text, &author, form.rect()));
+                    children.push(id);
+                }
+                _ => {}
             }
         }
         let close = a11y::id("settings-close");

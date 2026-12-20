@@ -42,7 +42,7 @@ fn draw(input: &FrameIn<'_>, form: Option<&mut Form>, fx: &mut Fx) -> FrameOut {
     let mut gfx = Gfx::new();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
     let mut hits = Hits::default();
-    hits.5 = Some(Default::default());
+    hits.access = Some(Default::default());
     fx.anim.begin_frame(input.now);
     let out = draw_frame_with_hits(&mut p, input, form, fx, hits);
     fx.wake();
@@ -62,6 +62,7 @@ fn frame<'a>(
         scale: 1.0,
         maximized: input.maximized,
         focus: input.focus,
+        lost: false,
         fx,
         settings,
     }
@@ -109,7 +110,11 @@ fn every_acting_region_on_every_page_has_a_named_actionable_node() {
 
                 // Independently walk the actual pointer hits. A new control whose drawing forgets
                 // to expose its semantics fails here, even if it works with the pointer.
-                for (hit, rect) in out.hits.iter().filter(|(h, _)| h.acts()) {
+                for (hit, rect) in out
+                    .hits
+                    .iter()
+                    .filter(|(h, _)| h.acts() && !matches!(h, Hit::Handle(_)))
+                {
                     assert!(
                         access.targets.values().any(|target| matches!(target,
                             Target::Region { hit: h, rect: r, .. }
@@ -119,7 +124,7 @@ fn every_acting_region_on_every_page_has_a_named_actionable_node() {
                 }
                 // Includes controls below the viewport, including disabled controls that have no action target.
                 let mut ids = HashSet::new();
-                for group in &out.hits.5.as_ref().unwrap().0 {
+                for group in &out.hits.access.as_ref().unwrap().0 {
                     for row in &group.rows {
                         let description = row
                             .description
@@ -138,8 +143,14 @@ fn every_acting_region_on_every_page_has_a_named_actionable_node() {
                         assert!(ids.insert(id), "{page:?}: duplicate region name {name}");
                         if let Hit::Inert(why) = row.hit {
                             assert!(node.is_disabled());
-                            assert_eq!(node.description(), Some(why.text()));
-                            assert!(!access.targets.contains_key(&id));
+                            assert!(
+                                node.description()
+                                    .is_some_and(|text| text.starts_with(why.text()))
+                            );
+                            assert!(!matches!(
+                                access.targets.get(&id),
+                                Some(Target::Region { .. })
+                            ));
                             for action in [
                                 Action::Click,
                                 Action::Focus,
@@ -151,7 +162,7 @@ fn every_acting_region_on_every_page_has_a_named_actionable_node() {
                         } else if row.hit.acts() {
                             assert!(access.tree.accepts(id));
                             assert!(access.targets.contains_key(&id));
-                            assert!(node.supports_action(Action::Focus));
+                            assert_eq!(node.supports_action(Action::Focus), row.focus.is_some());
                         }
                         match kind {
                             Kind::Switch(on) => {
@@ -182,7 +193,7 @@ fn every_acting_region_on_every_page_has_a_named_actionable_node() {
                                 assert_eq!(node.is_selected(), Some(row.hit == Hit::Nav(page)));
                             }
                             Kind::Button => assert_eq!(node.role(), Role::Button),
-                            Kind::Text => assert_eq!(node.role(), Role::Label),
+                            Kind::Text | Kind::Live => assert_eq!(node.role(), Role::Label),
                             Kind::Heading => assert_eq!(node.role(), Role::Heading),
                         }
                     }
@@ -278,8 +289,8 @@ fn slider_requests_use_setting_units_and_steps_and_reject_disabled_or_invalid_in
         Some((band, Val::Int(80)))
     );
     assert_eq!(
-        range_action(Hit::Handle(band), &model, &Request::SetNumber(id, -10.6)),
-        Some((band, Val::Int(-105)))
+        range_action(slider, &model, &Request::SetValue(id, "41".into())),
+        Some((Setting::MasterVolume, Val::Int(41)))
     );
 }
 
@@ -346,4 +357,108 @@ fn open_menu_picker_settings_and_polite_toasts_have_their_own_nodes() {
     assert!(nodes[&firmware].is_disabled());
     assert_eq!(nodes[&firmware].description(), Some("Read from the G6."));
     assert!(!access.tree.accepts(hex));
+}
+
+#[test]
+fn signal_chain_exposes_the_lane_and_stage_details() {
+    let model = Sample::Busy.model();
+    let meters = Meters::none();
+    let input = inputs(Page::Chain, &model, &meters);
+    let mut fx = Fx::still();
+    let out = draw(&input, None, &mut fx);
+    let mut access = Access::default();
+    let nodes = node_map(access.build(&frame(&out, &input, &fx, None)).unwrap());
+    assert!(
+        nodes
+            .values()
+            .any(|n| n.role() == Role::Heading && n.label() == Some("Microphone and inputs"))
+    );
+    assert!(
+        nodes
+            .values()
+            .any(|n| n.value().is_some_and(|s| s.starts_with("PC audio:")))
+    );
+    assert!(
+        nodes.values().any(
+            |n| n.label() == Some("Open DAC") && n.description().is_some_and(|s| !s.is_empty())
+        )
+    );
+}
+
+#[test]
+fn a_disabled_control_keeps_its_accessibility_focus_during_a_read() {
+    let mut model = Sample::Busy.model();
+    let meters = Meters::none();
+    let mut fx = Fx::still();
+    let mut access = Access::default();
+    let focus = Focus::Slide(Setting::MasterVolume);
+    let mut input = inputs(Page::Playback, &model, &meters);
+    input.focus = Some(focus);
+    let out = draw(&input, None, &mut fx);
+    let before = access.build(&frame(&out, &input, &fx, None)).unwrap().focus;
+    assert_eq!(before, a11y::id("playback/Output/Volume"));
+    model.conn = crate::model::Conn::Cached;
+    let mut input = inputs(Page::Playback, &model, &meters);
+    input.focus = Some(focus);
+    let out = draw(&input, None, &mut fx);
+    let mut frame = frame(&out, &input, &fx, None);
+    frame.lost = true;
+    let update = access.build(&frame).unwrap();
+    assert_eq!(update.focus, before);
+    assert!(node_map(update)[&before].is_disabled());
+}
+
+#[test]
+fn settings_pages_from_all_platform_models_and_new_toggle_rows_are_readable() {
+    use mdshared_ui::settings::{
+        Row,
+        pages::{Item, Page as SettingsPage},
+    };
+    let meters = Meters::none();
+    for os in [Os::WINDOWS, Os::MACOS, Os::LINUX] {
+        let mut model = Sample::Busy.model();
+        model.os = os;
+        let input = inputs(Page::Playback, &model, &meters);
+        let mut pages = crate::dialog::pages(&Default::default(), &model);
+        pages.push(SettingsPage::new(
+            "Updates",
+            vec![
+                Item::new(
+                    Row::toggle(777, "Check for updates", true).help("Look for new versions."),
+                ),
+                Item::new(Row::choice(
+                    778,
+                    "Channel",
+                    &["One", "Two", "Three", "Four"],
+                    1,
+                )),
+            ],
+        ));
+        let mut form = Form::new("Settings", pages);
+        for i in 0..form.pages().len() {
+            form.show_page(i);
+            let mut fx = Fx::still();
+            let out = draw(&input, Some(&mut form), &mut fx);
+            let mut access = Access::default();
+            let nodes = node_map(
+                access
+                    .build(&frame(&out, &input, &fx, Some(&form)))
+                    .unwrap(),
+            );
+            assert!(
+                nodes
+                    .values()
+                    .any(|n| n.role() == Role::Tab && n.is_selected() == Some(true))
+            );
+            if form.pages()[i].name == "Updates" {
+                let toggle = &nodes[&a11y::id("settings/777")];
+                assert_eq!(toggle.toggled(), Some(Toggled::True));
+                assert_eq!(toggle.description(), Some("Look for new versions."));
+                assert!(matches!(
+                    access.targets[&a11y::id("settings/778/3")],
+                    Target::SettingsChoice { id: 778, index: 3 }
+                ));
+            }
+        }
+    }
 }

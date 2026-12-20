@@ -2,8 +2,8 @@
 
 use std::cell::Cell;
 
-use crate::access::{self, Access, Section, Target};
-use mdshared_ui::a11y::accesskit::{Action, NodeId};
+use crate::access::{self, Access, Target};
+use mdshared_ui::a11y::accesskit::Action;
 use mdshared_ui::a11y::{self, Request};
 
 use super::*;
@@ -13,8 +13,8 @@ pub(super) struct WindowAccess {
     pub adapter: Option<accesskit_winit::Adapter>,
     pub active: bool,
     pub dirty: Cell<bool>,
-    pub scroll: f32,
     tree: Access,
+    range_release: Option<(Setting, Instant)>,
 }
 
 impl From<accesskit_winit::Event> for UserEvent {
@@ -25,14 +25,42 @@ impl From<accesskit_winit::Event> for UserEvent {
 
 pub(super) fn recording_hits() -> Hits {
     let mut hits = Hits::default();
-    hits.5 = Some(Default::default());
+    hits.access = Some(Default::default());
     hits
 }
 
 impl App {
+    pub(super) fn access_wake(&mut self, now: Instant) -> Option<Instant> {
+        let (setting, due) = self.access.range_release?;
+        if now < due {
+            return Some(due);
+        }
+        self.access.range_release = None;
+        if self.capture.is_none() && self.nudging.is_none() && self.desk.dragging() == Some(setting)
+        {
+            let (cmd, toast) = self.desk.end_gesture(&mut self.model, setting, now);
+            if let Some(cmd) = cmd {
+                self.send_ticked(cmd);
+            }
+            if let Some(toast) = toast {
+                self.say(toast);
+            }
+            self.redraw();
+        }
+        None
+    }
+
     pub(super) fn update_access(&mut self, shown: &Model) {
         if !self.access.active {
             return;
+        }
+        if let Some(menu) = &self.fx.menu
+            && !access::menu_available(&self.hits, menu)
+        {
+            self.fx.menu = None;
+            self.menu_down = false;
+            self.focus_back();
+            self.redraw();
         }
         let update = self.access.tree.build(&access::Frame {
             hits: &self.hits,
@@ -40,18 +68,13 @@ impl App {
             page: self.page,
             scale: self.scale,
             maximized: self.maximized,
-            focus: self.focus,
+            focus: self
+                .focus
+                .or_else(|| self.place.as_ref().filter(|_| self.lost).map(|p| p.focus)),
+            lost: self.lost,
             settings: self.dialog.as_ref(),
             fx: &self.fx,
         });
-        if let Some(Focus::Accessible { node: id, .. }) = self.focus
-            && self.dialog.is_none()
-            && self.fx.menu.is_none()
-            && self.fx.pick.is_none()
-            && !self.access.tree.targets.contains_key(&NodeId(id))
-        {
-            self.focus = None;
-        }
         self.access.dirty.set(false);
         if let (Some(adapter), Some(update)) = (&mut self.access.adapter, update) {
             adapter.update_if_active(|| update);
@@ -91,26 +114,9 @@ impl App {
             Event::AccessibilityDeactivated => {
                 self.access.active = false;
                 self.access.tree = Access::default();
-                if matches!(self.focus, Some(Focus::Accessible { .. })) {
-                    self.focus = None;
-                }
-                self.hits.5 = None;
+                self.hits.access = None;
             }
             _ => {}
-        }
-    }
-
-    pub(super) fn access_focus_hit(&self, id: u64) -> Option<Hit> {
-        if !self.hits_fresh || self.access.dirty.get() {
-            return None;
-        }
-        match self.access.tree.targets.get(&NodeId(id))? {
-            Target::Region { hit, .. }
-                if !matches!(hit, Hit::Slide(_) | Hit::Tone(_) | Hit::Handle(_)) =>
-            {
-                Some(*hit)
-            }
-            _ => None,
         }
     }
 
@@ -135,12 +141,21 @@ impl App {
         match target {
             Target::Region {
                 hit,
-                rect,
-                section,
+                focus,
                 expanded,
+                ..
             } => {
-                return self.access_region(hit, rect, section, expanded, request);
+                return self.access_region(hit, focus, expanded, request);
             }
+            Target::Reveal(rect) if matches!(request, Request::ScrollIntoView(_)) => {
+                let rect = self.landed(rect);
+                if rect.y < self.view.y {
+                    self.scroll_by(self.view.y - rect.y + 12.0);
+                } else if rect.bottom() > self.view.bottom() {
+                    self.scroll_by(self.view.bottom() - rect.bottom() - 12.0);
+                }
+            }
+            Target::Reveal(_) => {}
             Target::Menu(i) => {
                 if let Some(menu) = &mut self.fx.menu
                     && matches!(
@@ -155,6 +170,7 @@ impl App {
                         self.fx.menu = None;
                         self.menu_down = false;
                         self.activate_hit(hit);
+                        self.focus_back();
                     }
                     self.redraw();
                 }
@@ -163,6 +179,29 @@ impl App {
                 if let Some(form) = &mut self.dialog {
                     let rect = form.list_item_rect(i);
                     self.access_dialog_pointer(rect, true);
+                }
+            }
+            Target::SettingsChoice { id, index } => {
+                use keys::KeyName as K;
+                if let Some(form) = &mut self.dialog
+                    && form.focus_row(id)
+                    && let Some(Value::Choice(selected)) = form.value(id)
+                {
+                    if matches!(request, Request::Click(_)) && index != selected {
+                        let mods = Mods::default();
+                        if form.menu_rect().is_some() {
+                            form.key(&K::Escape, mods, None);
+                        }
+                        form.key(&K::Enter, mods, None);
+                        let direction = if index > selected { K::Down } else { K::Up };
+                        for _ in 0..index.abs_diff(selected) {
+                            form.key(&direction, mods, None);
+                        }
+                        let out = form.key(&K::Enter, mods, None);
+                        self.dialog_outcome(out);
+                    } else {
+                        self.redraw();
+                    }
                 }
             }
             Target::SettingsRow { id, rect } => match request {
@@ -202,12 +241,15 @@ impl App {
                     }),
                 };
                 if let Some(value) = value {
-                    self.write_colour(value, Phase::Click);
+                    self.write_colour(value, Phase::Drag);
+                    self.access.range_release =
+                        Some((Setting::Colour, Instant::now() + crate::desk::THROTTLE));
                 }
                 self.redraw();
             }
             Target::PickerClose(accept) if matches!(request, Request::Click(_)) => {
-                self.close_picker(accept)
+                self.close_picker(accept);
+                self.focus_back();
             }
             Target::PickerClose(_) | Target::SettingsPage(_) | Target::SettingsClose => {}
         }
@@ -229,15 +271,18 @@ impl App {
             } else {
                 form.cancel()
             };
+            let closing = matches!(result, Outcome::Closed);
             self.dialog_outcome(result);
+            if closing {
+                self.focus_back_to(self.dialog_from);
+            }
         }
     }
 
     fn access_region(
         &mut self,
         hit: Hit,
-        rect: Rect,
-        section: Section,
+        focus: Option<Focus>,
         expanded: Option<bool>,
         request: Request,
     ) -> bool {
@@ -245,18 +290,14 @@ impl App {
             return false;
         }
         if matches!(request, Request::Focus(_) | Request::ScrollIntoView(_)) {
-            if matches!(request, Request::Focus(_)) {
-                self.release_keys();
-                // Reuse the keyboard's identity when it resolves to this particular region.
-                self.focus = Focus::of(hit)
-                    .filter(|&f| self.hits.focused(f) == Some((hit, rect)))
-                    .or(Some(Focus::Accessible {
-                        node: request.node().0,
-                        slider: hit.slider_setting(),
-                    }));
+            if let Some(stop) = focus.and_then(|f| self.hits.focused(f)) {
+                if matches!(request, Request::Focus(_)) {
+                    self.focus_on(stop);
+                } else {
+                    self.reveal(stop);
+                    self.redraw();
+                }
             }
-            self.reveal_access_region(rect, section);
-            self.redraw();
             return false;
         }
         if let Some(open) = expanded {
@@ -276,56 +317,40 @@ impl App {
                     self.fx.menu = None;
                     self.menu_down = false;
                 }
+                self.focus_back();
                 self.redraw();
                 return false;
             }
         } else if !matches!(request, Request::Click(_)) {
             let shown = self.desk.shown(&self.model);
             if let Some((setting, value)) = access::range_action(hit, &shown, &request) {
-                self.release_keys();
-                self.intent(setting, value, Phase::Click);
+                if self.nudging.is_some() {
+                    self.release_keys();
+                }
+                self.intent(setting, value, Phase::Drag);
+                self.access.range_release = Some((setting, Instant::now() + crate::desk::THROTTLE));
             }
             return false;
         }
         self.release_keys();
-        if matches!(hit, Hit::Open(_)) && self.reveal_access_region(rect, section) {
-            // Opening uses the same current visible anchor as a pointer click.
-            self.draw();
+        if matches!(hit, Hit::Open(_) | Hit::Settings)
+            && let Some(stop) = focus.and_then(|f| self.hits.focused(f))
+        {
+            self.focus_on(stop);
+            if self.hits.rect_of(hit).is_none() {
+                self.draw();
+            }
         }
         let stage = self.from_stage;
         let close = self.activate_hit(hit);
         // Same hand-over as Enter on a stage or its back button.
         match hit {
-            Hit::Nav(_) => {
-                self.focus = Some(Focus::Accessible {
-                    node: request.node().0,
-                    slider: None,
-                })
-            }
+            Hit::Nav(page) => self.focus = Some(Focus::Nav(page)),
             Hit::Stage(page, _) if self.page == page => self.focus = Some(Focus::Back),
             Hit::Back => self.focus = stage.map(|(page, id)| Focus::Stage(page, id)),
             _ => {}
         }
         close
-    }
-
-    fn reveal_access_region(&mut self, rect: Rect, section: Section) -> bool {
-        if section != Section::Page {
-            return false;
-        }
-        let dy = if rect.y < self.view.y {
-            rect.y - self.view.y - 12.0
-        } else if rect.bottom() > self.view.bottom() {
-            rect.bottom() - self.view.bottom() + 12.0
-        } else {
-            return false;
-        };
-        self.scroll.jump_to(
-            self.access.scroll + dy,
-            self.max_scroll + self.view.h,
-            self.view.h,
-        );
-        true
     }
 }
 
