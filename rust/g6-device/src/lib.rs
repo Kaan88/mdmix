@@ -96,10 +96,14 @@ const MEMORY_LOCK_WAIT: Duration = Duration::from_secs(10);
 /// change. Like the window's single-instance lock it fails open: a folder that can't be made, a file that can't be
 /// opened or locked, or a holder that keeps it longer than [`MEMORY_LOCK_WAIT`] gives `None`, and the switch goes on
 /// unlocked, as before the lock existed. One process must not ask twice while it holds it (the second waits).
-fn lock_memory(path: &Path) -> Option<std::fs::File> {
+fn memory_lock_path(path: &Path) -> Option<std::path::PathBuf> {
     let mut name = path.file_name()?.to_os_string();
     name.push(".lock");
-    let lock = path.with_file_name(name);
+    Some(path.with_file_name(name))
+}
+
+fn lock_memory(path: &Path) -> Option<std::fs::File> {
+    let lock = memory_lock_path(path)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).ok()?;
     }
@@ -147,7 +151,7 @@ pub fn switch_output_memory(
 /// holds the lock until it has), so this returns false. With no readable memory, the switch is treated as external
 /// and nothing is written.
 pub fn note_output(path: &Path, now: Output) -> Result<bool, String> {
-    if !path.exists() {
+    if !path.exists() && !memory_lock_path(path).is_some_and(|lock| lock.exists()) {
         return Ok(true);
     }
     let _lock = lock_memory(path);
@@ -155,11 +159,11 @@ pub fn note_output(path: &Path, now: Output) -> Result<bool, String> {
         return Ok(true);
     };
     let mut memory = Memory::from_text(&text);
-    let changed = memory.found_on(now);
-    if changed {
+    let outside = memory.last_target != Some(now);
+    if memory.found_on(now) {
         write_atomic(path, &memory.to_text())?;
     }
-    Ok(changed)
+    Ok(outside)
 }
 
 /// Writes `text` to a file next to `path`, flushes it to disk and renames it over `path`, creating the folder. The
@@ -175,6 +179,11 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 
 /// [`write_atomic`] into a folder that must already exist, with the error as the OS gave it.
 pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
+    replace_file_bytes(path, text.as_bytes())
+}
+
+/// Atomically replaces a file with bytes, in an existing directory.
+pub fn replace_file_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -184,7 +193,7 @@ pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
     let tmp = path.with_file_name(name);
     let written = (|| {
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(text.as_bytes())?;
+        f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
         std::fs::rename(&tmp, path)
@@ -643,6 +652,46 @@ mod tests {
         note_output(&path, Output::Headphones).unwrap();
         assert_eq!(text(), "last Headphones\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_or_unsure_memory_does_not_claim_an_external_switch() {
+        let dir =
+            std::env::temp_dir().join(format!("g6-device-unsure-notice-{}", std::process::id()));
+        let path = dir.join(OUTPUT_MEMORY_FILE);
+        for text in ["", "Speakers eq=1\n"] {
+            write_atomic(&path, text).unwrap();
+            assert!(note_output(&path, Output::Headphones).unwrap());
+            if text.is_empty() {
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+            } else {
+                let memory = Memory::from_text(&std::fs::read_to_string(&path).unwrap());
+                assert_eq!(memory.get(Output::Speakers).and_then(|s| s.eq), Some(true));
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_first_cli_switch_holds_the_lock_even_before_the_memory_exists() {
+        let dir =
+            std::env::temp_dir().join(format!("g6-device-first-notice-{}", std::process::id()));
+        let path = dir.join(OUTPUT_MEMORY_FILE);
+        let (_, pending) =
+            switch_output_memory(&path, &DeviceStatus::default(), Output::Headphones);
+        assert!(!path.exists());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let noted = path.clone();
+        let reader =
+            std::thread::spawn(move || tx.send(note_output(&noted, Output::Headphones)).unwrap());
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        pending.commit().unwrap();
+        assert!(!rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap());
+        reader.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
