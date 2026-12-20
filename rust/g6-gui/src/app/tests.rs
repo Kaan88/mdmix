@@ -861,7 +861,7 @@ fn arrow_keys_nudge_the_focused_slider_through_the_throttle() {
         s.current(&app.desk.shown(&app.model)),
         Some(Val::Int(was - 3))
     );
-    let later = Instant::now() + crate::desk::THROTTLE * 2;
+    let later = app.now() + crate::desk::THROTTLE;
     let Some(Cmd::Write(w)) = app.desk.tick(&app.model, later) else {
         panic!("the newest value goes");
     };
@@ -2217,7 +2217,7 @@ fn a_cancel_puts_back_a_colour_the_tick_sent() {
     app.write_colour(b, Phase::Drag);
     assert_eq!(sent(&app), Some(original), "b waits for the throttle");
     while rx.try_recv().is_ok() {}
-    let later = Instant::now() + crate::desk::THROTTLE * 2;
+    let later = app.now() + crate::desk::THROTTLE;
     let cmd = app
         .desk
         .tick(&app.model, later)

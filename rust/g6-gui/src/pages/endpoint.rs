@@ -138,7 +138,7 @@ pub(crate) fn endpoint_settings(m: &Model, i: u8) -> Vec<Item> {
                 role(defaults.map(|d| d.0), Setting::DefaultDevice(i)),
             )
             .help(&format!(
-                "Set {endpoint} as the {} default device.",
+                "Set {endpoint} as {} default device.",
                 m.os.owns()
             ))
             .child()

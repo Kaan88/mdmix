@@ -651,6 +651,7 @@ mod tests {
     #[test]
     fn square_arrows_move_accessible_focus_to_the_axis_they_adjust() {
         let (mut app, _) = app_at(Page::Lighting);
+        app.model.colour = Some([255, 0, 0]);
         app.open_picker();
         app.fx
             .pick
@@ -661,7 +662,14 @@ mod tests {
             (keys::KeyName::Up, "colour-picker/Brightness"),
             (keys::KeyName::Right, "colour-picker/Saturation"),
         ] {
+            let redraws = app.redraws.get();
             app.key_down(Some(&key), None, false);
+            if key == keys::KeyName::Right {
+                assert!(
+                    app.redraws.get() > redraws,
+                    "saturation was already at its limit"
+                );
+            }
             record(&mut app);
             let tree = app.access.tree.tree.full(a11y::id("mdmix"));
             assert_eq!(tree.focus, a11y::id(expected));
