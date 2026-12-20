@@ -407,26 +407,27 @@ begin
   Result := True;
 end;
 
+function PeelNumericExtension(var Stem: String): Boolean;
+var Extension: String;
+begin
+  Extension := ExtractFileExt(Stem);
+  Result := IsDigits(Copy(Extension, 2, Length(Extension)));
+  if Result then Stem := ChangeFileExt(Stem, '');
+end;
+
 function IsDataTemporary(const Name: String): Boolean;
-var Stem, Numbers: String; LastDot, FirstDot: Integer;
+var Stem: String;
 begin
   Result := False;
   if ExtractFileExt(Name) <> '.tmp' then exit;
   Stem := ChangeFileExt(Name, '');
-  LastDot := LastDelimiter('.', Stem);
-  if LastDot = 0 then exit;
-  if not IsDigits(Copy(Stem, LastDot + 1, Length(Stem))) then exit;
-  Stem := Copy(Stem, 1, LastDot - 1);
+  if not PeelNumericExtension(Stem) then exit;
   // The updater writes update-files.<pid>.tmp. Both atomic writers use <file>.<pid>.<counter>.tmp.
   if Stem = 'update-files' then begin
     Result := True;
     exit;
   end;
-  FirstDot := LastDelimiter('.', Stem);
-  if FirstDot = 0 then exit;
-  Numbers := Copy(Stem, FirstDot + 1, Length(Stem));
-  if not IsDigits(Numbers) then exit;
-  Stem := Copy(Stem, 1, FirstDot - 1);
+  if not PeelNumericExtension(Stem) then exit;
   Result := Pos('|' + Stem + '|',
     '|settings.ini|status-cache.json|lighting.txt|output-memory.txt|muted-for-switch.txt|notification-icon.png|') > 0;
 end;
