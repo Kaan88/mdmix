@@ -58,7 +58,7 @@ pub fn render(args: &ShotArgs) -> Bitmap {
         Sample::Busy => Meters::busy(now),
         Sample::Live | Sample::Away | Sample::Reading | Sample::Cached => Meters::none(),
     };
-    let input = FrameIn {
+    let mut input = FrameIn {
         gear: args.gear,
         model: &model,
         pal,
@@ -79,7 +79,13 @@ pub fn render(args: &ShotArgs) -> Bitmap {
     let mut areas;
     {
         let mut p = Painter::new(&mut bmp, &mut gfx, args.scale);
-        let out = draw_frame(&mut p, &input, form.as_mut(), &mut fx);
+        let mut out = draw_frame(&mut p, &input, form.as_mut(), &mut fx);
+        // The ring is drawn on the next frame, as in the window.
+        if let Some(n) = args.focus {
+            let order = out.hits.tab_order(None);
+            input.focus = order.get((n - 1) % order.len().max(1)).map(|s| s.focus);
+            out = draw_frame(&mut p, &input, form.as_mut(), &mut fx);
+        }
         areas = chrome_areas(&p, &out);
         // The colour picker is placed by the row the frame just recorded, as the window places it on its next frame.
         if args.picker

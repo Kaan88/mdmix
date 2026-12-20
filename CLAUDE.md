@@ -40,7 +40,7 @@ never add guessed command bytes.
 - SBX, voice clarity, volume and mixer values: no readback yet.
 - The Linux build has been run on the owner's G6 (0.7.0); Windows and macOS changes since 0.6.0 are tested with fakes and CI only. Linux
   work starts from `doc/linux.md`.
-- Design items deferred: #25 keyboard access.
+- Design items deferred: none.
 
 ## Using the shared toolkit (`Kaan88/markdown-shared-rs`)
 

@@ -22,6 +22,7 @@ pub const TRANSPORT: u32 = 12;
 pub const READ: u32 = 13;
 pub const PROFILE_SAVE: u32 = 14;
 pub const PROFILE_LOAD: u32 = 15;
+pub const MUTE_SWITCH: u32 = 16;
 pub const AUTOSTART: u32 = 20;
 pub const TRAY: u32 = 21;
 pub const CLOSE_TRAY: u32 = 22;
@@ -246,19 +247,32 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
         Conn::Cached => "Reading… (the last values are shown)".to_string(),
         Conn::Away(why) => format!("Not connected: {why}"),
     };
-    let device = Page::new(
-        "Device",
-        vec![
-            fact(
-                FIRMWARE,
-                model.status.firmware.clone().unwrap_or_else(|| DASH.into()),
-            ),
-            fact(CONNECTION, connection),
-            fact(TRANSPORT, "HID, interface 4".into()),
+    let mut device = vec![
+        fact(
+            FIRMWARE,
+            model.status.firmware.clone().unwrap_or_else(|| DASH.into()),
+        ),
+        fact(CONNECTION, connection),
+        fact(TRANSPORT, "HID, interface 4".into()),
+        Item::gap(),
+        Item::new(Row::action(READ, "Status", "Read again")),
+    ];
+    // Only where the G6's playback can be muted.
+    if model.os.api.is_some() {
+        device.extend([
             Item::gap(),
-            Item::new(Row::action(READ, "Status", "Read again")),
-        ],
-    );
+            Item::new(
+                Row::choice(
+                    MUTE_SWITCH,
+                    "Mute while switching output",
+                    &OFF_ON,
+                    usize::from(prefs.mute_switch),
+                )
+                .help("Mutes playback for a moment, so a jump in volume isn't heard."),
+            ),
+        ]);
+    }
+    let device = Page::new("Device", device);
     let profiles = Page::new(
         "Profiles",
         crate::intent::ProfileFile::ALL
@@ -418,6 +432,7 @@ mod tests {
             ["Appearance", "Device", "Profiles", "Windows"]
         );
         assert_eq!(f.page_of(READ), Some(1));
+        assert_eq!(f.page_of(MUTE_SWITCH), Some(1));
         assert_eq!(f.page_of(PROFILE_SAVE), Some(2));
         assert_eq!(f.page_of(PROFILE_LOAD), Some(2));
         assert_eq!(f.page_of(AUTOSTART), Some(3));
@@ -456,6 +471,7 @@ mod tests {
         let f = form(&Prefs::default(), &m);
         assert_eq!(f.page_names(), ["Appearance", "Device", "Profiles"]);
         assert_eq!(f.page_of(AUTOSTART), None);
+        assert_eq!(f.page_of(MUTE_SWITCH), None, "no playback mute there");
         assert_eq!(f.page_of(THEME), Some(0));
     }
 

@@ -27,7 +27,9 @@ pub use card::{Card, Draw, Part, flow, strip_widths};
 #[cfg(test)]
 pub use card::{place, rack_width};
 pub use env::Env;
-pub use hit::{ALL_SPEAKERS, Bind, Focus, Hit, Hits, Job, Why};
+#[cfg(test)]
+pub use hit::Side;
+pub use hit::{ALL_SPEAKERS, Bind, Focus, Hit, Hits, Job, Place, Saved, Stop, Why, Zone};
 pub use metrics::*;
 pub use row::{Ctl, Item, RowSpec, dd, row, seg, seg_hit, value};
 pub use widgets::{SliderKind, Tone, chrome_pal, dimmed};

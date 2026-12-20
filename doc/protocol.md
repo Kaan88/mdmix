@@ -73,6 +73,18 @@ All values below are bytes in hex. "F32" is a little-endian float32.
   `$XDG_DATA_HOME/g6-gui`, or `~/.local/share/g6-gui` when `XDG_DATA_HOME` is not set). It also records the last switch target: when the G6 is found on another output, the
   entry of the output left outside mdmix is dropped as stale. A dry run reads nothing and writes nothing back.
 - Read: query `5a 2c01 01`, answer `5a 2c05 01 <code>`; `02` is Speakers, `04` Headphones.
+- The G6 follows its headphone jack by itself (owner's G6, firmware 2.1.250903.1324, 2026-12-20). Unplugging the
+  headphones switches it to Speakers, plugging them in to Headphones, and it says so unasked: `5a 2c 05 01 <code>`,
+  `5a 1a 02 02 00`, then its `5a 11 32 ...` dump of that output's values. A switch an app commands is also
+  acknowledged with `5a 02 0a 2c 00 00 <code>`; a switch at the jack is not. What `5a 1a 02 02 00` means is unknown (it was
+  the same for both directions), and nothing relies on it. `5a 2c 01 02` answered `5a 2c 0a 02 82 02 00 00 00 04`
+  with the headphones in and out, so it is not the jack's state. No query for the jack is known.
+  The window asks for the output alone about once a second (`g6-gui::watch`) and reads everything when it has
+  changed. The dumps of the two outputs differ in the SBX levels as well: Surround (`96 01`) was 0.50 on Headphones and
+  0.64 on Speakers, Smart Volume's level (`96 05`) 0.74 and 0.49. So the G6 keeps the levels per output, and the window
+  treats them so. The Smart Volume mode (`96 06`) read 0.0 on both: whether it is per output is unknown.
+  The per-output memory then treats the switch as one made outside mdmix: the left output's entry is dropped,
+  and the G6's own values stand. Nothing is written to the G6.
 
 ### Playback: Direct mode and friends
 

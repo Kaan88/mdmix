@@ -605,6 +605,20 @@ fn set_switch(
     ))
 }
 
+/// A playback endpoint's name and whether it is muted (its switch off).
+pub(crate) fn playback_mute(
+    alsa: &mut dyn Alsa,
+    endpoint: Option<&str>,
+) -> Result<(String, bool), String> {
+    let (_, controls) = g6_controls(alsa)?;
+    let (_, sw, shown) = endpoint_names(&controls, Flow::Playback, endpoint)?;
+    let ctl = find(&controls, &sw).ok_or_else(|| format!("ALSA shows no '{sw}' on the G6."))?;
+    match ctl.values.first() {
+        Some(v) if ctl.values.iter().all(|x| x == v) => Ok((shown, *v == 0)),
+        _ => Err(format!("'{sw}' reads no one value.")),
+    }
+}
+
 /// Sets an endpoint's mute (its switch off).
 pub(crate) fn set_endpoint_mute(
     alsa: &mut dyn Alsa,

@@ -125,20 +125,38 @@ impl Memory {
         *slot = (!s.is_empty()).then_some(s);
     }
 
+    /// The G6 was seen on `now`, by a read and not through a switch of this memory. When the last switch went to the
+    /// other output, something else (the G6 itself at its headphone jack, SBC) has switched it since: the output left
+    /// then may have been changed after its settings were kept, so they are stale and dropped. The G6's own values
+    /// then stand when it goes back there. Without a last target (none yet, or a switch that was never confirmed)
+    /// nothing is known to be stale. Returns whether the memory changed.
+    pub fn found_on(&mut self, now: Output) -> bool {
+        if self.last_target == Some(now) || *self == Memory::default() {
+            return false;
+        }
+        if let Some(last) = self.last_target {
+            self.clear(last);
+        }
+        self.last_target = Some(now);
+        true
+    }
+
     /// Keeps the settings of the output the status says is in use, and returns what is kept for `target`. `None`
     /// when the status doesn't say which output is in use, or when it already is `target` (nothing to put back).
     ///
-    /// When the G6 is not on the output the last switch went to, something else (SBC, the knob) switched it, and the
-    /// output that was left then was never read: what is kept for it is stale and is dropped.
+    /// When the G6 is not on the output the last switch went to, something else switched it, and the output that was
+    /// left then was never read: what is kept for it is stale and is dropped ([`Memory::found_on`]).
     pub fn switching(&mut self, before: &DeviceStatus, target: Output) -> Option<OutputSettings> {
         let Some(current) = before.output.as_deref().and_then(Output::from_name) else {
-            // nothing can be kept, but the switch still goes: the next one must know where it went
+            // Nothing can be kept, but the switch still goes: the next one must know where it went. The output the last
+            // switch went to was in use since its settings were kept, and those it has now weren't read: stale.
+            if let Some(last) = self.last_target {
+                self.clear(last);
+            }
             self.last_target = Some(target);
             return None;
         };
-        if let Some(last) = self.last_target.filter(|l| *l != current) {
-            self.clear(last);
-        }
+        self.found_on(current);
         self.last_target = Some(target);
         let kept = self.get(current).unwrap_or_default();
         self.set(current, kept.merged(OutputSettings::from_status(before)));
@@ -456,5 +474,63 @@ mod tests {
             Memory::from_text("Speakers sbx=1\nnonsense\n"),
             Memory::default()
         );
+    }
+
+    /// The read before a switch that leaves the output out keeps nothing, so what is kept for the output in use is from
+    /// before it was used.
+    #[test]
+    fn a_switch_from_an_unknown_output_drops_what_is_stale() {
+        let on = |o: Option<&str>, eq: bool| DeviceStatus {
+            output: o.map(Into::into),
+            eq_enabled: Some(eq),
+            ..DeviceStatus::default()
+        };
+        let mut m = Memory::default();
+        m.switching(&on(Some("Speakers"), true), Output::Headphones);
+        m.switching(&on(Some("Headphones"), false), Output::Speakers);
+        // Speakers changed meanwhile; the read before the next switch doesn't say which output it is
+        assert_eq!(m.switching(&on(None, false), Output::Headphones), None);
+        assert_eq!(m.last_target, Some(Output::Headphones));
+        assert_eq!(
+            m.switching(&on(Some("Headphones"), false), Output::Speakers),
+            None,
+            "no old settings are written back"
+        );
+    }
+
+    /// The G6 switching by itself at its headphone jack, there and back, seen each time: neither output keeps
+    /// settings from before it was in use again, and a switch through the memory is told apart from that.
+    #[test]
+    fn an_output_left_outside_the_memory_is_dropped_when_it_is_seen() {
+        let on = |o: &str, eq: bool| DeviceStatus {
+            output: Some(o.into()),
+            eq_enabled: Some(eq),
+            ..DeviceStatus::default()
+        };
+        let mut m = Memory::default();
+        // nothing kept: nothing to say
+        assert!(!m.found_on(Output::Speakers));
+        assert_eq!(m, Memory::default());
+        m.switching(&on("Speakers", true), Output::Headphones);
+        // seen where the switch went: the settings of the output left stay
+        let kept = m;
+        assert!(!m.found_on(Output::Headphones));
+        assert_eq!(m, kept);
+        // unplugged: Speakers are in use again and keep what was kept for them until they are left
+        assert!(m.found_on(Output::Speakers));
+        assert_eq!(m.last_target, Some(Output::Speakers));
+        assert!(m.headphones.is_none());
+        assert_eq!(m.speakers.and_then(|s| s.eq), Some(true));
+        // plugged in again: Speakers may have been changed meanwhile, so nothing is written back to them
+        assert!(m.found_on(Output::Headphones));
+        assert!(m.speakers.is_none());
+        assert!(
+            m.switching(&on("Headphones", false), Output::Speakers)
+                .is_none()
+        );
+        // a switch that was never confirmed (no last target) and is seen late keeps the output it left
+        m.last_target = None;
+        assert!(m.found_on(Output::Speakers));
+        assert_eq!(m.headphones.and_then(|s| s.eq), Some(false));
     }
 }

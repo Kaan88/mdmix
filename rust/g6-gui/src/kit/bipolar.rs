@@ -49,7 +49,16 @@ pub fn track(p: &mut Painter, pal: &Palette, r: Rect, s: &Slider) {
     piece(p, spot(s, r, 0.0), spot(s, r, 1.0), quiet);
 }
 
-fn paint(p: &mut Painter, pal: &Palette, r: Rect, s: &Slider, look: &Look, at: f32, dot: f32) {
+/// Returns where the thumb is.
+fn paint(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    s: &Slider,
+    look: &Look,
+    at: f32,
+    dot: f32,
+) -> (f32, f32) {
     let ink = if look.disabled { pal.faint } else { pal.accent };
     track(p, pal, r, s);
     let (mid, here) = (point(s, r, 0.5), point(s, r, at));
@@ -63,6 +72,7 @@ fn paint(p: &mut Painter, pal: &Palette, r: Rect, s: &Slider, look: &Look, at: f
     let thumb = Rect::new(cx - THUMB / 2.0, cy - THUMB / 2.0, THUMB, THUMB);
     p.frame(thumb, THUMB / 2.0, pal.popup, mix(pal.line, pal.text, 0.25));
     p.ring(cx, cy, dot / 2.0, dot, ink, 1.0);
+    here
 }
 
 /// The radius of the thumb's dot at rest, under the pointer and in hand: the toolkit's.
@@ -85,7 +95,7 @@ pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, s: &Slider, look: Look) {
 }
 
 /// [`draw`] with the toolkit's motion: the thumb glides to a new value and is under the pointer at once while in
-/// hand; its dot grows and shrinks over a few frames. At rest it is [`draw`].
+/// hand; its dot grows and shrinks over a few frames. At rest it is [`draw`]. Returns where the thumb is drawn.
 pub fn draw_animated(
     p: &mut Painter,
     pal: &Palette,
@@ -94,7 +104,7 @@ pub fn draw_animated(
     r: Rect,
     s: &Slider,
     look: Look,
-) {
+) -> (f32, f32) {
     let id = Id::new(id);
     let place = id.with("at");
     if look.pressed {
@@ -102,7 +112,7 @@ pub fn draw_animated(
     }
     let at = anim.value(place, s.fraction(), fluent::MOVE);
     let dot = anim.value(id.with("dot"), dot_for(&look), fluent::FADE);
-    paint(p, pal, r, s, &look, at, dot);
+    paint(p, pal, r, s, &look, at, dot)
 }
 
 #[cfg(test)]
