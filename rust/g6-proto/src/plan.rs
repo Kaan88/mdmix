@@ -290,11 +290,14 @@ fn usb(requests: Vec<UsbRequest>) -> Vec<Batch> {
 /// The switch, then what was kept for the output switched to.
 fn output_switch(o: Output, host: &mut dyn Host) -> Result<Vec<Batch>, ProtoError> {
     let restore = host.output_restore(o)?;
-    let mut r = cmd::select_output(o);
+    let mut batches = hid(cmd::select_output(o));
     if let Some(s) = restore {
-        r.extend(memory::restore(&s)?);
+        let restore = memory::restore(&s)?;
+        if !restore.is_empty() {
+            batches.push(Batch::Hid(restore));
+        }
     }
-    Ok(hid(r))
+    Ok(batches)
 }
 
 impl Action {

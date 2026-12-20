@@ -667,8 +667,56 @@ pub fn apply_requested_changes(
         if batches.is_empty() && action.is_speaker_layout() {
             crate::os_settings::apply_speaker_layout(&action, cli.dry_run, env, io)?;
         }
-        for batch in &batches {
-            send(device, batch, io.out)?;
+        let output = match action {
+            Action::SetOutput(to) => Some(to),
+            Action::ToggleOutput => toggled,
+            _ => None,
+        };
+        let mut uncertain = false;
+        let mut restore_error = None;
+        if let (Some(to), [switch, restore]) = (output, batches.as_slice()) {
+            send(device, switch, io.out)?;
+            if cli.dry_run {
+                send(device, restore, io.out)?;
+            } else {
+                let until = env.monotonic() + 1.5;
+                let mut seen = None;
+                loop {
+                    seen = env.read_output().ok().flatten().or(seen);
+                    if seen == Some(to) {
+                        env.sleep(0.15);
+                        restore_error = send(device, restore, io.out).err();
+                        break;
+                    }
+                    let left = until - env.monotonic();
+                    if left <= 0.0 {
+                        if let Some(at) = seen {
+                            if let Some(Err(e)) = pending.map(PendingMemory::commit_unsure) {
+                                writeln!(
+                                    io.out,
+                                    "warning: the output settings could not be saved ({e})"
+                                )?;
+                            }
+                            return Err(CliError::Msg(format!(
+                                "The G6 still reports {}. Saved EQ and SBX were not sent. {}",
+                                at.name(),
+                                not_sent(&later_options(cli, actions.as_slice()))
+                            )));
+                        }
+                        uncertain = true;
+                        writeln!(
+                            io.out,
+                            "warning: the G6 did not report its output; saved EQ and SBX were not sent"
+                        )?;
+                        break;
+                    }
+                    env.sleep(left.min(0.05));
+                }
+            }
+        } else {
+            for batch in &batches {
+                send(device, batch, io.out)?;
+            }
         }
         // Linux: the ALSA clock source follows the Direct mode just sent
         // (a failure ends the run like any failed write, and says what of the command line was not sent)
@@ -691,12 +739,21 @@ pub fn apply_requested_changes(
                 "warning: the toggle state could not be saved ({e}); the switch was sent"
             )?;
         }
-        if let Some(Err(e)) = pending.map(PendingMemory::commit) {
+        if let Some(Err(e)) = pending.map(|memory| {
+            if uncertain {
+                memory.commit_unsure()
+            } else {
+                memory.commit()
+            }
+        }) {
             // the switch went; only the memory for next time is lost
             writeln!(
                 io.out,
                 "warning: the output settings could not be saved ({e}); the switch was sent"
             )?;
+        }
+        if let Some(e) = restore_error {
+            return Err(e);
         }
     }
     Ok(())

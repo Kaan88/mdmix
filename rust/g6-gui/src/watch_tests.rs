@@ -37,6 +37,9 @@ struct G6 {
     /// What the per-output memory was told: an output seen, or how a switch of ours went.
     memory: Vec<String>,
     cli_target: Option<Output>,
+    clock: Option<Instant>,
+    flip_after: Option<usize>,
+    pauses: Vec<Duration>,
 }
 
 #[derive(Clone)]
@@ -58,6 +61,9 @@ impl Fake {
             frames: 0,
             memory: Vec::new(),
             cli_target: None,
+            clock: None,
+            flip_after: None,
+            pauses: Vec::new(),
         })))
     }
     fn g6(&self) -> MutexGuard<'_, G6> {
@@ -75,6 +81,12 @@ impl Device for Fake {
     fn send(&mut self, w: &Write, _r: &[HidReport]) -> Result<(), String> {
         let mut g = self.g6();
         g.sent += 1;
+        if let Some(at) = &mut g.clock {
+            *at += Duration::from_millis(34);
+        }
+        if g.flip_after == Some(g.sent) {
+            g.output = Headphones;
+        }
         if let Target::Hid(Action::SetOutput(o)) = &w.target {
             g.target = *o;
             if g.lag == 0 {
@@ -119,6 +131,19 @@ impl Device for Fake {
             tx.send(Cmd::Read { user: false }).unwrap();
         }
         answer
+    }
+    fn output_clock(&self) -> Instant {
+        self.g6().clock.unwrap_or_else(Instant::now)
+    }
+    fn output_pause(&mut self, delay: Duration) {
+        let mut g = self.g6();
+        if let Some(at) = &mut g.clock {
+            *at += delay;
+            g.pauses.push(delay);
+        } else {
+            drop(g);
+            crate::worker::pause(self, delay);
+        }
     }
     fn found_on(&mut self, now: Output) -> bool {
         let mut g6 = self.g6();
@@ -193,6 +218,51 @@ impl Rig {
 
 fn output_of(r: &ReadResult) -> Option<&str> {
     r.status.as_ref().ok().and_then(|s| s.output.as_deref())
+}
+
+#[test]
+fn grouped_output_checks_retry_silence_and_refresh_without_querying_every_write() {
+    for (answers, flip_after, sent, queries) in [
+        (vec![None, Some(Headphones)], None, 0, 2),
+        (vec![], Some(3), 3, 3),
+        (
+            vec![Some(Speakers), Some(Headphones), Some(Speakers)],
+            None,
+            10,
+            5,
+        ),
+        (vec![None, None], None, 10, 2),
+    ] {
+        let mut g6 = Fake::new();
+        {
+            let mut g = g6.g6();
+            g.clock = Some(Instant::now());
+            g.answers = answers.into();
+            g.flip_after = flip_after;
+        }
+        let mut known = Known {
+            seen: Some(Speakers),
+            ..Known::default()
+        };
+        let q = crate::worker::Queue {
+            writes: (0..10)
+                .map(|i| Write {
+                    setting: Setting::EqBand(i),
+                    val: Val::Int(10),
+                    target: Target::Hid(Action::Eq(true)),
+                    on: Some(Speakers),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        crate::worker::serve_parts_seen(&mut g6, q, &mut known, &mut |_| {});
+        let g = g6.g6();
+        assert_eq!(g.sent, sent);
+        assert_eq!(g.queries, queries);
+        if flip_after.is_some() {
+            assert_eq!(g.pauses, [WATCH_CONFIRM]);
+        }
+    }
 }
 
 #[test]

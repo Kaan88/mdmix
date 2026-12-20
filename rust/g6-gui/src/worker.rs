@@ -378,6 +378,15 @@ pub trait Device {
     fn output_now(&mut self) -> Option<Output> {
         None
     }
+    fn output_after_read(&mut self) -> Option<Output> {
+        self.output_now()
+    }
+    fn output_clock(&self) -> Instant {
+        Instant::now()
+    }
+    fn output_pause(&mut self, delay: Duration) {
+        pause(self, delay);
+    }
     /// The G6 was seen on `now`, switched by something else than this window: the per-output memory takes note
     /// (`g6_device::note_output`). Writes nothing to the G6.
     fn found_on(&mut self, now: Output) -> bool {
@@ -459,15 +468,18 @@ impl Host for NoHost {
 
 /// The reports of a write, as the CLI builds them. Only HID: there is no USB Audio Control write in the Rust port.
 pub fn reports_of(action: &Action) -> Result<Vec<HidReport>, String> {
-    reports_with(action, Before::default())
+    Ok(reports_with(action, Before::default())?
+        .into_iter()
+        .flatten()
+        .collect())
 }
 
 /// [`reports_of`], with what the G6 was read to hold before the write.
-fn reports_with(action: &Action, before: Before) -> Result<Vec<HidReport>, String> {
+fn reports_with(action: &Action, before: Before) -> Result<Vec<Vec<HidReport>>, String> {
     let mut out = Vec::new();
     for b in action.batches(&mut NoHost(before)).map_err(|e| e.0)? {
         match b {
-            Batch::Hid(r) => out.extend(r),
+            Batch::Hid(r) => out.push(r),
             Batch::Usb(_) => {
                 return Err(
                     "USB Audio Control isn't built in the Rust port; only HID settings can be written."
@@ -483,24 +495,30 @@ fn reports_with(action: &Action, before: Before) -> Result<Vec<HidReport>, Strin
 /// those kept for the one it enters; S/PDIF-out Direct going on turns Direct mode off when it was on.
 ///
 /// The output being left is taken from reads made here, never from the window's model or a read-back merged with a
-/// write. After an earlier write in the same turn the G6 may still be settling and answer the output wrongly, so it
-/// is read twice, and a third time when the two disagree; the last read is the one used. A read that failed is one that
-/// says nothing, not even the output: the memory must still hear of the switch, or keeps what is stale.
-fn read_before(dev: &mut dyn Device, action: &Action, after_write: bool) -> Before {
+/// write. Check the output again, in case it moved during the full read.
+fn read_before(dev: &mut dyn Device, action: &Action) -> Before {
     match action {
         Action::SetOutput(to) => {
-            let mut s = dev.read().ok();
-            if after_write {
-                let again = dev.read().ok();
-                let differs = again.as_ref().map(|x| &x.output) != s.as_ref().map(|x| &x.output);
-                s = if differs { dev.read().ok() } else { again };
+            let mut status = None;
+            for _ in 0..3 {
+                if dev.leaving() {
+                    break;
+                }
+                let read = dev.read().ok();
+                let Some(output) = read.as_ref().and_then(|s| s.output.as_deref()) else {
+                    break;
+                };
+                if dev.leaving() || dev.output_after_read().is_none_or(|at| at.name() == output) {
+                    status = read;
+                    break;
+                }
             }
             Before {
                 // Closing cut it short: the switch isn't sent.
                 restore: if dev.leaving() {
                     None
                 } else {
-                    dev.output_memory(&s.unwrap_or_default(), *to)
+                    dev.output_memory(&status.unwrap_or_default(), *to)
                 },
                 direct_on: None,
             }
@@ -520,7 +538,7 @@ pub fn serve(dev: &mut dyn Device, q: &Queue) -> ReadResult {
 }
 
 /// Sleeps `d`, but no longer once the window starts closing.
-pub fn pause(dev: &dyn Device, d: Duration) {
+pub fn pause(dev: &(impl Device + ?Sized), d: Duration) {
     const SLICE: Duration = Duration::from_millis(20);
     let until = Instant::now() + d;
     while !dev.leaving() {
@@ -541,15 +559,49 @@ const ASK_AGAIN: Duration = Duration::from_millis(1);
 
 /// The output the G6 is on right before a write meant for `meant`, when it answers, and whether it is another one and
 /// the G6 named it twice.
-fn output_before(dev: &mut dyn Device, meant: Output) -> Option<(Output, bool)> {
-    let first = dev.output_now()?;
-    if first == meant {
-        return Some((first, false));
+fn output_before(dev: &mut dyn Device, meant: Output, wrote: bool) -> Option<(Output, bool)> {
+    let first = dev.output_now();
+    if first == Some(meant) || dev.leaving() {
+        return first.map(|at| (at, false));
     }
-    pause(dev, ASK_AGAIN);
-    Some(match dev.output_now() {
-        Some(again) => (again, again == first),
-        None => (first, false),
+    let delay = if wrote && first.is_some() {
+        crate::watch::WATCH_CONFIRM
+    } else {
+        ASK_AGAIN
+    };
+    dev.output_pause(delay);
+    if dev.leaving() {
+        return None;
+    }
+    let again = dev.output_now();
+    again.map(|at| (at, first == again))
+}
+
+const OUTPUT_CHECK_AGE: Duration = Duration::from_millis(100);
+
+fn confirm_switch(dev: &mut dyn Device, to: Output) -> bool {
+    use crate::quiet::{CONFIRM_GAP, CONFIRM_WAIT, UNMUTE_SETTLE};
+    let until = dev.output_clock() + CONFIRM_WAIT;
+    while !dev.leaving() {
+        if dev.output_now() == Some(to) {
+            dev.output_pause(UNMUTE_SETTLE);
+            return true;
+        }
+        let left = until.saturating_duration_since(dev.output_clock());
+        if left.is_zero() {
+            break;
+        }
+        dev.output_pause(left.min(CONFIRM_GAP));
+    }
+    false
+}
+
+fn restore_output(dev: &mut dyn Device, w: &Write, restore: &[HidReport]) -> Option<String> {
+    if dev.leaving() {
+        return None;
+    }
+    dev.send(w, restore).err().map(|e| {
+        format!("The output switched, but its saved EQ and SBX could not be restored: {e}")
     })
 }
 
@@ -580,29 +632,37 @@ fn serve_checked(
     asked: &mut dyn FnMut(bool) -> Option<bool>,
 ) -> (ReadResult, Option<String>) {
     let mut wrote = false;
-    // The G6 was asked for its output before the part's first write meant for one.
-    let mut checked = false;
+    // None before the first check; Some(None) after two unanswered queries.
+    let mut checked: Option<Option<Instant>> = None;
     known.confirmed = None;
     // The output a switch that went out was to enter, and whether its send failed.
     let mut switched: Option<Output> = None;
     let mut switch_failed = false;
     let mut switch_attempted = None;
+    let mut saved_output = None;
     // This turn sent a Direct mode change (and the clock followed it).
     let mut followed = false;
-    let writes = q
+    let mut writes = q
         .writes
         .iter()
-        .map(|w| {
+        .enumerate()
+        .map(|(index, w)| {
             let mut follow_up = None;
             let mut recheck = false;
             // It may have switched by itself since the last read: a value kept per output must not reach the other one.
             if let Some(on) = w.on
-                && !checked
+                && known.confirmed.is_none_or(|at| at == on)
+                && checked.is_none_or(|answer| {
+                    answer.is_some_and(|at| {
+                        dev.output_clock().saturating_duration_since(at) >= OUTPUT_CHECK_AGE
+                    })
+                })
                 && blocked.is_none()
                 && !dev.leaving()
             {
-                checked = true;
-                if let Some((at, sure)) = output_before(dev, on) {
+                let answer = output_before(dev, on, wrote);
+                checked = Some(answer.map(|_| dev.output_clock()));
+                if let Some((at, sure)) = answer {
                     known.seen = Some(at);
                     known.confirmed = sure.then_some(at);
                 }
@@ -620,7 +680,7 @@ fn serve_checked(
                     seen.map_or("", Output::name)
                 )),
                 Target::Hid(action) => {
-                    let before = read_before(dev, action, wrote);
+                    let before = read_before(dev, action);
                     // Closed during that read, which was cut short: a switch would go out without the settings kept
                     // for its output. It doesn't go, and the memory stays as it was.
                     if dev.leaving() {
@@ -636,14 +696,25 @@ fn serve_checked(
                         };
                     }
                     wrote = true;
-                    let result = reports_with(action, before).and_then(|r| {
+                    let result = reports_with(action, before).and_then(|batches| {
+                        let mut batches = batches.into_iter();
+                        let r;
                         if let Action::SetOutput(to) = action {
+                            r = batches.next().unwrap_or_default();
                             known.quiet.begin(dev);
+                            if dev.leaving() {
+                                return Err(NOT_SENT_LEAVING.into());
+                            }
                             switch_attempted = Some(*to);
+                        } else {
+                            r = batches.by_ref().flatten().collect();
                         }
                         let sent = dev.send(w, &r);
                         known.sent(known.clock());
                         sent?;
+                        if let Some(restore) = batches.next() {
+                            saved_output = Some((index, w, restore));
+                        }
                         // Linux: the ALSA clock source follows the Direct mode just sent. One that doesn't is said
                         // apart: the Direct mode write itself went out.
                         if let Some(direct) = action.direct_mode_after(&[Batch::Hid(r)]) {
@@ -672,13 +743,15 @@ fn serve_checked(
                     if let Action::SetOutput(to) = action {
                         if result.is_ok() {
                             switched = Some(*to);
-                        } else {
+                        } else if switch_attempted.is_some() {
                             // A send that failed may still have got its switch report out: the memory is kept, with
                             // no last target. One that went out is committed once the read-back agrees.
                             switched = None;
                             switch_failed = true;
                             dev.switch_unsure();
                             known.switch_unsure();
+                        } else {
+                            dev.switch_sent(false);
                         }
                     }
                     result
@@ -709,8 +782,11 @@ fn serve_checked(
         .collect::<Vec<_>>();
     // Before the read-back, which can take long when the G6 is silent: playback is muted for no longer than it has to
     // be, and the mixer read below never shows the mute as the person's.
-    if let Some(to) = switched {
-        known.quiet.wait_for(dev, to);
+    let confirmed = switched.is_some_and(|to| {
+        (known.quiet.holds() || saved_output.is_some()) && confirm_switch(dev, to)
+    });
+    if confirmed && let Some((i, w, restore)) = saved_output.take() {
+        writes[i].follow_up = restore_output(dev, w, &restore);
     }
     let mute_notice = known
         .quiet
@@ -764,7 +840,14 @@ fn serve_checked(
         let shown = status.as_ref().ok().and_then(|s| s.output.as_deref());
         match other(&status) {
             // Made only when the G6 is seen on the output it was sent to.
-            None if shown == Some(to.name()) => {
+            None if shown == Some(to.name()) || confirmed => {
+                if let Some((i, w, restore)) = saved_output.take() {
+                    dev.output_pause(crate::quiet::UNMUTE_SETTLE);
+                    if !dev.leaving() {
+                        writes[i].follow_up = restore_output(dev, w, &restore);
+                        status = dev.read();
+                    }
+                }
                 dev.switch_sent(true);
                 known.switched(to);
             }
