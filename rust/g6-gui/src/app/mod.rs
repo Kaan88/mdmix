@@ -53,7 +53,7 @@ use crate::dialog;
 use crate::frame::{FrameIn, FrameOut, draw_frame, popup_area};
 use crate::fx::{Fx, TOAST_FOR};
 use crate::intent::{self, Nudge, Setting, Val};
-use crate::kit::{Focus, Hit, Hits, Job};
+use crate::kit::{Focus, Hit, Hits, Job, Place, Stop, Zone};
 use crate::levels::{self, LevelsHandle, MeterEvent, Meters};
 use crate::model::{Conn, Model, Page};
 use crate::pick::{self, ColourPick, Press};
@@ -325,6 +325,10 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     // A start waiting for this copy to go may run from here on.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     instance.let_go(app.device_idle);
+    #[cfg(windows)]
+    if !app.device_idle {
+        std::mem::forget(app.instance.take());
+    }
     if let Err(e) = ended {
         crate::log::report(&e.to_string());
         return 1;
@@ -385,10 +389,32 @@ struct App {
     desk: Desk,
     /// The slider in hand, which has the pointer until it is let go.
     capture: Option<Capture>,
-    /// What the keyboard has: a slider (a press on it or Tab gives it, and the arrow keys then move it) or a button
-    /// of the chain (Tab gives it, Enter and Space press it). One focus for both, so the slider's key gesture ends
-    /// whenever the focus moves anywhere.
+    /// What the keyboard has: a slider (a press on it or Tab gives it, and the arrow keys then move it) or any other
+    /// control (Tab gives it; Enter and Space press a button, the arrow keys change a choice). One focus for all, so
+    /// the slider's key gesture ends whenever the focus moves anywhere.
     focus: Option<Focus>,
+    /// The focus was taken with the pointer (a slider pressed), not with a key: it is let go when the window loses its
+    /// own focus, where one taken with Tab is kept.
+    by_pointer: bool,
+    /// Where the keyboard is or was last, or what the pointer pressed last: Tab goes on from there.
+    place: Option<Place>,
+    /// The control at `place` had the keyboard and went out of use under it: it gets it back when it is live again.
+    lost: bool,
+    /// Keys that were down already when the window got the focus: their next press is not a new one (X11 reports the
+    /// first repeat as a press).
+    held_over: Vec<keys::KeyName>,
+    /// The key that closed a menu: its repeats do nothing more until it comes up or another is pressed.
+    spent: Option<keys::KeyName>,
+    /// The key that moves the focused slider, pressed last of those held: the gesture ends when it comes up, not when an
+    /// earlier one does.
+    nudging: Option<keys::KeyName>,
+    /// The Windows key (Super) is held. The toolkit's `Mods` leaves it out; on a Mac it is Command, its `ctrl`.
+    logo: bool,
+    /// What had the keyboard when the settings dialog opened: it has it again when a key closes the dialog.
+    dialog_from: Option<Focus>,
+    /// How many frames were asked for, for the tests, which have no window.
+    #[cfg(test)]
+    redraws: std::cell::Cell<u32>,
     /// The chain stage the page was opened from: the page shows the "Signal chain" button, which goes back to it.
     from_stage: Option<(Page, u8)>,
     /// The endpoint whose gear is open on the page.
@@ -402,6 +428,8 @@ struct App {
     /// The window's state as the meter decides on it: a minimised or occluded window polls no level.
     minimized: bool,
     occluded: bool,
+    /// What to say once the window is in sight again.
+    kept: Option<String>,
     /// Hidden into the tray or menu bar (closed or minimised to it): a window nobody can see polls no level either.
     hidden: bool,
     /// Motion: the animator and what is kept while it leaves (the toasts' texts, the tooltip's last anchor, the closed
@@ -447,8 +475,8 @@ struct App {
     /// macOS and Linux: what second starts ask ([`UserEvent::HandOver`] says one waits).
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     handovers: Option<std::sync::mpsc::Receiver<Vec<std::ffi::OsString>>>,
-    /// macOS and Linux: the device worker has ended, so another copy may have the G6 ([`OneCopy::let_go`]).
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    /// The device worker has ended, so another copy may have the G6. Until then the instance lock is kept, past the end
+    /// of `run` if need be: it goes with the process, and the worker's thread with it.
     device_idle: bool,
     /// Linux: the token the next window is made with, from the start that asked for it.
     #[cfg(target_os = "linux")]
@@ -472,6 +500,7 @@ struct App {
 
 impl App {
     fn new(prefs: Prefs, worker: Worker, levels: LevelsHandle, cached: Option<Cached>) -> App {
+        worker.mute_switches(prefs.mute_switch);
         App {
             failed: false,
             page: prefs.page,
@@ -514,12 +543,23 @@ impl App {
             desk: Desk::default(),
             capture: None,
             focus: None,
+            by_pointer: false,
+            place: None,
+            lost: false,
+            held_over: Vec::new(),
+            spent: None,
+            nudging: None,
+            logo: false,
+            dialog_from: None,
+            #[cfg(test)]
+            redraws: Default::default(),
             from_stage: None,
             gear: None,
             hits_fresh: false,
             levels,
             meters: Meters::none(),
             minimized: false,
+            kept: None,
             hidden: false,
             occluded: false,
             fx: Fx::new(),
@@ -543,7 +583,6 @@ impl App {
             instance: None,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             handovers: None,
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
             device_idle: false,
             #[cfg(target_os = "linux")]
             activation: None,
@@ -570,6 +609,8 @@ impl App {
     }
 
     fn redraw(&self) {
+        #[cfg(test)]
+        self.redraws.set(self.redraws.get() + 1);
         if let Some(w) = &self.window {
             w.request_redraw();
         }
@@ -704,9 +745,14 @@ impl App {
         self.page == Page::Mixer && self.window.is_some() && self.on_screen()
     }
 
+    /// Whether nobody can see the window: hidden in the tray, minimised or covered.
+    fn out_of_sight(&self) -> bool {
+        self.minimized || self.occluded || self.hidden || self.start_hidden
+    }
+
     /// Whether a window there would be on screen: drawn, and neither minimised, covered nor hidden in the tray.
     fn on_screen(&self) -> bool {
-        self.drawn_once && !self.minimized && !self.occluded && !self.hidden && !self.start_hidden
+        self.drawn_once && !self.out_of_sight()
     }
 
     /// Starts or stops the live playback meter: it runs on the Mixer page of a window that is there for a person to
@@ -731,6 +777,8 @@ impl App {
             let p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
             self.fx.begin_page(&p, self.view);
             self.drop_focus();
+            // Tab goes on from the page's entry in the sidebar: to the page's first control.
+            self.place = Some(Place::nav(page));
             self.from_stage = None;
             self.gear = None;
             self.hits_fresh = false;
@@ -787,7 +835,7 @@ impl App {
             now,
             pressed: self.pressed,
             dragging: self.capture.as_ref().map(|c| c.setting),
-            focus: self.focus,
+            focus: self.ringed(),
             back: self.from_stage.is_some(),
             frosted: self.frosted(),
             meters: &self.meters,
@@ -930,13 +978,10 @@ impl App {
         if let Some(w) = &self.window {
             w.set_visible(false);
         }
-        // The worker puts a running effect's colour back before it leaves, and the meter's thread is waited for: one
+        // The worker unmutes playback muted for a switch and puts a running effect's colour back before it leaves, and
+        // the meter's thread is waited for: one
         // poll interval at most, and the endpoint is let go before the window is.
-        let _idle = self.worker.stop();
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            self.device_idle = _idle;
-        }
+        self.device_idle = self.worker.stop();
         self.levels.stop();
         // Counted only now: one accepted in the moment of the refusal has been counted by its thread since.
         self.start_again = if self.asked.load(SeqCst) > self.answered {
@@ -1107,10 +1152,12 @@ fn claim_with(id: &str, wait: Duration) -> Option<mdshared_app::single_mutex::Gu
 }
 
 /// How long a second start keeps asking a first copy that doesn't answer: it may be on its way out, and lets its lock
-/// go when its last write to the G6 is done. Longer than quitting takes: the device worker's wait, the meter's last
-/// poll and, on Windows, the icon's thread.
+/// go when its last write to the G6 is done. Longer than quitting can take: the device worker's longest wait (playback
+/// is still to be unmuted), the icon's thread on Windows, and some room for the meter's last poll and the rest.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-const CLAIM_WAIT: Duration = Duration::from_secs(5);
+const CLAIM_WAIT: Duration = crate::worker::STOP_MUTED
+    .saturating_add(g6_osaudio::desktop::TRAY_STOP)
+    .saturating_add(Duration::from_secs(2));
 
 /// What makes this the one running copy on macOS and Linux, held until nothing of it writes to the G6 any more.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1612,7 +1659,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.sync_frost();
                 self.redraw();
             }
-            WindowEvent::ModifiersChanged(m) => self.mods = Mods::from_winit(m.state()),
+            WindowEvent::ModifiersChanged(m) => {
+                self.mods = Mods::from_winit(m.state());
+                self.logo = !keys::MAC && m.state().super_key();
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 // Surface px to content px: on the shadow's resize band negative or past the content (an edge).
                 #[cfg(target_os = "linux")]
@@ -1669,7 +1719,11 @@ impl ApplicationHandler<UserEvent> for App {
                     self.scroll_by(dy);
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => self.key(event_loop, &event),
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => self.key(event_loop, &event, is_synthetic),
             _ => {}
         }
     }
@@ -1690,6 +1744,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        self.say_kept();
         // A dragged slider's value that waited out the throttle goes now.
         if let Some(cmd) = self.desk.tick(&self.model, now) {
             self.send_ticked(cmd);
@@ -1704,11 +1759,13 @@ impl ApplicationHandler<UserEvent> for App {
             self.send(cmd);
             self.redraw();
         }
+        let meant = self.desk.output_meant(&self.model);
         if let Some(t) = self.desk.timed_out(&mut self.model, now) {
             self.sync_dialog();
             self.say(t);
             self.page_changed();
         }
+        self.follow_output(meant);
         // Whichever toast's time is up goes, and its exit plays from the next frame.
         if self.fx.toasts.tick(now) {
             self.redraw();

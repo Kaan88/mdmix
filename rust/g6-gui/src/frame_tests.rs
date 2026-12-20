@@ -88,6 +88,12 @@ fn render_model(
     (bmp, out)
 }
 
+/// The first control of the page in the Tab order.
+fn first_on_page(out: &FrameOut) -> Option<Focus> {
+    let order = out.hits.tab_order(None);
+    order.iter().find(|s| s.zone == Zone::Page).map(|s| s.focus)
+}
+
 /// A page opened from a chain stage at the narrowest window: the back button is in the page's padding box, on
 /// the title's line, and the title starts after it with what is left of the width, for every page and both themes.
 #[test]
@@ -128,7 +134,7 @@ fn the_back_button_fits_beside_the_title_at_the_narrowest_window() {
                 b.right() + 12.0 + tw <= room,
                 "{page:?}: the title fits after it"
             );
-            assert_eq!(out.hits.focus_order()[0].0, Focus::Back, "{page:?}");
+            assert_eq!(first_on_page(&out), Some(Focus::Back), "{page:?}");
         }
     }
 }
@@ -818,13 +824,13 @@ fn a_frosted_list_blurs_the_page_once_not_at_every_frame() {
     assert_eq!(taken(false), (Some(0), Some(0)));
 }
 
-/// The row under the pointer stands out from how it looks at rest as much on a frosted list as on the plain one, in both
-/// themes, drawn as the window draws it.
+/// The row under the pointer, and the one the arrow keys are on, stand out from how they look at rest as much on a
+/// frosted list as on the plain one, in both themes, drawn as the window draws them.
 #[test]
 fn the_row_under_the_pointer_shows_on_a_frosted_list() {
     let mut model = Sample::Busy.model();
     model.os = crate::os::Os::WINDOWS;
-    let step = |pal: mdshared_ui::theme::Palette, frosted: bool| {
+    let step = |pal: mdshared_ui::theme::Palette, frosted: bool, keys: bool| {
         let mut bmp = Bitmap::new(1180, 780);
         let mut gfx = Gfx::new();
         let mut fx = Fx::still();
@@ -863,15 +869,16 @@ fn the_row_under_the_pointer_shows_on_a_frosted_list() {
         let list = fx.menu.as_ref().expect("a list").rect();
         let at = (list.right() as usize - 12, list.y as usize + 22);
         let rest = grey(&mut fx, at);
-        assert!(
-            fx.menu
-                .as_mut()
-                .is_some_and(|m| m.pointer(at.0 as f32, at.1 as f32))
-        );
+        let list = fx.menu.as_mut().expect("a list");
+        assert!(if keys {
+            list.highlight(0)
+        } else {
+            list.pointer(at.0 as f32, at.1 as f32)
+        });
         (grey(&mut fx, at) - rest).abs()
     };
-    for pal in [LIGHT, DARK] {
-        let (plain, frosted) = (step(pal, false), step(pal, true));
+    for (pal, keys) in [(LIGHT, false), (DARK, false), (LIGHT, true), (DARK, true)] {
+        let (plain, frosted) = (step(pal, false, keys), step(pal, true, keys));
         assert!(plain >= 12, "the plain list's row: {plain}");
         assert!((plain - frosted).abs() <= 3, "{plain} and {frosted}");
     }

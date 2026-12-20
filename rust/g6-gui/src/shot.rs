@@ -58,7 +58,7 @@ pub fn render(args: &ShotArgs) -> Result<Bitmap, String> {
         Sample::Busy => Meters::busy(now),
         Sample::Live | Sample::Away | Sample::Reading | Sample::Cached => Meters::none(),
     };
-    let input = FrameIn {
+    let mut input = FrameIn {
         gear: args.gear,
         model: &model,
         pal,
@@ -79,7 +79,13 @@ pub fn render(args: &ShotArgs) -> Result<Bitmap, String> {
     let mut areas;
     {
         let mut p = Painter::new(&mut bmp, &mut gfx, args.scale);
-        let out = draw_frame(&mut p, &input, form.as_mut(), &mut fx);
+        let mut out = draw_frame(&mut p, &input, form.as_mut(), &mut fx);
+        // The ring is drawn on the next frame, as in the window.
+        if let Some(n) = args.focus {
+            let order = out.hits.tab_order(None);
+            input.focus = order.get((n - 1) % order.len().max(1)).map(|s| s.focus);
+            out = draw_frame(&mut p, &input, form.as_mut(), &mut fx);
+        }
         areas = chrome_areas(&p, &out);
         // The colour picker is placed by the row the frame just recorded, as the window places it on its next frame.
         if args.picker
@@ -102,7 +108,13 @@ pub fn render(args: &ShotArgs) -> Result<Bitmap, String> {
                     "no dropdown {name:?} to open here: it is on another page, under a gear, or out of use in this sample"
                 ));
             };
-            fx.menu = Some(crate::fx::choices(s, &model, r, input.frosted));
+            let mut list = crate::fx::choices(s, &model, r, input.frosted);
+            if let Some(n) = args.row
+                && !list.highlight(n - 1)
+            {
+                return Err(format!("the list of {name:?} has no choice {n}"));
+            }
+            fx.menu = Some(list);
             let out = draw_frame(&mut p, &input, form.as_mut(), &mut fx);
             areas = chrome_areas(&p, &out);
         }
@@ -442,6 +454,16 @@ mod tests {
             assert!(open.is_ok_and(|b| b.pixels != shut.pixels), "{name}");
         }
         assert!(shot(Page::Mixer, Some("eq-preset")).is_err());
+        let row = |row| {
+            render(&ShotArgs {
+                menu: Some("eq-preset".into()),
+                row,
+                sample: Sample::Busy,
+                ..ShotArgs::new(Page::Equalizer, true)
+            })
+        };
+        assert!(row(Some(2)).unwrap().pixels != row(None).unwrap().pixels);
+        assert!(row(Some(999)).is_err(), "no such choice");
     }
 
     #[test]

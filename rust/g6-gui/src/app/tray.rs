@@ -166,6 +166,7 @@ impl App {
     /// Hides the window into the icon. macOS: a full-screen window leaves full screen first (a hidden one would
     /// leave an empty Space behind).
     pub(super) fn hide_window(&mut self) {
+        self.leave_keys();
         // Wayland: winit's `set_visible` does nothing, so the window is let go, and made again to show it.
         #[cfg(target_os = "linux")]
         if self.window.as_ref().is_some_and(|w| on_wayland(w)) {

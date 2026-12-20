@@ -13,7 +13,7 @@ README's "What each system gets" table.
 
 | Feature | Set | Read back | Transport | Notes / next step |
 |---|---|---|---|---|
-| Output speakers / headphones | ✅ | ✅ | HID | |
+| Output speakers / headphones | ✅ | ✅ | HID | the G6 also switches by itself at its headphone jack (owner's G6, 2026-12-20); the window asks for the output about every second and shows it. The window mutes playback (the computer's mute) while it switches; `g6` doesn't |
 | Direct mode | ✅ | ✅ | HID | flags byte A bit 0x20. Bypasses SBX, Scout Mode and the EQ (owner, by ear); toggling it makes the G6 re-enumerate on USB (see `doc/protocol.md`). Linux: the ALSA control 'Speaker Clock Source' follows it (Stereo Direct / DSP Clock), so 352.8 and 384 kHz play; changed only after Direct mode reads back and with exactly one G6, repaired when a read finds it apart (owner's G6) |
 | SPDIF-out direct mode | ✅ | ✅ | HID | flags byte B bit 0x20 |
 | DAC filter | ✅ | ✅ | HID | confirmed Fast→Slow min. phase in g6-sbc-startup-a/b (a note that it reads `0x00` while Direct mode is on is unconfirmed: `status_live.json` contradicts it) |

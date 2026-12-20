@@ -2,6 +2,7 @@
 //! saved lighting), and passing a control's intent to the desk and the worker.
 
 use super::*;
+use crate::kit::Saved;
 
 impl App {
     /// Asks the worker for a status read. `user` says a person asked, so the result is announced.
@@ -29,14 +30,63 @@ impl App {
         }
     }
 
-    pub(super) fn read_done(&mut self, r: ReadResult) {
+    /// Playback still muted for an output switch is said where it is seen: with the window out of sight the words wait
+    /// until it is back ([`App::say_kept`]), and go when the unmute was made meanwhile.
+    fn keep_for_later(&mut self, r: &mut ReadResult) {
+        if self.out_of_sight()
+            && let Some(text) = r.mute_notice.take()
+        {
+            self.kept = Some(text).filter(|t| t != crate::quiet::UNMUTED);
+        }
+    }
+
+    /// What waited for the window to be seen again.
+    pub(super) fn say_kept(&mut self) {
+        if !self.out_of_sight()
+            && let Some(text) = self.kept.take()
+        {
+            self.say(Toast::about(Setting::MasterMute, text));
+        }
+    }
+
+    /// The controls stood for `before`: where they stand for another output now, [`App::output_left`].
+    pub(super) fn follow_output(&mut self, before: Option<g6_proto::model::Output>) {
+        let after = self.desk.output_meant(&self.model);
+        if before.is_some() && after.is_some() && before != after {
+            self.output_left();
+        }
+    }
+
+    /// The controls stand for another output now: a slider of the one left is out of the hand, and an open list of that
+    /// output's choices closes. The desk has ended the gesture on such a slider and dropped what it still had to send,
+    /// so a key held on one moves nothing until it is pressed again ([`App::slider_key`]); the focus stays on it.
+    fn output_left(&mut self) {
+        let of_output = crate::desk::per_output;
+        if self.capture.as_ref().is_some_and(|c| of_output(c.setting)) {
+            self.capture = None;
+        }
+        let list = self.fx.menu.as_ref().is_some_and(|m| {
+            m.items
+                .iter()
+                .any(|i| matches!(i.id, Hit::Set(s, _) if of_output(s)))
+        });
+        if list {
+            self.fx.menu = None;
+            self.menu_down = false;
+        }
+    }
+
+    pub(super) fn read_done(&mut self, mut r: ReadResult) {
         // The writes of the turn are settled against its read; a read the user asked for says how it went.
         let read_ok = r.status.is_ok();
         let ended = r.effect_ended.clone();
         let may_end = r.may_end_effect();
+        self.keep_for_later(&mut r);
+        let before = self.desk.output_meant(&self.model);
         if let Some(t) = self.desk.reconcile(&mut self.model, r, Instant::now()) {
             self.say(t);
         }
+        self.follow_output(before);
         // An effect the worker stopped by itself (a frame failed: the G6 went away), or one whose G6 is now away,
         // is gone from the window too. The worker is told to stop whenever the window drops the effect: a read can
         // fail while the frames still go (a status query timed out), and an effect chosen while the worker was
@@ -66,6 +116,9 @@ impl App {
         if matches!(self.model.conn, Conn::Away(_)) {
             self.capture = None;
             self.fx.pick = None;
+            // Its choices can't be written any more.
+            self.fx.menu = None;
+            self.menu_down = false;
         }
         self.page_changed();
         self.sync_meter();
@@ -196,14 +249,9 @@ impl App {
                     }
                 }
             }
-            Job::DeleteLighting(i) => {
+            Job::DeleteLighting(saved) => {
                 // By the name shown: the file may have changed under the window since.
-                let shown = self
-                    .model
-                    .saved
-                    .profiles
-                    .get(usize::from(i))
-                    .map(|p| p.name.clone());
+                let shown = self.saved_profile(saved).map(|p| p.name.clone());
                 if let Err(t) = self.reload_lighting() {
                     self.say(Toast::plain(t));
                     return;
@@ -219,10 +267,13 @@ impl App {
                 }
             }
             Job::Profile(f) => self.profile_file(f),
-            Job::ApplyLighting(i) => {
-                let Some(p) = self.model.saved.profiles.get(usize::from(i)).cloned() else {
+            Job::ApplyLighting(saved) => {
+                let Some(p) = self.saved_profile(saved).cloned() else {
                     return;
                 };
+                if self.refuse_away(None) {
+                    return;
+                }
                 for (s, v) in intent::lighting_profile_intents(&p, self.model.os.meter) {
                     if s == Setting::Effect {
                         // At the period the profile saved, not the effect's default.
@@ -239,6 +290,23 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The saved lighting profile a button names.
+    fn saved_profile(&self, saved: Saved) -> Option<&g6_device::lighting_store::LightingProfile> {
+        let mut all = self.model.saved.profiles.iter();
+        all.find(|p| Saved::of(&p.name) == saved)
+    }
+
+    /// With no G6 to write to, says so (about `s`) as the desk does for its own writes. A lighting effect doesn't go
+    /// through the desk, and a key can come between the read that found the G6 gone and the frame that shows it.
+    fn refuse_away(&mut self, s: Option<Setting>) -> bool {
+        if self.model.conn == Conn::Connected && self.model.have_status {
+            return false;
+        }
+        let text = "The G6 is not connected, so nothing was changed.";
+        self.say(s.map_or_else(|| Toast::plain(text), |s| Toast::about(s, text)));
+        true
     }
 
     /// Reads the saved lighting again before a change, so one made meanwhile (by the `g6` command, or another
@@ -307,6 +375,7 @@ impl App {
             return false;
         }
         let mut wrote = false;
+        let meant = self.desk.output_meant(&self.model);
         // A slider value kept per output that still waits goes before the switch, on the output it was set on.
         if s == Setting::Output
             && let Some(cmd) = self.desk.before_switch(&self.model, Instant::now())
@@ -346,6 +415,8 @@ impl App {
             }
             Err(t) => self.say(t),
         }
+        // A switch chosen in the tray while a slider is held.
+        self.follow_output(meant);
         self.redraw();
         wrote
     }
@@ -360,6 +431,9 @@ impl App {
     /// The effect commands (if any) a change of `s` to `v` asks for, sent in order; a page on which the meter can
     /// run is re-evaluated, since Music needs it wherever the window is.
     pub(super) fn send_effect(&mut self, s: Setting, v: Val) {
+        if self.refuse_away(Some(s)) {
+            return;
+        }
         for cmd in self.effect_cmds(s, v) {
             self.send(cmd);
         }

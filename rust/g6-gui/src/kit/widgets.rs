@@ -11,6 +11,7 @@ use mdshared_ui::controls::button::{self, Kind};
 use mdshared_ui::controls::display::{self, Axis, Badge};
 use mdshared_ui::controls::icon_button;
 use mdshared_ui::dropdown::{self, Dropdown};
+use mdshared_ui::focus::draw_ring;
 use mdshared_ui::gfx::{Face, Painter, Rect, Rgb, mix};
 use mdshared_ui::segments;
 use mdshared_ui::slider::{self, Slider};
@@ -67,6 +68,20 @@ pub fn switch(p: &mut Painter, env: &mut Env, pal: &Palette, r: Rect, on: Option
         disabled: !hit.acts(),
     };
     toggle::draw_toggle_animated(p, pal, env.anim, id, r, &Toggle::new(on), look);
+    full_ring(p, env, pal, hit, r, r.h / 2.0);
+}
+
+/// Whether the control whose click is `hit` has the keyboard and is drawn in a palette that is dimmed: the toolkit
+/// then draws its ring faint too, and the ring of a control that works is to be seen like any other.
+fn faint_ring(env: &Env, pal: &Palette, hit: Hit) -> bool {
+    env.focused(hit) && pal.accent != env.pal.accent
+}
+
+/// Draws the ring of a dimmed control again, where the toolkit's is, in the full accent.
+fn full_ring(p: &mut Painter, env: &Env, pal: &Palette, hit: Hit, r: Rect, radius: f32) {
+    if faint_ring(env, pal, hit) {
+        draw_ring(p, &env.pal, r, radius);
+    }
 }
 
 /// The width a segmented choice of these labels wants.
@@ -88,8 +103,24 @@ pub fn segmented(
     // Named by its first option: the options of one choice write one setting.
     let id = env.id_of(hits.first().copied().unwrap_or(Hit::Label));
     let hovered = env.seg_hover(hits, r);
+    // The toolkit's bar has no focused look of its own: its ring goes round the whole bar, as round its dropdown.
+    if hits.iter().any(|h| env.focused(*h)) {
+        draw_ring(p, &env.pal, r, FIELD_RADIUS);
+    }
     segments::draw_selector_animated(p, pal, env.anim, id, r, labels, sel, hovered)
 }
+
+/// The corner radius of the toolkit's selector bar and dropdown field, which it does not export.
+const FIELD_RADIUS: f32 = 6.0;
+
+/// The ring on a part of something drawn already (one segment of a bar, an entry of the sidebar's list), inside `r`,
+/// so it covers no neighbour.
+pub fn ring_inside(p: &mut Painter, env: &Env, r: Rect) {
+    draw_ring(p, &env.pal, r.inset(RING_OUT), 3.0);
+}
+
+/// How far the toolkit's ring reaches out of the rectangle it marks.
+const RING_OUT: f32 = 1.0 + mdshared_ui::focus::RING;
 
 /// How a slider lies and where its fill starts.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -149,6 +180,13 @@ pub fn slide(
     };
     if kind.bipolar {
         slider::draw_bipolar_animated(p, pal, env.anim, id, r, &s, look);
+        if faint_ring(env, pal, hit) {
+            // Round the thumb where it was just drawn: on its way while it glides, as the toolkit keeps it by this name.
+            let mut drawn = s;
+            drawn.set(env.anim.get(id.with("at")).unwrap_or(s.fraction()));
+            let (x, y) = drawn.thumb_center(r);
+            p.ring(x, y, slider::THUMB / 2.0 + 2.5, 1.5, env.pal.accent, 1.0);
+        }
     } else {
         slider::draw_animated(p, pal, env.anim, id, r, &s, look);
     }
@@ -175,6 +213,7 @@ pub fn dropdown(p: &mut Painter, env: &mut Env, pal: &Palette, r: Rect, text: &s
         disabled: !hit.acts(),
     };
     dropdown::draw_dropdown_animated(p, pal, env.anim, id, r, &model, look);
+    full_ring(p, env, pal, hit, r, FIELD_RADIUS);
 }
 
 /// The width a push button with `label` wants.
@@ -428,6 +467,48 @@ mod tests {
         let bare = drawn(|p, env| slide(p, env, &DARK, R, None, SliderKind::FLAT, inert));
         assert!(!has_accent(bare.clone()));
         assert_ne!(bare, reference(|_| {}), "the track is there");
+    }
+
+    /// A centre-filled slider on a dimmed card: its ring is in the full accent and round the thumb, at rest and while the
+    /// thumb glides to a new value.
+    #[test]
+    fn the_ring_of_a_dimmed_centre_filled_slider_goes_with_the_thumb() {
+        use mdshared_ui::anim::{Clock, ManualClock};
+        let m = Sample::Busy.model();
+        let s = Setting::Balance(0);
+        let dim = dimmed(&DARK, DARK.popup);
+        let (mut anim, clock) = (Animator::new(), ManualClock::new());
+        let mut frame = |frac: f32, ms: u64| {
+            clock.advance_ms(ms);
+            anim.begin_frame(clock.now());
+            let mut env = Env::new(DARK, &m, None, None, &mut anim);
+            env.focus = Some(crate::kit::Focus::Slide(s));
+            let (mut bmp, mut gfx) = (Bitmap::new(260, 48), Gfx::new());
+            {
+                let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+                p.fill(Rect::new(0.0, 0.0, 260.0, 48.0), DARK.page);
+                let kind = SliderKind::FLAT.bipolar();
+                slide(&mut p, &mut env, &dim, R, Some(frac), kind, Hit::Slide(s));
+            }
+            anim.end_frame();
+            // The middle of the pixels in a colour: the thumb's fill, and the ring's full accent.
+            let middle = |c: Rgb| {
+                let xs: Vec<usize> = (0..260 * 48)
+                    .filter(|i| bmp.pixels[i * 4..i * 4 + 3] == [c[2], c[1], c[0]])
+                    .map(|i| i % 260)
+                    .collect();
+                let (a, b) = (xs.iter().min(), xs.iter().max());
+                (*a.expect("drawn") + *b.expect("drawn")) as f32 / 2.0
+            };
+            let (thumb, ring) = (middle(dim.popup), middle(DARK.accent));
+            assert!((thumb - ring).abs() <= 1.0, "{thumb} and {ring}");
+            thumb
+        };
+        let from = frame(0.2, 0);
+        frame(0.9, 16);
+        let on_its_way = frame(0.9, 40);
+        let to = (0..30).map(|_| frame(0.9, 40)).last().unwrap();
+        assert!(from + 5.0 < on_its_way && on_its_way + 5.0 < to);
     }
 
     #[test]

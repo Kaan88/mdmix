@@ -282,8 +282,6 @@ pub struct TrayThread {
 
 /// How long `recheck` waits for the icon's thread to answer.
 const RECHECK_WAIT_MS: u32 = 500;
-/// How long `stop` waits for the icon's thread to end, as `Worker::stop` bounds its wait.
-const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Joins `thread` if `done` says it ended within `wait`; otherwise leaves it running (detached) and says false.
 fn join_within(
@@ -464,7 +462,7 @@ impl TrayThread {
         };
         // A bounded wait: a thread that does not end in time is left to end on its own.
         if let (Some(t), Some(done)) = (self.thread.take(), self.done.take()) {
-            join_within(t, &done, STOP_WAIT);
+            join_within(t, &done, crate::desktop::TRAY_STOP);
         }
     }
 }

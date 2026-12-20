@@ -18,6 +18,13 @@ impl App {
         if self.model.os.autostart {
             self.ask_autostart(None);
         }
+        // A key that was moving a slider comes up in the dialog.
+        self.release_keys();
+        self.dialog_from = self.focus.or(self
+            .place
+            .as_ref()
+            .map(|p| p.focus)
+            .filter(|f| *f == Focus::Settings));
         self.dialog = Some(dialog::form_at(&self.prefs, &self.model, page));
         self.pressed = None;
         self.fx.menu = None;
@@ -118,6 +125,11 @@ impl App {
             }
             dialog::CLOSE_TRAY => self.prefs.close_to_tray = *i == 1,
             dialog::MIN_TRAY => self.prefs.minimize_to_tray = *i == 1,
+            // The worker takes it with the next switch.
+            dialog::MUTE_SWITCH => {
+                self.prefs.mute_switch = *i == 1;
+                self.worker.mute_switches(self.prefs.mute_switch);
+            }
             dialog::START_MIN => self.prefs.start_minimized = *i == 1,
             dialog::AUTOSTART => {
                 // The answer brings the row, the icon and the prefs in line, also when it was refused.

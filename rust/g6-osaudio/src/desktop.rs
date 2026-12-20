@@ -22,6 +22,9 @@ pub enum TrayEvent {
     IconRefused { add: u32, modify: u32 },
 }
 
+/// How long dropping the [`Tray`] waits for its thread to take the icon away, at most.
+pub const TRAY_STOP: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The tray icon. Dropping it removes the icon and ends its thread.
 pub struct Tray {
     #[cfg(windows)]

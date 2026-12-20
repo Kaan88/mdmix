@@ -1,14 +1,29 @@
-Changes since 0.7.0 (not released yet).
+mdmix, changes since 0.7.0 (not released yet). Rename this file to `v<version>.md` when it is tagged. Unofficial and not affiliated with Creative.
 
-## What's new
+**Not yet tried on a real G6.** These changes are tested with fake devices only. How the G6 behaves at its headphone jack was recorded on a real one.
 
+## What's new since 0.7.0
+
+- **The window:**
+  - It follows an output switched outside it. Unplug the headphones and the G6 moves to Speakers by itself; the window now shows that within about a second and a half, with the output's own EQ and SBX, also while a lighting effect runs. It says "The G6 switched to Speakers." and changes nothing on the G6. A change you make just then, meant for the output left (EQ, SBX and its levels), is not sent to the new one. (#31)
+  - Switching the output mutes playback for a moment, so a jump in volume between Speakers and Headphones isn't heard. Playback is unmuted as soon as the G6 reports the new output, and also when the switch fails or the window closes. If mdmix is killed or the G6 is unplugged in that moment, it unmutes the next time it finds the G6, also after a restart. Playback you muted before the switch stays muted, and so does a mute you click in the window during it. Limit: a mute made in the system's mixer or with a media key during that moment can't be told from mdmix's own, so it is undone; so is one made after mdmix was killed in that moment and before its next start. Turn it off in the settings dialog, Device, "Mute while switching output". The `g6` command line switches as before. (#30)
+  - The whole window can be used from the keyboard. Tab and Shift+Tab go through every control: the sidebar (output, mute, volume, pages), the page, and the Settings button. Before, only sliders, switches and some buttons were reached.
+    - Enter or Space presses a button, opens a page, a gear, a dropdown or the colour picker, and picks a colour swatch.
+    - In a dropdown the arrows, Home and End move, Enter picks and Escape closes.
+    - Left and Right change a choice such as the output or the mic boost, one step for each press. A held key changes it once, so the output doesn't flip back and forth. Where nothing is chosen yet, Enter picks the first.
+    - The arrows also move along the sidebar's pages and a row of colour swatches.
+    - A control stays focused through a status read or a reconnect of the G6, and when you switch to another window and back.
+    - A key you hold to scroll the page never moves a slider.
+    - A button you clicked has no focus ring. A slider you clicked has one, as the arrow keys move it, until you click elsewhere or leave the window.
+  - A lighting effect or a saved lighting profile chosen while the G6 is away is refused with a message, not sent later.
+  - Tab starts at the control you clicked last, and the page scrolls to the control in focus.
+  - With the Mica or Acrylic backdrop on, a dropdown's list shows the page under it blurred, like the sidebar and the title row. Without a backdrop, and wherever the system can't show one (Linux always), it stays plain.
+  - The volume and mute icons are the shared toolkit's now, a little larger.
+- **Starting mdmix while it quits** opens it again, on every system. On Windows both copies ended before.
+- **One running copy (macOS and Linux):** starting mdmix a second time shows the window of the copy that runs, also when it is hidden in the tray, minimised or on another desktop. A start at sign-in leaves it as it is. An older version that still runs is told of in the log: quit it first.
 - **Start at sign-in:**
   - macOS has it too: "Open at login" and "Start hidden" in Settings > macOS, when mdmix runs from its app bundle.
   - An entry turned off in Task Manager's Startup apps (or the desktop's own list) now shows as off, and turning it on in mdmix takes that back. Entries made by earlier versions and by the installer keep working. An update by the installer leaves mdmix off if you turned it off, in mdmix or in Task Manager, and uninstalling takes Task Manager's note of it along.
-- **Speaker icons:** the volume and mute icons are the shared toolkit's now, a little larger.
-- **Frosted lists:** with the Mica or Acrylic backdrop on, a dropdown's list shows the page under it blurred, like the sidebar and the title row. Without a backdrop, and wherever the system can't show one (Linux always), it stays plain.
-- **Starting mdmix while it quits** opens it again, on every system. On Windows both copies ended before.
-- **One running copy (macOS and Linux):** starting mdmix a second time shows the window of the copy that runs, also when it is hidden in the tray, minimised or on another desktop. A start at sign-in leaves it as it is. An older version that still runs is told of in the log: quit it first.
 - **Linux:**
   - Closing (or hiding) the window while it is tiled to a half or a quarter of the screen no longer makes that its size at the next start.
   - The tray icon is put up when the desktop's shell starts after mdmix or restarts, and waiting for a slow shell no longer delays the window at the start. If the icon is gone for five seconds, a window hidden in it opens.

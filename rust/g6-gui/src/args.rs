@@ -30,8 +30,10 @@ USAGE
                                      eq-preset, dac-filter, mic-eq-preset, voice-morph-voice, playback-quality,
                                      recording-quality-<0-3> (the last two with their --gear); frosted with a
                                      backdrop, as in the window
+        --row <n>                    that list's n-th choice highlighted as the arrow keys do it
         --gear <0-5>                 the Windows settings of that endpoint open (0 playback, then Line In,
                                      External Mic, SPDIF In, What U Hear, Mic)
+        --focus <n>                  the keyboard's ring where Tab pressed n times takes it
         --out <file.png>             default: target/g6-gui-shots/<name>.png
         --size <WxH>                 logical px (default 1180x780)
         --scale <n>                  device pixels per logical px (default 1)
@@ -82,6 +84,10 @@ pub struct ShotArgs {
     pub gear: Option<u8>,
     /// The dropdown whose choices are open, by its name (`dropdown`).
     pub menu: Option<String>,
+    /// The choice of that list the arrow keys are on, from 1.
+    pub row: Option<usize>,
+    /// The keyboard's ring, on the control that Tab pressed this many times reaches.
+    pub focus: Option<usize>,
 }
 
 impl ShotArgs {
@@ -99,6 +105,8 @@ impl ShotArgs {
             desk: false,
             gear: None,
             menu: None,
+            row: None,
+            focus: None,
         }
     }
 
@@ -134,6 +142,12 @@ impl ShotArgs {
         }
         if let Some(m) = &self.menu {
             s += &format!("menu-{m}-");
+        }
+        if let Some(n) = self.row {
+            s += &format!("row{n}-");
+        }
+        if let Some(n) = self.focus {
+            s += &format!("focus{n}-");
         }
         s += self.page.key();
         s += if self.dark { "-dark" } else { "-light" };
@@ -224,7 +238,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             }
             "--shots" => shots = Some(PathBuf::from(value(&mut it, a)?)),
             "--backdrop" | "--sample" | "--dialog" | "--out" | "--size" | "--scale" | "--gear"
-            | "--menu" => {
+            | "--menu" | "--row" | "--focus" => {
                 let v = value(&mut it, a)?;
                 let s = shot
                     .as_mut()
@@ -262,6 +276,22 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                         dropdown(&v).ok_or_else(|| format!("unknown dropdown {v:?}"))?;
                         s.menu = Some(v);
                     }
+                    "--row" => {
+                        s.row = Some(
+                            v.parse::<usize>()
+                                .ok()
+                                .filter(|n| *n > 0)
+                                .ok_or_else(|| format!("--row is 1 or more, not {v:?}"))?,
+                        )
+                    }
+                    "--focus" => {
+                        s.focus = Some(
+                            v.parse::<usize>()
+                                .ok()
+                                .filter(|n| (1..=999).contains(n))
+                                .ok_or_else(|| format!("--focus is 1 to 999, not {v:?}"))?,
+                        )
+                    }
                     "--size" => s.size = parse_size(&v)?,
                     _ => {
                         s.scale = v
@@ -283,8 +313,19 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             "--menu doesn't go with --dialog or --picker: only one is open at a time".into(),
         );
     }
+    if shot
+        .as_ref()
+        .is_some_and(|s| s.row.is_some() && s.menu.is_none())
+    {
+        return Err("--row is a choice of the list that --menu opens".into());
+    }
     Ok(match (shot, shots) {
         (Some(_), Some(_)) => return Err("--shot and --shots don't go together".into()),
+        (Some(s), None) if s.focus.is_some() && (s.dialog.is_some() || s.picker) => {
+            return Err(
+                "--focus is the page's ring, which is hidden under --dialog and --picker".into(),
+            );
+        }
         (Some(s), None) => Mode::Shot(s),
         (None, Some(d)) => Mode::Shots(d),
         (None, None) => Mode::Run { page, tray },
@@ -379,8 +420,13 @@ mod tests {
             "--backdrop mica",
             "--shot sbx dark --size 5x5",
             "--shot sbx dark --scale 9",
+            "--shot sbx dark --focus 0",
+            "--shot sbx dark --focus 2 --dialog device",
+            "--shot lighting dark --picker --focus 2",
             "--shot sbx dark --shots out",
             "--shot sbx dark --menu nope",
+            "--shot eq dark --menu eq-preset --row 0",
+            "--shot eq dark --row 2",
             "--shot eq dark --menu eq-preset --dialog device",
             "--shot lighting dark --picker --menu eq-preset",
             "--shot sbx dark --menu recording-quality-4",
