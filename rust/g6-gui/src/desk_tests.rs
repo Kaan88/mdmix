@@ -2825,6 +2825,24 @@ fn undo_after_a_switch_uses_the_new_outputs_value_before_the_edit() {
 }
 
 #[test]
+fn a_new_pending_edit_copies_the_previous_value_only_on_the_same_output() {
+    let mut rig = on_speakers();
+    let band = Setting::EqBand(0);
+    band.put(Val::Int(0), &mut rig.m);
+    assert!(rig.act(band, Val::Int(40), Phase::Click).is_some());
+    band.put(Val::Int(10), &mut rig.m);
+    assert!(rig.act(band, Val::Int(30), Phase::Click).is_some());
+    assert_eq!(rig.desk.pending[&band].before, Some(Val::Int(0)));
+    assert!(
+        rig.act(Setting::Output, Val::Int(1), Phase::Click)
+            .is_some()
+    );
+    assert!(rig.act(band, Val::Int(20), Phase::Click).is_some());
+    assert_eq!(rig.desk.pending[&band].on, Some(Output::Headphones));
+    assert_eq!(rig.desk.pending[&band].before, Some(Val::Int(10)));
+}
+
+#[test]
 fn smart_mode_and_endpoint_defaults_offer_no_undo() {
     for s in [
         Setting::SmartMode,

@@ -2788,6 +2788,28 @@ fn a_failed_read_discards_the_waiting_slider_value_and_stale_device_press() {
     assert_eq!(app.pressed, Some(Hit::Retry));
 }
 
+#[test]
+fn a_change_of_output_clears_only_a_per_output_choice_press() {
+    use g6_proto::model::Output::{Headphones, Speakers};
+
+    for press in [
+        Hit::Set(Setting::SmartMode, Val::Int(2)),
+        Hit::Open(Setting::SmartMode),
+        Hit::Set(Setting::Aec, Val::On(true)),
+        Hit::Nav(Page::Mixer),
+    ] {
+        let (mut app, _) = test_app();
+        app.model.status.output = Some(Speakers.name().into());
+        app.pressed = Some(press);
+        let mut read = first_read(None);
+        read.status.as_mut().unwrap().output = Some(Headphones.name().into());
+        read.outside = Some(Headphones);
+        app.read_done(read);
+        let kept = !matches!(press, Hit::Set(Setting::SmartMode, _));
+        assert_eq!(app.pressed, kept.then_some(press));
+    }
+}
+
 /// A file that is refused (not a profile, a setting a profile can't hold, a value out of range, nothing in it) writes
 /// nothing and says why; so does a G6 that isn't there.
 #[test]
