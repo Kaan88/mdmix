@@ -577,16 +577,28 @@ impl Hits {
 
     /// The regions added since `start` are only where `view` is: each is cut to it, and one entirely outside it is
     /// dropped. A page that scrolls draws its controls where they would be; the part scrolled out of sight is not
-    /// there to be hit.
+    /// there to be hit. A control's tip is cut with it.
     pub fn clip_from(&mut self, start: usize, view: Rect) {
         let tail = self.regions.split_off(start.min(self.regions.len()));
         for (hit, r) in tail {
             let (x0, y0) = (r.x.max(view.x), r.y.max(view.y));
             let (x1, y1) = (r.right().min(view.right()), r.bottom().min(view.bottom()));
-            if x1 > x0 && y1 > y0 {
-                self.regions
-                    .push((hit, Rect::new(x0, y0, x1 - x0, y1 - y0)));
+            if x1 <= x0 || y1 <= y0 {
+                continue;
             }
+            // One wholly in view stays exactly as it was: `(x + w) - x` need not give `w` back, and its tip is found by
+            // this rectangle.
+            let whole =
+                x0 == r.x && y0 == r.y && r.right() <= view.right() && r.bottom() <= view.bottom();
+            let cut = if whole {
+                r
+            } else {
+                Rect::new(x0, y0, x1 - x0, y1 - y0)
+            };
+            for (tip, _) in self.tips.iter_mut().filter(|(tip, _)| *tip == r) {
+                *tip = cut;
+            }
+            self.regions.push((hit, cut));
         }
     }
 
@@ -680,6 +692,32 @@ mod tests {
         // Cut, it is taller than wide; whole, it lies flat.
         assert!(cut.h > cut.w);
         assert_eq!(h.whole_slider_at(hit, cut, 4.0, 105.0), whole);
+    }
+
+    /// A label's width comes from its font, so it is seldom one that `(x + w) - x` gives back.
+    #[test]
+    fn a_control_in_view_keeps_its_tip_whatever_its_width() {
+        let r = (1..1000)
+            .map(|i| Rect::new(233.3, 10.0, i as f32 * 0.137, 20.0))
+            .find(|r| r.right() - r.x != r.w)
+            .expect("a width that rounds");
+        let mut h = Hits::default();
+        h.add(Hit::Slide(Setting::MasterVolume), r);
+        h.add_tip(r, "why");
+        h.clip_from(0, Rect::new(0.0, 0.0, 800.0, 600.0));
+        assert_eq!(h.tip_at(r.cx(), r.cy()), Some((r, "why")));
+    }
+
+    #[test]
+    fn a_control_cut_by_the_view_keeps_its_tip_on_the_part_in_view() {
+        let mut h = Hits::default();
+        let r = Rect::new(0.0, 90.0, 200.0, 20.0);
+        h.add(Hit::Slide(Setting::MasterVolume), r);
+        h.add_tip(r, "why");
+        h.clip_from(0, Rect::new(0.0, 100.0, 300.0, 100.0));
+        let in_view = Rect::new(0.0, 100.0, 200.0, 10.0);
+        assert_eq!(h.tip_at(50.0, 105.0), Some((in_view, "why")));
+        assert_eq!(h.tip_at(50.0, 95.0), None);
     }
 
     #[test]
