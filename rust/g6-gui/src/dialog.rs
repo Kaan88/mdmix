@@ -38,6 +38,10 @@ pub(crate) fn access_disabled_reason(item: &Item, page: &str) -> Option<&'static
         return None;
     }
     match item.row() {
+        Row::Toggle {
+            id: crate::update::view::CHECK_UPDATES,
+            ..
+        } => Some(crate::update::view::CHECKS_UNAVAILABLE),
         Row::Text { id, .. } => FACTS
             .iter()
             .chain([&VERSION_FACT])
@@ -409,10 +413,7 @@ pub fn pages(prefs: &Prefs, model: &Model, last_update: &str) -> Vec<Page> {
     if model.os.desktop_page {
         pages.push(desktop);
     }
-    pages.push(crate::update::view::settings(
-        prefs.check_updates,
-        last_update,
-    ));
+    pages.push(crate::update::view::settings(prefs, last_update));
     pages
 }
 
@@ -463,7 +464,7 @@ mod tests {
             forms.push(Form::new(
                 "Settings",
                 vec![crate::update::view::settings_with_update(
-                    true,
+                    &prefs,
                     "mdmix 0.8.0 is available.",
                     Some((reason, button)),
                 )],
