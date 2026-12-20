@@ -106,12 +106,8 @@ Type: files; Name: "{autodesktop}\{#AppName}.lnk"; Tasks: not desktopicon
 
 [UninstallDelete]
 Type: files; Name: "{app}\.mdmix-update-test-*"
-; The in-place updater writes these beside the two installed executables.
+; The app checks ownership of retired and staged copies itself.
 Type: files; Name: "{app}\g6-gui.exe.lck"
-Type: files; Name: "{app}\g6-gui.exe.new"
-Type: files; Name: "{app}\g6-gui.exe.old"
-Type: files; Name: "{app}\g6.exe.new"
-Type: files; Name: "{app}\g6.exe.old"
 Type: dirifempty; Name: "{app}"
 
 [Icons]
@@ -398,6 +394,82 @@ begin
   end;
 end;
 
+function DataAttributes(const Path: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function IsDigits(const Text: String): Boolean;
+var I: Integer;
+begin
+  Result := False;
+  if Text = '' then exit;
+  for I := 1 to Length(Text) do
+    if (Text[I] < '0') or (Text[I] > '9') then exit;
+  Result := True;
+end;
+
+function IsDataTemporary(const Name: String): Boolean;
+var Stem, Numbers: String; LastDot, FirstDot: Integer;
+begin
+  Result := False;
+  if ExtractFileExt(Name) <> '.tmp' then exit;
+  Stem := ChangeFileExt(Name, '');
+  LastDot := LastDelimiter('.', Stem);
+  if LastDot = 0 then exit;
+  if not IsDigits(Copy(Stem, LastDot + 1, Length(Stem))) then exit;
+  Stem := Copy(Stem, 1, LastDot - 1);
+  // The updater writes update-files.<pid>.tmp. Both atomic writers use <file>.<pid>.<counter>.tmp.
+  if Stem = 'update-files' then begin
+    Result := True;
+    exit;
+  end;
+  FirstDot := LastDelimiter('.', Stem);
+  if FirstDot = 0 then exit;
+  Numbers := Copy(Stem, FirstDot + 1, Length(Stem));
+  if not IsDigits(Numbers) then exit;
+  Stem := Copy(Stem, 1, FirstDot - 1);
+  Result := Pos('|' + Stem + '|',
+    '|settings.ini|status-cache.json|lighting.txt|output-memory.txt|muted-for-switch.txt|notification-icon.png|') > 0;
+end;
+
+procedure DeleteMdmixData(const Data: String);
+var Entry: TFindRec; Name, Dir: String; Attributes: Cardinal;
+begin
+  // Refuse a junction or symlink in place of the data directory. Never descend into any subdirectory.
+  Attributes := DataAttributes(Data);
+  if (Attributes and ($400 or $10)) <> $10 then exit;
+  Dir := AddBackslash(Data);
+  if FindFirst(Dir + '*', Entry) then begin
+    try
+      repeat
+        Name := Lowercase(Entry.Name);
+        if (Entry.Attributes and ($400 or $10)) = 0 then
+          if (Pos('|' + Name + '|', '|settings.ini|lighting.txt|output-memory.txt|output-memory.txt.lock|' +
+            'status-cache.json|g6-gui.log|g6-gui.old.log|update-files.txt|muted-for-switch.txt|notification-icon.png|') > 0)
+            or IsDataTemporary(Name) then
+            DeleteFile(Dir + Entry.Name);
+      until not FindNext(Entry);
+    finally
+      FindClose(Entry);
+    end;
+  end;
+  RemoveDir(Data);
+end;
+
+procedure DeleteCliToggle;
+var Dir, Path: String; Text: AnsiString;
+begin
+  // g6-cli uses this order and stores its toggle fallback separately from the settings.
+  Dir := GetEnv('TMPDIR');
+  if not DirExists(Dir) then Dir := GetEnv('TEMP');
+  if not DirExists(Dir) then Dir := GetEnv('TMP');
+  if not DirExists(Dir) then Dir := ExpandConstant('{localappdata}\Temp');
+  if (DataAttributes(Dir) and ($400 or $10)) <> $10 then exit;
+  Path := AddBackslash(Dir) + 'g6-cli-toggle-state';
+  if (DataAttributes(Path) and ($400 or $10)) = 0 then
+    if LoadStringFromFile(Path, Text) and ((Text = 'Speakers') or (Text = 'Headphones')) then
+      DeleteFile(Path);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var Data: String;
 begin
@@ -415,7 +487,10 @@ begin
     // Settings, status cache and log. Kept unless the user says otherwise (silent uninstall keeps them).
     Data := ExpandConstant('{localappdata}\g6-gui');
     if DirExists(Data) and not UninstallSilent then
-      if MsgBox('Also delete your mdmix settings and log?' #13#10 + Data, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
-        DelTree(Data, True, True, True);
+      if MsgBox('Also delete your mdmix settings and log? Saved profiles are kept.' #13#10 + Data,
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then begin
+        DeleteMdmixData(Data);
+        DeleteCliToggle;
+      end;
   end;
 end;

@@ -149,8 +149,10 @@ log in place. All-users Setup owns the corresponding HKLM entry. An in-place Win
 refreshes the executables. Setup or a fresh zip refreshes the accompanying README, licence and
 third-party notices.
 
-Uninstall still removes both executables at their logged paths. Setup's uninstall rules also
-remove the updater's `.lck`, `.new` and `.old` files by name and any leftover updater write probe.
+Uninstall removes both executables at their logged paths, the updater lock and any leftover
+write probe. The app handles updater leftovers. Uninstall leaves files ending in `.old` or
+`.new`. If you choose to remove settings and logs, uninstall keeps saved profiles and other
+files outside its list of mdmix data files. Silent uninstall keeps settings and logs.
 Quit mdmix and any running `g6`
 first. Later Setup runs with the same scope and path use the same AppId, replace both executables
 and refresh Installed Apps from Setup's version. Because the files use `ignoreversion`, an older
@@ -158,6 +160,8 @@ Setup can also overwrite a newer pair. Use the current Setup for manual upgrades
 [Inno Setup's AppId rules](https://jrsoftware.org/inno-setup/documentation/topic_setup_appid.htm)
 
 ## Integrity and limits
+
+Update replaces the installed `g6.exe` beside the Windows app when present, or the entire macOS app bundle, including files you changed or added there.
 
 HTTPS authenticates the release host. A damaged download is reported as “The download was damaged. Try again.”
 The log records the technical reason. The toolkit checks the stated byte count where present and
