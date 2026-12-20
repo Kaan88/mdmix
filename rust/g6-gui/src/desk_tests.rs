@@ -1084,7 +1084,9 @@ fn a_read_the_user_asked_for_is_believed_and_a_mixer_write_casts_no_doubt() {
 #[test]
 fn an_output_changed_elsewhere_shows_after_the_follow_up_read() {
     let mut rig = Rig::new();
-    let s = Setting::EffectLevel(0);
+    // a setting of no output: one kept per output would be refused, and the output shown at once
+    let s = Setting::Aec;
+    let on = s.current(&rig.m) == Some(Val::On(true));
     let was = rig.m.status.output.clone();
     let other = if was.as_deref() == Some("Speakers") {
         "Headphones"
@@ -1092,7 +1094,8 @@ fn an_output_changed_elsewhere_shows_after_the_follow_up_read() {
         "Speakers"
     };
     rig.dev.status.output = Some(other.into());
-    rig.click(s, Val::Int(30));
+    rig.click(s, Val::On(!on));
+    assert_eq!(rig.dev.writes.len(), 1);
     assert_eq!(rig.m.status.output, was);
     rig.later(8000);
     while rig.follow() {
