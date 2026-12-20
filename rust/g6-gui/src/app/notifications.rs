@@ -15,7 +15,7 @@ use crate::notices::{Notice, Observation};
 // Keep this ID in step with the uninstaller. Both the installed and portable app use it.
 const TOAST_ID: &str = "Kaan88.mdmix";
 const NOTICE_TAG: &str = "status";
-pub(super) const STOP_WAIT: Duration = Duration::from_millis(500);
+const STOP_WAIT: Duration = Duration::from_millis(500);
 
 enum Command {
     Show {
@@ -36,6 +36,12 @@ pub(super) struct Delivery {
 }
 
 impl Delivery {
+    pub(super) fn shutdown_while(&mut self, stop: impl FnOnce()) {
+        let deadline = Instant::now() + STOP_WAIT;
+        self.begin_shutdown();
+        stop();
+        self.wait_until(deadline);
+    }
     fn show(&mut self, notice: Notice, proxy: &EventLoopProxy<UserEvent>) {
         if self.sender.is_none() {
             let (tx, rx) = mpsc::channel();
@@ -46,7 +52,13 @@ impl Delivery {
             match std::thread::Builder::new()
                 .name("mdmix-notifications".into())
                 .spawn(move || {
-                    deliver(rx, wake, proxy);
+                    deliver(
+                        rx,
+                        || open_notifier(wake.clone()),
+                        |session| {
+                            let _ = proxy.send_event(UserEvent::NoticeClicked(session));
+                        },
+                    );
                     let _ = done_tx.send(());
                 }) {
                 Ok(_) => {
@@ -103,23 +115,14 @@ impl Delivery {
 
 #[cfg(windows)]
 fn icon_at(path: &std::path::Path) -> std::io::Result<()> {
-    use std::io::{ErrorKind, Write};
-
+    let png = include_bytes!("../../assets/linux/g6-gui.png");
+    if std::fs::read(path).is_ok_and(|old| old == png) {
+        return Ok(());
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    match std::fs::File::create_new(path) {
-        Ok(mut file) => {
-            let written = file.write_all(include_bytes!("../../assets/linux/g6-gui.png"));
-            drop(file);
-            if written.is_err() {
-                let _ = std::fs::remove_file(path);
-            }
-            written
-        }
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(e),
-    }
+    g6_device::replace_file_bytes(path, png)
 }
 
 fn notification_icon() -> Option<std::path::PathBuf> {
@@ -140,12 +143,44 @@ fn notification_icon() -> Option<std::path::PathBuf> {
     None
 }
 
-fn deliver(
+fn open_notifier(wake: Weak<mpsc::Sender<Command>>) -> std::io::Result<Notifier> {
+    let icon = notification_icon();
+    let identity = Identity {
+        name: crate::APP_NAME,
+        app_id: if cfg!(windows) { TOAST_ID } else { APP_ID },
+        icon: icon.as_deref(),
+    };
+    Notifier::new(&identity, move || {
+        if let Some(tx) = wake.upgrade() {
+            let _ = tx.send(Command::Events);
+        }
+    })
+}
+
+trait Backend {
+    fn show(&mut self, notice: &Notification) -> std::io::Result<Id>;
+    fn events(&mut self) -> Vec<Event>;
+    fn close(&mut self, id: Id) -> std::io::Result<()>;
+}
+
+impl Backend for Notifier {
+    fn show(&mut self, notice: &Notification) -> std::io::Result<Id> {
+        Notifier::show(self, notice)
+    }
+    fn events(&mut self) -> Vec<Event> {
+        Notifier::events(self)
+    }
+    fn close(&mut self, id: Id) -> std::io::Result<()> {
+        Notifier::close(self, id)
+    }
+}
+
+fn deliver<B: Backend>(
     rx: mpsc::Receiver<Command>,
-    wake: Weak<mpsc::Sender<Command>>,
-    proxy: EventLoopProxy<UserEvent>,
+    mut open: impl FnMut() -> std::io::Result<B>,
+    mut clicked: impl FnMut(Weak<()>),
 ) {
-    let mut notifier: Option<Notifier> = None;
+    let mut notifier = None;
     let mut shown = None;
     let mut enabled = Weak::new();
     while let Ok(cmd) = rx.recv() {
@@ -154,28 +189,20 @@ fn deliver(
                 notice,
                 enabled: session,
                 background,
-            } if background.strong_count() != 0 => {
+            } if background.strong_count() != 0 && session.strong_count() != 0 => {
                 enabled = session;
                 if notifier.is_none() {
-                    let icon = notification_icon();
-                    let identity = Identity {
-                        name: crate::APP_NAME,
-                        app_id: if cfg!(windows) { TOAST_ID } else { APP_ID },
-                        icon: icon.as_deref(),
-                    };
-                    let wake = wake.clone();
-                    match Notifier::new(&identity, move || {
-                        if let Some(tx) = wake.upgrade() {
-                            let _ = tx.send(Command::Events);
-                        }
-                    }) {
+                    match open() {
                         Ok(n) => notifier = Some(n),
                         Err(e) => {
                             crate::log::append(&format!("Desktop notifications unavailable: {e}"))
                         }
                     }
                 }
-                let Some(n) = notifier.as_mut().filter(|_| background.strong_count() != 0) else {
+                let Some(n) = notifier
+                    .as_mut()
+                    .filter(|_| background.strong_count() != 0 && enabled.strong_count() != 0)
+                else {
                     continue;
                 };
                 match n.show(&message(notice)) {
@@ -187,10 +214,10 @@ fn deliver(
             }
             Command::Show { .. } => {}
             Command::Events => {
-                if let Some(n) = &notifier {
+                if let Some(n) = &mut notifier {
                     for event in n.events() {
                         if matches!(event, Event::Clicked(_)) && enabled.strong_count() != 0 {
-                            let _ = proxy.send_event(UserEvent::NoticeClicked(enabled.clone()));
+                            clicked(enabled.clone());
                         }
                     }
                 }
@@ -211,7 +238,7 @@ fn message(notice: Notice) -> Notification {
     Notification::new(crate::APP_NAME, body).tagged(NOTICE_TAG)
 }
 
-fn close(notifier: &mut Option<Notifier>, shown: &mut Option<Id>) {
+fn close(notifier: &mut Option<impl Backend>, shown: &mut Option<Id>) {
     if let (Some(mut n), Some(id)) = (notifier.take(), shown.take())
         && let Err(e) = n.close(id)
     {
@@ -220,6 +247,9 @@ fn close(notifier: &mut Option<Notifier>, shown: &mut Option<Id>) {
 }
 
 impl App {
+    pub(super) fn has_pending_notices(&self) -> bool {
+        self.notices.pending() || self.notification_delivery.background.is_some()
+    }
     pub(super) fn allows_notices(&self) -> bool {
         self.prefs.notifications
             && self.model.os.notifications
@@ -235,7 +265,8 @@ impl App {
     }
 
     pub(super) fn observe_notices(&mut self, now: Instant, observed: Observation) {
-        for notice in self.notices.observe(now, self.allows_notices(), observed) {
+        let allowed = self.notices.needs_visibility(&observed) && self.allows_notices();
+        for notice in self.notices.observe(now, allowed, observed) {
             #[cfg(test)]
             self.notices_sent.push(notice);
             if let Some(proxy) = &self.jobs {
@@ -266,8 +297,15 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         app.notification_delivery.sender = Some(Arc::new(tx));
         app.hidden = true;
+        app.minimized = true;
         app.notification_delivery.queue(Notice::EffectStopped);
+        assert!(app.has_pending_notices());
         app.show_window();
+        assert!(!app.has_pending_notices());
+        assert!(
+            app.minimized,
+            "window events still own the cached minimize state"
+        );
         let Command::Show { background, .. } = rx.try_recv().unwrap() else {
             panic!("expected a queued notice")
         };
@@ -293,13 +331,102 @@ mod tests {
             ..Default::default()
         };
         delivery.begin_shutdown();
-        delivery.wait_until(Instant::now());
+        let start = Instant::now();
+        delivery.wait_until(start);
+        assert!(start.elapsed() < STOP_WAIT / 2);
         assert!(tx.send(()).is_err());
+    }
+
+    #[test]
+    fn shutdown_waits_for_delivery_within_the_original_budget() {
+        let (tx, done) = mpsc::channel();
+        let mut delivery = Delivery {
+            done: Some(done),
+            ..Default::default()
+        };
+        let start = Instant::now();
+        delivery.wait_until(start + Duration::from_millis(60));
+        assert!(start.elapsed() >= Duration::from_millis(60));
+        assert!(tx.send(()).is_err());
+
+        let (tx, done) = mpsc::channel();
+        delivery.done = Some(done);
+        let mut worker_done = Instant::now();
+        delivery.shutdown_while(|| {
+            std::thread::sleep(STOP_WAIT);
+            worker_done = Instant::now();
+        });
+        assert!(worker_done.elapsed() < STOP_WAIT / 2);
+        assert!(tx.send(()).is_err());
+    }
+
+    #[test]
+    fn delivery_checks_tokens_retries_and_closes_the_last_notice() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        struct Fake(Rc<RefCell<Vec<&'static str>>>);
+        impl Backend for Fake {
+            fn show(&mut self, _: &Notification) -> std::io::Result<Id> {
+                self.0.borrow_mut().push("show");
+                Ok(Id(7))
+            }
+            fn events(&mut self) -> Vec<Event> {
+                vec![Event::Clicked(Id(7))]
+            }
+            fn close(&mut self, id: Id) -> std::io::Result<()> {
+                assert_eq!(id, Id(7));
+                self.0.borrow_mut().push("close");
+                Ok(())
+            }
+        }
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        let (tx, rx) = mpsc::channel();
+        let live = Arc::new(());
+        let opened_in_background = Arc::new(());
+        let mut opening_token = Some(opened_in_background);
+        let alive = Arc::downgrade(&live);
+        let show = |enabled, background| Command::Show {
+            notice: Notice::EffectStopped,
+            enabled,
+            background,
+        };
+        tx.send(show(alive.clone(), Weak::new())).unwrap();
+        tx.send(show(Weak::new(), alive.clone())).unwrap();
+        tx.send(show(alive.clone(), alive.clone())).unwrap(); // open fails
+        tx.send(show(
+            alive.clone(),
+            Arc::downgrade(opening_token.as_ref().unwrap()),
+        ))
+        .unwrap(); // foreground during open
+        tx.send(show(alive.clone(), alive.clone())).unwrap();
+        tx.send(Command::Events).unwrap();
+        tx.send(Command::Events).unwrap(); // the click handler retired the enabled token
+        tx.send(Command::Clear).unwrap();
+        drop(tx);
+        let mut live = Some(live);
+        let mut attempts = 0;
+        deliver(
+            rx,
+            || {
+                attempts += 1;
+                trace.borrow_mut().push("open");
+                if attempts == 1 {
+                    return Err(std::io::Error::other("test refusal"));
+                }
+                opening_token.take();
+                Ok(Fake(trace.clone()))
+            },
+            |_| {
+                trace.borrow_mut().push("click");
+                live.take();
+            },
+        );
+        assert_eq!(*trace.borrow(), ["open", "open", "show", "click", "close"]);
     }
 
     #[cfg(windows)]
     #[test]
-    fn the_toast_icon_is_written_once() {
+    fn the_toast_icon_repairs_partial_or_outdated_content() {
         let path =
             std::env::temp_dir().join(format!("mdmix-notice-icon-{}.png", std::process::id()));
         icon_at(&path).unwrap();
@@ -309,7 +436,10 @@ mod tests {
         );
         std::fs::write(&path, b"existing icon").unwrap();
         icon_at(&path).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"existing icon");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            include_bytes!("../../assets/linux/g6-gui.png")
+        );
         std::fs::remove_file(path).unwrap();
     }
 }

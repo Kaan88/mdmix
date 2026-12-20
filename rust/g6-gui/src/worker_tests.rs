@@ -988,10 +988,15 @@ fn a_read_cut_short_by_quitting_is_no_read() {
 }
 
 /// A G6 that can be unplugged: `present` is shared with the test, and reads fail while it is out.
+#[derive(Default)]
 struct Pluggable {
     there: Arc<AtomicBool>,
     writes: Arc<std::sync::atomic::AtomicUsize>,
     silent: Arc<AtomicBool>,
+    no_interface: Arc<AtomicBool>,
+    pull_during_read: Arc<AtomicBool>,
+    sampled: Option<PresenceSample>,
+    notifications: bool,
 }
 
 impl Device for Pluggable {
@@ -1004,6 +1009,21 @@ impl Device for Pluggable {
         Ok(())
     }
     fn read(&mut self) -> Result<DeviceStatus, String> {
+        self.sampled = Some(PresenceSample {
+            state: if self.there.load(Ordering::SeqCst) {
+                Presence::Listed
+            } else {
+                Presence::Absent
+            },
+            at: Instant::now(),
+        });
+        if self.pull_during_read.swap(false, Ordering::SeqCst) {
+            self.there.store(false, Ordering::SeqCst);
+            return Err(NO_ANSWER.into());
+        }
+        if self.no_interface.load(Ordering::SeqCst) {
+            return Err(STATUS_NOT_FOUND.into());
+        }
         if self.silent.load(Ordering::SeqCst) {
             Err(NO_ANSWER.into())
         } else if self.there.load(Ordering::SeqCst) {
@@ -1027,15 +1047,20 @@ impl Device for Pluggable {
     fn present(&mut self) -> Option<bool> {
         Some(self.there.load(Ordering::SeqCst))
     }
-    fn read_presence(&self) -> Option<PresenceSample> {
-        Some(PresenceSample {
-            state: if self.there.load(Ordering::SeqCst) {
-                Presence::Listed
-            } else {
-                Presence::Absent
-            },
-            at: Instant::now(),
+    fn listing(&mut self) -> Option<Listing> {
+        Some(if !self.there.load(Ordering::SeqCst) {
+            Listing::Absent
+        } else if self.no_interface.load(Ordering::SeqCst) {
+            Listing::NoInterface
+        } else {
+            Listing::Ready
         })
+    }
+    fn notifications_enabled(&self) -> bool {
+        self.notifications
+    }
+    fn read_presence(&self) -> Option<PresenceSample> {
+        self.sampled
     }
 }
 
@@ -1049,6 +1074,7 @@ fn an_unplug_and_a_replug_are_noticed_without_a_write() {
         there: Arc::clone(&there),
         writes: Arc::clone(&writes),
         silent: Arc::new(AtomicBool::new(false)),
+        ..Default::default()
     };
     let thread = thread::spawn(move || {
         run(&mut dev, &rx, &Peak::default(), &mut |r| {
@@ -1071,17 +1097,21 @@ fn an_unplug_and_a_replug_are_noticed_without_a_write() {
 }
 
 #[test]
-fn presence_checks_quiet_a_quick_replug_and_settle_a_real_disconnect_after_a_failed_read() {
+fn presence_checks_report_an_effect_after_a_quick_replug_and_a_disconnect_after_a_failed_read() {
     use crate::notices::{Notice, Notices, Observation};
 
     let there = Arc::new(AtomicBool::new(true));
     let silent = Arc::new(AtomicBool::new(false));
+    let pull_during_read = Arc::new(AtomicBool::new(false));
     let (cmds, rx) = mpsc::channel::<Cmd>();
     let (tx, results) = mpsc::channel::<ReadResult>();
     let mut dev = Pluggable {
         there: there.clone(),
         writes: Default::default(),
         silent: silent.clone(),
+        pull_during_read: pull_during_read.clone(),
+        notifications: true,
+        ..Default::default()
     };
     let handle = thread::spawn(move || {
         run(&mut dev, &rx, &Peak::default(), &mut |r| {
@@ -1120,19 +1150,22 @@ fn presence_checks_quiet_a_quick_replug_and_settle_a_real_disconnect_after_a_fai
     // Consume the recovery read and the fast listing samples before testing a fresh failure.
     loop {
         let (_, sample, notice) = next();
-        assert_eq!(notice, None);
         if sample.at >= back.at + PRESENCE_SETTLE {
+            assert_eq!(notice, Some(Notice::EffectStopped));
             break;
         }
+        assert_eq!(notice, None);
     }
 
-    silent.store(true, Ordering::SeqCst);
+    pull_during_read.store(true, Ordering::SeqCst);
     cmds.send(Cmd::Read { user: false }).unwrap();
     let (r, listed, notice) = next();
     assert_eq!(r.status.unwrap_err(), NO_ANSWER);
     assert_eq!((listed.state, notice), (Presence::Listed, None));
-    there.store(false, Ordering::SeqCst);
-    let (_, absent, notice) = next();
+    let (r, absent, notice) = next();
+    assert!(matches!(r.presence, Some(PresenceReading::WithStatus(_))));
+    assert_eq!(r.status.unwrap_err(), NO_DEVICE);
+    assert!(absent.at.duration_since(listed.at) < PRESENCE_EVERY);
     assert_eq!((absent.state, notice), (Presence::Absent, None));
     let mut early = 0;
     loop {
@@ -1156,6 +1189,104 @@ fn presence_checks_quiet_a_quick_replug_and_settle_a_real_disconnect_after_a_fai
     }
     drop(cmds);
     handle.join().unwrap();
+}
+
+#[test]
+fn a_missing_interface_is_reported_once_and_remains_listed() {
+    let missing = Arc::new(AtomicBool::new(false));
+    let (cmds, rx) = mpsc::channel();
+    let (tx, results) = mpsc::channel();
+    let mut dev = Pluggable {
+        there: Arc::new(AtomicBool::new(true)),
+        no_interface: missing.clone(),
+        ..Default::default()
+    };
+    let handle = thread::spawn(move || {
+        run(&mut dev, &rx, &Peak::default(), &mut |r| {
+            let _ = tx.send(r);
+        })
+    });
+    cmds.send(Cmd::Read { user: false }).unwrap();
+    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
+    missing.store(true, Ordering::SeqCst);
+    let r = results.recv_timeout(LONG).unwrap();
+    assert_eq!(r.status.unwrap_err(), STATUS_NOT_FOUND);
+    assert!(matches!(
+        r.presence,
+        Some(PresenceReading::WithStatus(PresenceSample {
+            state: Presence::Listed,
+            ..
+        }))
+    ));
+    assert!(
+        results.recv_timeout(PRESENCE_EVERY * 2).is_err(),
+        "no duplicate status or idle presence samples"
+    );
+    missing.store(false, Ordering::SeqCst);
+    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
+    drop(cmds);
+    handle.join().unwrap();
+}
+
+#[test]
+fn fast_checks_stop_after_settling_even_when_lighting_is_running() {
+    let (cmds, rx) = mpsc::channel();
+    let (tx, results) = mpsc::channel();
+    let there = Arc::new(AtomicBool::new(true));
+    let mut dev = Pluggable {
+        there: there.clone(),
+        notifications: true,
+        ..Default::default()
+    };
+    let handle = thread::spawn(move || {
+        run(&mut dev, &rx, &Peak::default(), &mut |r| {
+            let _ = tx.send(r);
+        })
+    });
+    cmds.send(Cmd::Read { user: false }).unwrap();
+    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
+    there.store(false, Ordering::SeqCst);
+    assert_eq!(
+        results.recv_timeout(LONG).unwrap().status.unwrap_err(),
+        NO_DEVICE
+    );
+    there.store(true, Ordering::SeqCst);
+    let mut last = results
+        .recv_timeout(LONG)
+        .unwrap()
+        .presence
+        .unwrap()
+        .sample()
+        .at;
+    cmds.send(Cmd::Effect(cycle())).unwrap();
+    let end = last + PRESENCE_SETTLE;
+    while last < end {
+        last = results
+            .recv_timeout(LONG)
+            .unwrap()
+            .presence
+            .unwrap()
+            .sample()
+            .at;
+    }
+    assert!(results.recv_timeout(PRESENCE_EVERY * 2).is_err());
+    drop(cmds);
+    handle.join().unwrap();
+}
+
+#[test]
+fn a_gap_restarts_fast_checks_only_for_enabled_notifications() {
+    let now = Instant::now();
+    let mut watch = PresenceWatch::new(now);
+    watch.recheck(now);
+    assert_eq!(watch.next, now + PRESENCE_EVERY);
+    watch.enabled = true;
+    watch.last_sample = Some(now);
+    watch.recheck(now);
+    let resumed = now + PRESENCE_EVERY * 5;
+    watch.after_check(resumed, true, true);
+    assert_eq!(watch.next, resumed + PRESENCE_RECHECK);
+    assert_eq!(watch.fast_until, resumed + PRESENCE_SETTLE);
 }
 
 fn output_write(to: Output) -> Cmd {

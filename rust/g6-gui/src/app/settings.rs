@@ -71,6 +71,8 @@ impl App {
             dialog::START_MIN => self.prefs.start_minimized = *i == 1,
             dialog::NOTIFICATIONS => {
                 self.prefs.notifications = *i == 1;
+                self.worker
+                    .notifications(self.prefs.notifications && self.model.os.notifications);
                 if !self.prefs.notifications {
                     self.silence_notices();
                     self.notification_delivery.clear();

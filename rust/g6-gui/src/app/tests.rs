@@ -174,6 +174,9 @@ fn read_done_routes_external_output_and_a_listed_devices_implicit_effect_error()
     app.model.os = crate::os::Os::WINDOWS;
     app.hidden = true;
     app.prefs.notifications = true;
+    let mut baseline = first_read(None);
+    baseline.status.as_mut().unwrap().output = Some("Headphones".into());
+    app.read_done(baseline);
     let mut read = first_read(None);
     read.status.as_mut().unwrap().output = Some("Speakers".into());
     read.outside = Some(Output::Speakers);
@@ -191,17 +194,20 @@ fn read_done_routes_external_output_and_a_listed_devices_implicit_effect_error()
         at,
     };
     app.model.effect = Some(Effect::Music);
+    let at = Instant::now();
     let mut read = first_read(None);
-    read.presence = Some(PresenceReading::WithStatus(sample(Instant::now())));
+    read.presence = Some(PresenceReading::WithStatus(sample(at)));
     read.status = Err("status timed out".into());
     app.read_done(read);
     assert!(app.model.effect.is_none());
     assert_eq!(app.notices_sent.len(), 1);
-    let mut check = first_read(None);
-    check.presence = Some(PresenceReading::Check(sample(
-        Instant::now() + Duration::from_secs(3),
-    )));
-    app.read_done(check);
+    for n in 1..=2 {
+        let mut check = first_read(None);
+        check.presence = Some(PresenceReading::Check(sample(
+            at + crate::worker::PRESENCE_GAP * n,
+        )));
+        app.read_done(check);
+    }
     assert!(
         matches!(app.model.conn, Conn::Away(_)),
         "a listing does not replace the status"

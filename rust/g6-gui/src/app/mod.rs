@@ -445,6 +445,7 @@ struct App {
 impl App {
     fn new(prefs: Prefs, worker: Worker, levels: LevelsHandle, cached: Option<Cached>) -> App {
         worker.mute_switches(prefs.mute_switch);
+        worker.notifications(prefs.notifications && crate::os::Os::HERE.notifications);
         App {
             failed: false,
             page: prefs.page,
@@ -860,8 +861,6 @@ impl App {
         if std::mem::replace(&mut self.torn_down, true) {
             return;
         }
-        let notice_deadline = Instant::now() + notifications::STOP_WAIT;
-        self.notification_delivery.begin_shutdown();
         // A speaker test still playing stops with the window.
         self.sound_stop
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -869,9 +868,10 @@ impl App {
         self.prefs.save();
         // The worker puts a running effect's colour back before it leaves, and the meter's thread is waited for: one
         // poll interval at most, and the endpoint is let go before the window is.
-        self.worker.stop();
-        self.levels.stop();
-        self.notification_delivery.wait_until(notice_deadline);
+        self.notification_delivery.shutdown_while(|| {
+            self.worker.stop();
+            self.levels.stop();
+        });
     }
 
     /// Keeps the window's size, place and maximized state in the prefs, for the next window: at the end, and on
@@ -1348,7 +1348,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        if !self.allows_notices() {
+        if self.has_pending_notices() && !self.allows_notices() {
             self.silence_notices();
         }
         // A dragged slider's value that waited out the throttle goes now.

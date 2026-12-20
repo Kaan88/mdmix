@@ -356,7 +356,6 @@ impl App {
         }
         self.start_hidden = false;
         self.hidden = false;
-        self.minimized = false;
         if let Some(w) = &self.window {
             // macOS: out of the Dock before it is shown and focused; a focus the system doesn't give at once is asked
             // again when the window is back (`App::refocus`).

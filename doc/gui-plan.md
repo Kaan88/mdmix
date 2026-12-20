@@ -108,7 +108,11 @@ The pages follow SBC's grouping (from the owner's SBC screenshots), in this app'
 - Desktop notifications are off by default on the Windows and Linux desktop pages. While
   hidden in the tray or detectably minimized, mdmix reports G6 output changes it didn't
   request, connection changes confirmed by another USB listing after two seconds, and
-  lighting effect errors once a check confirms the G6 stayed connected. Output changes
+  lighting effect errors once the G6 has settled as present. A short replug can stop
+  an effect without a connection notice. A long gap between listings restarts the
+  settling period. Direct mode re-enumeration and recovery after resume may still
+  produce a disconnect and reconnect if the G6 stays absent for two seconds of
+  fresh checks. Those hardware timings have not been measured. Output changes
   from `g6` update the window quietly. Delivery uses the toolkit's notifier on a separate
   thread, with a shared replacement tag and a click routed to the tray's window restore.
   The first eligible notice opens the Linux notification service or saves the notification

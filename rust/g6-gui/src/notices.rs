@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use g6_proto::model::Output;
 
-use crate::worker::{PRESENCE_SETTLE, Presence, PresenceSample};
+use crate::worker::{PRESENCE_GAP, PRESENCE_SETTLE, Presence, PresenceSample};
 
 const OUTPUT_WRITE_SETTLE: Duration = Duration::from_secs(10);
 
@@ -32,9 +32,26 @@ pub struct Notices {
     stable: Option<Presence>,
     connection_due: Option<(Instant, bool)>,
     effect_due: Option<Instant>,
+    last_sample: Option<PresenceSample>,
 }
 
 impl Notices {
+    pub fn pending(&self) -> bool {
+        self.effect_due.is_some() || self.connection_due.is_some_and(|(_, eligible)| eligible)
+    }
+
+    pub fn needs_visibility(&self, read: &Observation) -> bool {
+        self.pending()
+            || read.outside.is_some()
+            || read.effect_failed
+            || self
+                .stable
+                .zip(read.presence)
+                .is_some_and(|(stable, sample)| {
+                    stable != sample.state && self.connection_due.is_none()
+                })
+    }
+
     /// Going foreground or switching notifications off invalidates work that was waiting to be sent.
     pub fn silence(&mut self) {
         if let Some((_, eligible)) = &mut self.connection_due {
@@ -75,6 +92,18 @@ impl Notices {
         let mut connection = None;
         let mut effect = None;
         if let Some(sample) = read.presence {
+            let previous = self.last_sample.replace(sample);
+            let gap = previous
+                .is_some_and(|last| sample.at.saturating_duration_since(last.at) > PRESENCE_GAP);
+            if gap && let Some((due, true)) = &mut self.connection_due {
+                *due = sample.at + PRESENCE_SETTLE;
+            }
+            let returned = previous.is_some_and(|last| last.state == Presence::Absent);
+            if (gap || (returned && sample.state == Presence::Listed))
+                && let Some(due) = &mut self.effect_due
+            {
+                *due = sample.at + PRESENCE_SETTLE;
+            }
             match self.stable {
                 None if sample.state == Presence::Listed => self.stable = Some(Presence::Listed),
                 None => {}
@@ -88,22 +117,22 @@ impl Notices {
                         self.connection_due = None;
                         connection = eligible
                             .then_some(Notice::Connection(sample.state == Presence::Listed));
+                        if connection == Some(Notice::Connection(false)) {
+                            self.effect_due = None;
+                        }
                     }
                 }
             }
             if sample.state == Presence::Absent {
                 self.output = None;
-                self.effect_due = None;
             } else if self.effect_due.is_some_and(|at| sample.at >= at) {
                 self.effect_due = None;
                 effect = Some(Notice::EffectStopped);
             }
         }
-        if read.effect_failed
-            && allowed
-            && !read.presence.is_some_and(|s| s.state == Presence::Absent)
-        {
-            self.effect_due.get_or_insert(now + PRESENCE_SETTLE);
+        if read.effect_failed && allowed && connection != Some(Notice::Connection(false)) {
+            self.effect_due
+                .get_or_insert(read.presence.map_or(now, |sample| sample.at) + PRESENCE_SETTLE);
         }
         [output, effect, connection].into_iter().flatten()
     }
@@ -157,12 +186,15 @@ mod tests {
             None,
             "a listing queued before sleep is still too early"
         );
+        assert_eq!(sample(&mut notes, resumed, Absent), None);
+        assert_eq!(sample(&mut notes, resumed + PRESENCE_GAP, Absent), None);
         assert_eq!(
-            sample(&mut notes, resumed, Absent),
+            sample(&mut notes, resumed + PRESENCE_SETTLE, Absent),
             Some(Notice::Connection(false))
         );
-        let back = resumed + PRESENCE_SETTLE;
+        let back = resumed + PRESENCE_SETTLE + PRESENCE_GAP;
         assert_eq!(sample(&mut notes, back, Listed), None);
+        assert_eq!(sample(&mut notes, back + PRESENCE_GAP, Listed), None);
         assert_eq!(
             sample(&mut notes, back + PRESENCE_SETTLE, Listed),
             Some(Notice::Connection(true))
@@ -176,6 +208,7 @@ mod tests {
         assert_eq!(sample(&mut notes, now, Listed), None);
         assert_eq!(sample(&mut notes, now, Absent), None);
         notes.silence();
+        assert_eq!(sample(&mut notes, now + PRESENCE_GAP, Absent), None);
         assert_eq!(sample(&mut notes, now + PRESENCE_SETTLE, Absent), None);
     }
 
@@ -262,8 +295,8 @@ mod tests {
     }
 
     #[test]
-    fn an_effect_error_is_delayed_and_an_unplug_cancels_it() {
-        for unplug in [false, true] {
+    fn an_effect_error_survives_a_quick_replug_but_a_settled_disconnect_replaces_it() {
+        for quick in [false, true] {
             let mut notes = Notices::default();
             let now = Instant::now();
             assert_eq!(sample(&mut notes, now, Listed), None);
@@ -273,6 +306,10 @@ mod tests {
                         now,
                         true,
                         Observation {
+                            presence: Some(PresenceSample {
+                                state: Absent,
+                                at: now
+                            }),
                             effect_failed: true,
                             ..Default::default()
                         }
@@ -280,13 +317,81 @@ mod tests {
                     .next(),
                 None
             );
-            if unplug {
-                assert_eq!(sample(&mut notes, now + PRESENCE_SETTLE / 4, Absent), None);
+            let back = now + PRESENCE_GAP;
+            if quick {
+                assert_eq!(sample(&mut notes, back, Listed), None);
+                assert_eq!(sample(&mut notes, now + PRESENCE_SETTLE, Listed), None);
+                assert_eq!(
+                    sample(&mut notes, back + PRESENCE_SETTLE, Listed),
+                    Some(Notice::EffectStopped)
+                );
+            } else {
+                assert_eq!(sample(&mut notes, back, Absent), None);
+                assert_eq!(
+                    sample(&mut notes, now + PRESENCE_SETTLE, Absent),
+                    Some(Notice::Connection(false))
+                );
+                assert_eq!(sample(&mut notes, back + PRESENCE_SETTLE, Listed), None);
+                assert_eq!(
+                    sample(&mut notes, back + PRESENCE_SETTLE + PRESENCE_GAP, Listed),
+                    None
+                );
+                assert_eq!(
+                    sample(&mut notes, back + PRESENCE_SETTLE * 2, Listed),
+                    Some(Notice::Connection(true))
+                );
             }
-            assert_eq!(sample(&mut notes, now + PRESENCE_SETTLE / 2, Listed), None);
+        }
+    }
+
+    #[test]
+    fn an_effect_deadline_uses_the_worker_sample_even_if_delivery_was_delayed() {
+        let mut notes = Notices::default();
+        let at = Instant::now();
+        let late = at + Duration::from_secs(3);
+        for n in 0..=2 {
+            let got = notes
+                .observe(
+                    late,
+                    true,
+                    Observation {
+                        presence: Some(PresenceSample {
+                            state: Listed,
+                            at: at + PRESENCE_GAP * n,
+                        }),
+                        effect_failed: n == 0,
+                        ..Default::default()
+                    },
+                )
+                .next();
+            assert_eq!(got, (n == 2).then_some(Notice::EffectStopped));
+        }
+    }
+
+    #[test]
+    fn a_pending_output_write_suppresses_an_external_read() {
+        use Output::{Headphones, Speakers};
+        let mut notes = Notices::default();
+        let now = Instant::now();
+        for (output, pending, expected) in [
+            (Speakers, false, None),
+            (Headphones, true, None),
+            (Speakers, false, Some(Notice::Output(Speakers))),
+        ] {
             assert_eq!(
-                sample(&mut notes, now + PRESENCE_SETTLE, Listed),
-                (!unplug).then_some(Notice::EffectStopped)
+                notes
+                    .observe(
+                        now,
+                        true,
+                        Observation {
+                            output: Some(output),
+                            outside: Some(output),
+                            output_pending: pending,
+                            ..Default::default()
+                        }
+                    )
+                    .next(),
+                expected
             );
         }
     }

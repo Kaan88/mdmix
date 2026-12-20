@@ -10,6 +10,9 @@ mdmix, changes since 0.7.0 (not released yet). Rename this file to `v<version>.m
 - **Desktop notifications on Windows and Linux, off by default.** Turn them on in the Settings dialog's
   Windows or Desktop page. While mdmix is in the tray or minimized, it can tell you when
   the output changes outside mdmix, the G6 disconnects or reconnects, or a lighting effect
-  stops with an error. A quick replug and switches made by `g6` stay quiet. Clicking a notification brings back
+  stops with an error. A quick replug suppresses the connection notices. If the replug
+  stops a lighting effect, mdmix reports the stopped effect once the G6 is back.
+  Direct mode re-enumeration that lasts past the two-second settle period can still
+  produce connection notices. Switches made by `g6` stay quiet. Clicking a notification brings back
   the window on desktops that support it. On Wayland, use the tray for background
   notifications because the app can't detect a minimized window there.
