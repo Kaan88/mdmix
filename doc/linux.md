@@ -14,9 +14,9 @@ Linux yet: the writes are tested with fakes only.
 | The clock source that follows Direct mode | Done, tested with fakes only (see below) |
 | Default device, Audio Quality, balance, speaker setup, test sounds, the music-reactive light | Not yet. They say "mdmix does not change this sound setting on Linux yet." In `g6 --help` their heading reads "Default device and balance (Windows, macOS) and test sounds (Windows): not on Linux yet". The checks before the first write cover the values, not the platform, so G6 settings given earlier on the same command line are sent first. Give these options on their own. The music effect is the exception: on every system but Windows it is refused before any write |
 | The window (`g6-gui`) | Run on KDE Plasma Wayland (launched, nothing that writes clicked). It shows the G6's settings, and the volumes, mutes and monitoring (`Os::LINUX`: ALSA, monitoring on). No endpoint gear (format, balance, defaults), no meter. The settings dialog has a Desktop page (start at sign-in, the tray options). Profiles Save… and Load… open the desktop's file chooser portal (xdg-desktop-portal; zenity as rfd's stand-in); without either the window says so |
-| Single instance | A lock file, as on macOS (`instance.lock` in `~/.local/share/g6-gui`). A second start ends with a line in the log; it does not bring the first window forward |
-| Start at sign-in | The settings dialog, Desktop page, "Start at sign-in": an XDG autostart entry (`~/.config/autostart/mdmix-g6-gui.desktop`, running `g6-gui --tray`; from the AppImage, the AppImage, not its mount), written and read by `g6_osaudio::desktop`. A program path with a double quote or a line break is refused with a message; the entry's program is compared with this one exactly. Tested on the entry's text only; the file write and a real sign-in are untried |
-| Tray icon | The toolkit's StatusNotifierItem (`mdshared_ui::tray`, as the macOS menu-bar item), with the Windows icon's menu (Speakers, Headphones, Open, Quit). Seen on KDE Plasma 6.8 Wayland: the item registers (title mdmix); with "Close to tray" on, closing lets the window go and the process stays; the item's Activate makes the window again (winit can't hide a Wayland window, so hiding lets it go and showing makes it again, with the size, place and maximized state it had). Without a StatusNotifierItem host there is no icon and the window never hides (`App::without_icon`). "Minimize to tray" can't work on Wayland: winit reports no minimized state there |
+| Single instance | The toolkit's `mdshared_app::single_local`, as on macOS: a lock file and a Unix socket in a private folder (`$XDG_RUNTIME_DIR/mdshared-single`, else `/tmp/mdshared-single-<uid>`; ids `mdmix-g6-gui`). A second start asks the first copy to show its window, also one hidden in the tray, and ends; a `--tray` start says that it is one, and nothing shows. A start made while the first copy quits is never lost: refused, it waits for the lock and runs; accepted in the last moment, the quitting copy starts the app again (`App::tear_down`). While the first copy quits it is asked for up to 8 s (longer than quitting can take, `CLAIM_WAIT`), and its locks go once its device worker has ended (`OneCopy`). The `instance.lock` of 0.7.0 is taken as well, so an old copy and this one don't run side by side. On Wayland, where a window can't raise itself, one that is there without the focus is made again, with the second start's activation token. Without a lock the start runs, and the log says why. Tested within one process; two real starts are untried |
+| Start at sign-in | The settings dialog, Desktop page, "Start at sign-in": an XDG autostart entry (`~/.config/autostart/mdmix-g6-gui.desktop`, running `g6-gui --tray`; from the AppImage, the AppImage, not its mount), written and read by the toolkit's `mdshared_app::autostart` (`g6-gui/src/autostart.rs`). An entry 0.7.0 wrote is still this app's; one turned off in the desktop's settings (`Hidden`, `X-GNOME-Autostart-enabled=false`) shows as off and says so. The entry's program is compared with this one exactly. Removing mdmix by hand leaves the entry: turn the setting off first, or delete the file. On Wayland a start in the tray makes no window until it is asked for (a first frame would show it). Tested on the entry's text only; the file write and a real sign-in are untried |
+| Tray icon | The toolkit's StatusNotifierItem (`mdshared_ui::tray`, as the macOS menu-bar item), with the Windows icon's menu (Speakers, Headphones, Open, Quit). Seen on KDE Plasma 6.8 Wayland: the item registers (title mdmix); with "Close to tray" on, closing lets the window go and the process stays; the item's Activate makes the window again (winit can't hide a Wayland window, so hiding lets it go and showing makes it again, with the size, place and maximized state it had). The icon is made without waiting for the desktop and put up when a StatusNotifierItem host comes. Without one the window never hides, and one hidden in an icon that is gone for 5 s shows (`App::icon_shown`, `UserEvent::TrayGrace`). "Minimize to tray" can't work on Wayland: winit reports no minimized state there |
 | Window shadow and rounded corners | The toolkit's `shadow::Shadow` on its client-drawn margin (mdshared-ui `client-margin`, Linux only), with the owner's patched winit and softbuffer as `[patch.crates-io]` in `rust/Cargo.toml` (see "Window shadow" below). Seen on this desktop: see "Window shadow" |
 | Taskbar icon | The window is identified as `g6-gui` (Wayland app id, X11 `WM_CLASS`) with its 256 px icon for X11. KDE and GNOME find a Wayland window's icon through the launcher entry named as its app id, so at start `g6-gui` writes `~/.local/share/applications/g6-gui.desktop` and `icons/hicolor/256x256/apps/g6-gui.png` (by the toolkit's `desktop_entry` rules: a marker line makes it ours, the user's own entry is never touched, a package's in `$XDG_DATA_DIRS` wins, written only when missing or different, each file renamed into place). `g6-gui --remove-launcher` removes it. KWin reports the window's desktop file as `g6-gui` |
 | Window backdrop | None on Linux (the owner's decision, 2026-12-09): the setting is not offered (settings dialog or page) and the window asks the compositor for no blur; the chrome stays flat. Window corners stay (the client margin's) |
@@ -219,7 +219,8 @@ surface, `update` on `Resized`, `ScaleFactorChanged` and `Focused`; the surface 
 (`size`, what is drawn) are two sizes, the content is copied to `content_origin` with alpha 0xFF, then
 `paint_frame` and `paint_corners`; the pointer goes through `to_content`, so the resize band outside the content is
 an edge (`window::edge_at` tests `x < EDGE`). The corners follow the "Window corners" setting (default Round). The
-saved window size is the content's.
+saved window size is the content's. A window the window manager holds to a size of its own (maximised, or tiled to a half or a
+quarter of the screen, as `Shadow::tiled` can tell on the client route) leaves the saved size alone.
 
 It needs mdshared-ui's `client-margin` (on for Linux in `g6-gui/Cargo.toml`), g6-gui's feature `client-margin`
 (default; the softbuffer call) and the `[patch.crates-io]` in `rust/Cargo.toml`: winit
@@ -232,7 +233,7 @@ way).
 |---|---|---|
 | client (Wayland) | every compositor while the corners are rounded (`Auto`, KDE included); `MD_SHADOW=client` | the margin round the content carries the shadow; rounded corners; margin 0 (square) while maximised, fullscreen or tiled |
 | kwin | KDE Wayland with square corners, or `MD_SHADOW=kwin` | KWin draws the shadow outside the window; square |
-| client-x11 | X11 and Xwayland only with `MD_SHADOW=client` | ARGB window with `_GTK_FRAME_EXTENTS`; rounded; the margin stays when maximised (off screen) and when tiled (over the neighbour: the toolkit's known X11 limit) |
+| client-x11 | X11 and Xwayland only with `MD_SHADOW=client` | ARGB window with `_GTK_FRAME_EXTENTS`; rounded; the margin stays when maximised or tiled, cleared to transparent and taking no input (so no shadow over the neighbour), with square corners |
 | none | X11 by default, no compositor, `MD_SHADOW=none`, `MDSHARED_NO_SHADOW=1` | the window as before |
 
 `MDSHARED_SHADOW_LOG=1` logs the route taken.
@@ -261,8 +262,8 @@ route (square corners chosen), GNOME, sway, a real X11 session.
    and a resize from the outer band, maximise, tile and fullscreen (only launched here, nothing clicked).
 4. **The desktop:** the tray's menu and a click by a person (seen here only through D-Bus: the item registers,
    its Activate shows the window); GNOME with the AppIndicator extension, and a panel without a host; "Minimize to
-   tray" on Wayland (winit reports no minimized state); start at sign-in tried at a real sign-in; a hand-over to the
-   running copy (the lock only stops a second one); the profile file chooser (the portal) opened by a person.
+   tray" on Wayland (winit reports no minimized state); start at sign-in tried at a real sign-in; a second
+   start bringing a hidden window back; the profile file chooser (the portal) opened by a person.
 
 ## AppImage
 
@@ -277,7 +278,8 @@ install a udev rule).
 
 At its first start `g6-gui` writes the launcher entry for the user with `Exec=` the AppImage itself (`$APPIMAGE`, not
 its mount), and rewrites it when the AppImage moves or its version changes; start at sign-in runs the AppImage too.
-`--remove-launcher` removes the entry and icon. A path or name an entry can't hold is logged, not written. Built and run here (2026-12-09, KDE Plasma 6.8 Wayland): 5.6 MB;
+`--remove-launcher` removes the entry and icon (not the start at sign-in entry,
+`~/.config/autostart/mdmix-g6-gui.desktop`: turn that off in the app first, or delete it). A path or name an entry can't hold is logged, not written. Built and run here (2026-12-09, KDE Plasma 6.8 Wayland): 5.6 MB;
 `--cli --status` read the G6; the entry was written to `~/.local/share/applications/g6-gui.desktop` with the
 AppImage's path; the taskbar showed mdmix's icon for the window and the tray its icon.
 5. **Two G6s:** the ALSA card and the HID device are each the first one found; nothing matches them. The clock

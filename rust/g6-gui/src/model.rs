@@ -5,6 +5,7 @@
 
 use g6_proto::effects::Effect;
 use g6_proto::status::DeviceStatus;
+use mdshared_ui::glyph;
 
 use crate::{facts, icons};
 
@@ -90,13 +91,13 @@ impl Page {
     pub fn icon(self) -> &'static str {
         match self {
             Page::Sbx => icons::SPARK,
-            Page::Equalizer => icons::WAVE,
-            Page::Playback => icons::CHIP,
-            Page::Mixer => icons::MIXER,
-            Page::Microphone => icons::MIC,
-            Page::Lighting => icons::BULB,
-            Page::Chain => icons::CHAIN,
-            Page::Profiles => mdshared_ui::glyph::SAVE,
+            Page::Equalizer => glyph::WAVE,
+            Page::Playback => glyph::CHIP,
+            Page::Mixer => glyph::MIXER,
+            Page::Microphone => glyph::MIC,
+            Page::Lighting => glyph::BULB,
+            Page::Chain => glyph::CHAIN,
+            Page::Profiles => glyph::SAVE,
         }
     }
 }
@@ -300,6 +301,8 @@ pub struct Model {
     pub saved: g6_device::lighting_store::LightingStore,
     /// What this system's sound settings and desktop offer; the pages show only what it can do.
     pub os: crate::os::Os,
+    /// The start at sign-in entry, as it was when the settings dialog opened or changed it.
+    pub autostart: crate::autostart::State,
 }
 
 impl Model {
@@ -335,6 +338,7 @@ impl Model {
             music_wheel: true,
             saved: Default::default(),
             os: crate::os::Os::HERE,
+            autostart: crate::autostart::State::Off,
         }
     }
 
@@ -356,6 +360,7 @@ impl Model {
             music_wheel: true,
             saved: Default::default(),
             os: crate::os::Os::HERE,
+            autostart: crate::autostart::State::Off,
         }
     }
 
@@ -375,6 +380,7 @@ impl Model {
             music_wheel: true,
             saved: Default::default(),
             os: crate::os::Os::HERE,
+            autostart: crate::autostart::State::Off,
         }
     }
 

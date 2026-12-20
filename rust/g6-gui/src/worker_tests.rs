@@ -1608,6 +1608,32 @@ fn an_unconfirmed_direct_mode_leaves_the_clock_and_the_next_read_heals() {
     );
 }
 
+/// `stop` says whether the thread is done: it tells another copy that the G6 is free. Not when it is still at work after
+/// the wait, however often it is asked, and yes when it ended, also by a panic (its end of the channel is gone).
+#[test]
+fn stopping_says_whether_the_thread_is_done() {
+    let worker = |done| Worker {
+        tx: None,
+        done: Some(done),
+        leaving: Arc::default(),
+        mute_switches: Arc::default(),
+        owed: Arc::default(),
+        ended: true,
+    };
+    let (at_work, done) = mpsc::channel::<()>();
+    let mut w = worker(done);
+    assert!(!w.stop(), "still at work");
+    assert!(!w.stop(), "and nothing is known of it since");
+    drop(at_work);
+    let (ended, done) = mpsc::channel::<()>();
+    ended.send(()).expect("told");
+    let mut w = worker(done);
+    assert!(w.stop() && w.stop());
+    let (panicked, done) = mpsc::channel::<()>();
+    drop(panicked);
+    assert!(worker(done).stop());
+}
+
 /// Closing waits past its usual time only while playback is still muted for a switch, and not for ever.
 #[test]
 fn closing_waits_longer_for_an_unmute_only() {
@@ -1616,7 +1642,7 @@ fn closing_waits_longer_for_an_unmute_only() {
     let owed = Arc::new(AtomicBool::new(false));
     // nothing is owed: the usual time, though the thread never says it is done
     let t = Instant::now();
-    wait_left(&done, &owed, ms(30), LONG * 6);
+    assert!(!wait_left(&done, &owed, ms(30), LONG * 6));
     assert!(t.elapsed() < LONG * 3);
     // owed: past the usual time, until it is done
     owed.store(true, Ordering::SeqCst);
@@ -1629,13 +1655,13 @@ fn closing_waits_longer_for_an_unmute_only() {
         done_tx.send(()).unwrap();
         done_tx
     });
-    wait_left(&done, &owed, ms(1), LONG * 6);
+    assert!(wait_left(&done, &owed, ms(1), LONG * 6));
     assert!(made.load(Ordering::SeqCst), "the unmute was waited for");
     let _open = thread.join().unwrap();
     // owed and never made
     owed.store(true, Ordering::SeqCst);
     let t = Instant::now();
-    wait_left(&done, &owed, ms(1), ms(50));
+    assert!(!wait_left(&done, &owed, ms(1), ms(50)));
     assert!(t.elapsed() >= ms(50) && t.elapsed() < LONG * 3);
 }
 
@@ -1658,6 +1684,7 @@ fn a_dropped_worker_is_waited_for() {
         leaving: Arc::default(),
         mute_switches: Arc::default(),
         owed: Arc::new(AtomicBool::new(true)),
+        ended: true,
     };
     let leaving = Arc::clone(&w.leaving);
     drop(w);

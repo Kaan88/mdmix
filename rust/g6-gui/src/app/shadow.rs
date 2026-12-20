@@ -17,9 +17,9 @@
 //! The routes ([`mdshared_ui::shadow::decide`]): with the feature `client-margin` (this crate's `client-margin`,
 //! on by default, with the patched winit and softbuffer of the workspace root) Wayland gets the client margin on every
 //! compositor while the corners are rounded (KDE too, since the corners need an alpha channel), KWin's protocol on KDE
-//! with square corners; X11 and Xwayland get nothing unless `MD_SHADOW=client` (a tiled X11 window would draw its
-//! shadow over its neighbour); no compositor, nothing. Without the feature: KWin's protocol on KDE Wayland, nothing
-//! elsewhere. The margin is 0 while maximized, fullscreen or tiled (Wayland). `MD_SHADOW=client|kwin|none` forces a
+//! with square corners; X11 and Xwayland get nothing unless `MD_SHADOW=client` (an X11 window manager may not honour
+//! the margin); no compositor, nothing. Without the feature: KWin's protocol on KDE Wayland, nothing elsewhere. While
+//! maximized, fullscreen or tiled the margin is 0 (Wayland) or cleared (X11). `MD_SHADOW=client|kwin|none` forces a
 //! route, `MDSHARED_NO_SHADOW=1` turns it off, `MDSHARED_SHADOW_LOG=1` logs the route taken.
 
 use mdshared_ui::corners::Corners;

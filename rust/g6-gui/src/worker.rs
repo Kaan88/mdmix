@@ -1220,16 +1220,19 @@ pub struct Worker {
     mute_switches: Arc<AtomicBool>,
     /// Playback is muted for a switch and not unmuted yet (`Device::mark_mute`).
     owed: Arc<AtomicBool>,
+    /// What [`Worker::stop`] found: the thread had ended. True too where there never was one.
+    ended: bool,
 }
 
 /// How long [`Worker::stop`] waits for the thread to put a colour back and leave.
 const STOP_WAIT: Duration = Duration::from_secs(1);
 /// How long it waits in all while playback is still muted for a switch: macOS can take 2 s for a mute, and Linux's
 /// `amixer` as long before it is given up. Past it the note on disk has the next start unmute.
-const STOP_MUTED: Duration = Duration::from_secs(5);
+pub const STOP_MUTED: Duration = Duration::from_secs(5);
 
-/// Waits for the thread to say it is `done`: `usual` at most, or `muted` while an unmute is `owed`.
-fn wait_left(done: &Receiver<()>, owed: &AtomicBool, usual: Duration, muted: Duration) {
+/// Waits for the thread to say it is `done`: `usual` at most, or `muted` while an unmute is `owed`. False when it didn't
+/// in that time; true also when it is gone without a word (it never started, or panicked).
+fn wait_left(done: &Receiver<()>, owed: &AtomicBool, usual: Duration, muted: Duration) -> bool {
     let from = Instant::now();
     while let Err(RecvTimeoutError::Timeout) = done.recv_timeout(Duration::from_millis(20)) {
         let most = if owed.load(Ordering::SeqCst) {
@@ -1238,9 +1241,10 @@ fn wait_left(done: &Receiver<()>, owed: &AtomicBool, usual: Duration, muted: Dur
             usual
         };
         if from.elapsed() >= most {
-            return;
+            return false;
         }
     }
+    true
 }
 
 impl Worker {
@@ -1284,6 +1288,7 @@ impl Worker {
             leaving,
             mute_switches,
             owed,
+            ended: true,
         }
     }
 
@@ -1298,6 +1303,7 @@ impl Worker {
             leaving: Arc::new(AtomicBool::new(false)),
             mute_switches: Arc::new(AtomicBool::new(false)),
             owed: Arc::default(),
+            ended: true,
         };
         (worker, rx)
     }
@@ -1321,13 +1327,15 @@ impl Worker {
     /// waits a short, bounded time for that and never for a status read: one under way stops asking at its next query
     /// (each waits up to 500 ms), so the thread reaches the hang-up and puts the colour back promptly. Playback muted
     /// for an output switch is unmuted in that time too; only while that is still to be made does it wait longer
-    /// ([`STOP_MUTED`]). A second call does nothing.
-    pub fn stop(&mut self) {
+    /// ([`STOP_MUTED`]). True when the thread is done: nothing of this copy writes to the G6 or its sound any more. A
+    /// second call waits for nothing and says the same again.
+    pub fn stop(&mut self) -> bool {
         self.leaving.store(true, Ordering::SeqCst);
         self.tx = None;
         if let Some(done) = self.done.take() {
-            wait_left(&done, &self.owed, STOP_WAIT, STOP_MUTED);
+            self.ended = wait_left(&done, &self.owed, STOP_WAIT, STOP_MUTED);
         }
+        self.ended
     }
 }
 

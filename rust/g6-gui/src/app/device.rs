@@ -120,6 +120,7 @@ impl App {
             self.fx.menu = None;
             self.menu_down = false;
         }
+        self.page_changed();
         self.sync_meter();
         self.sync_dialog();
         self.redraw();

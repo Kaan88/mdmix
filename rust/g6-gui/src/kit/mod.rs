@@ -6,7 +6,6 @@
 //! - [`metrics`]: every size and gap, in one place.
 //! - [`widgets`]: the toolkit's controls drawn from that state. No pixels of a control are drawn in this crate
 //!   where the toolkit has the control.
-//! - [`bipolar`]: the one control the toolkit lacks here, a slider filled from its middle.
 //! - [`row`]: a card's rows as data, laid out with the toolkit's `layout::Flex`.
 //! - [`card`]: cards and the grid they flow in.
 //!
@@ -15,7 +14,6 @@
 //! ([`Hit::Open`]). One the window doesn't write is inert, and its region says why ([`Hit::Inert`] and [`Why`]),
 //! for the pointer's tip.
 
-pub mod bipolar;
 pub mod card;
 pub mod env;
 pub mod hit;

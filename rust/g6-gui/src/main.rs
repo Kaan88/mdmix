@@ -25,6 +25,7 @@ pub fn program_path() -> std::io::Result<std::path::PathBuf> {
 }
 mod app;
 mod args;
+mod autostart;
 mod cache;
 mod chain;
 mod desk;

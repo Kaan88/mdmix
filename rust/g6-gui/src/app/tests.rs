@@ -131,6 +131,7 @@ fn only_a_last_read_back_with_a_write_unsent_may_end_the_effect() {
 // ---- a press the window lost ----
 
 use crate::worker::EffectRun;
+use mdshared_ui::menu::{Item as MenuItem, Menu};
 use mdshared_ui::settings::Outcome as Out;
 use std::sync::mpsc::Receiver;
 
@@ -1109,6 +1110,216 @@ fn a_dropdown_chooses_only_for_a_press_that_began_on_its_list() {
     assert!(rx.try_recv().is_err() && app.desk.pending.is_empty());
 }
 
+/// A dropdown's list is frosted when the window's backdrop is really there, and follows the setting at the next
+/// opening: not with the backdrop off, not where the system can't show one or refuses it.
+#[test]
+fn a_dropdown_list_is_frosted_only_with_a_backdrop_in_effect() {
+    struct Sys {
+        available: bool,
+        takes: bool,
+    }
+    impl frost::System for Sys {
+        fn available(&mut self) -> bool {
+            self.available
+        }
+        fn set(&mut self, _: Backdrop) -> bool {
+            self.takes
+        }
+    }
+    let (mut app, _rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    app.page = Page::Equalizer;
+    draw_now(&mut app);
+    let s = Setting::EqPreset;
+    assert!(app.hits.rect_of(Hit::Open(s)).is_some());
+    let mut opened = |want, available, takes| {
+        app.frost = Frost::default();
+        let pal = app.pal();
+        app.frost
+            .sync(want, true, &pal, &mut Sys { available, takes });
+        app.open_menu(s);
+        app.fx.menu.take().expect("a list").look().glass
+    };
+    for want in [Backdrop::Mica, Backdrop::Acrylic] {
+        let glass = opened(want, true, true).expect("frosted");
+        assert!(glass != mdshared_ui::menu::Glass::DEFAULT, "fill only");
+        assert!(opened(want, false, true).is_none(), "no such system");
+        assert!(opened(want, true, false).is_none(), "refused");
+    }
+    assert!(opened(Backdrop::Off, true, true).is_none());
+}
+
+/// What a read brings is blurred anew under an open frosted list; a frame without news is not.
+#[test]
+fn a_read_renews_the_blur_under_an_open_list() {
+    let (mut app, _rx) = test_app();
+    app.fx.menu = Some(crate::fx::choices(
+        Setting::DacFilter,
+        &app.model,
+        Rect::new(300.0, 200.0, 200.0, 28.0),
+        true,
+    ));
+    let taken = |app: &App| app.fx.menu.as_ref().expect("a list").glass_taken();
+    draw_now(&mut app);
+    draw_now(&mut app);
+    assert_eq!(taken(&app), 1);
+    app.read_done(first_read(Some(true)));
+    draw_now(&mut app);
+    assert_eq!(taken(&app), 2);
+}
+
+/// Quitting in good time is heard by whoever waits: nothing was asked for, so nothing is started again, and the window's
+/// worker is told to leave. Once: a second ending changes nothing.
+#[test]
+fn quitting_with_nobody_waiting_starts_nothing() {
+    let (mut app, rx) = test_app();
+    app.tear_down();
+    assert_eq!(app.start_again, None);
+    assert!(matches!(
+        rx.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+    assert!(app.device_idle);
+    app.asked.fetch_add(1, SeqCst);
+    app.tear_down();
+    assert_eq!(app.start_again, None);
+}
+
+/// A start that ended because this copy was there, and whose window this copy never came to show, is made up for: the
+/// app is started again as this one ends. One whose window was shown is not.
+#[test]
+fn a_start_accepted_just_before_quitting_is_started_again() {
+    let (mut app, _rx) = test_app();
+    app.asked.fetch_add(1, SeqCst);
+    app.tear_down();
+    assert_eq!(app.start_again, Some(false));
+    let (mut app, _rx) = test_app();
+    app.asked.fetch_add(1, SeqCst);
+    app.answered += 1;
+    app.tear_down();
+    assert_eq!(app.start_again, None);
+}
+
+/// A window that could not be made again ends the loop, and the worker is stopped all the same: a running effect's
+/// colour is put back.
+#[test]
+fn a_failed_window_still_stops_the_worker() {
+    let (mut app, rx) = test_app();
+    app.failed = true;
+    app.loop_ended();
+    assert!(matches!(
+        rx.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+}
+
+/// Each loss of the icon has the whole grace period, also one just after the icon came: the wake set for the start finds
+/// time left and is set again.
+#[test]
+fn every_loss_of_the_icon_has_the_whole_grace_period() {
+    use mdshared_ui::tray::Presence;
+    let (mut app, _rx) = test_app();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    app.start_grace(start);
+    app.icon_seen(Presence::Shown, true, at(500));
+    app.icon_seen(Presence::Hidden, true, at(4800));
+    assert!(
+        !app.grace_over(at(5000), true, false),
+        "0.2 s after it went"
+    );
+    assert!(app.tray_grace, "and another wake is set");
+    app.icon_seen(Presence::Hidden, true, at(6000));
+    assert!(app.grace_over(at(9800), true, false), "still gone");
+    // One never taken shows the window at the end of the first; one that is there doesn't.
+    app.start_grace(at(20_000));
+    assert!(app.grace_over(at(25_000), true, false));
+    app.start_grace(at(30_000));
+    app.icon_seen(Presence::Shown, true, at(31_000));
+    assert!(!app.grace_over(at(35_000), true, true));
+    // A window on screen has no use for it.
+    app.icon_seen(Presence::Hidden, false, at(40_000));
+    assert!(app.grace_until.is_none());
+}
+
+/// The start at sign-in row follows the last click: an answer that was asked for before it changes nothing, whenever it
+/// comes, except that a failure is said.
+#[test]
+fn a_late_answer_does_not_undo_a_fresh_click() {
+    use crate::autostart::{Answer, State};
+    let (mut app, _rx) = test_app();
+    app.model.os = crate::os::Os::WINDOWS;
+    app.open_dialog(3);
+    let before = app.autostart_clicks;
+    app.apply_setting(dialog::AUTOSTART, &Value::Choice(1));
+    assert_eq!(app.model.autostart, State::Ours);
+    assert!(app.prefs.tray, "the icon goes on with it");
+    app.autostart_answer(
+        before,
+        Answer {
+            set: None,
+            state: State::Off,
+        },
+    );
+    assert_eq!(
+        app.model.autostart,
+        State::Ours,
+        "asked for before the click"
+    );
+    // The click's own answer counts, also when the system refused.
+    app.autostart_answer(
+        app.autostart_clicks,
+        Answer {
+            set: Some((true, Err("refused".into()))),
+            state: State::Disabled,
+        },
+    );
+    assert_eq!(app.model.autostart, State::Disabled);
+    assert!(app.fx.toasts.current().any(|(_, t)| t.text == "refused"));
+}
+
+/// The entry is asked for when Settings opens, and only where its row is.
+#[test]
+fn settings_asks_for_the_sign_in_entry_only_where_it_shows_it() {
+    use crate::autostart::State;
+    for (row, after) in [(true, State::Off), (false, State::Disabled)] {
+        let (mut app, _rx) = test_app();
+        app.model.os.autostart = row;
+        app.model.autostart = State::Disabled;
+        app.open_dialog(0);
+        assert_eq!(app.model.autostart, after);
+    }
+}
+
+/// A start asks for longer than the copy before it can take to quit: the worker's wait while playback is still to be
+/// unmuted, then the icon's thread, with a good second over for the rest.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_start_outwaits_the_longest_quit() {
+    let quit = crate::worker::STOP_MUTED + g6_osaudio::desktop::TRAY_STOP;
+    assert!(CLAIM_WAIT >= quit + Duration::from_millis(1500));
+}
+
+/// Windows: a start made while the first copy quits, which shows and publishes no window any more, waits for it and is
+/// then the first; one that never goes is given up on.
+#[cfg(windows)]
+#[test]
+fn a_start_waits_for_a_copy_that_quits() {
+    use mdshared_app::single_mutex::{Instance, acquire};
+    let id = format!("g6-gui-test-{}", std::process::id());
+    let Instance::First(first) = acquire(&id) else {
+        panic!("a name of this test's own");
+    };
+    assert!(claim_with(&id, Duration::from_millis(300)).is_none());
+    let quits = std::thread::spawn(move || {
+        // Longer than the worker's wait, its own bound on quitting.
+        std::thread::sleep(Duration::from_millis(1500));
+        drop(first);
+    });
+    assert!(claim_with(&id, CLAIM_WAIT).is_some());
+    quits.join().expect("quit");
+}
+
 /// Hidden into the tray, a window is not on screen and the meter stops polling, unless the Music effect follows the
 /// level; shown again, it is back on screen.
 #[test]
@@ -1167,29 +1378,214 @@ fn without_an_icon_the_window_never_hides() {
     assert!(super::tray::grace_shows(true, app.icon_shown()));
 }
 
-/// The macOS and Linux one-copy lock: a second claim on the same folder is refused while the first is held, and
-/// taken once it is let go.
+/// A folder of one test's own for the locks, and the id used in it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn lock_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("g6-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// A start as `run` makes it, with its locks in `dir` (the old versions' in `dir/data`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn start_in(
+    dir: &std::path::Path,
+    tray: bool,
+    args: &[&str],
+    wait: std::time::Duration,
+) -> Result<OneCopy, ()> {
+    let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+    claim_with(
+        || mdshared_app::single_local::acquire_in(dir, "g6-test"),
+        || match old_lock(&dir.join("data")) {
+            Ok(f) => Ok(Some(f)),
+            Err(None) => Err(()),
+            Err(Some(_)) => Ok(None),
+        },
+        tray,
+        &args,
+        wait,
+    )
+}
+
+/// macOS and Linux: a second start hands what it has to the first copy and ends, one with `--tray` says only that it
+/// is one in the background, and the lock is free again when the first copy is gone.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn the_instance_lock_admits_one_copy_at_a_time() {
-    let dir = std::env::temp_dir().join(format!("g6-gui-lock-test-{}", std::process::id()));
-    let first = instance_lock(&dir)
-        .expect("the first copy")
-        .expect("a lock");
-    assert!(instance_lock(&dir).is_err(), "a second copy is refused");
-    drop(first);
-    let again = instance_lock(&dir).expect("free again").expect("a lock");
-    drop(again);
+fn a_second_start_asks_the_first_for_its_window_and_ends() {
+    use std::time::Duration;
+    let dir = lock_dir("single");
+    let wait = Duration::from_secs(5);
+    let mut first = start_in(&dir, false, &[], wait).expect("runs");
+    let (woken, wakes) = std::sync::mpsc::channel();
+    let handovers = first
+        .guard
+        .as_mut()
+        .expect("a lock")
+        .listen(move || {
+            let _ = woken.send(());
+        })
+        .expect("listens");
+    assert!(
+        start_in(&dir, true, &["--x=1"], wait).is_err(),
+        "at sign-in"
+    );
+    assert!(wakes.recv_timeout(wait).is_ok());
+    assert_eq!(handovers.try_iter().last(), Some(vec![BACKGROUND.into()]));
+    assert!(start_in(&dir, false, &["--x=1"], wait).is_err());
+    assert!(wakes.recv_timeout(wait).is_ok(), "the first is asked");
+    assert_eq!(handovers.try_iter().last(), Some(vec!["--x=1".into()]));
+    first.let_go(true);
+    assert!(start_in(&dir, true, &[], wait).is_ok_and(|c| c.guard.is_some() && c._old.is_some()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A lock that can't be made (the data folder is a file) is not "another copy": the start runs, with the reason.
+/// A start made while the first copy is on its way out (it answers nobody any more) waits for its lock and runs, one in
+/// the background too.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn an_instance_lock_that_cannot_be_made_says_why() {
-    let file = std::env::temp_dir().join(format!("g6-gui-lock-file-{}", std::process::id()));
+fn a_start_while_the_first_copy_quits_runs_after_it() {
+    use std::time::Duration;
+    let wait = Duration::from_secs(5);
+    for tray in [false, true] {
+        let dir = lock_dir(if tray { "quitting-tray" } else { "quitting" });
+        let mut first = start_in(&dir, false, &[], wait).expect("runs");
+        // As `tear_down` does: the receiver goes first, the lock when the device worker is done.
+        drop(first.guard.as_mut().expect("a lock").listen(|| {}));
+        let quits = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            first.let_go(true);
+        });
+        assert!(start_in(&dir, tray, &[], wait).is_ok_and(|c| c.guard.is_some()));
+        quits.join().expect("quit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// What second starts handed over, at the window: one that isn't in the background shows it, and quitting takes the ones
+/// nobody came to: the app is started again for them, hidden if all were in the background.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn second_starts_are_answered_or_made_up_for() {
+    let app_with = |starts: &[&[&str]]| {
+        let (mut app, _) = test_app();
+        app.hidden = true;
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        for args in starts {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            tx.send(args).expect("room");
+            app.asked.fetch_add(1, SeqCst);
+        }
+        app.handovers = Some(rx);
+        (app, tx)
+    };
+    let (mut app, tx) = app_with(&[&[BACKGROUND]]);
+    app.second_starts();
+    assert!(app.hidden, "in the background: nothing shows");
+    tx.send(vec![]).expect("room");
+    app.asked.fetch_add(1, SeqCst);
+    app.second_starts();
+    assert!(!app.hidden);
+    app.tear_down();
+    assert_eq!(app.start_again, None, "all answered");
+    assert!(tx.send(vec![]).is_err(), "and refused from then on");
+    for (starts, again) in [
+        (&[&[BACKGROUND][..]][..], Some(true)),
+        (&[&[BACKGROUND][..], &[][..]][..], Some(false)),
+        (&[&["--activation-token=t"][..]][..], Some(false)),
+    ] {
+        let (mut app, _tx) = app_with(starts);
+        app.tear_down();
+        assert_eq!(app.start_again, again, "{starts:?}");
+        assert!(app.handovers.is_none() && app.device_idle);
+    }
+}
+
+/// Linux: a window that was let go had the focus taken with it, though winit doesn't say so, and a token that no window
+/// was made with is not kept for a later one.
+#[cfg(target_os = "linux")]
+#[test]
+fn nothing_of_a_window_let_go_is_kept_for_the_next() {
+    let (mut app, _rx) = test_app();
+    assert!(app.focused);
+    app.let_window_go();
+    assert!(!app.focused);
+    app.activation = Some("kwin-1".into());
+    app.window_shown();
+    assert_eq!(app.activation, None);
+}
+
+/// A first copy that never answers, or whose device worker never ended: the start gives up after its wait.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_start_gives_up_on_a_first_copy_that_does_not_answer() {
+    use std::time::Duration;
+    let dir = lock_dir("hung");
+    let first = start_in(&dir, false, &[], Duration::from_secs(5)).expect("runs");
+    // It never listens.
+    let asked = std::time::Instant::now();
+    assert!(start_in(&dir, false, &[], Duration::from_millis(600)).is_err());
+    let took = asked.elapsed();
+    assert!(took >= Duration::from_millis(600) && took < Duration::from_secs(4));
+    first.let_go(false);
+    assert!(
+        start_in(&dir, true, &[], Duration::ZERO).is_err(),
+        "a lock not let go stays with the process"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A copy of 0.7.0 holds only its lock file: a start beside it ends, and takes that file too once it is free, so an
+/// old copy started later ends.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_older_copy_and_this_one_do_not_run_side_by_side() {
+    use std::time::Duration;
+    let dir = lock_dir("older");
+    let wait = Duration::from_millis(200);
+    let old = old_lock(&dir.join("data")).expect("0.7.0 runs");
+    assert!(start_in(&dir, false, &[], wait).is_err());
+    assert!(start_in(&dir, true, &[], wait).is_err());
+    // One that quits just then is waited for.
+    let quits = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(old);
+    });
+    let _this = start_in(&dir, false, &[], Duration::from_secs(5)).expect("runs");
+    quits.join().expect("quit");
+    assert!(
+        matches!(old_lock(&dir.join("data")), Err(None)),
+        "0.7.0 would end"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Locks that can't be made (a file where their folder should be) are not "another copy": the start runs.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn locks_that_cannot_be_made_let_the_start_run() {
+    let file = std::env::temp_dir().join(format!("g6-single-file-{}", std::process::id()));
     std::fs::write(&file, b"").expect("a file");
-    let got = instance_lock(&file);
+    let got = start_in(&file, false, &[], std::time::Duration::ZERO);
+    assert!(matches!(old_lock(&file), Err(Some(why)) if !why.is_empty()));
     let _ = std::fs::remove_file(&file);
-    assert!(matches!(&got, Ok(Err(why)) if !why.is_empty()), "{got:?}");
+    assert!(got.is_ok_and(|c| c.guard.is_none() && c._old.is_none()));
+}
+
+/// Linux: the launcher's activation token comes out of what a second start hands over; anything else is left.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_starts_activation_token_is_read() {
+    let read = |a: &[&str]| activation_token(&a.iter().map(Into::into).collect::<Vec<_>>());
+    assert_eq!(read(&["--activation-token=kwin-1"]), Some("kwin-1".into()));
+    for none in [
+        &[][..],
+        &["--activation-token="],
+        &["--activation-token=a\nb"],
+        &["kwin-1"],
+    ] {
+        assert_eq!(read(none), None, "{none:?}");
+    }
 }
 
 // ---- the colour picker's writes ----

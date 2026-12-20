@@ -120,7 +120,8 @@ To have it as "g6":  sudo ln -s /Applications/mdmix.app/Contents/MacOS/g6 /usr/l
 Both talk to a Sound BlasterX G6 over USB HID, and set the Mac's own sound settings of the G6 (volume, mute, input,
 format, default device) through Core Audio. macOS shows no monitoring controls of the G6 and has no speaker setup
 for it, so those settings are Windows only. mdmix keeps its settings in ~/Library/Application Support/g6-gui.
-Remove it by deleting mdmix.app (and that folder).
+To remove it, turn off "Open at login" in Settings > macOS first, then delete mdmix.app (and that folder). If the app is
+gone already, delete ~/Library/LaunchAgents/io.github.kaan88.mdmix.plist, or macOS keeps trying to open it at login.
 Third-party crates and their licences: THIRD-PARTY-LICENSES.txt.
 EOF
 

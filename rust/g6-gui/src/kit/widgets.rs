@@ -5,7 +5,7 @@
 //! since it knows whether Tab reaches the control.
 //!
 //! Deliberately not here: any drawing of a control's pixels. What the toolkit has no widget for lives in a module
-//! of its own ([`super::bipolar`], `crate::dial`, `crate::pages::speakers`).
+//! of its own (`crate::dial`, `crate::pages::speakers`).
 
 use mdshared_ui::controls::button::{self, Kind};
 use mdshared_ui::controls::display::{self, Axis, Badge};
@@ -167,7 +167,7 @@ pub fn slide(
 ) {
     let id = env.id_of(hit);
     let Some(frac) = frac else {
-        super::bipolar::track(p, pal, r, &unit_slider(0.0, kind.vertical));
+        slider::draw_track(p, pal, r, &unit_slider(0.0, kind.vertical));
         return;
     };
     let s = unit_slider(frac, kind.vertical);
@@ -179,8 +179,12 @@ pub fn slide(
         buffered: None,
     };
     if kind.bipolar {
-        let (x, y) = super::bipolar::draw_animated(p, pal, env.anim, id, r, &s, look);
+        slider::draw_bipolar_animated(p, pal, env.anim, id, r, &s, look);
         if faint_ring(env, pal, hit) {
+            // Round the thumb where it was just drawn: on its way while it glides, as the toolkit keeps it by this name.
+            let mut drawn = s;
+            drawn.set(env.anim.get(id.with("at")).unwrap_or(s.fraction()));
+            let (x, y) = drawn.thumb_center(r);
             p.ring(x, y, slider::THUMB / 2.0 + 2.5, 1.5, env.pal.accent, 1.0);
         }
     } else {
@@ -463,6 +467,48 @@ mod tests {
         let bare = drawn(|p, env| slide(p, env, &DARK, R, None, SliderKind::FLAT, inert));
         assert!(!has_accent(bare.clone()));
         assert_ne!(bare, reference(|_| {}), "the track is there");
+    }
+
+    /// A centre-filled slider on a dimmed card: its ring is in the full accent and round the thumb, at rest and while the
+    /// thumb glides to a new value.
+    #[test]
+    fn the_ring_of_a_dimmed_centre_filled_slider_goes_with_the_thumb() {
+        use mdshared_ui::anim::{Clock, ManualClock};
+        let m = Sample::Busy.model();
+        let s = Setting::Balance(0);
+        let dim = dimmed(&DARK, DARK.popup);
+        let (mut anim, clock) = (Animator::new(), ManualClock::new());
+        let mut frame = |frac: f32, ms: u64| {
+            clock.advance_ms(ms);
+            anim.begin_frame(clock.now());
+            let mut env = Env::new(DARK, &m, None, None, &mut anim);
+            env.focus = Some(crate::kit::Focus::Slide(s));
+            let (mut bmp, mut gfx) = (Bitmap::new(260, 48), Gfx::new());
+            {
+                let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+                p.fill(Rect::new(0.0, 0.0, 260.0, 48.0), DARK.page);
+                let kind = SliderKind::FLAT.bipolar();
+                slide(&mut p, &mut env, &dim, R, Some(frac), kind, Hit::Slide(s));
+            }
+            anim.end_frame();
+            // The middle of the pixels in a colour: the thumb's fill, and the ring's full accent.
+            let middle = |c: Rgb| {
+                let xs: Vec<usize> = (0..260 * 48)
+                    .filter(|i| bmp.pixels[i * 4..i * 4 + 3] == [c[2], c[1], c[0]])
+                    .map(|i| i % 260)
+                    .collect();
+                let (a, b) = (xs.iter().min(), xs.iter().max());
+                (*a.expect("drawn") + *b.expect("drawn")) as f32 / 2.0
+            };
+            let (thumb, ring) = (middle(dim.popup), middle(DARK.accent));
+            assert!((thumb - ring).abs() <= 1.0, "{thumb} and {ring}");
+            thumb
+        };
+        let from = frame(0.2, 0);
+        frame(0.9, 16);
+        let on_its_way = frame(0.9, 40);
+        let to = (0..30).map(|_| frame(0.9, 40)).last().unwrap();
+        assert!(from + 5.0 < on_its_way && on_its_way + 5.0 < to);
     }
 
     #[test]

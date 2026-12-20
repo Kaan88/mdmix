@@ -516,6 +516,15 @@ shows rest only. Reduced motion was not tried live.
   switches and chosen segments slide, its list's hover fills fade) inside the app's own open/close fade; at rest, and
   under `Policy::Never`, it draws exactly what `Form::draw` draws (`dialog.rs` holds the two pixel for pixel). The
   dialog still fades as one picture: the form draws its own dimming, so the dimming cannot be separated from the card.
+- **Frosted lists (2026-12-20):** a dropdown's open list takes the toolkit's `menu::Glass` while a backdrop is in effect
+  (`App::frosted`: Mica or Acrylic chosen, the system shows it, the window has the focus), decided as it opens
+  (`fx::choices`). The page under it is blurred once, at the list's first draw, and again only after a device read
+  (`Menu::under_changed`), not per frame. The toolkit lays the highlight on thinner over glass, so `fx::list_pal` gives
+  it a stronger colour: the row under the pointer stands out as in the plain list, by its fill alone; the keyboard's row
+  also gets the toolkit's line where the fill would not show. Still plain: a choice list inside the Settings dialog (the
+  toolkit's `settings::pages::Form` keeps its menu to itself and takes no look for it; every choice there is drawn as
+  segments today) and the colour picker's card (the toolkit has no frosted card for a `flyout`). `--shot --menu` follows
+  `--backdrop`.
 - **Scrolling:** wheel and keys move a `SmoothScroll` target and the page glides on a spring. There is no thumb drag in
   the window yet; when there is, it uses `jump_to`.
 - **Reduced motion:** `platform::motion_reduced()` (on Windows, Settings, Accessibility, Visual effects, "Animation
