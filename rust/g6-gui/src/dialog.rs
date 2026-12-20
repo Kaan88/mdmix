@@ -630,7 +630,7 @@ mod tests {
         let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
         let mut gfx = Gfx::new();
         let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
-        let mut f = form_at(&Prefs::default(), model, 1);
+        let mut f = form_at(&Prefs::default(), model, 1, crate::update::UNCHECKED);
         f.draw(&mut p, &pal, Rect::new(0.0, 0.0, size.0, size.1), false);
         if facts {
             paint_facts(&mut p, &pal, &f);

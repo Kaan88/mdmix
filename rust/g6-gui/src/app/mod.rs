@@ -40,7 +40,7 @@ use mdshared_ui::window;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{ResizeDirection, Window, WindowId};
 
@@ -494,7 +494,7 @@ struct App {
     #[cfg(test)]
     cached_out: Option<Cached>,
     /// Where a test sound's thread says it is done (`None` in the tests: no sound is ever played there).
-    jobs: Option<winit::event_loop::EventLoopProxy<UserEvent>>,
+    jobs: Option<EventLoopProxy<UserEvent>>,
     /// A test sound is playing: another waits for it.
     sounding: bool,
     /// A profile's file chooser is open: for which button, and since when.

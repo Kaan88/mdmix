@@ -531,7 +531,8 @@ fn the_frame_draws_the_device_facts_over_their_disabled_rows() {
         let size = (900.0, 700.0);
         let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
         let mut gfx = Gfx::new();
-        let mut form = crate::dialog::form_at(&Prefs::default(), &model, 1);
+        let mut form =
+            crate::dialog::form_at(&Prefs::default(), &model, 1, crate::update::UNCHECKED);
         let meters = Meters::none();
         let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
         let input = FrameIn {
