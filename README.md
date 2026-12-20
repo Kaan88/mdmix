@@ -81,7 +81,7 @@ Releases, with a Windows installer and zip, a macOS DMG, and a Linux AppImage an
 from [rustup.rs](https://rustup.rs)); the code is in [`rust/`](rust/).
 
 **Updates.** Settings → Updates shows the app version and the last check's result. mdmix checks shortly after launch
-and about daily while it runs, including in the tray. Turn off **Check for updates** to check by hand only.
+and about daily while it runs, including in the tray. Turn off **Check automatically** to check by hand only.
 When an update is available, choose **Update**, **Later**, or open the release notes. An update restarts mdmix in
 the same visible or hidden state. Copies that need a manual update offer the download page.
 
@@ -91,8 +91,9 @@ the same visible or hidden state. Copies that need a manual update offer the dow
 powershell -File tools/release.ps1   # builds, then writes dist/mdmix-<version>-windows-x64.zip
 ```
 
-The zip holds `g6.exe` (the command line) and `g6-gui.exe` (the window). Nothing is installed. If Inno Setup 6 is
-installed, the script also writes `dist/mdmix-<version>-windows-x64-setup.exe`. That installer installs for the current
+The zip holds `g6.exe` (the command line) and `g6-gui.exe` (the window). Nothing is installed. The script needs
+Inno Setup 6 to also write `dist/mdmix-<version>-windows-x64-setup.exe`. Pass `-NoSetup` to build just the zip
+without Inno Setup. The installer installs for the current
 user, without admin rights, into `%LOCALAPPDATA%\Programs\mdmix`. It adds a Start menu entry. A desktop shortcut,
 "Start mdmix with Windows (in the tray)" and `g6` on PATH are offered, all off by default. The installer removes only
 a PATH entry it added itself. One limit: on an upgrade from 0.6.0 or earlier with the PATH option ticked, an entry

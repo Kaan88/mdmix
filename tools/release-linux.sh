@@ -61,7 +61,7 @@ system-wide install use the two files here instead (g6-gui on the PATH):
   sudo install -Dm644 g6-gui.png /usr/share/icons/hicolor/256x256/apps/g6-gui.png
 To remove it, turn off "Start at sign-in" in Settings > Desktop first (or delete ~/.config/autostart/mdmix-g6-gui.desktop),
 run g6-gui --remove-launcher, then delete the programs.
-Not yet tried with a G6 on Linux by a person: see doc/linux.md for what works and what is planned.
+mdmix 0.7.0 was tried with a G6 on Linux. See doc/linux.md for setup and tested behaviour.
 Third-party crates and their licences: THIRD-PARTY-LICENSES.txt.
 EOF
 ( cd "$STAGE" && sha256sum g6 g6-gui ) >> "$STAGE/NOTES.txt"

@@ -75,13 +75,41 @@ def manifest(out, version, base, assets):
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def check_assets(out, version):
+    prefix = f"mdmix-{version}"
+    expected = {
+        f"{prefix}-windows-x64-setup.exe",
+        f"{prefix}-windows-x64.zip",
+        "g6-gui.exe",
+        "g6.exe",
+        f"{prefix}-macos.dmg",
+        f"{prefix}-macos-universal.zip",
+        f"{prefix}-linux-x64.tar.gz",
+        f"{prefix}-linux-x86_64.AppImage",
+        "50-soundblaster-x-g6.rules",
+        "INSTALL-udev.txt",
+        "mdmix-update.txt",
+        "mdmix-update-macos.txt",
+        "SHA256SUMS.txt",
+    }
+    entries = list(out.iterdir())
+    files = {path.name for path in entries if path.is_file() and not path.is_symlink()}
+    missing = expected - files
+    unexpected = {path.name for path in entries} - expected
+    if missing or unexpected:
+        raise ValueError(f"release assets: missing {sorted(missing)}, unexpected {sorted(unexpected)}")
+    print(f"verified all {len(expected)} release assets")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path, nargs="?", help="directory with the update payloads")
     parser.add_argument("--tag", help="require this release tag to match the workspace version")
     parser.add_argument("--download-base", help="HTTPS directory with the payloads, for testing")
-    parser.add_argument("--check", action="store_true", help="verify already generated manifests")
-    parser.add_argument("--preflight", action="store_true", help="validate the version and any tagged release notes")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="verify already generated manifests")
+    mode.add_argument("--check-assets", action="store_true", help="verify the complete release file list")
+    mode.add_argument("--preflight", action="store_true", help="validate the version and any tagged release notes")
     args = parser.parse_args()
 
     try:
@@ -100,7 +128,10 @@ def main():
             print(f"release version {version} verified")
             return
         if args.out is None:
-            parser.error("out is required when writing or checking manifests")
+            parser.error("out is required when writing or checking release files")
+        if args.check_assets:
+            check_assets(args.out, version)
+            return
         base = (args.download_base or f"{RELEASES}/download/{tag}").rstrip("/")
         url = urlsplit(base)
         if (url.scheme != "https" or not url.hostname or url.username is not None

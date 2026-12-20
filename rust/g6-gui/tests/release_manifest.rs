@@ -54,6 +54,34 @@ fn generated_manifests_describe_the_release_payloads() {
     // Changing only the companion must invalidate the generated manifest, too.
     fs::write(out.join("g6.exe"), b"z6.exe").unwrap();
     assert!(!generate().arg("--check").output().unwrap().status.success());
+
+    for name in [
+        format!("mdmix-{VERSION}-windows-x64-setup.exe"),
+        format!("mdmix-{VERSION}-windows-x64.zip"),
+        format!("mdmix-{VERSION}-macos.dmg"),
+        format!("mdmix-{VERSION}-linux-x64.tar.gz"),
+        "50-soundblaster-x-g6.rules".into(),
+        "INSTALL-udev.txt".into(),
+        "SHA256SUMS.txt".into(),
+    ] {
+        fs::write(out.join(name), b"fixture").unwrap();
+    }
+    let check_assets = || generate().arg("--check-assets").output().unwrap();
+    let complete = check_assets();
+    assert!(
+        complete.status.success(),
+        "{}",
+        String::from_utf8_lossy(&complete.stderr)
+    );
+    fs::write(out.join("extra.txt"), []).unwrap();
+    let extra = check_assets();
+    assert!(!extra.status.success());
+    assert!(String::from_utf8_lossy(&extra.stderr).contains("extra.txt"));
+    fs::remove_file(out.join("extra.txt")).unwrap();
+    fs::remove_file(out.join("INSTALL-udev.txt")).unwrap();
+    let missing = check_assets();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("INSTALL-udev.txt"));
 }
 
 fn check_release(dir: &Path) {

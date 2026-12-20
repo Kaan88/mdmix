@@ -63,7 +63,7 @@ g6-gui.exe  control panel. It opens no console window, so its text output (--hel
 Both talk to a Sound BlasterX G6 over USB HID. The zip installs nothing; delete the folder to remove them
 (mdmix-$ver-windows-x64-setup.exe is the installer). The C runtime
 is linked in, so no Visual C++ Redistributable is needed.
-g6-gui keeps its settings in %LOCALAPPDATA%\g6-gui. The exe has no icon or version resource yet.
+g6-gui keeps its settings in %LOCALAPPDATA%\g6-gui.
 Not signed: Windows SmartScreen may warn on first run.
 The GUI has not been tried against a real G6 in this build; see doc/gui-plan.md.
 Third-party crates and their licences: THIRD-PARTY-LICENSES.txt.

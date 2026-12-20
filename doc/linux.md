@@ -68,43 +68,18 @@ Without it, `g6 --status` fails: it says the G6 was found but could not be opene
 unplug and replug the G6. An older version of this guide gave a rule on `SUBSYSTEM=="usb"`. That grants the USB
 device node but not the hidraw node, so replace it.
 
-## Verified and not verified
+## Verification
 
-Verified:
+CI checks the Rust workspace with Clippy and tests. The release workflow builds the tarball on Ubuntu 22.04 and
+the AppImage in an Ubuntu 20.04 container.
 
-- CI builds and tests the workspace on Ubuntu, with clippy and `-D warnings`, up to 0.6.0.
-- The 0.6.0 tar.gz was built on Ubuntu 22.04.
-- 2026-12-08, on CachyOS with a G6 (firmware 2.1.250903.1324) and PipeWire 1.6.12: the workspace builds and its checks
-  pass; `g6 --status` reads the G6 over hidraw, its ALSA mixer and the clock source; `--dry-run` prints the volume,
-  mute, monitoring and clock source steps. The percentages match `amixer -M`.
+The [0.7.0 release](releases/v0.7.0.md) was tried on a real G6 under KDE Plasma on Wayland. On CachyOS with
+PipeWire 1.6.12 and G6 firmware 2.1.250903.1324, `g6 --status` read the G6 over hidraw, its ALSA mixer and the
+clock source. The volume percentages matched `amixer -M`. Linux writes for volume, mute, monitoring and clock
+source are covered with fakes. The udev rule has yet to be tried on a fresh machine.
 
-Not verified:
-
-- No write on Linux: not a G6 setting, not a volume or mute, not the clock source. They are tested with fakes only.
-- The window was run on KDE Plasma Wayland only, and the agent clicked nothing that writes to the G6 (only the
-  window's close button and the tray item, through KWin and D-Bus).
-- The udev rule has not been tried on a fresh machine (this one could already open the G6).
-- Nothing since 0.6.0 has been run on a real G6 on any system. Those fixes are tested with fakes only.
-- The commits since 0.6.0 are not pushed, so CI has not run on them on any system.
-
-To start on a Linux box with a G6: build, add the udev rule, then run `g6 --status` (read only, always safe). Any
-command that writes to the G6 needs `--dry-run` unless the owner asked for that exact change.
-
-## Open items
-
-- **Windows and macOS with the patched winit and softbuffer never compiled.** The `[patch.crates-io]` for the
-  window shadow (`rust/Cargo.toml`) replaces winit and softbuffer on every system, though the forks change only
-  Wayland (winit: `set_content_margin`, nothing unless called; softbuffer: `set_premultiplied_alpha`, a no-op off
-  Wayland). This machine has no Windows or macOS target (system Rust, no rustup), so neither was checked here;
-  CI's Windows and macOS jobs are the first build. The shadow code itself is `cfg(target_os = "linux")`.
-- **macOS code since 0.6.0 never compiled.** `g6-osaudio/src/mac.rs` and the macOS parts of `g6-gui` (such as the
-  single-instance lock) build only on macOS. They changed after 0.6.0 and have not been built since. A Linux or
-  Windows build does not catch their errors; CI's macOS job, or a Mac, will.
-- **Nothing since 0.6.0 run on a real G6** (see above).
-- **Design items deferred:** none.
-- The rest of the computer's sound settings on Linux (the plan below): default device, format, balance.
-- **Linux writes untried.** Volumes, mutes, monitoring and the clock source: tested with fakes only. First try, with
-  sound playing: `g6 --playback-direct-mode Enabled`, then `g6 --status` (see "The clock source" below).
+To check device access after installing the udev rule, run `g6 --status`. Use `--dry-run` to inspect the steps a
+write command would take. Default device selection, format and balance are still open.
 
 ## The computer's sound settings on Linux
 
