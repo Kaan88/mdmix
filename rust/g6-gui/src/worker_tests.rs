@@ -1862,6 +1862,7 @@ fn stopping_says_whether_the_thread_is_done() {
         done: Some(done),
         leaving: Arc::default(),
         mute_switches: Arc::default(),
+        notifications: Arc::default(),
         owed: Arc::default(),
         ended: true,
     };
@@ -1928,6 +1929,7 @@ fn a_dropped_worker_is_waited_for() {
         done: Some(done),
         leaving: Arc::default(),
         mute_switches: Arc::default(),
+        notifications: Arc::default(),
         owed: Arc::new(AtomicBool::new(true)),
         ended: true,
     };
