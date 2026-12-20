@@ -81,6 +81,7 @@ pub struct Installation {
     session: Guarded,
     app: updater::App,
     target: PathBuf,
+    leftovers: leftovers::Leftovers,
     #[cfg(windows)]
     companion: Option<PathBuf>,
 }
@@ -111,21 +112,28 @@ impl Installation {
             uninstall_key: windows::uninstall_key(&files.app),
             ..app
         };
-        Self::from_files(app, files, target).map_err(|_| CHANGED)
+        let note = crate::prefs::Prefs::path().map(|path| path.with_file_name("update-files.txt"));
+        Self::from_files(app, files, target, note).map_err(|_| CHANGED)
     }
 
     fn from_files(
         app: updater::App,
         files: updater::Files,
         target: PathBuf,
+        note: Option<PathBuf>,
     ) -> Result<Self, InstallError> {
         #[cfg(windows)]
         let companion = files.engine.clone();
+        let targets = std::iter::once(files.app.clone())
+            .chain(files.engine.iter().cloned())
+            .chain(files.extras.iter().cloned())
+            .collect();
         let session = Guarded::new(app, files)?;
         Ok(Self {
             session,
             app,
             target,
+            leftovers: leftovers::Leftovers::new(note, targets),
             #[cfg(windows)]
             companion,
         })
@@ -136,16 +144,38 @@ impl Installation {
     }
 
     pub fn maintain(&self) {
-        self.session.clean_up();
+        if let Err(error) = self.leftovers.maintain() {
+            crate::log::append(&format!("update cleanup: {error}"));
+        }
         updater::record_version(&self.app, &self.app.current_version());
         // No companion recovery here: only Update may download or replace an executable.
     }
 
     pub fn swap(&self, payload: Payload) -> Result<(), InstallError> {
+        self.leftovers.check()?;
+        let note_error = |error| {
+            crate::log::append(&format!("could not record update files: {error}"));
+            InstallError::Failed(UPDATE_RECORD.into())
+        };
+        // Fingerprint the current CLI before its reservation denies access to new readers.
+        #[cfg(windows)]
+        drop(self.reserve()?);
+        let snapshot = self.leftovers.snapshot().map_err(note_error)?;
         #[cfg(windows)]
         let _held = self.reserve()?;
+        self.leftovers.check()?;
+        self.leftovers.record(snapshot).map_err(note_error)?;
+        self.leftovers.clear_for_swap()?;
         let files = std::cell::RefCell::new(payload.files);
         self.session.install(&payload.offer, &|url, _, _| {
+            if url == payload.offer.app.url {
+                self.leftovers
+                    .require_clear()
+                    .map_err(|error| match error {
+                        InstallError::Failed(reason) => reason,
+                        other => other.to_string(),
+                    })?;
+            }
             let mut files = files.borrow_mut();
             let index = files
                 .iter()
@@ -171,6 +201,7 @@ impl Installation {
     }
 
     pub fn before_download(&self) -> Result<(), InstallError> {
+        self.leftovers.check()?;
         #[cfg(windows)]
         drop(self.reserve()?);
         Ok(())
@@ -196,6 +227,8 @@ pub const DRAIN_FINISHED: &str =
 pub const CLI_PLACEHOLDER: &str = "Use a local, extracted copy of g6.exe before updating mdmix.";
 pub const CHANGED: &str = "This installation changed. Close and reopen mdmix to update.";
 pub const CLI_LOCKED: &str = "Close any running g6 command and try again.";
+const FOREIGN_FILE: &str = "A file from another copy is beside mdmix (its name ends in .old, .new, .zip or .unzip). Move it away, then try again.";
+const UPDATE_RECORD: &str = "Could not save the update record in your settings folder. Check that the folder is writable, then try again.";
 
 fn unavailable(platform: Option<Platform>, blocker: Option<Blocker>, image: bool) -> &'static str {
     match platform {
@@ -229,6 +262,8 @@ pub fn install_error(error: &InstallError) -> &'static str {
         InstallError::InstallationChanged => CHANGED,
         InstallError::Failed(why) if why == CLI_LOCKED => CLI_LOCKED,
         InstallError::Failed(why) if why == CLI_PLACEHOLDER => CLI_PLACEHOLDER,
+        InstallError::Failed(why) if why == FOREIGN_FILE => FOREIGN_FILE,
+        InstallError::Failed(why) if why == UPDATE_RECORD => UPDATE_RECORD,
         InstallError::Failed(why)
             if why.to_ascii_lowercase().contains("hash")
                 || why.contains("SHA-256")
@@ -450,6 +485,7 @@ impl State {
     }
 }
 
+mod leftovers;
 #[cfg(test)]
 mod tests;
 pub mod view;

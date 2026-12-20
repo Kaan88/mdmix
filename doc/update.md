@@ -108,6 +108,17 @@ GitHub's release description. The pinned parser at `6aef65ec` is identical to th
 
 mdmix captures a single `updater::Guarded` session on launch and keeps it through the download.
 Startup cleanup and installed-version recording run only for an eligible primary GUI instance.
+Before replacing files, mdmix saves an update record in its settings folder. Startup checks
+the record and the identity and contents of each retired copy before removing it. A copy
+still in use is kept for a later try. mdmix keeps the retired copy if the installed path
+is missing.
+
+If an unrecognized file or directory with an updater suffix is beside mdmix, Update asks
+you to move it away. This includes a Finder-created `mdmix.app.zip` and files left by an
+interrupted update that mdmix cannot identify. Leave the installed files in place.
+The same checks run again before installation. If mdmix cannot save the update record,
+it leaves the current installation in place.
+
 Companion recovery is left to an explicit Update. A busy installation can be retried after the
 other copy finishes. For a changed installation, ask the user to reopen the app. On Linux
 `installed_files` uses the toolkit's runtime check, which includes resolving `AppRun` to the
@@ -151,11 +162,13 @@ macOS updater also checks the bundle ID and the ad-hoc code signature. That seal
 verifies bundle integrity and provides no publisher identity, Developer ID or notarization.
 
 The guarded paths lock and recheck installation identity. The macOS bundle identity check is
-included in the toolkit pinned at `1641f1e3`. Windows rolls back earlier swaps on a
+included in the toolkit pinned at `1641f1e3`. Windows tries to roll back earlier swaps on a
 reported companion failure, but the two executables are replaced individually. An interruption
 between replacements can leave a mixed pair. The updater swaps macOS bundles and Linux images as
 units where the filesystem supports exchange. mdmix requires exchange on macOS. Linux follows
-the toolkit's AppImage replacement rules. These checks assume the local account is trusted.
+the toolkit's AppImage replacement rules. The updater checks the folder before handing off
+to the toolkit, whose final filesystem operations still use names. Avoid changing files in
+the installation folder while an update is being installed.
 
 ## Local verification
 

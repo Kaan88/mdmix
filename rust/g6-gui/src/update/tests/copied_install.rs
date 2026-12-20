@@ -50,7 +50,13 @@ fn a_running_copy_updates_both_executables() {
             assert!(app.engine.is_none());
             let files = updater::installed_files(&app).unwrap();
             assert!(files.engine.is_none());
-            let installation = Installation::from_files(app, files, exe.clone()).unwrap();
+            let installation = Installation::from_files(
+                app,
+                files,
+                exe.clone(),
+                Some(dir.join("update-files.txt")),
+            )
+            .unwrap();
             let mut bytes = fs::read(&exe).unwrap();
             bytes.extend_from_slice(MARKER);
             let manifest = format!(
@@ -151,7 +157,13 @@ fn copied_install(dir: &Path) {
     );
     assert_eq!(files.app, target);
     assert_eq!(files.engine.as_ref(), Some(&companion));
-    let installation = Installation::from_files(app, files, target.clone()).unwrap();
+    let installation = Installation::from_files(
+        app,
+        files,
+        target.clone(),
+        Some(dir.join("update-files.txt")),
+    )
+    .unwrap();
     let payload = fs::read(&target).unwrap();
     let mut newer = payload.clone();
     newer.extend_from_slice(MARKER);
@@ -191,6 +203,31 @@ fn copied_install(dir: &Path) {
 
     installation.before_download().unwrap();
     let verified = Payload::download(update.clone(), &fetch).unwrap();
+    let foreign = dir.join("g6-gui.exe.new");
+    fs::write(&foreign, b"personal file").unwrap();
+    assert!(matches!(
+        installation.swap(verified),
+        Err(InstallError::Failed(ref why)) if why == super::super::FOREIGN_FILE
+    ));
+    assert_eq!(fs::read(&foreign).unwrap(), b"personal file");
+    assert_eq!(fs::read(&target).unwrap(), payload);
+    assert_eq!(fs::read(&companion).unwrap(), payload);
+    fs::remove_file(foreign).unwrap();
+
+    let temporary_note = dir.join(format!("update-files.{}.tmp", std::process::id()));
+    fs::write(&temporary_note, b"personal note").unwrap();
+    let verified = Payload::download(update.clone(), &fetch).unwrap();
+    assert!(matches!(
+        installation.swap(verified),
+        Err(InstallError::Failed(ref why)) if why == super::super::UPDATE_RECORD
+    ));
+    assert_eq!(fs::read(&temporary_note).unwrap(), b"personal note");
+    assert_eq!(fs::read(&target).unwrap(), payload);
+    assert_eq!(fs::read(&companion).unwrap(), payload);
+    fs::remove_file(temporary_note).unwrap();
+
+    installation.before_download().unwrap();
+    let verified = Payload::download(update.clone(), &fetch).unwrap();
     let mut locked = child(&companion, "companion")
         .stdin(Stdio::piped())
         .spawn()
@@ -216,6 +253,31 @@ fn copied_install(dir: &Path) {
         Err(InstallError::InstallationChanged)
     ));
     fs::write(&companion, &payload).unwrap();
+
+    // Simulate a CLI retired by the previous swap. Denying delete on its handle
+    // is enough to exercise the Windows failure without a timed child process.
+    use std::os::windows::fs::OpenOptionsExt;
+    let retired = dir.join("g6.exe.old");
+    let note = installation.leftovers.snapshot().unwrap();
+    installation.leftovers.record(note).unwrap();
+    fs::rename(&companion, &retired).unwrap();
+    fs::write(&companion, &payload).unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1 | 2) // FILE_SHARE_READ | FILE_SHARE_WRITE
+        .open(&retired)
+        .unwrap();
+    let verified = Payload::download(update.clone(), &fetch).unwrap();
+    assert!(matches!(
+        installation.swap(verified),
+        Err(InstallError::Failed(ref why)) if why == CLI_LOCKED
+    ));
+    assert_eq!(fs::read(&target).unwrap(), payload);
+    assert_eq!(fs::read(&companion).unwrap(), payload);
+    assert_eq!(fs::read(&retired).unwrap(), payload);
+    assert!(!dir.join("g6-gui.exe.old").exists());
+    drop(held);
+
     installation
         .swap(Payload::download(update, &fetch).unwrap())
         .unwrap();
