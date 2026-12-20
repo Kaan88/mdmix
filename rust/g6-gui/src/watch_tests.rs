@@ -253,8 +253,12 @@ fn grouped_output_checks_retry_silence_and_refresh_without_querying_every_write(
                     } else {
                         Setting::EqBand(i)
                     },
-                    val: Val::Int(10),
-                    target: Target::Hid(Action::Eq(true)),
+                    val: if i == 3 { Val::On(true) } else { Val::Int(10) },
+                    target: Target::Hid(if i == 3 {
+                        Action::ModeSwitch(g6_proto::model::ModeSwitch::ScoutMode, true)
+                    } else {
+                        Action::Eq(true)
+                    }),
                     on: (i != 3 || crate::desk::per_output(Setting::ScoutMode)).then_some(Speakers),
                 })
                 .collect(),

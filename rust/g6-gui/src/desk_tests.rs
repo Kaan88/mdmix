@@ -2861,6 +2861,71 @@ fn undo_after_a_switch_uses_the_new_outputs_value_before_the_edit() {
 }
 
 #[test]
+fn an_edit_after_switching_cannot_undo_to_an_unanswered_outputs_band() {
+    let mut rig = on_speakers();
+    let band = Setting::EqBand(0);
+    band.put(Val::Int(0), &mut rig.m);
+    let mut incoming = rig.m.status.clone();
+    incoming.output = Some("Headphones".into());
+    incoming.eq_bands_db = None;
+    rig.desk
+        .reconcile(&mut rig.m, plain_read(incoming.clone(), vec![]), rig.t);
+    assert_eq!(band.current(&rig.m), Some(Val::Int(0)));
+    let edit = Val::Int(20);
+    assert!(rig.act(band, edit, Phase::Click).is_some());
+    let mut bands = [None; 10];
+    bands[0] = Some(2.0);
+    incoming.eq_bands_db = Some(bands);
+    let toast = rig
+        .desk
+        .reconcile(
+            &mut rig.m,
+            plain_read(
+                incoming,
+                vec![WriteOutcome {
+                    setting: band,
+                    val: edit,
+                    result: Ok(()),
+                    follow_up: None,
+                    recheck: false,
+                }],
+            ),
+            rig.t,
+        )
+        .unwrap();
+    assert!(rig.desk.undo.is_none());
+    assert!(!toast.text.contains("Ctrl+Z"));
+}
+
+#[test]
+fn confirmed_edits_still_offer_undo_after_a_profile_and_in_direct_mode() {
+    let mut rig = Rig::new();
+    let band = Setting::EqBand(0);
+    let writes = rig
+        .desk
+        .load_profile(&rig.m, "EQ", &[(band, Val::Int(30))])
+        .unwrap();
+    rig.run(writes);
+    for (before, after) in [(30, 40), (40, 50)] {
+        rig.click(band, Val::Int(after));
+        assert_eq!(rig.desk.undo.unwrap().before, Val::Int(before));
+        assert!(rig.toast.as_ref().unwrap().contains("Ctrl+Z"));
+    }
+    rig.click(Setting::DirectMode, Val::On(true));
+    assert!(rig.m.direct());
+    let volume = Setting::MasterVolume;
+    let before = volume.current(&rig.m).unwrap();
+    rig.click(volume, Val::Int(48));
+    assert_eq!(rig.desk.undo.unwrap().before, before);
+    assert!(rig.toast.as_ref().unwrap().contains("Ctrl+Z"));
+    // The mixer accepted the request, but rounded it back to the same level.
+    rig.dev.quantize = Some(Val::Int(48));
+    rig.click(volume, Val::Int(49));
+    assert!(rig.desk.undo.is_none());
+    assert!(!rig.toast.as_ref().unwrap().contains("Ctrl+Z"));
+}
+
+#[test]
 fn a_new_pending_edit_copies_the_previous_value_only_on_the_same_output() {
     let mut rig = on_speakers();
     let band = Setting::EqBand(0);
@@ -2916,7 +2981,7 @@ fn smart_mode_and_endpoint_defaults_offer_no_undo() {
         } else {
             Val::On(true)
         };
-        desk.remember(
+        let toast = desk.confirmed_toast(
             s,
             Pending {
                 val: after,
@@ -2928,9 +2993,10 @@ fn smart_mode_and_endpoint_defaults_offer_no_undo() {
                 batch: false,
             },
             after,
+            false,
         );
         assert!(desk.undo.is_none(), "{s:?}");
-        assert!(!confirmation(s, after, false, false).contains("Ctrl+Z"));
+        assert!(!toast.text.contains("Ctrl+Z"));
     }
 }
 

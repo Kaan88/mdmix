@@ -71,6 +71,8 @@ struct G6 {
     restore_fails: bool,
     close_in_restore: bool,
     before_restore: Option<Event>,
+    during_late_wait: Option<Event>,
+    after_restore: Option<Event>,
     close_at_mute_read: bool,
     markers: usize,
     committed: bool,
@@ -154,6 +156,8 @@ impl Fake {
             restore_fails: false,
             close_in_restore: false,
             before_restore: None,
+            during_late_wait: None,
+            after_restore: None,
             close_at_mute_read: false,
             markers: 0,
             committed: false,
@@ -198,6 +202,9 @@ impl Device for Fake {
         {
             g.say("restore".into());
             g.leaving |= g.close_in_restore;
+            if let Some(event) = g.after_restore.take() {
+                g.happen(vec![event]);
+            }
             return if g.gone || g.restore_fails {
                 Err("restore failed".into())
             } else {
@@ -326,10 +333,15 @@ impl Device for Fake {
         let mut g = self.g6();
         if let Some(clock) = &mut g.clock {
             *clock += delay;
-            if delay == UNMUTE_SETTLE
-                && let Some(event) = g.before_restore.take()
-            {
-                g.happen(vec![event]);
+            if delay == UNMUTE_SETTLE {
+                let event = if g.log.iter().any(|s| s == "unmute") {
+                    g.during_late_wait.take()
+                } else {
+                    g.before_restore.take()
+                };
+                if let Some(event) = event {
+                    g.happen(vec![event]);
+                }
             }
         } else {
             drop(g);
@@ -529,6 +541,41 @@ fn a_full_read_decides_whether_to_restore_after_a_doubtful_quick_answer() {
         assert!(g.log.iter().position(|s| s == "unmute").unwrap() < restores[0].0);
         assert!(g.committed && g.note.is_none() && !g.muted);
         assert!(r[0].writes[0].follow_up.is_none());
+    }
+}
+
+#[test]
+fn a_late_restore_needs_a_fresh_answer_and_must_hold_through_read_back() {
+    for (answers, moves_before, moves_after) in [
+        (vec![None, None, None], true, false),
+        (vec![None, Some(Headphones)], false, false),
+        (vec![Some(Headphones)], false, true),
+    ] {
+        let g6 = Fake::new();
+        {
+            let mut g = g6.g6();
+            g.clock = Some(Instant::now());
+            g.saved_eq = true;
+            g.quick_answers = [Some(Headphones), None]
+                .into_iter()
+                .chain(answers)
+                .collect();
+            g.during_late_wait = moves_before.then_some(Event::Speakers);
+            g.after_restore = moves_after.then_some(Event::Speakers);
+        }
+        let r = g6.turn(vec![switch(Headphones)]);
+        let g = g6.g6();
+        assert_eq!(
+            g.log.iter().filter(|s| *s == "restore").count(),
+            usize::from(!moves_before)
+        );
+        assert_eq!(g.committed, !moves_before && !moves_after);
+        assert!(g.note.is_none() && !g.muted);
+        assert_eq!(
+            r[0].writes[0].follow_up.as_deref(),
+            moves_before
+                .then_some("The output switched, but its saved EQ and SBX were not restored.")
+        );
     }
 }
 

@@ -295,7 +295,7 @@ impl Desk {
             .pending
             .get(&s)
             .filter(|p| p.on == on)
-            .map_or_else(|| s.current(m), |p| p.before);
+            .map_or_else(|| starting_value(s, v, m), |p| p.before);
         self.pending.insert(
             s,
             Pending {
@@ -892,7 +892,7 @@ impl Desk {
         if output.is_some() && output != before {
             for (&s, p) in &mut self.pending {
                 if per_output(s) && p.on == output {
-                    p.before = s.confirmed(p.val, m).and_then(|_| s.current(m));
+                    p.before = starting_value(s, p.val, m);
                 }
             }
         }
@@ -919,11 +919,7 @@ impl Desk {
                         self.answer(m, w.setting, p, now, &mut good, &mut bad);
                         // Windows took it but its mixer wasn't read back: it was made all the same.
                         if good.is_none() && bad.is_none() {
-                            good = Some(Toast::about(
-                                w.setting,
-                                confirmation(w.setting, p.val, p.undo, true),
-                            ));
-                            self.remember(w.setting, p, p.val);
+                            good = Some(self.confirmed_toast(w.setting, p, p.val, true));
                         }
                         good = good.or(g);
                         bad = bad.or(b);
@@ -944,11 +940,7 @@ impl Desk {
                 }
                 if w.setting.unreadable() {
                     w.setting.put(p.val, m);
-                    good = Some(Toast::about(
-                        w.setting,
-                        confirmation(w.setting, p.val, p.undo, true),
-                    ));
-                    self.remember(w.setting, p, p.val);
+                    good = Some(self.confirmed_toast(w.setting, p, p.val, true));
                     self.pending.remove(&w.setting);
                 } else {
                     sent.insert(w.setting, p);
@@ -1082,19 +1074,17 @@ impl Desk {
                 self.settling.remove(&s);
                 // Back where it started (dragged away and back): nothing changed, so nothing to say or undo.
                 if p.before != Some(p.val) {
-                    *good = Some(Toast::about(s, confirmation(s, p.val, p.undo, false)));
                     // Undo keeps what was read back (a stepped volume can read 100 for 98), so a later Ctrl+Z
                     // finds the value it left.
                     let after = s.current(m).unwrap_or(p.val);
-                    self.remember(s, p, after);
+                    *good = Some(self.confirmed_toast(s, p, after, false));
                 }
             }
             None if s.unreadable() => {
                 s.put(p.val, m);
                 self.pending.remove(&s);
                 self.settling.remove(&s);
-                *good = Some(Toast::about(s, confirmation(s, p.val, p.undo, true)));
-                self.remember(s, p, p.val);
+                *good = Some(self.confirmed_toast(s, p, p.val, true));
             }
             None => {
                 self.settling.entry(s).or_insert(Settle {
@@ -1241,9 +1231,14 @@ impl Desk {
         toast.or(done)
     }
 
-    fn remember(&mut self, s: Setting, p: Pending, after: Val) {
+    fn confirmed_toast(&mut self, s: Setting, p: Pending, after: Val, unread: bool) -> Toast {
+        let undo_available = self.remember(s, p, after);
+        Toast::about(s, confirmation(s, p.val, p.undo, unread, undo_available))
+    }
+
+    fn remember(&mut self, s: Setting, p: Pending, after: Val) -> bool {
         if p.displaced || p.batch {
-            return;
+            return false;
         }
         self.undo = match p.before {
             Some(before) if s.undoable() && !p.undo && before != after => Some(Undo {
@@ -1255,7 +1250,15 @@ impl Desk {
             // Undoing is not undone again; a setting without Undo leaves none behind.
             _ => None,
         };
+        self.undo.is_some()
     }
+}
+
+fn starting_value(s: Setting, v: Val, m: &Model) -> Option<Val> {
+    if per_output(s) {
+        s.confirmed(v, m)?;
+    }
+    s.current(m)
 }
 
 /// Two error toasts as one: the first's text, then the second's; about the first's setting. Either alone as it is.
@@ -1300,7 +1303,7 @@ fn output_of_val(v: Val) -> Option<Output> {
 
 /// "SBX Surround set to 62 %", "Direct mode turned on", with "Undone:" before an Undo and the Ctrl+Z hint after a
 /// change that can be undone. `unread`: the G6 didn't say what it has now.
-fn confirmation(s: Setting, v: Val, undo: bool, unread: bool) -> String {
+fn confirmation(s: Setting, v: Val, undo: bool, unread: bool, undo_available: bool) -> String {
     let mut what = match v {
         Val::On(true) => format!("{} turned on", s.label()),
         Val::On(false) => format!("{} turned off", s.label()),
@@ -1311,7 +1314,7 @@ fn confirmation(s: Setting, v: Val, undo: bool, unread: bool) -> String {
     }
     if undo {
         format!("Undone: {what}.")
-    } else if s.undoable() {
+    } else if undo_available {
         format!("{what}. Ctrl+Z undoes it.")
     } else {
         format!("{what}.")

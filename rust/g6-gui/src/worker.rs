@@ -859,18 +859,28 @@ fn serve_checked(
             None if shown == Some(to.name()) || (confirmed && saved_output.is_none()) => {
                 if saved_output.is_some() {
                     dev.output_pause(crate::quiet::UNMUTE_SETTLE);
-                    if let Some(at) = dev.output_now().filter(|&at| at != to) {
-                        stop = Some(format!("{NOT_SENT_STILL}{}", at.name()));
-                    } else if let Some((i, w, restore)) = saved_output.take() {
-                        writes[i].follow_up = restore_output(dev, w, &restore);
-                        restore_failed = writes[i].follow_up.is_some();
-                        status = dev.read();
+                    for attempt in 0..3 {
+                        if attempt != 0 {
+                            dev.output_pause(ASK_AGAIN);
+                        }
+                        let Some(at) = dev.output_now() else { continue };
+                        if at != to {
+                            stop = Some(format!("{NOT_SENT_STILL}{}", at.name()));
+                        } else if let Some((i, w, restore)) = saved_output.take() {
+                            writes[i].follow_up = restore_output(dev, w, &restore);
+                            restore_failed = writes[i].follow_up.is_some();
+                            status = dev.read();
+                            if let Some(o) = other(&status) {
+                                stop = Some(format!("{NOT_SENT_STILL}{o}"));
+                            }
+                        }
+                        break;
                     }
                 }
-                if saved_output.is_none() {
+                if saved_output.is_none() && stop.is_none() {
                     known.switched(to);
                 }
-                if saved_output.is_some() || restore_failed {
+                if saved_output.is_some() || restore_failed || stop.is_some() {
                     dev.switch_unsure();
                     known.switch_unsure();
                 } else {

@@ -1770,6 +1770,9 @@ impl Device for Lagging {
     fn output_clock(&self) -> Instant {
         self.clock
     }
+    fn output_now(&mut self) -> Option<Output> {
+        (self.saved_eq && self.shown == self.target).then_some(self.shown)
+    }
     fn output_pause(&mut self, delay: Duration) {
         self.clock += delay;
     }
