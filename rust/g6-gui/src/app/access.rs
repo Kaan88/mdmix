@@ -254,7 +254,14 @@ impl App {
                     }
                     other => picker.set_range_access(control, |current| match other {
                         Request::SetNumber(_, n) if n.is_finite() => Some(n),
-                        Request::SetValue(_, text) => access::number(&text),
+                        Request::SetValue(_, text) => {
+                            let units: &[&str] = if control == access::PickerControl::Hue {
+                                &["degrees", "°"]
+                            } else {
+                                &["%"]
+                            };
+                            access::number(&text, units)
+                        }
                         Request::Other(r) if r.action == Action::Increment => Some(current + 1.0),
                         Request::Other(r) if r.action == Action::Decrement => Some(current - 1.0),
                         _ => None,
@@ -395,7 +402,11 @@ mod tests {
     use super::*;
 
     fn record(app: &mut App) {
-        let mut bmp = Bitmap::new(1100, 720);
+        record_height(app, 720);
+    }
+
+    fn record_height(app: &mut App, height: u32) {
+        let mut bmp = Bitmap::new(1100, height);
         let mut gfx = Gfx::new();
         let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
         let shown = app.desk.shown(&app.model);
@@ -404,7 +415,7 @@ mod tests {
             model: &shown,
             pal: app.pal(),
             page: app.page,
-            size: (1100.0, 720.0),
+            size: (1100.0, height as f32),
             scroll: 0.0,
             maximized: false,
             hover: None,
@@ -516,13 +527,13 @@ mod tests {
             let first = intent::rgb_val([0, 255, 0]);
             let last = intent::rgb_val([0, 255, 4]);
             let now = Instant::now();
-            let later = now + crate::desk::THROTTLE * 2;
             app.access_request_at(Request::Expand(owner), now);
             assert!(app.fx.pick.as_ref().unwrap().look().ring);
             record(&mut app);
             app.access_request_at(Request::SetValue(hex, "#00ff00".into()), now);
             assert!(matches!(writes.try_recv(), Ok(Cmd::Write(w)) if w.val == first));
             ack(&mut app, setting, first, now);
+            let later = Instant::now() + crate::desk::THROTTLE * 2;
             assert_eq!(app.access_wake(later), None);
             assert_eq!(
                 app.desk.dragging(),
@@ -533,7 +544,9 @@ mod tests {
 
             record(&mut app);
             app.access_request_at(Request::SetValue(hex, "#00ff04".into()), later);
-            if let Some(cmd) = app.desk.tick(&app.model, later) {
+            if let Some(due) = app.desk.due()
+                && let Some(cmd) = app.desk.tick(&app.model, due)
+            {
                 app.send_ticked(cmd);
             }
             assert!(
@@ -671,6 +684,11 @@ mod tests {
         app.access_request(Request::Click(tab));
         assert_eq!(app.dialog.as_ref().unwrap().page(), 1);
         record(&mut app);
+        app.access_request(Request::Click(a11y::id("playback/Signal path/Direct Mode")));
+        assert!(
+            writes.try_recv().is_err(),
+            "the form hides the page's writable nodes"
+        );
         app.access_request(Request::Click(a11y::id(&format!(
             "settings/{}",
             crate::dialog::READ
@@ -693,5 +711,25 @@ mod tests {
         });
         assert_eq!(app.redraws.get(), redraws + 1);
         assert!(!app.access.dirty.get());
+    }
+    #[test]
+    fn scroll_into_view_reveals_a_text_node_without_taking_focus() {
+        let (mut app, writes) = app_at(Page::Mixer);
+        record_height(&mut app, 400);
+        assert!(app.max_scroll > 0.0);
+        let id = *app
+            .access
+            .tree
+            .targets
+            .iter()
+            .find(
+                |(_, target)| matches!(target, Target::Reveal(rect) if rect.y >= app.view.bottom()),
+            )
+            .unwrap()
+            .0;
+        app.access_request(Request::ScrollIntoView(id));
+        assert!(app.scroll.target() > 0.0);
+        assert!(app.focus.is_none());
+        assert!(writes.try_recv().is_err());
     }
 }

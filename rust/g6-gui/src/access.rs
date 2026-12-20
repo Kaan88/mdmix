@@ -844,9 +844,9 @@ fn tone_step(hit: Hit) -> Option<f32> {
     matches!(hit, Hit::Tone(_)).then_some(crate::app::TONE_STEP_DB)
 }
 
-pub(crate) fn number(text: &str) -> Option<f64> {
+pub(crate) fn number(text: &str, units: &[&str]) -> Option<f64> {
     let text = text.trim();
-    let value: f64 = ["%", "dB", "degrees", "°"]
+    let value: f64 = units
         .iter()
         .find_map(|unit| text.strip_suffix(unit))
         .unwrap_or(text)
@@ -864,7 +864,15 @@ pub(crate) fn range_action(hit: Hit, model: &Model, request: &Request) -> Option
         return None;
     }
     if let Request::SetValue(id, text) = request {
-        return range_action(hit, model, &Request::SetNumber(*id, number(text)?));
+        let units = if matches!(
+            setting,
+            Setting::EqPreamp | Setting::EqBand(_) | Setting::MonitoringLevel(_)
+        ) {
+            &["dB"]
+        } else {
+            &["%"]
+        };
+        return range_action(hit, model, &Request::SetNumber(*id, number(text, units)?));
     }
     let result = match request {
         Request::SetNumber(_, number) if number.is_finite() => {
