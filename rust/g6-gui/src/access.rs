@@ -1023,8 +1023,13 @@ impl Access {
                 } => {
                     let author = format!("settings/{id}");
                     let rect = form.control_rect(*id);
-                    let mut node = a11y::text(if *secret { "" } else { value }, &author, rect);
-                    node.set_label(label.as_str());
+                    // The label goes into the text: a reader is given a text node's value as its name, never its label.
+                    let text = if *secret || value.is_empty() {
+                        label.clone()
+                    } else {
+                        format!("{label}: {value}")
+                    };
+                    let mut node = a11y::text(&text, &author, rect);
                     if let Some(text) = reason
                         .filter(|_| reason != Some("Unavailable"))
                         .or_else(|| (!help.is_empty()).then_some(help))

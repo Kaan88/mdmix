@@ -374,7 +374,11 @@ fn open_menu_picker_settings_and_polite_toasts_have_their_own_nodes() {
     let firmware = a11y::id(&format!("settings/{}", crate::dialog::FIRMWARE));
     assert!(!nodes[&firmware].is_disabled());
     assert_eq!(nodes[&firmware].role(), Role::Label);
-    assert_eq!(nodes[&firmware].label(), Some("Firmware"));
+    let said = nodes[&firmware].value().expect("what a reader says");
+    assert!(
+        said.starts_with("Firmware: ") && said.len() > "Firmware: ".len(),
+        "{said}"
+    );
     assert_eq!(nodes[&firmware].description(), Some("Read from the G6."));
     assert!(!access.tree.accepts(hex));
 }

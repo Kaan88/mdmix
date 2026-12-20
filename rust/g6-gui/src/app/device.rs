@@ -117,7 +117,10 @@ impl App {
         }
         if matches!(self.model.conn, Conn::Away(_)) {
             self.capture = None;
-            self.fx.pick = None;
+            // The picker goes without its Apply or Cancel: a colour still waiting in it must not be sent after it.
+            if self.fx.pick.take().is_some() {
+                self.desk.abandon(Setting::Colour, Instant::now());
+            }
             // Its choices can't be written any more.
             self.fx.menu = None;
             self.menu_down = false;

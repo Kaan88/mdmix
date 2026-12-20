@@ -1720,6 +1720,32 @@ fn a_cancel_puts_back_a_colour_the_tick_sent() {
     );
 }
 
+/// The G6 goes away in the turn that wrote a picked colour: the picker closes, and the colour picked after it, which
+/// was still waiting, isn't sent any more.
+#[test]
+fn a_picker_closed_by_the_g6_going_away_sends_nothing_more() {
+    let (mut app, rx) = picker_over_an_effect();
+    let a = intent::rgb_val([1, 1, 1]);
+    app.write_colour(a, Phase::Drag);
+    app.write_colour(intent::rgb_val([200, 10, 10]), Phase::Drag);
+    while rx.try_recv().is_ok() {}
+    app.read_done(ReadResult {
+        writes: vec![crate::worker::WriteOutcome {
+            setting: Setting::Colour,
+            val: a,
+            result: Ok(()),
+            follow_up: None,
+            recheck: false,
+        }],
+        status: Err("gone".into()),
+        ..first_read(None)
+    });
+    assert!(app.fx.pick.is_none());
+    assert_eq!(app.desk.dragging(), None);
+    let later = Instant::now() + crate::desk::THROTTLE * 2;
+    assert!(app.desk.tick(&app.model, later).is_none());
+}
+
 /// A drag that went out on another colour, then on the colour from before the open, and held a third back: a cancel
 /// drops the held one from the pending values too, so the row shows what went last and nothing waits on the held one.
 #[test]
