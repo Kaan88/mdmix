@@ -577,3 +577,26 @@ fn a_visible_page_description_has_bounds() {
                 && n.bounds().is_some_and(|r| r.y1 > r.y0))
     );
 }
+
+#[test]
+fn a_list_closes_when_its_owner_becomes_inert_without_a_reader() {
+    let mut model = Sample::Busy.model();
+    let meters = Meters::none();
+    let setting = Setting::SmartMode;
+    // Smart Volume's dropdown is disabled when its effect has been turned off.
+    model.status.smart_volume_mode = Some("Normal".into());
+    let mut fx = Fx::still();
+    fx.menu = Some(crate::fx::choices(
+        setting,
+        &model,
+        Rect::new(500.0, 200.0, 100.0, 24.0),
+        false,
+    ));
+    model.status.sbx.as_mut().unwrap()[3].enabled = Some(false);
+    let input = inputs(Page::Sbx, &model, &meters);
+    let mut bmp = Bitmap::new(1100, 720);
+    let mut gfx = Gfx::new();
+    let mut painter = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let out = draw_frame_with_hits(&mut painter, &input, None, &mut fx, Hits::default());
+    assert!(out.menu_closed && fx.menu.is_none());
+}

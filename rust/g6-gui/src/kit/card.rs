@@ -120,7 +120,7 @@ pub fn strip_w(p: &mut Painter, names: &[String], master: bool) -> f32 {
         .map(|n| p.measure(Face::Ui, SIZE_SMALL, n))
         .fold(0.0_f32, f32::max);
     // A strip without a level says so under its fader, on one line.
-    let least = if master { MASTER_STRIP_W } else { STRIP_W }.max(no_meter_w(p));
+    let least = (if master { MASTER_STRIP_W } else { STRIP_W }).max(no_meter_w(p));
     (widest + 10.0).ceil().max(least)
 }
 
@@ -147,7 +147,8 @@ pub fn strip_widths(p: &mut Painter, names: &[String], master: bool, room: f32) 
 }
 
 fn compact_widths(p: &mut Painter, names: &[String], master: bool) -> Vec<f32> {
-    let least = if master { MASTER_STRIP_W } else { STRIP_W };
+    // The same least width as `strip_w`, "no meter" included.
+    let least = (if master { MASTER_STRIP_W } else { STRIP_W }).max(no_meter_w(p));
     names
         .iter()
         .map(|n| {
@@ -482,7 +483,12 @@ mod tests {
     fn mixer_groups_keep_their_strips_width_and_wrap() {
         let rack = |n: usize| Card::new("Group", vec![]).rack(vec!["Strip".to_string(); n], false);
         let r = placed(&[rack(4), rack(2), rack(6)], 520.0);
-        assert_eq!(r[0].w, 4.0 * STRIP_W + 8.0);
+        // A strip is 60 px, or what "no meter" needs where the font makes that wider.
+        let (mut bmp, mut gfx) = (Bitmap::new(8, 8), Gfx::new());
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let strip = strip_w(&mut p, &["Strip".to_string()], false);
+        assert!(strip >= STRIP_W);
+        assert_eq!(r[0].w, 4.0 * strip + 8.0);
         assert_eq!(r[1].x, r[0].right() + GRID_GAP);
         // The third does not fit beside them.
         assert!(r[2].y > r[0].y && r[2].x == 10.0);
