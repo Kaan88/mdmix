@@ -259,7 +259,10 @@ fn copied_install(dir: &Path) {
     use std::os::windows::fs::OpenOptionsExt;
     let retired = dir.join("g6.exe.old");
     let note = installation.leftovers.snapshot().unwrap();
-    installation.leftovers.record(note).unwrap();
+    installation
+        .leftovers
+        .install_recorded(note, |error| panic!("{error}"), || Ok(()))
+        .unwrap();
     fs::rename(&companion, &retired).unwrap();
     fs::write(&companion, &payload).unwrap();
     let held = fs::OpenOptions::new()

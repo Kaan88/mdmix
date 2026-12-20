@@ -1,16 +1,20 @@
 //! An updater suffix alone says nothing about who put a file there.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use mdshared_app::update::{Sha256, sha256_hex};
 use mdshared_app::updater::InstallError;
 
 use super::{CLI_LOCKED, FOREIGN_FILE, FOREIGN_LOCK};
 
-const NOTE_HEADER: &str = "mdmix-update-files: 1";
+// 0.8.0 establishes this on-disk format. A change to the encoding or digest needs a
+// new header, and future versions must retain readers and fingerprinting for old headers.
+const NOTE_HEADER: &str = "mdmix-update-files: 2";
 
 #[derive(Clone)]
 pub(super) struct Leftovers {
@@ -128,18 +132,50 @@ impl Leftovers {
             .collect()
     }
 
-    pub(super) fn record(&self, snapshot: Vec<String>) -> io::Result<()> {
+    fn record(&self, snapshot: Vec<String>) -> io::Result<PendingNote<'_>> {
         let mut records = self.records()?;
-        // Keep the preceding record if a running process still holds the retired file.
-        // If this attempt stops there, the next start can still identify the older copy.
+        // The preceding record stays published during the attempt, including if a
+        // running process prevents removal of the older copy. A completed swap
+        // publishes only the copies displaced by this attempt for these paths.
         for (target, digest) in self.targets.iter().zip(snapshot) {
-            let key = key(target);
-            if !present(&sibling(target, ".old"))? {
-                records.remove(&key);
-            }
-            records.entry(key).or_default().insert(digest);
+            records.insert(key(target), BTreeSet::from([digest]));
         }
-        self.prepare(&records)?.publish()
+        self.prepare(&records)
+    }
+
+    pub(super) fn install_recorded(
+        &self,
+        snapshot: Vec<String>,
+        note_error: impl FnOnce(io::Error) -> InstallError,
+        install: impl FnOnce() -> Result<(), InstallError>,
+    ) -> Result<(), InstallError> {
+        // A crash before or during the swap leaves only an unpublished temporary. The
+        // next start must never treat that candidate record as proof of ownership.
+        let pending = self.record(snapshot).map_err(note_error)?;
+        let result = install();
+        if result.is_ok() {
+            if let Err(error) = pending.publish() {
+                // The swap already succeeded. Restart normally, leaving unproven backups alone.
+                crate::log::append(&format!("could not publish update record: {error}"));
+            }
+        } else {
+            drop(pending);
+            if let Err(error) = self.forget_missing() {
+                crate::log::append(&format!("could not prune update record: {error}"));
+            }
+        }
+        result
+    }
+
+    fn forget_missing(&self) -> io::Result<()> {
+        let mut records = self.records()?;
+        let count = records.len();
+        for target in &self.targets {
+            if !present(&sibling(target, ".old"))? {
+                records.remove(&key(target));
+            }
+        }
+        self.save_pruned(&records, count)
     }
 
     pub(super) fn check(&self) -> Result<(), InstallError> {
@@ -158,7 +194,7 @@ impl Leftovers {
                 let mut lock = std::ffi::OsString::from(".");
                 lock.push(target.file_name().expect("the bundle has a name"));
                 lock.push(".update-lock");
-                if present(&target.with_file_name(lock)).map_err(failed)? {
+                if foreign_lock(&target.with_file_name(lock)).map_err(failed)? {
                     return Err(InstallError::Failed(FOREIGN_LOCK.into()));
                 }
                 &[".new", ".zip", ".unzip"]
@@ -221,7 +257,11 @@ impl Leftovers {
                 records.remove(&target_key);
             }
         }
-        if records.len() != count {
+        self.save_pruned(&records, count)
+    }
+
+    fn save_pruned(&self, records: &Records, previous_count: usize) -> io::Result<()> {
+        if records.len() != previous_count {
             if records.is_empty() {
                 fs::remove_file(
                     self.note
@@ -229,7 +269,7 @@ impl Leftovers {
                         .expect("the records were read from a note"),
                 )?;
             } else {
-                self.prepare(&records)?.publish()?;
+                self.prepare(records)?.publish()?;
             }
         }
         Ok(())
@@ -264,7 +304,27 @@ fn sibling(target: &Path, suffix: &str) -> PathBuf {
 
 fn key(target: &Path) -> String {
     // Include the entire installed path, even if it contains a newline or is not UTF-8.
-    sha256_hex(target.as_os_str().as_encoded_bytes())
+    sha256_hex(&name_bytes(target.as_os_str()))
+}
+
+#[cfg(unix)]
+fn name_bytes(name: &OsStr) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    name.as_bytes().to_vec()
+}
+
+#[cfg(windows)]
+fn name_bytes(name: &OsStr) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    name.encode_wide().flat_map(u16::to_le_bytes).collect()
+}
+
+fn foreign_lock(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(info) => Ok(!plain(&info) || info.len() != 0),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn present(path: &Path) -> io::Result<bool> {
@@ -311,27 +371,28 @@ fn fingerprint_entry(path: &Path, hash: &mut Sha256) -> io::Result<()> {
             return Err(io::Error::other("an update copy is a reparse point"));
         }
     }
-    hash.update(format!("{:?}", info.modified()?).as_bytes());
     if info.is_dir() {
         hash.update(b"directory");
-        let mut children = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
-        children.sort_by_key(fs::DirEntry::file_name);
-        hash.update(&children.len().to_le_bytes());
-        for child in children {
-            let name = child.file_name();
-            let name = name.as_encoded_bytes();
-            hash.update(&name.len().to_le_bytes());
-            hash.update(name);
-            fingerprint_entry(&child.path(), hash)?;
+        let mut children = fs::read_dir(path)?
+            .map(|child| child.map(|child| (name_bytes(&child.file_name()), child.path())))
+            .collect::<io::Result<Vec<_>>>()?;
+        children.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        hash.update(&(children.len() as u64).to_le_bytes());
+        for (name, child) in children {
+            hash.update(&(name.len() as u64).to_le_bytes());
+            hash.update(&name);
+            fingerprint_entry(&child, hash)?;
         }
     } else if info.is_symlink() {
         let link = fs::read_link(path)?;
-        let name = link.as_os_str().as_encoded_bytes();
+        let name = name_bytes(link.as_os_str());
         hash.update(b"link");
-        hash.update(&name.len().to_le_bytes());
-        hash.update(name);
+        hash_time(hash, info.modified()?);
+        hash.update(&(name.len() as u64).to_le_bytes());
+        hash.update(&name);
     } else if info.is_file() {
         hash.update(b"file");
+        hash_time(hash, info.modified()?);
         hash.update(&info.len().to_le_bytes());
         let mut file = File::open(path)?;
         let mut buffer = [0; 64 * 1024];
@@ -348,6 +409,16 @@ fn fingerprint_entry(path: &Path, hash: &mut Sha256) -> io::Result<()> {
     Ok(())
 }
 
+fn hash_time(hash: &mut Sha256, modified: SystemTime) {
+    let (before_epoch, offset) = match modified.duration_since(UNIX_EPOCH) {
+        Ok(offset) => (0, offset),
+        Err(error) => (1, error.duration()),
+    };
+    hash.update(&[before_epoch]);
+    hash.update(&offset.as_secs().to_le_bytes());
+    hash.update(&offset.subsec_nanos().to_le_bytes());
+}
+
 fn remove_copy(path: &Path) -> io::Result<()> {
     if path.symlink_metadata()?.is_dir() {
         fs::remove_dir_all(path)
@@ -359,6 +430,7 @@ fn remove_copy(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     struct Scratch(PathBuf);
 
@@ -398,8 +470,70 @@ mod tests {
         files.maintain().unwrap();
         assert!(matches!(files.check(), Err(InstallError::Failed(why)) if why == FOREIGN_LOCK));
         assert!(files.clear_for_swap().is_err());
-        assert_eq!(fs::read(lock).unwrap(), b"personal file");
+        assert_eq!(fs::read(&lock).unwrap(), b"personal file");
+        fs::write(&lock, []).unwrap();
+        files.check().unwrap();
+        files.require_clear().unwrap();
+        assert!(lock.is_file(), "only the toolkit may remove its lock");
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        assert!(matches!(files.check(), Err(InstallError::Failed(why)) if why == FOREIGN_LOCK));
         assert!(!note.exists());
+    }
+
+    #[test]
+    fn the_timestamp_encoding_has_a_fixed_digest_on_either_side_of_the_epoch() {
+        let mut hash = Sha256::new();
+        let offset = Duration::new(42, 123_456_789);
+        hash_time(&mut hash, UNIX_EPOCH - offset);
+        hash_time(&mut hash, UNIX_EPOCH + offset);
+        let digest = hash.finish().map(|byte| format!("{byte:02x}")).concat();
+        assert_eq!(
+            digest,
+            "deb0c5bd786ca76bc87894547d9c334d9e033453ca24d2f67eb5e6706926ef43"
+        );
+    }
+
+    #[test]
+    fn a_failed_install_cannot_claim_a_later_manual_backup() {
+        let dir = Scratch::new("failed-install");
+        let target = dir.0.join("g6-gui.exe");
+        let old = sibling(&target, ".old");
+        let note = dir.0.join("update-files.txt");
+        let files = Leftovers::new(Some(note.clone()), vec![target.clone()]);
+        fs::write(&target, b"installation").unwrap();
+        // A previous recorded backup has already been moved away by the user.
+        files
+            .record(files.snapshot().unwrap())
+            .unwrap()
+            .publish()
+            .unwrap();
+        let failed = files.install_recorded(files.snapshot().unwrap(), super::failed, || {
+            Err(InstallError::InstallationChanged)
+        });
+        assert!(matches!(failed, Err(InstallError::InstallationChanged)));
+        assert!(!note.exists());
+        fs::rename(&target, &old).unwrap();
+        fs::write(&target, b"manual replacement").unwrap();
+        files.maintain().unwrap();
+        assert_eq!(fs::read(old).unwrap(), b"installation");
+    }
+
+    #[test]
+    fn an_unpublished_record_cannot_claim_a_manual_backup_after_an_interruption() {
+        let dir = Scratch::new("interrupted-install");
+        let target = dir.0.join("g6-gui.exe");
+        let old = sibling(&target, ".old");
+        let note = dir.0.join("update-files.txt");
+        let files = Leftovers::new(Some(note.clone()), vec![target.clone()]);
+        fs::write(&target, b"installation").unwrap();
+        let pending = files.record(files.snapshot().unwrap()).unwrap();
+        assert!(pending.temp.is_file());
+        assert!(!note.exists());
+        fs::rename(&target, &old).unwrap();
+        fs::write(&target, b"manual replacement").unwrap();
+        files.maintain().unwrap();
+        assert_eq!(fs::read(old).unwrap(), b"installation");
     }
 
     #[test]
@@ -423,7 +557,11 @@ mod tests {
         let files = Leftovers::new(Some(note.clone()), vec![target.clone()]);
         fs::create_dir(&target).unwrap();
         fs::write(target.join("program"), b"old version").unwrap();
-        files.record(files.snapshot().unwrap()).unwrap();
+        files
+            .record(files.snapshot().unwrap())
+            .unwrap()
+            .publish()
+            .unwrap();
         fs::rename(&target, &old).unwrap();
         files.maintain().unwrap();
         assert!(old.is_dir() && note.is_file(), "keep the only working copy");
@@ -449,7 +587,11 @@ mod tests {
         assert!(note.is_file());
         // Retire a fresh snapshot and clean it, keeping an unrelated archive in place.
         fs::remove_dir_all(&old).unwrap();
-        files.record(files.snapshot().unwrap()).unwrap();
+        files
+            .record(files.snapshot().unwrap())
+            .unwrap()
+            .publish()
+            .unwrap();
         fs::rename(&target, &old).unwrap();
         fs::create_dir(&target).unwrap();
         let archive = sibling(&target, ".zip");

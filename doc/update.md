@@ -108,7 +108,9 @@ GitHub's release description. The pinned parser at `6aef65ec` is identical to th
 
 mdmix captures a single `updater::Guarded` session on launch and keeps it through the download.
 Startup cleanup and installed-version recording run only for an eligible primary GUI instance.
-Before replacing files, mdmix saves an update record in its settings folder. Startup checks
+Before replacing files, mdmix prepares an update record in its settings folder and
+publishes it after a successful swap. An interruption before publication can leave
+backups that require manual cleanup. Startup checks
 the record and the identity and contents of each retired copy before removing it. A copy
 still in use is kept for a later try. mdmix keeps the retired copy if the installed path
 is missing.
@@ -116,8 +118,9 @@ is missing.
 If an unrecognized file or directory with an updater suffix is beside mdmix, Update asks
 you to move it away. This includes a Finder-created `mdmix.app.zip` and files left by an
 interrupted update that mdmix cannot identify. Leave the installed files in place.
-On macOS, mdmix also leaves a pre-existing hidden `.update-lock` file beside the bundle
-alone. If no update is running, move that file away before retrying.
+On macOS, the toolkit handles an empty ordinary `.update-lock` file. If the hidden
+file beside the bundle has contents or is a different kind of file, mdmix asks you
+to move it away once no update is running.
 The same checks run again before installation. If mdmix cannot save the update record,
 it leaves the current installation in place.
 

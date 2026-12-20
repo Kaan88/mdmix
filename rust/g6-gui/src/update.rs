@@ -167,28 +167,32 @@ impl Installation {
         // Fingerprint the current CLI before its reservation denies access to new readers.
         #[cfg(windows)]
         drop(self.reserve()?);
-        let snapshot = self.leftovers.snapshot().map_err(note_error)?;
+        let snapshot = self.leftovers.snapshot().map_err(|error| {
+            crate::log::append(&format!("could not identify the installed files: {error}"));
+            InstallError::InstallationChanged
+        })?;
         #[cfg(windows)]
         let _held = self.reserve()?;
         self.leftovers.check()?;
-        self.leftovers.record(snapshot).map_err(note_error)?;
-        self.leftovers.clear_for_swap()?;
         let files = std::cell::RefCell::new(payload.files);
-        self.session.install(&payload.offer, &|url, _, _| {
-            if url == payload.offer.app.url {
-                self.leftovers
-                    .require_clear()
-                    .map_err(|error| match error {
-                        InstallError::Failed(reason) => reason,
-                        other => other.to_string(),
-                    })?;
-            }
-            let mut files = files.borrow_mut();
-            let index = files
-                .iter()
-                .position(|(name, _)| name == url)
-                .ok_or("The verified payload is missing.")?;
-            Ok(files.swap_remove(index).1)
+        self.leftovers.install_recorded(snapshot, note_error, || {
+            self.leftovers.clear_for_swap()?;
+            self.session.install(&payload.offer, &|url, _, _| {
+                if url == payload.offer.app.url {
+                    self.leftovers
+                        .require_clear()
+                        .map_err(|error| match error {
+                            InstallError::Failed(reason) => reason,
+                            other => other.to_string(),
+                        })?;
+                }
+                let mut files = files.borrow_mut();
+                let index = files
+                    .iter()
+                    .position(|(name, _)| name == url)
+                    .ok_or("The verified payload is missing.")?;
+                Ok(files.swap_remove(index).1)
+            })
         })
     }
 
@@ -234,9 +238,10 @@ pub const DRAIN_FINISHED: &str =
 pub const CLI_PLACEHOLDER: &str = "Use a local, extracted copy of g6.exe before updating mdmix.";
 pub const CHANGED: &str = "This installation changed. Close and reopen mdmix to update.";
 pub const CLI_LOCKED: &str = "Close any running g6 command and try again.";
-const FOREIGN_FILE: &str = "A file from another copy is beside mdmix (its name ends in .old, .new, .zip or .unzip). Move it away, then try again.";
+const FOREIGN_FILE: &str = "A file from another copy or an interrupted update is beside mdmix (its name ends in .old, .new, .zip or .unzip). Move it away, then try again.";
 const FOREIGN_LOCK: &str = "An update lock file is beside mdmix. If no update is running, move the file ending in .update-lock away, then try again.";
-const UPDATE_RECORD: &str = "Could not save the update record in your settings folder. Check that the folder is writable, then try again.";
+const UPDATE_RECORD: &str =
+    "Move update-files.txt out of your mdmix settings folder, then try again.";
 
 fn unavailable(platform: Option<Platform>, blocker: Option<Blocker>, image: bool) -> &'static str {
     match platform {
