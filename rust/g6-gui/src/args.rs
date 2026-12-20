@@ -27,6 +27,7 @@ USAGE
         --picker                     the Lighting page's colour picker open over it
         --gear <0-5>                 the Windows settings of that endpoint open (0 playback, then Line In,
                                      External Mic, SPDIF In, What U Hear, Mic)
+        --focus <n>                  the keyboard's ring where Tab pressed n times takes it
         --out <file.png>             default: target/g6-gui-shots/<name>.png
         --size <WxH>                 logical px (default 1180x780)
         --scale <n>                  device pixels per logical px (default 1)
@@ -75,6 +76,8 @@ pub struct ShotArgs {
     pub desk: bool,
     /// The endpoint whose gear is open (`model::OS_ENDPOINTS`).
     pub gear: Option<u8>,
+    /// The keyboard's ring, on the control that Tab pressed this many times reaches.
+    pub focus: Option<usize>,
 }
 
 impl ShotArgs {
@@ -91,6 +94,7 @@ impl ShotArgs {
             scale: 1.0,
             desk: false,
             gear: None,
+            focus: None,
         }
     }
 
@@ -123,6 +127,9 @@ impl ShotArgs {
         }
         if let Some(g) = self.gear {
             s += &format!("gear{g}-");
+        }
+        if let Some(n) = self.focus {
+            s += &format!("focus{n}-");
         }
         s += self.page.key();
         s += if self.dark { "-dark" } else { "-light" };
@@ -189,7 +196,8 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                     .picker = true
             }
             "--shots" => shots = Some(PathBuf::from(value(&mut it, a)?)),
-            "--backdrop" | "--sample" | "--dialog" | "--out" | "--size" | "--scale" | "--gear" => {
+            "--backdrop" | "--sample" | "--dialog" | "--out" | "--size" | "--scale" | "--gear"
+            | "--focus" => {
                 let v = value(&mut it, a)?;
                 let s = shot
                     .as_mut()
@@ -221,6 +229,14 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                                 .ok_or_else(|| {
                                     format!("--gear is an endpoint 0 to 5, not {v:?}")
                                 })?,
+                        )
+                    }
+                    "--focus" => {
+                        s.focus = Some(
+                            v.parse::<usize>()
+                                .ok()
+                                .filter(|n| (1..=999).contains(n))
+                                .ok_or_else(|| format!("--focus is 1 to 999, not {v:?}"))?,
                         )
                     }
                     "--size" => s.size = parse_size(&v)?,
@@ -320,6 +336,7 @@ mod tests {
             "--backdrop mica",
             "--shot sbx dark --size 5x5",
             "--shot sbx dark --scale 9",
+            "--shot sbx dark --focus 0",
             "--shot sbx dark --shots out",
             "--wat",
             "--page",

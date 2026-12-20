@@ -79,6 +79,11 @@ impl ColourPick {
         }
     }
 
+    /// The part with the keyboard shows its ring from the start: the picker was opened with a key.
+    pub fn show_ring(&mut self) {
+        self.ring = true;
+    }
+
     /// Places the card in `area` (the window, under its title row) and lays the picker out in it. The window does
     /// this every frame, so a scroll or a resize under an open picker moves it along and keeps it inside.
     pub fn place(&mut self, area: Rect) -> Rect {

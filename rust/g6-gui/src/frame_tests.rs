@@ -88,6 +88,12 @@ fn render_model(
     (bmp, out)
 }
 
+/// The first control of the page in the Tab order.
+fn first_on_page(out: &FrameOut) -> Option<Focus> {
+    let order = out.hits.tab_order(None);
+    order.iter().find(|s| s.zone == Zone::Page).map(|s| s.focus)
+}
+
 /// A page opened from a chain stage at the narrowest window: the back button is in the page's padding box, on
 /// the title's line, and the title starts after it with what is left of the width, for every page and both themes.
 #[test]
@@ -128,7 +134,7 @@ fn the_back_button_fits_beside_the_title_at_the_narrowest_window() {
                 b.right() + 12.0 + tw <= room,
                 "{page:?}: the title fits after it"
             );
-            assert_eq!(out.hits.focus_order()[0].0, Focus::Back, "{page:?}");
+            assert_eq!(first_on_page(&out), Some(Focus::Back), "{page:?}");
         }
     }
 }

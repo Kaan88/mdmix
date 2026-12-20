@@ -53,7 +53,7 @@ use crate::dialog;
 use crate::frame::{FrameIn, FrameOut, draw_frame, popup_area};
 use crate::fx::{Fx, TOAST_FOR};
 use crate::intent::{self, Nudge, Setting, Val};
-use crate::kit::{Focus, Hit, Hits, Job};
+use crate::kit::{Focus, Hit, Hits, Job, Place, Stop, Zone};
 use crate::levels::{self, LevelsHandle, MeterEvent, Meters};
 use crate::model::{Conn, Model, Page};
 use crate::pick::{self, ColourPick, Press};
@@ -374,10 +374,16 @@ struct App {
     desk: Desk,
     /// The slider in hand, which has the pointer until it is let go.
     capture: Option<Capture>,
-    /// What the keyboard has: a slider (a press on it or Tab gives it, and the arrow keys then move it) or a button
-    /// of the chain (Tab gives it, Enter and Space press it). One focus for both, so the slider's key gesture ends
-    /// whenever the focus moves anywhere.
+    /// What the keyboard has: a slider (a press on it or Tab gives it, and the arrow keys then move it) or any other
+    /// control (Tab gives it; Enter and Space press a button, the arrow keys change a choice). One focus for all, so
+    /// the slider's key gesture ends whenever the focus moves anywhere.
     focus: Option<Focus>,
+    /// The focus shows its ring: the keyboard was used since the pointer last pressed.
+    ring: bool,
+    /// Where the keyboard is or was last, or what the pointer pressed last: Tab goes on from there.
+    place: Option<Place>,
+    /// The control at `place` had the keyboard and went out of use under it: it gets it back when it is live again.
+    lost: bool,
     /// The chain stage the page was opened from: the page shows the "Signal chain" button, which goes back to it.
     from_stage: Option<(Page, u8)>,
     /// The endpoint whose gear is open on the page.
@@ -479,6 +485,9 @@ impl App {
             desk: Desk::default(),
             capture: None,
             focus: None,
+            ring: false,
+            place: None,
+            lost: false,
             from_stage: None,
             gear: None,
             hits_fresh: false,
@@ -662,6 +671,8 @@ impl App {
             let p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
             self.fx.begin_page(&p, self.view);
             self.drop_focus();
+            // Tab goes on from the page's entry in the sidebar: to the page's first control.
+            self.place = Some(Place::nav(page));
             self.from_stage = None;
             self.gear = None;
             self.hits_fresh = false;
@@ -718,7 +729,7 @@ impl App {
             now,
             pressed: self.pressed,
             dragging: self.capture.as_ref().map(|c| c.setting),
-            focus: self.focus,
+            focus: self.ringed(),
             back: self.from_stage.is_some(),
             frosted: self.frost.key().is_some(),
             meters: &self.meters,
@@ -1310,7 +1321,15 @@ impl ApplicationHandler<UserEvent> for App {
                     self.scroll_by(dy);
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => self.key(event_loop, &event),
+            // Keys held while the window gets the focus (the Enter that started it, Alt+Tab's Tab) are reported as
+            // presses that were not made in it: they must not press what has the keyboard.
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } if !(is_synthetic && event.state == ElementState::Pressed) => {
+                self.key(event_loop, &event);
+            }
             _ => {}
         }
     }

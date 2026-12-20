@@ -14,6 +14,8 @@ impl App {
     pub(super) fn open_dialog(&mut self, page: usize) {
         // A settings dialog is above the picker: the picker closes (as a cancel) rather than stay under it.
         self.close_picker(false);
+        // A key that was moving a slider comes up in the dialog.
+        self.release_keys();
         self.dialog = Some(dialog::form_at(&self.prefs, &self.model, page));
         self.pressed = None;
         self.fx.menu = None;

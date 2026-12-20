@@ -648,6 +648,11 @@ impl Setting {
         }
     }
 
+    /// Whether the segments of this setting are steps to take (Faster, Slower) rather than values it can be at.
+    pub fn is_step(self) -> bool {
+        self == Setting::EffectPeriod
+    }
+
     /// The choices of a dropdown, as (label, value).
     pub fn options(self) -> Vec<(String, Val)> {
         match self {
