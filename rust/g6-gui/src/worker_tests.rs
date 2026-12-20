@@ -1573,3 +1573,23 @@ fn an_unconfirmed_direct_mode_leaves_the_clock_and_the_next_read_heals() {
             .contains("could not be counted")
     );
 }
+
+/// `stop` says whether the thread is done: it tells another copy that the G6 is free. Not when it is still at work after
+/// the wait, and yes when it ended, also by a panic (its end of the channel is gone).
+#[test]
+fn stopping_says_whether_the_thread_is_done() {
+    let worker = |done| Worker {
+        tx: None,
+        done: Some(done),
+        leaving: Arc::new(AtomicBool::new(false)),
+    };
+    let (at_work, done) = mpsc::channel::<()>();
+    assert!(!worker(done).stop(), "still at work");
+    drop(at_work);
+    let (ended, done) = mpsc::channel::<()>();
+    ended.send(()).expect("told");
+    assert!(worker(done).stop());
+    let (panicked, done) = mpsc::channel::<()>();
+    drop(panicked);
+    assert!(worker(done).stop());
+}

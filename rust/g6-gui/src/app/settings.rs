@@ -14,13 +14,64 @@ impl App {
     pub(super) fn open_dialog(&mut self, page: usize) {
         // A settings dialog is above the picker: the picker closes (as a cancel) rather than stay under it.
         self.close_picker(false);
-        // Only where the row is: on macOS the answer can take `launchctl` a moment.
+        // Only where the row is.
         if self.model.os.autostart {
-            self.model.autostart = crate::autostart::state();
+            self.ask_autostart(None);
         }
         self.dialog = Some(dialog::form_at(&self.prefs, &self.model, page));
         self.pressed = None;
         self.fx.menu = None;
+    }
+
+    /// Asks for the start at sign-in entry, to change it (`set`) or only to read it. The answer comes to
+    /// [`App::autostart_answer`]: at once on Windows and Linux, from a thread on macOS, where `launchctl` can take
+    /// seconds; until then the row shows what was known, or what was just clicked.
+    fn ask_autostart(&mut self, set: Option<bool>) {
+        use crate::autostart::State;
+        if let Some(on) = set {
+            self.autostart_clicks += 1;
+            self.model.autostart = if on { State::Ours } else { State::Off };
+            self.sync_dialog();
+        }
+        let click = self.autostart_clicks;
+        #[cfg(all(target_os = "macos", not(test)))]
+        if let Some(proxy) = self.jobs.clone() {
+            // One thread for all of them, so two clicks reach the system in their order.
+            let asks = self.autostart_asks.get_or_insert_with(|| {
+                let (tx, rx) = std::sync::mpsc::channel::<(u64, Option<bool>)>();
+                std::thread::spawn(move || {
+                    for (click, set) in rx {
+                        let answer = crate::autostart::ask(set);
+                        let _ = proxy.send_event(UserEvent::Autostart(click, answer));
+                    }
+                });
+                tx
+            });
+            let _ = asks.send((click, set));
+            return;
+        }
+        self.autostart_answer(click, crate::autostart::ask(set));
+    }
+
+    /// What the entry is, asked for when `click` clicks on its row had been made. One made since is newer than this
+    /// answer, which then changes nothing: that click's own is on its way. A change that failed is said in any case.
+    pub(super) fn autostart_answer(&mut self, click: u64, answer: crate::autostart::Answer) {
+        let turned_on = matches!(answer.set, Some((true, Ok(()))));
+        if let Some((_, Err(e))) = answer.set {
+            self.say(Toast::plain(e));
+        }
+        if click != self.autostart_clicks {
+            return;
+        }
+        self.model.autostart = answer.state;
+        // What starts with Windows lives in the tray, so the icon goes on with it.
+        if turned_on && !self.prefs.tray {
+            self.prefs.tray = true;
+            self.start_tray();
+            self.prefs.save();
+        }
+        self.sync_dialog();
+        self.redraw();
     }
 
     pub(super) fn dialog_outcome(&mut self, out: Outcome) {
@@ -69,23 +120,9 @@ impl App {
             dialog::MIN_TRAY => self.prefs.minimize_to_tray = *i == 1,
             dialog::START_MIN => self.prefs.start_minimized = *i == 1,
             dialog::AUTOSTART => {
-                let done = crate::autostart::set(*i == 1);
-                self.model.autostart = crate::autostart::state();
-                if let Err(e) = done {
-                    // The row shows what there is now, not what was asked.
-                    self.sync_dialog();
-                    self.say(Toast::plain(e));
-                    return;
-                }
-                // What starts with Windows lives in the tray, so the icon goes on with it.
-                if *i == 1 && !self.prefs.tray {
-                    self.prefs.tray = true;
-                    self.start_tray();
-                    if let Some(f) = &mut self.dialog {
-                        f.set_value(dialog::TRAY, Value::Choice(1));
-                    }
-                }
-                self.sync_dialog();
+                // The answer brings the row, the icon and the prefs in line, also when it was refused.
+                self.ask_autostart(Some(*i == 1));
+                return;
             }
             _ => return,
         }

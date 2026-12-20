@@ -144,6 +144,10 @@ impl ShotArgs {
     }
 }
 
+/// macOS: given to the copy that a start beside an older version may open (`app::reopen_bundle`), so that one doesn't
+/// open another. Not in the help: nobody types it.
+pub const NO_REOPEN: &str = "--no-reopen";
+
 /// Every dropdown of the window by the name `--menu` takes.
 pub fn dropdown(name: &str) -> Option<Setting> {
     Some(match name {
@@ -191,6 +195,8 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             "--help" | "-h" => return Ok(Mode::Help),
             "--remove-launcher" => return Ok(Mode::RemoveLauncher),
             "--tray" => tray = true,
+            // Read by `app::claim_single_instance`; a start with it is an ordinary one otherwise.
+            NO_REOPEN => {}
             "--page" => {
                 let v = value(&mut it, a)?;
                 page = Some(Page::from_key(&v).ok_or_else(|| format!("unknown page {v:?}"))?);
@@ -334,6 +340,18 @@ mod tests {
             Ok(Mode::Run {
                 page: None,
                 tray: true
+            })
+        );
+    }
+
+    /// A start opened beside an older version is an ordinary one: its window shows.
+    #[test]
+    fn a_reopened_start_is_not_hidden() {
+        assert_eq!(
+            parse(&[NO_REOPEN.to_string()]),
+            Ok(Mode::Run {
+                page: None,
+                tray: false
             })
         );
     }

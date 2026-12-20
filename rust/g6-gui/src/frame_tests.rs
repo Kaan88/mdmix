@@ -818,36 +818,134 @@ fn a_frosted_list_blurs_the_page_once_not_at_every_frame() {
     assert_eq!(taken(false), (Some(0), Some(0)));
 }
 
-/// The row under the pointer differs from the list round it as much on a frosted list as on the plain one, in both
-/// themes, over a page that is mostly the list's own colour.
+/// The row under the pointer stands out from how it looks at rest as much on a frosted list as on the plain one, in both
+/// themes, drawn as the window draws it.
 #[test]
 fn the_row_under_the_pointer_shows_on_a_frosted_list() {
-    let model = Sample::Busy.model();
+    let mut model = Sample::Busy.model();
+    model.os = crate::os::Os::WINDOWS;
     let step = |pal: mdshared_ui::theme::Palette, frosted: bool| {
-        let mut bmp = Bitmap::new(400, 400);
+        let mut bmp = Bitmap::new(1180, 780);
         let mut gfx = Gfx::new();
-        let area = Rect::new(0.0, 0.0, 400.0, 400.0);
-        let mut m = crate::fx::choices(
+        let mut fx = Fx::still();
+        let meters = Meters::none();
+        fx.menu = Some(crate::fx::choices(
             crate::intent::Setting::DacFilter,
             &model,
-            Rect::new(20.0, 20.0, 200.0, 28.0),
+            Rect::new(400.0, 300.0, 200.0, 28.0),
             frosted,
-        );
-        let drawn = crate::fx::list_pal(&pal, &m);
-        for _ in 0..2 {
+        ));
+        let mut grey = |fx: &mut Fx, at: (usize, usize)| {
             let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
-            p.fill(area, pal.popup);
-            m.draw_in(&mut p, &drawn, area);
-            m.pointer(60.0, 70.0);
-        }
-        // Right of the labels: the row under the pointer, and the row below it.
-        let x = m.rect().right() as usize - 12;
-        let at = |y: usize| i32::from(bmp.pixels[(y * 400 + x) * 4]);
-        (at(70) - at(102)).abs()
+            let input = FrameIn {
+                gear: None,
+                model: &model,
+                pal,
+                page: Page::Equalizer,
+                size: (1180.0, 780.0),
+                scroll: 0.0,
+                maximized: false,
+                hover: None,
+                pointer: None,
+                now: Instant::now(),
+                pressed: None,
+                dragging: None,
+                focus: None,
+                back: false,
+                frosted,
+                meters: &meters,
+            };
+            draw_frame(&mut p, &input, None, fx);
+            i32::from(bmp.pixels[(at.1 * 1180 + at.0) * 4])
+        };
+        grey(&mut fx, (0, 0));
+        // Right of the labels, in the first row.
+        let list = fx.menu.as_ref().expect("a list").rect();
+        let at = (list.right() as usize - 12, list.y as usize + 22);
+        let rest = grey(&mut fx, at);
+        assert!(
+            fx.menu
+                .as_mut()
+                .is_some_and(|m| m.pointer(at.0 as f32, at.1 as f32))
+        );
+        (grey(&mut fx, at) - rest).abs()
     };
     for pal in [LIGHT, DARK] {
         let (plain, frosted) = (step(pal, false), step(pal, true));
         assert!(plain >= 12, "the plain list's row: {plain}");
         assert!((plain - frosted).abs() <= 3, "{plain} and {frosted}");
     }
+}
+
+/// Where the fill of a highlighted row is lost on what the list shows through, the toolkit marks the keyboard's row with
+/// a line. The pointer's row never gets one.
+#[test]
+fn only_the_keyboards_row_is_marked_by_a_line() {
+    let model = Sample::Busy.model();
+    let area = Rect::new(0.0, 0.0, 400.0, 400.0);
+    let drawn = |under: u8, keyboard: bool| {
+        let mut bmp = Bitmap::new(400, 400);
+        let mut gfx = Gfx::new();
+        let mut m = crate::fx::choices(
+            crate::intent::Setting::DacFilter,
+            &model,
+            Rect::new(20.0, 20.0, 200.0, 28.0),
+            true,
+        );
+        let pal = crate::fx::list_pal(&DARK, &m);
+        for _ in 0..2 {
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            p.fill(area, [under; 3]);
+            m.draw_in(&mut p, &pal, area);
+            if !keyboard {
+                m.pointer(60.0, 70.0);
+            } else if m.chosen().is_none() {
+                m.step(true);
+            }
+        }
+        (m.chosen(), bmp.pixels)
+    };
+    // The same row in both, so only the line can differ; over some grey the fill is lost and there is one.
+    let mut lines = 0;
+    for under in (40..=160u8).step_by(8) {
+        let (keys, pointer) = (drawn(under, true), drawn(under, false));
+        assert!(keys.0.is_some() && keys.0 == pointer.0);
+        lines += usize::from(keys.1 != pointer.1);
+    }
+    assert!(lines > 0, "the keyboard's row is marked somewhere");
+}
+
+/// A frosted list opened while the page still moves ends on the page at rest: it is blurred anew until that is there,
+/// and then no more. So for a page switch; a scroll that glides and a dialog that fades move by the same animator.
+#[test]
+fn a_frosted_list_follows_a_page_that_still_moves() {
+    let mut rig = Rig::new();
+    rig.frame(Page::Playback, 0, None);
+    rig.switch();
+    rig.frame(Page::Equalizer, 16, None);
+    let list = |rig: &Rig| {
+        crate::fx::choices(
+            crate::intent::Setting::DacFilter,
+            &rig.model,
+            Rect::new(400.0, 200.0, 200.0, 28.0),
+            true,
+        )
+    };
+    rig.fx.menu = Some(list(&rig));
+    rig.frame(Page::Equalizer, 16, None);
+    assert!(rig.fx.page.running(), "opened in the middle of it");
+    rig.settle(Page::Equalizer);
+    let taken = |rig: &Rig| rig.fx.menu.as_ref().expect("a list").glass_taken();
+    let (moved, blurs) = (rig.bmp.pixels.clone(), taken(&rig));
+    for _ in 0..3 {
+        rig.frame(Page::Equalizer, 400, None);
+    }
+    assert_eq!(taken(&rig), blurs, "at rest nothing is blurred again");
+    // The same list opened on the page at rest.
+    rig.fx.menu = Some(list(&rig));
+    rig.settle(Page::Equalizer);
+    assert!(
+        rig.bmp.pixels == moved,
+        "nothing of the switch is left in it"
+    );
 }

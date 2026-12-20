@@ -1127,6 +1127,169 @@ fn a_dropdown_list_is_frosted_only_with_a_backdrop_in_effect() {
     assert!(opened(Backdrop::Off, true, true).is_none());
 }
 
+/// What a read brings is blurred anew under an open frosted list; a frame without news is not.
+#[test]
+fn a_read_renews_the_blur_under_an_open_list() {
+    let (mut app, _rx) = test_app();
+    app.fx.menu = Some(crate::fx::choices(
+        Setting::DacFilter,
+        &app.model,
+        Rect::new(300.0, 200.0, 200.0, 28.0),
+        true,
+    ));
+    let taken = |app: &App| app.fx.menu.as_ref().expect("a list").glass_taken();
+    draw_now(&mut app);
+    draw_now(&mut app);
+    assert_eq!(taken(&app), 1);
+    app.read_done(first_read(Some(true)));
+    draw_now(&mut app);
+    assert_eq!(taken(&app), 2);
+}
+
+/// Quitting in good time is heard by whoever waits: nothing was asked for, so nothing is started again, and the window's
+/// worker is told to leave. Once: a second ending changes nothing.
+#[test]
+fn quitting_with_nobody_waiting_starts_nothing() {
+    let (mut app, rx) = test_app();
+    app.tear_down();
+    assert_eq!(app.start_again, None);
+    assert!(matches!(
+        rx.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    assert!(app.device_idle);
+    app.asked.fetch_add(1, SeqCst);
+    app.tear_down();
+    assert_eq!(app.start_again, None);
+}
+
+/// A start that ended because this copy was there, and whose window this copy never came to show, is made up for: the
+/// app is started again as this one ends. One whose window was shown is not.
+#[test]
+fn a_start_accepted_just_before_quitting_is_started_again() {
+    let (mut app, _rx) = test_app();
+    app.asked.fetch_add(1, SeqCst);
+    app.tear_down();
+    assert_eq!(app.start_again, Some(false));
+    let (mut app, _rx) = test_app();
+    app.asked.fetch_add(1, SeqCst);
+    app.answered += 1;
+    app.tear_down();
+    assert_eq!(app.start_again, None);
+}
+
+/// A window that could not be made again ends the loop, and the worker is stopped all the same: a running effect's
+/// colour is put back.
+#[test]
+fn a_failed_window_still_stops_the_worker() {
+    let (mut app, rx) = test_app();
+    app.failed = true;
+    app.loop_ended();
+    assert!(matches!(
+        rx.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+}
+
+/// Each loss of the icon has the whole grace period, also one just after the icon came: the wake set for the start finds
+/// time left and is set again.
+#[test]
+fn every_loss_of_the_icon_has_the_whole_grace_period() {
+    use mdshared_ui::tray::Presence;
+    let (mut app, _rx) = test_app();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    app.start_grace(start);
+    app.icon_seen(Presence::Shown, true, at(500));
+    app.icon_seen(Presence::Hidden, true, at(4800));
+    assert!(
+        !app.grace_over(at(5000), true, false),
+        "0.2 s after it went"
+    );
+    assert!(app.tray_grace, "and another wake is set");
+    app.icon_seen(Presence::Hidden, true, at(6000));
+    assert!(app.grace_over(at(9800), true, false), "still gone");
+    // One never taken shows the window at the end of the first; one that is there doesn't.
+    app.start_grace(at(20_000));
+    assert!(app.grace_over(at(25_000), true, false));
+    app.start_grace(at(30_000));
+    app.icon_seen(Presence::Shown, true, at(31_000));
+    assert!(!app.grace_over(at(35_000), true, true));
+    // A window on screen has no use for it.
+    app.icon_seen(Presence::Hidden, false, at(40_000));
+    assert!(app.grace_until.is_none());
+}
+
+/// The start at sign-in row follows the last click: an answer that was asked for before it changes nothing, whenever it
+/// comes, except that a failure is said.
+#[test]
+fn a_late_answer_does_not_undo_a_fresh_click() {
+    use crate::autostart::{Answer, State};
+    let (mut app, _rx) = test_app();
+    app.model.os = crate::os::Os::WINDOWS;
+    app.open_dialog(3);
+    let before = app.autostart_clicks;
+    app.apply_setting(dialog::AUTOSTART, &Value::Choice(1));
+    assert_eq!(app.model.autostart, State::Ours);
+    assert!(app.prefs.tray, "the icon goes on with it");
+    app.autostart_answer(
+        before,
+        Answer {
+            set: None,
+            state: State::Off,
+        },
+    );
+    assert_eq!(
+        app.model.autostart,
+        State::Ours,
+        "asked for before the click"
+    );
+    // The click's own answer counts, also when the system refused.
+    app.autostart_answer(
+        app.autostart_clicks,
+        Answer {
+            set: Some((true, Err("refused".into()))),
+            state: State::Disabled,
+        },
+    );
+    assert_eq!(app.model.autostart, State::Disabled);
+    assert!(app.fx.toasts.current().any(|(_, t)| t.text == "refused"));
+}
+
+/// The entry is asked for when Settings opens, and only where its row is.
+#[test]
+fn settings_asks_for_the_sign_in_entry_only_where_it_shows_it() {
+    use crate::autostart::State;
+    for (row, after) in [(true, State::Off), (false, State::Disabled)] {
+        let (mut app, _rx) = test_app();
+        app.model.os.autostart = row;
+        app.model.autostart = State::Disabled;
+        app.open_dialog(0);
+        assert_eq!(app.model.autostart, after);
+    }
+}
+
+/// Windows: a start made while the first copy quits, which shows and publishes no window any more, waits for it and is
+/// then the first; one that never goes is given up on.
+#[cfg(windows)]
+#[test]
+fn a_start_waits_for_a_copy_that_quits() {
+    use mdshared_app::single_mutex::{Instance, acquire};
+    let id = format!("g6-gui-test-{}", std::process::id());
+    let Instance::First(first) = acquire(&id) else {
+        panic!("a name of this test's own");
+    };
+    assert!(claim_with(&id, Duration::from_millis(300)).is_none());
+    let quits = std::thread::spawn(move || {
+        // Longer than the worker's wait, its own bound on quitting.
+        std::thread::sleep(Duration::from_millis(1500));
+        drop(first);
+    });
+    assert!(claim_with(&id, CLAIM_WAIT).is_some());
+    quits.join().expect("quit");
+}
+
 /// Hidden into the tray, a window is not on screen and the meter stops polling, unless the Music effect follows the
 /// level; shown again, it is back on screen.
 #[test]
@@ -1215,8 +1378,8 @@ fn start_in(
     )
 }
 
-/// macOS and Linux: a second start hands what it has to the first copy and ends, one with `--tray` ends without a
-/// word, and the lock is free again when the first copy is gone.
+/// macOS and Linux: a second start hands what it has to the first copy and ends, one with `--tray` says only that it
+/// is one in the background, and the lock is free again when the first copy is gone.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_second_start_asks_the_first_for_its_window_and_ends() {
@@ -1233,11 +1396,12 @@ fn a_second_start_asks_the_first_for_its_window_and_ends() {
             let _ = woken.send(());
         })
         .expect("listens");
-    assert!(start_in(&dir, true, &[], wait).is_err(), "at sign-in");
     assert!(
-        wakes.recv_timeout(Duration::from_millis(300)).is_err(),
-        "and asks for nothing"
+        start_in(&dir, true, &["--x=1"], wait).is_err(),
+        "at sign-in"
     );
+    assert!(wakes.recv_timeout(wait).is_ok());
+    assert_eq!(handovers.try_iter().last(), Some(vec![BACKGROUND.into()]));
     assert!(start_in(&dir, false, &["--x=1"], wait).is_err());
     assert!(wakes.recv_timeout(wait).is_ok(), "the first is asked");
     assert_eq!(handovers.try_iter().last(), Some(vec!["--x=1".into()]));
@@ -1246,23 +1410,79 @@ fn a_second_start_asks_the_first_for_its_window_and_ends() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A start made while the first copy is on its way out (it answers nobody any more) waits for its lock and runs.
+/// A start made while the first copy is on its way out (it answers nobody any more) waits for its lock and runs, one in
+/// the background too.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_start_while_the_first_copy_quits_runs_after_it() {
     use std::time::Duration;
-    let dir = lock_dir("quitting");
     let wait = Duration::from_secs(5);
-    let mut first = start_in(&dir, false, &[], wait).expect("runs");
-    // As `tear_down` does: the receiver goes first, the lock when the device worker is done.
-    drop(first.guard.as_mut().expect("a lock").listen(|| {}));
-    let quits = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(700));
-        first.let_go(true);
-    });
-    assert!(start_in(&dir, false, &[], wait).is_ok_and(|c| c.guard.is_some()));
-    quits.join().expect("quit");
-    let _ = std::fs::remove_dir_all(&dir);
+    for tray in [false, true] {
+        let dir = lock_dir(if tray { "quitting-tray" } else { "quitting" });
+        let mut first = start_in(&dir, false, &[], wait).expect("runs");
+        // As `tear_down` does: the receiver goes first, the lock when the device worker is done.
+        drop(first.guard.as_mut().expect("a lock").listen(|| {}));
+        let quits = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            first.let_go(true);
+        });
+        assert!(start_in(&dir, tray, &[], wait).is_ok_and(|c| c.guard.is_some()));
+        quits.join().expect("quit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// What second starts handed over, at the window: one that isn't in the background shows it, and quitting takes the ones
+/// nobody came to: the app is started again for them, hidden if all were in the background.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn second_starts_are_answered_or_made_up_for() {
+    let app_with = |starts: &[&[&str]]| {
+        let (mut app, _) = test_app();
+        app.hidden = true;
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        for args in starts {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            tx.send(args).expect("room");
+            app.asked.fetch_add(1, SeqCst);
+        }
+        app.handovers = Some(rx);
+        (app, tx)
+    };
+    let (mut app, tx) = app_with(&[&[BACKGROUND]]);
+    app.second_starts();
+    assert!(app.hidden, "in the background: nothing shows");
+    tx.send(vec![]).expect("room");
+    app.asked.fetch_add(1, SeqCst);
+    app.second_starts();
+    assert!(!app.hidden);
+    app.tear_down();
+    assert_eq!(app.start_again, None, "all answered");
+    assert!(tx.send(vec![]).is_err(), "and refused from then on");
+    for (starts, again) in [
+        (&[&[BACKGROUND][..]][..], Some(true)),
+        (&[&[BACKGROUND][..], &[][..]][..], Some(false)),
+        (&[&["--activation-token=t"][..]][..], Some(false)),
+    ] {
+        let (mut app, _tx) = app_with(starts);
+        app.tear_down();
+        assert_eq!(app.start_again, again, "{starts:?}");
+        assert!(app.handovers.is_none() && app.device_idle);
+    }
+}
+
+/// Linux: a window that was let go had the focus taken with it, though winit doesn't say so, and a token that no window
+/// was made with is not kept for a later one.
+#[cfg(target_os = "linux")]
+#[test]
+fn nothing_of_a_window_let_go_is_kept_for_the_next() {
+    let (mut app, _rx) = test_app();
+    assert!(app.focused);
+    app.let_window_go();
+    assert!(!app.focused);
+    app.activation = Some("kwin-1".into());
+    app.window_shown();
+    assert_eq!(app.activation, None);
 }
 
 /// A first copy that never answers, or whose device worker never ended: the start gives up after its wait.
@@ -1296,8 +1516,13 @@ fn an_older_copy_and_this_one_do_not_run_side_by_side() {
     let old = old_lock(&dir.join("data")).expect("0.7.0 runs");
     assert!(start_in(&dir, false, &[], wait).is_err());
     assert!(start_in(&dir, true, &[], wait).is_err());
-    drop(old);
-    let _this = start_in(&dir, false, &[], wait).expect("runs");
+    // One that quits just then is waited for.
+    let quits = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(old);
+    });
+    let _this = start_in(&dir, false, &[], Duration::from_secs(5)).expect("runs");
+    quits.join().expect("quit");
     assert!(
         matches!(old_lock(&dir.join("data")), Err(None)),
         "0.7.0 would end"

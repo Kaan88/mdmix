@@ -8,7 +8,8 @@
 ; It is written to HKCU even in an all-users (admin) install, on purpose: the app's setting can only change HKCU,
 ; and an HKLM value would start mdmix for every user with no way to turn it off from the app. In admin mode it is
 ; therefore the installing admin's account that gets it. Setup and the uninstaller remove the value only while it
-; points at this install's g6-gui.exe (RunValueIsOurs), so a value for another copy is left alone.
+; points at this install's g6-gui.exe (RunValueIsOurs), or the one it was upgraded from, so a value for another copy
+; is left alone.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -145,21 +146,21 @@ begin
   if Result then Result := Ord(Data[1]) mod 2 = 1;
 end;
 
-// Forgets what Task Manager kept about the Run value, while that value starts this install's exe.
-procedure ForgetOurApproval;
+// Forgets what Task Manager kept about the Run value, while that value starts the exe in Dir.
+procedure ForgetApprovalOf(const Dir: String);
 begin
-  if RunValueIsOurs(ExpandConstant('{app}\{#AppExe}')) then
+  if RunValueIsOurs(AddBackslash(Dir) + '{#AppExe}') then
     if RegValueExists(HKEY_CURRENT_USER, ApprovedKey, '{#RunValue}') then
       if not RegDeleteValue(HKEY_CURRENT_USER, ApprovedKey, '{#RunValue}') then
         Log('Could not delete the StartupApproved value {#RunValue}');
 end;
 
-// Deletes the Run value, set by Setup or by the app's own setting, if it starts this install's exe, and Task
-// Manager's note about it.
-procedure RemoveOurRunValue;
+// Deletes the Run value, set by Setup or by the app's own setting, if it starts the exe in Dir, and Task Manager's
+// note about it.
+procedure RemoveRunValueOf(const Dir: String);
 begin
-  if RunValueIsOurs(ExpandConstant('{app}\{#AppExe}')) then begin
-    ForgetOurApproval;
+  if RunValueIsOurs(AddBackslash(Dir) + '{#AppExe}') then begin
+    ForgetApprovalOf(Dir);
     if not RegDeleteValue(HKEY_CURRENT_USER, RunKey, '{#RunValue}') then
       Log('Could not delete the Run value {#RunValue}');
   end;
@@ -182,15 +183,24 @@ begin
   end;
 end;
 
-// Upgrade: if the app's own setting (or an earlier Setup) has mdmix starting with Windows, keep the task ticked; if
-// the user turned that off in Task Manager since, untick it, or the upgrade would turn it on again.
+// True if the command line has /Name=... (also with nothing after the =).
+function ParamGiven(const Name: String): Boolean;
+begin
+  Result := ExpandConstant('{param:' + Name + '|*none*}') <> '*none*';
+end;
+
+// Upgrade: the start task says what is so now: ticked if mdmix starts with Windows, by its own setting or an earlier
+// Setup; else unticked, whether the user turned it off in mdmix (the Run value is gone, or another copy's) or in
+// Task Manager. Otherwise the tick Setup remembers from the last time (UsePreviousTasks) would turn it on again.
+// Tasks named on the command line, or in a file it names, stay as they are. A first install isn't touched.
 procedure InitializeWizard;
 begin
-  if WizardForm.PrevAppDir <> '' then
-    if RunValueIsOurs(AddBackslash(WizardForm.PrevAppDir) + '{#AppExe}') then begin
-      if RunValueTurnedOff then WizardSelectTasks('!autostart')
-      else WizardSelectTasks('autostart');
-    end;
+  if WizardForm.PrevAppDir = '' then exit;
+  if ParamGiven('TASKS') or ParamGiven('MERGETASKS') or ParamGiven('LOADINF') then exit;
+  if RunValueIsOurs(AddBackslash(WizardForm.PrevAppDir) + '{#AppExe}') and not RunValueTurnedOff then
+    WizardSelectTasks('autostart')
+  else
+    WizardSelectTasks('!autostart');
 end;
 
 // PATH: the user's PATH (HKCU\Environment) in a per-user install, the machine PATH in an all-users one.
@@ -345,7 +355,12 @@ begin
       SetPathRecord('');
     end else UpdatePath(ExpandConstant('{app}'));
     // Ticked, the Run value is written already; a "turned off" from before must not outlive that choice.
-    if WizardIsTaskSelected('autostart') then ForgetOurApproval else RemoveOurRunValue;
+    if WizardIsTaskSelected('autostart') then ForgetApprovalOf(ExpandConstant('{app}'))
+    else begin
+      RemoveRunValueOf(ExpandConstant('{app}'));
+      // An upgrade into another folder: the old folder's value goes too, while it is that one's.
+      if WizardForm.PrevAppDir <> '' then RemoveRunValueOf(WizardForm.PrevAppDir);
+    end;
   end;
 end;
 
@@ -355,7 +370,7 @@ begin
   if CurUninstallStep = usUninstall then begin
     if PathIsOurs(ExpandConstant('{app}'), PrevHadPathTask) then RemoveFromPath(ExpandConstant('{app}'));
     DropPathRecord;
-    RemoveOurRunValue;
+    RemoveRunValueOf(ExpandConstant('{app}'));
   end;
   if CurUninstallStep = usPostUninstall then begin
     // Settings, status cache and log. Kept unless the user says otherwise (silent uninstall keeps them).

@@ -30,10 +30,26 @@ fn command(exe: std::path::PathBuf) -> Command {
     Command::new(exe).arg("--tray")
 }
 
-/// What the entry is now, for this program. It reads the registry or a file, and on macOS, when there is an entry,
-/// asks `launchctl` (for at most 3 s), so it is read when the settings dialog opens and kept in the model
-/// (`Model::autostart`). The tests read nothing of this machine's.
-pub fn state() -> State {
+/// What the window learns of the entry: what a change came to, if one was asked for, and what there is now.
+#[derive(Debug)]
+pub struct Answer {
+    pub set: Option<(bool, Result<(), String>)>,
+    pub state: State,
+}
+
+/// Changes the entry if `set` says so, then reads it. On macOS each step can take `launchctl` up to 3 s, so the window
+/// asks on a thread there (`App::ask_autostart`). The tests touch nothing of this machine's: what is set is there.
+pub fn ask(set: Option<bool>) -> Answer {
+    let set = set.map(|on| (on, self::set(on)));
+    let state = match &set {
+        Some((true, Ok(()))) if cfg!(test) => State::Ours,
+        _ => state(),
+    };
+    Answer { set, state }
+}
+
+/// What the entry is now, for this program: the registry's value, a file, and on macOS `launchctl`'s word on it.
+fn state() -> State {
     if cfg!(test) {
         return State::Off;
     }
@@ -42,9 +58,8 @@ pub fn state() -> State {
     })
 }
 
-/// Adds or removes the entry. Turning it on also takes back a "turned off" in Task Manager or Login Items. The tests
-/// write nothing.
-pub fn set(on: bool) -> Result<(), String> {
+/// Adds or removes the entry. Turning it on also takes back a "turned off" in Task Manager or Login Items.
+fn set(on: bool) -> Result<(), String> {
     if cfg!(test) {
         return Ok(());
     }

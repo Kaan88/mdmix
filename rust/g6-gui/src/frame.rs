@@ -178,6 +178,12 @@ pub fn draw_frame(
     // A dropdown's choices, over the page and the chrome.
     if let Some(m) = menu.as_mut().filter(|_| dialog_is_none) {
         let pal = crate::fx::list_pal(&pal, m);
+        // What moves under an open frosted list (a scroll or a page switch that runs out, the dialog fading away, a
+        // slider gliding to what was read) is blurred anew while it does. The animator says whether the last frame
+        // left something on its way, so the frame it arrives on counts too, and at rest nothing is blurred again.
+        if env.anim.animating() {
+            m.under_changed();
+        }
         m.draw_in(p, &pal, popup_area((w, h)));
     }
     // The colour picker and its card: over the page and the chrome, under the dialog and the toast. It is anchored to

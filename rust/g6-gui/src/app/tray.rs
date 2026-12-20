@@ -99,10 +99,10 @@ fn remade_to_show(wayland: bool, drawn: bool, focused: bool) -> bool {
     wayland && drawn && !focused
 }
 
-/// Whether the desktop has lost (or refused) the icon a window is hidden in.
-#[cfg(target_os = "linux")]
-fn icon_lost(presence: Option<mdshared_ui::tray::Presence>, hidden: bool) -> bool {
-    hidden && presence == Some(mdshared_ui::tray::Presence::Hidden)
+/// Whether a click on the icon hides the window, rather than shows it: one that is shown, and in front where the
+/// system lets the app know that only by the focus.
+fn click_hides(shown: bool, asks_focus: bool, focused: bool) -> bool {
+    shown && (focused || !asks_focus)
 }
 
 /// How long a hidden start waits for Explorer to take the icon before it shows the window.
@@ -204,8 +204,14 @@ impl App {
 
     /// Makes the icon: Windows' in the notification area, which reports its own events.
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    fn make_tray(proxy: winit::event_loop::EventLoopProxy<UserEvent>) -> Option<TrayIcon> {
+    fn make_tray(
+        proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+        asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Option<TrayIcon> {
         g6_osaudio::desktop::Tray::start(TRAY_ICON, crate::APP_NAME, move |e| {
+            if e == g6_osaudio::desktop::TrayEvent::HandOver {
+                asked.fetch_add(1, SeqCst);
+            }
             let _ = proxy.send_event(UserEvent::Tray(e));
         })
     }
@@ -288,6 +294,8 @@ impl App {
         self.shadow = None;
         self.window = None;
         self.drawn_once = false;
+        // winit says nothing more of a window that is gone, not that it lost the focus either.
+        self.focused = false;
         self.frost = Frost::default();
         self.let_go = true;
     }
@@ -300,26 +308,71 @@ impl App {
             self.tray_event(event_loop, e);
         }
         #[cfg(target_os = "linux")]
-        if icon_lost(
-            self.tray.as_ref().map(TrayIcon::presence),
-            self.hidden || self.start_hidden,
-        ) {
-            self.start_grace();
+        if let Some(presence) = self.tray.as_ref().map(TrayIcon::presence) {
+            self.icon_seen(
+                presence,
+                self.hidden || self.start_hidden,
+                std::time::Instant::now(),
+            );
         }
     }
 
-    /// Gives the icon [`TRAY_GRACE`] to be there; a window still hidden without it then shows.
-    fn start_grace(&mut self) {
+    /// Linux: what the desktop says of the icon a window may be hidden in. Each loss has the whole [`TRAY_GRACE`], also
+    /// one soon after another.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // called on Linux only; tested everywhere
+    pub(super) fn icon_seen(
+        &mut self,
+        presence: mdshared_ui::tray::Presence,
+        hidden: bool,
+        now: std::time::Instant,
+    ) {
+        use mdshared_ui::tray::Presence;
+        match presence {
+            Presence::Shown => self.grace_until = None,
+            Presence::Hidden if hidden => self.start_grace(now),
+            Presence::Hidden | Presence::Unknown => {}
+        }
+    }
+
+    /// Gives the icon [`TRAY_GRACE`] from now to be there, if it isn't given it already; a window still hidden without
+    /// it then shows ([`App::grace_over`]).
+    pub(super) fn start_grace(&mut self, now: std::time::Instant) {
+        let until = *self.grace_until.get_or_insert(now + TRAY_GRACE);
+        self.wake_for_grace(until.saturating_duration_since(now));
+    }
+
+    /// Has [`UserEvent::TrayGrace`] come after `wait`, unless one is on its way: that one looks at the time left.
+    fn wake_for_grace(&mut self, wait: std::time::Duration) {
         if std::mem::replace(&mut self.tray_grace, true) {
             return;
         }
-        let proxy = self.jobs.clone();
+        let Some(proxy) = self.jobs.clone() else {
+            return;
+        };
         std::thread::spawn(move || {
-            std::thread::sleep(TRAY_GRACE);
-            if let Some(p) = proxy {
-                let _ = p.send_event(UserEvent::TrayGrace);
-            }
+            std::thread::sleep(wait);
+            let _ = proxy.send_event(UserEvent::TrayGrace);
         });
+    }
+
+    /// [`UserEvent::TrayGrace`] came: whether the window is to show. Not while the icon has time left (it was lost
+    /// again after the wake was set): then another wake is set for that.
+    pub(super) fn grace_over(
+        &mut self,
+        now: std::time::Instant,
+        hidden: bool,
+        icon_shown: bool,
+    ) -> bool {
+        self.tray_grace = false;
+        let Some(until) = self.grace_until else {
+            return false;
+        };
+        if now < until && !icon_shown {
+            self.wake_for_grace(until.saturating_duration_since(now));
+            return false;
+        }
+        self.grace_until = None;
+        grace_shows(hidden, icon_shown)
     }
 
     /// Puts the icon in the notification area (once). Its clicks come back as [`UserEvent::Tray`].
@@ -330,10 +383,17 @@ impl App {
         let Some(proxy) = self.jobs.clone() else {
             return;
         };
-        self.tray = Self::make_tray(proxy);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            self.tray = Self::make_tray(proxy, self.asked.clone());
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            self.tray = Self::make_tray(proxy);
+        }
         self.publish_window();
         if self.tray.is_some() && self.start_hidden {
-            self.start_grace();
+            self.start_grace(std::time::Instant::now());
         }
         if self.tray.is_none() {
             crate::log::report(crate::os::Os::says(
@@ -395,6 +455,11 @@ impl App {
     pub(super) fn window_shown(&mut self) {
         self.start_hidden = false;
         self.hidden = false;
+        // A token not spent on a window made for it is not for a later one.
+        #[cfg(target_os = "linux")]
+        {
+            self.activation = None;
+        }
         if let Some(w) = &self.window {
             // macOS: out of the Dock before it is shown and focused; a focus the system doesn't give at once is asked
             // again when the window is back (`App::refocus`).
@@ -477,16 +542,23 @@ impl App {
         use g6_osaudio::desktop::TrayEvent as T;
         match e {
             T::Toggle => {
-                let shown = self.window.as_ref().and_then(|w| w.is_visible()) == Some(true);
-                // macOS: a click hides only the window in front and focused; one behind others comes forward.
-                let in_front = cfg!(not(target_os = "macos")) || self.focused;
-                if shown && !self.start_hidden && in_front {
+                // Wayland doesn't say whether a window is visible: one that was drawn is.
+                let visible = self.window.as_ref().map(|w| w.is_visible());
+                let shown = visible.is_some_and(|v| v.unwrap_or(self.drawn_once));
+                // macOS and Wayland: a click hides only the window in front and focused; one behind others comes
+                // forward.
+                let asks_focus = cfg!(target_os = "macos") || visible == Some(None);
+                if click_hides(shown && !self.start_hidden, asks_focus, self.focused) {
                     self.hide_window();
                 } else {
                     self.show_window();
                 }
             }
             T::Open => self.show_window(),
+            T::HandOver => {
+                self.answered += 1;
+                self.show_window();
+            }
             T::Output(i) => self.intent(Setting::Output, Val::Int(i64::from(i)), Phase::Click),
             T::Quit => self.quit(event_loop),
             // the window may hide into it from now on
@@ -520,20 +592,14 @@ mod grace_tests {
         assert!(!remade_to_show(false, true, false), "X11 can raise it");
     }
 
-    /// Only an icon the desktop doesn't have starts the grace period, and only under a hidden window.
-    #[cfg(target_os = "linux")]
+    /// A click hides a window that is shown; where only the focus tells (macOS, Wayland), only one in front.
     #[test]
-    fn a_lost_icon_matters_to_a_hidden_window() {
-        use super::icon_lost;
-        use mdshared_ui::tray::Presence;
-        assert!(icon_lost(Some(Presence::Hidden), true));
-        assert!(!icon_lost(Some(Presence::Hidden), false));
-        assert!(!icon_lost(Some(Presence::Shown), true));
-        assert!(
-            !icon_lost(Some(Presence::Unknown), true),
-            "not answered yet"
-        );
-        assert!(!icon_lost(None, true));
+    fn a_click_on_the_icon_hides_the_window_in_front() {
+        use super::click_hides;
+        assert!(click_hides(true, false, false), "Windows, X11");
+        assert!(click_hides(true, true, true));
+        assert!(!click_hides(true, true, false), "behind others");
+        assert!(!click_hides(false, false, true), "hidden");
     }
 }
 

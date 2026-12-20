@@ -11,6 +11,8 @@ pub enum TrayEvent {
     Output(u8),
     /// The menu's Open.
     Open,
+    /// A second start of the app handed over: show the window. That start has ended, so it counts on this one.
+    HandOver,
     /// The menu's Quit.
     Quit,
     /// The icon is in the notification area now (Explorer took it, at the start or later).
@@ -31,6 +33,14 @@ impl Tray {
     #[cfg(windows)]
     pub fn hwnd(&self) -> isize {
         self.inner.hwnd()
+    }
+
+    /// From now on a second start is refused: the app is quitting, and that start is to wait for it to go and open
+    /// its own window. One accepted before has had its [`TrayEvent::HandOver`] by the time this returns, or is told
+    /// of at once after.
+    pub fn refuse_handovers(&self) {
+        #[cfg(windows)]
+        self.inner.refuse_handovers();
     }
 
     /// Whether the icon is in the notification area now: false while Explorer won't take it yet (right after

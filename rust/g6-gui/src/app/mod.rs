@@ -17,6 +17,7 @@
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::sync::atomic::Ordering::SeqCst;
 use std::time::{Duration, Instant};
 
 use g6_proto::effects::Effect;
@@ -176,7 +177,11 @@ pub enum UserEvent {
     /// macOS: the app was opened again while it runs (its Dock icon, Finder): the window shows.
     #[cfg(target_os = "macos")]
     Reopen,
-    /// macOS and Linux: a second start of the app asked for this one's window, then ended.
+    /// macOS: the start at sign-in entry, asked for after so many clicks on its row (`App::ask_autostart`).
+    #[cfg(target_os = "macos")]
+    #[cfg_attr(test, allow(dead_code))]
+    Autostart(u64, crate::autostart::Answer),
+    /// macOS and Linux: a second start of the app handed over (what it wants is in `App::handovers`), then ended.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     HandOver,
 }
@@ -244,12 +249,16 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     platform::watch_motion_reduced(move || {
         let _ = motion.send_event(UserEvent::Motion);
     });
+    // Every start that ended because this copy is here is counted as it does, so one this copy then never came to
+    // (it was quitting) is known at the end (`App::tear_down`).
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     // A second start asks this one to show its window: the loop is woken and takes the asking from here.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let handovers = instance.guard.as_mut().and_then(|guard| {
-        let second = proxy.clone();
+        let (second, asked) = (proxy.clone(), asked.clone());
         guard
             .listen(move || {
+                asked.fetch_add(1, SeqCst);
                 let _ = second.send_event(UserEvent::HandOver);
             })
             .map_err(|e| crate::log::report(&format!("a second start can't show this window: {e}")))
@@ -258,8 +267,9 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     // A click on the Dock icon (or opening the bundle again) shows a window hidden in the menu bar.
     #[cfg(target_os = "macos")]
     {
-        let reopen = proxy.clone();
+        let (reopen, asked) = (proxy.clone(), asked.clone());
         mdshared_ui::open_documents::on_reopen(move || {
+            asked.fetch_add(1, SeqCst);
             let _ = reopen.send_event(UserEvent::Reopen);
         });
     }
@@ -279,6 +289,7 @@ pub fn run(page: Option<Page>, tray: bool) -> i32 {
     }
     let mut app = App::new(prefs, worker, levels, cache::load());
     app.jobs = Some(job_proxy);
+    app.asked = asked;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         app.handovers = handovers;
@@ -444,6 +455,19 @@ struct App {
     activation: Option<String>,
     /// A [`UserEvent::TrayGrace`] is on its way.
     tray_grace: bool,
+    /// Until when the icon may be missing before a hidden window shows; `None` while it is there.
+    grace_until: Option<Instant>,
+    /// The starts that ended because this copy runs, counted as they were accepted, on whichever thread that was, and
+    /// the ones of them this window has come to.
+    asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    answered: usize,
+    /// The app is started again as this copy ends ([`App::tear_down`]); true: hidden, as with `--tray`.
+    start_again: Option<bool>,
+    /// The clicks made on the start at sign-in row: an answer asked for before the last one is out of date.
+    autostart_clicks: u64,
+    /// macOS: the thread that asks the system for that entry, once it was needed.
+    #[cfg(all(target_os = "macos", not(test)))]
+    autostart_asks: Option<std::sync::mpsc::Sender<(u64, Option<bool>)>>,
 }
 
 impl App {
@@ -524,6 +548,13 @@ impl App {
             #[cfg(target_os = "linux")]
             activation: None,
             tray_grace: false,
+            grace_until: None,
+            asked: Default::default(),
+            answered: 0,
+            start_again: None,
+            autostart_clicks: 0,
+            #[cfg(all(target_os = "macos", not(test)))]
+            autostart_asks: None,
         }
     }
 
@@ -882,20 +913,23 @@ impl App {
     /// What ending the app does, once, whichever way it ends: Quit (the menu, the icon, closing), or the loop ending
     /// without it ([`ApplicationHandler::exiting`]: on macOS Cmd+Q, the Dock's Quit, logging out). Keeps the window's
     /// size and place, puts a running effect's colour back and lets the meter go.
+    ///
+    /// A start made meanwhile must not be lost. From here on one is refused, so it waits for this copy to go
+    /// (`claim_single_instance`) and opens its own window. One accepted just before, whose window this copy never came
+    /// to show, has ended already: the app is started again in its place.
     fn tear_down(&mut self) {
         if std::mem::replace(&mut self.torn_down, true) {
             return;
         }
-        // A second start from now on is not answered: it waits for the lock and opens its own window.
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            self.handovers = None;
-        }
+        let waiting = self.refuse_starts();
         // A speaker test still playing stops with the window.
-        self.sound_stop
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.sound_stop.store(true, SeqCst);
         self.remember_geometry();
         self.prefs.save();
+        // Gone from the screen at once: a second start on Windows looks for a window to bring forward.
+        if let Some(w) = &self.window {
+            w.set_visible(false);
+        }
         // The worker puts a running effect's colour back before it leaves, and the meter's thread is waited for: one
         // poll interval at most, and the endpoint is let go before the window is.
         let _idle = self.worker.stop();
@@ -904,6 +938,65 @@ impl App {
             self.device_idle = _idle;
         }
         self.levels.stop();
+        // Counted only now: one accepted in the moment of the refusal has been counted by its thread since.
+        self.start_again = if self.asked.load(SeqCst) > self.answered {
+            Some(false)
+        } else {
+            waiting
+        };
+        if let Some(hidden) = self.start_again {
+            crate::log::append("started again while quitting; opening a new copy");
+            start_again(hidden);
+        }
+    }
+
+    /// The loop has ended, however it came to it.
+    fn loop_ended(&mut self) {
+        self.tear_down();
+    }
+
+    /// Refuses every later start, and takes the ones already accepted: `Some` when there were any, true when all of
+    /// them were starts in the background.
+    fn refuse_starts(&mut self) -> Option<bool> {
+        #[cfg(windows)]
+        {
+            if let Some(t) = &self.tray {
+                t.refuse_handovers();
+            }
+            if let Some(g) = &self.instance {
+                g.publish_window(0);
+            }
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(h) = self.handovers.take() {
+            let waiting: Vec<_> = h.try_iter().collect();
+            self.answered += waiting.len();
+            return (!waiting.is_empty()).then(|| waiting.iter().all(|args| in_background(args)));
+        }
+        None
+    }
+
+    /// macOS and Linux: does what the second starts handed over ask for: the window, unless they were all in the
+    /// background. Every one is taken, or the queue would fill and refuse the next.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn second_starts(&mut self) {
+        let asked: Vec<_> = self.handovers.iter().flat_map(|h| h.try_iter()).collect();
+        self.answered += asked.len();
+        if let Some(_args) = asked.iter().rfind(|args| !in_background(args)) {
+            #[cfg(target_os = "linux")]
+            {
+                self.activation = activation_token(_args);
+            }
+            self.show_window();
+        }
+    }
+
+    /// What the page shows has changed under whatever lies over it: a frosted list blurs it anew.
+    fn page_changed(&mut self) {
+        if let Some(m) = &mut self.fx.menu {
+            m.under_changed();
+        }
+        self.redraw();
     }
 
     /// Keeps the window's size, place and maximized state in the prefs, for the next window: at the end, and on
@@ -961,34 +1054,62 @@ fn effect_after_read(model: &mut Model, ended: Option<String>, may_end: bool) ->
 
 /// Takes the single-instance mutex (`mdshared_app::single_mutex`, id [`g6_osaudio::desktop::INSTANCE_ID`]). `None`
 /// when another copy runs in this session: it has been handed over to (its tray window shows its window) or
-/// brought forward, and this start should end.
+/// brought forward, and this start should end. One that is quitting does neither ([`App::refuse_starts`]): it is
+/// waited for, and this start then is the first.
 #[cfg(windows)]
 fn claim_single_instance() -> Option<mdshared_app::single_mutex::Guard> {
+    claim_with(g6_osaudio::desktop::INSTANCE_ID, CLAIM_WAIT)
+}
+
+/// [`claim_single_instance`] for the application `id` (the tests have their own), waiting at most `wait`.
+#[cfg(windows)]
+fn claim_with(id: &str, wait: Duration) -> Option<mdshared_app::single_mutex::Guard> {
     use mdshared_app::single_mutex::{self as single, Instance};
-    let id = g6_osaudio::desktop::INSTANCE_ID;
-    // A second try only when the first copy went away while this one waited for its window.
-    for _ in 0..2 {
+    /// How long a look for the running copy's window takes before the mutex is asked for again.
+    const LOOK: Duration = Duration::from_millis(250);
+    /// How long a copy that was brought forward is watched: one that was about to quit takes its window back.
+    const WATCH: Duration = Duration::from_millis(500);
+    let deadline = Instant::now() + wait;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    loop {
         let running = match single::acquire(id) {
             Instance::First(guard) => return Some(guard),
             Instance::Running(r) => r,
         };
-        let Some(window) = running.wait_window(Duration::from_secs(2)) else {
+        // The mutex was asked for after the last look, so a copy that just ended isn't missed.
+        if left().is_zero() {
+            crate::log::report(
+                "already running, but the running copy does not answer; this start ends",
+            );
+            return None;
+        }
+        // None while a copy starts, and while one quits.
+        let Some(window) = running.wait_window(left().min(LOOK)) else {
+            std::thread::sleep(left().min(Duration::from_millis(20)));
             continue;
         };
-        // Sent once, never again (a late answer may still be handled). Not taken (the copy has no tray icon, so
-        // its published window is the winit one; or it is hung): bring its visible main window forward instead.
-        if !single::send(id, window, &[]) {
-            let main = running.pid().and_then(single::main_window_of);
-            single::bring_forward(main.unwrap_or(window));
+        if single::send(id, window, &[]) {
+            return None;
         }
-        return None;
+        // Not taken: the copy has no tray icon, so its published window is the winit one; or it is hung; or it began
+        // to quit. Its visible main window is brought forward instead, and is still there a moment later unless it
+        // quits.
+        let main = running.pid().and_then(single::main_window_of);
+        single::bring_forward(main.unwrap_or(window));
+        let watched = Instant::now() + WATCH;
+        while running.window().is_some() {
+            if Instant::now() >= watched {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
-    None
 }
 
 /// How long a second start keeps asking a first copy that doesn't answer: it may be on its way out, and lets its lock
-/// go when its last write to the G6 is done.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// go when its last write to the G6 is done. Longer than quitting takes: the device worker's wait, the meter's last
+/// poll and, on Windows, the icon's thread.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 const CLAIM_WAIT: Duration = Duration::from_secs(5);
 
 /// What makes this the one running copy on macOS and Linux, held until nothing of it writes to the G6 any more.
@@ -1018,9 +1139,12 @@ impl OneCopy {
 /// macOS and Linux: one running copy per user, through the toolkit's `single_local` (id
 /// [`g6_osaudio::desktop::INSTANCE_ID`]): a lock file in a private folder of the user's elects the first copy, and a
 /// second start asks it over a Unix socket beside the lock to show its window ([`UserEvent::HandOver`]), then ends.
-/// The lock goes with the process, crash or not. A `--tray` start (start at sign-in) ends without asking, so the
+/// The lock goes with the process, crash or not. A `--tray` start (start at sign-in) says so ([`BACKGROUND`]), and the
 /// first copy's window stays as it is. `Err` when this start should end. Where no lock can be had (no private folder,
 /// a file system without `flock`) the start runs without one, and says so in the log.
+///
+/// A copy that is quitting refuses ([`App::refuse_starts`]), in the background or not, and is waited for: this start
+/// then is the first.
 ///
 /// On macOS a second click on the app starts no second copy: LaunchServices sends the running one a reopen
 /// ([`UserEvent::Reopen`]). This is for a start by its path, from a terminal or at login.
@@ -1056,6 +1180,8 @@ fn claim_with(
     wait: Duration,
 ) -> Result<OneCopy, ()> {
     use mdshared_app::single_local::Instance;
+    let background = [BACKGROUND.into()];
+    let args: &[std::ffi::OsString] = if tray { &background } else { args };
     const PAUSE: Duration = Duration::from_millis(100);
     const ASK: Duration = Duration::from_secs(1);
     let deadline = Instant::now() + wait;
@@ -1069,10 +1195,6 @@ fn claim_with(
                 break None;
             }
         };
-        if tray {
-            crate::log::append("already running; this start in the background ends");
-            return Err(());
-        }
         // The lock was asked for after the last try to hand over, so a copy that just ended isn't missed.
         if left().is_zero() {
             crate::log::report(
@@ -1081,7 +1203,11 @@ fn claim_with(
             return Err(());
         }
         if running.send(args, left().min(ASK)) {
-            eprintln!("g6-gui: already running; its window is shown");
+            if tray {
+                crate::log::append("already running; this start in the background ends");
+            } else {
+                eprintln!("g6-gui: already running; its window is shown");
+            }
             return Err(());
         }
         std::thread::sleep(left().min(PAUSE));
@@ -1097,7 +1223,7 @@ fn claim_with(
                     "an older copy of mdmix is running; quit it to use this one. This start ends",
                 );
                 #[cfg(all(target_os = "macos", not(test)))]
-                if !tray {
+                if !tray && !std::env::args().any(|a| a == crate::args::NO_REOPEN) {
                     reopen_bundle();
                 }
                 return Err(());
@@ -1128,21 +1254,78 @@ fn old_lock(dir: &std::path::Path) -> Result<std::fs::File, Option<String>> {
 }
 
 /// macOS: opens the bundle this copy runs from, as 0.7.0 did: LaunchServices hands a running copy of it the reopen,
-/// which shows its window. Should it start a new copy instead, `--tray` has that one end without opening another.
+/// which shows its window. Should it start a new copy instead (the old one has just gone, or runs from another
+/// place), that one opens its window as usual, and [`crate::args::NO_REOPEN`] keeps it from opening yet another.
 #[cfg(all(target_os = "macos", not(test)))]
 fn reopen_bundle() {
-    let bundle = std::env::current_exe().ok().and_then(|exe| {
-        exe.ancestors()
-            .find(|p| p.extension().is_some_and(|e| e == "app"))
-            .map(std::path::Path::to_path_buf)
-    });
-    if let Some(b) = bundle {
+    if let Some(mut open) = open_bundle() {
         // Spawned, not waited for: this start ends at once, and `open` is not held up by it.
-        let _ = std::process::Command::new("/usr/bin/open")
-            .arg(b)
-            .args(["--args", "--tray"])
-            .spawn();
+        let _ = open.args(["--args", crate::args::NO_REOPEN]).spawn();
     }
+}
+
+/// macOS: `open` with the bundle this copy runs from; `None` outside one.
+#[cfg(all(target_os = "macos", not(test)))]
+fn open_bundle() -> Option<std::process::Command> {
+    let exe = std::env::current_exe().ok()?;
+    let bundle = exe
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))?;
+    let mut open = std::process::Command::new("/usr/bin/open");
+    open.arg(bundle);
+    Some(open)
+}
+
+/// Starts the app again as this copy ends, with its window or hidden as `--tray` has it. The new copy waits for this
+/// one's lock. The tests start nothing.
+fn start_again(hidden: bool) {
+    #[cfg(not(test))]
+    {
+        use std::process::{Command, Stdio};
+        // A new instance of the bundle, as Finder starts one; elsewhere the program (an AppImage itself).
+        #[cfg(target_os = "macos")]
+        let bundle = open_bundle().map(|mut open| {
+            open.args(["-n", "--args"]);
+            open
+        });
+        #[cfg(not(target_os = "macos"))]
+        let bundle: Option<Command> = None;
+        let command = bundle.map_or_else(|| crate::program_path().map(Command::new), Ok);
+        let started = command.and_then(|mut c| {
+            if hidden {
+                c.arg("--tray");
+            }
+            #[cfg(unix)]
+            {
+                // Not taken along when this one's group is ended; and nothing of what an AppImage's runtime, or the
+                // launcher that started this copy, set for this copy alone.
+                use std::os::unix::process::CommandExt;
+                c.process_group(0);
+                for var in ["APPDIR", "ARGV0", "OWD", "XDG_ACTIVATION_TOKEN"] {
+                    c.env_remove(var);
+                }
+            }
+            c.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        });
+        if let Err(e) = started {
+            crate::log::report(&format!("could not be started again: {e}"));
+        }
+    }
+    #[cfg(test)]
+    let _ = hidden;
+}
+
+/// What a start in the background (`--tray`) hands over: nothing is to be shown for it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const BACKGROUND: &str = "--background";
+
+/// Whether what a second start handed over says it was one in the background.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn in_background(args: &[std::ffi::OsString]) -> bool {
+    args.iter().any(|a| a == BACKGROUND)
 }
 
 /// The argument a second start hands its Wayland activation token over in: with it the compositor lets the first
@@ -1254,6 +1437,11 @@ impl ApplicationHandler<UserEvent> for App {
             }
             None => attributes,
         };
+        // Wayland tells a window of the focus when it gets it, and of nothing when it doesn't. One believed to have it
+        // would never be brought forward (`App::show_window`).
+        if cfg!(target_os = "linux") {
+            self.focused = false;
+        }
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Rc::new(w),
             Err(e) => {
@@ -1321,24 +1509,18 @@ impl ApplicationHandler<UserEvent> for App {
                 self.window_shown();
             }
             #[cfg(target_os = "macos")]
-            UserEvent::Reopen => self.show_window(),
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            UserEvent::HandOver => {
-                // Every asking is taken, or the queue would fill and refuse the next start.
-                let asked = self.handovers.as_ref().and_then(|h| h.try_iter().last());
-                if let Some(_args) = asked {
-                    #[cfg(target_os = "linux")]
-                    {
-                        self.activation = activation_token(&_args);
-                    }
-                    self.show_window();
-                }
+            UserEvent::Reopen => {
+                self.answered += 1;
+                self.show_window();
             }
+            #[cfg(target_os = "macos")]
+            UserEvent::Autostart(click, answer) => self.autostart_answer(click, answer),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            UserEvent::HandOver => self.second_starts(),
             UserEvent::TrayGrace => {
-                self.tray_grace = false;
                 // Linux: also a window hidden since, whose icon went with the desktop's shell and didn't come back.
                 let hidden = self.start_hidden || (cfg!(target_os = "linux") && self.hidden);
-                if tray::grace_shows(hidden, self.icon_shown()) {
+                if self.grace_over(Instant::now(), hidden, self.icon_shown()) {
                     crate::log::report(
                         "the notification-area icon is not shown yet; showing the window",
                     );
@@ -1350,7 +1532,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.sounding = false;
                 self.speaker_testing = false;
                 self.say(Toast::plain(text));
-                self.redraw();
+                self.page_changed();
             }
             UserEvent::Motion => {
                 self.sync_motion();
@@ -1493,11 +1675,10 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     /// The loop ends without Quit (macOS: Cmd+Q, the Dock's Quit, logging out): the same ending runs, once. After
-    /// Quit it has run already; a window or surface that could not be made ends the loop with nothing to keep.
+    /// Quit it has run already. Also when a window or its surface could not be made: that can be one made again long
+    /// after the start (`UserEvent::Reshow`), with an effect running whose colour is to be put back.
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        if !self.failed {
-            self.tear_down();
-        }
+        self.loop_ended();
     }
 
     /// The wait for a frame ended: draw it.
@@ -1526,6 +1707,7 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(t) = self.desk.timed_out(&mut self.model, now) {
             self.sync_dialog();
             self.say(t);
+            self.page_changed();
         }
         // Whichever toast's time is up goes, and its exit plays from the next frame.
         if self.fx.toasts.tick(now) {
