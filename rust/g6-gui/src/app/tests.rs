@@ -2967,21 +2967,23 @@ fn a_finished_download_waits_for_a_sound_test() {
 #[test]
 fn the_long_update_error_leaves_the_whole_sidebar_at_minimum_size() {
     let (mut app, _) = keyboard::full(Page::Mixer);
+    let size = (760.0, 600.0);
+    draw_sized(&mut app, 0.0, size, Bitmap::new(760, 600));
+    let plain = Page::ALL.map(|page| app.hits.rect_of(Hit::Nav(page)).unwrap());
     let now = Instant::now();
     app.updates.checked(Ok(Some(update_offer())), now, true);
     app.updates.failed(crate::update::DRAIN_TIMEOUT);
-    let size = (760.0, 600.0);
     draw_sized(&mut app, 0.0, size, Bitmap::new(760, 600));
     let banner = app
         .hits
         .focused(Focus::Run(Job::Update(crate::update::Action::Later)))
         .unwrap();
     assert!(banner.rect.right() <= size.0 && banner.rect.bottom() <= app.view.y);
-    for page in Page::ALL {
+    for (page, plain) in Page::ALL.into_iter().zip(plain) {
         let hit = Hit::Nav(page);
         let rect = app.hits.rect_of(hit).expect("whole sidebar");
-        assert_eq!(Some(rect), app.hits.whole_of(hit));
-        assert!(rect.bottom() <= size.1);
+        assert_eq!((rect.w, rect.h), (plain.w, plain.h));
+        assert!(rect.y >= banner.rect.bottom() && rect.bottom() <= size.1);
     }
 }
 

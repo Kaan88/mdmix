@@ -432,7 +432,7 @@ impl Access {
                 _ => None,
             })
         {
-            let author = "window/update";
+            let author = UPDATE_LIVE_AUTHOR;
             let id = a11y::id(author);
             self.tree.add(id, a11y::live_text(text, author, bounds));
             children.push(id);
@@ -750,7 +750,12 @@ impl Access {
     }
 }
 
+const UPDATE_LIVE_AUTHOR: &str = "window/update";
+
 fn control_author(page: Page, group: &Group, row: &Region, name: &str, kind: &Kind) -> String {
+    if group.section == Section::Update && matches!(kind, Kind::Live) {
+        return UPDATE_LIVE_AUTHOR.into();
+    }
     if let Hit::Stage(_, i) = row.hit {
         return format!("{}/stage/{i}", page.key());
     }

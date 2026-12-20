@@ -166,6 +166,10 @@ pub(crate) fn fact(id: u32, value: String) -> Item {
 /// `LABEL_SIZE`, ...): a row of 40 px has its label at +13.5 and its help at +29.5, a taller one (the help did not fit
 /// beside the label) 16 and 36; the value is centred on the control the form laid out.
 pub fn paint_facts(p: &mut Painter, pal: &Palette, form: &Form) {
+    let details = form.control_rect(crate::update::view::DETAILS_ROW);
+    if details.w > 0.0 && details.h > 0.0 {
+        p.fill(details.inset(-1.0), pal.popup);
+    }
     for (id, label, help) in FACTS.into_iter().chain([VERSION_FACT]) {
         let row = form.row_rect(id);
         let Some(Value::Text(value)) = form.value(id) else {

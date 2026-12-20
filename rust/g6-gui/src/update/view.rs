@@ -10,6 +10,7 @@ pub const CHECK_UPDATES: u32 = 31;
 pub const CHECK_NOW: u32 = 32;
 pub(crate) const VERSION_ROW: u32 = 33;
 pub const INSTALL: u32 = 34;
+pub(crate) const DETAILS_ROW: u32 = 35;
 
 pub fn settings(enabled: bool, last: &str) -> Page {
     settings_with_update(enabled, last, None)
@@ -31,7 +32,8 @@ pub fn settings_with_update(enabled: bool, last: &str, action: Option<(&str, &st
             action
                 .filter(|(reason, _)| !reason.is_empty())
                 .map(|(reason, _)| {
-                    Item::new(Row::text(35, "Update details", "").help(reason)).disabled("")
+                    Item::new(Row::text(DETAILS_ROW, "Update details", "").help(reason))
+                        .disabled(reason)
                 }),
         )
         .collect(),
