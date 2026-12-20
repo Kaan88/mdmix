@@ -10,7 +10,31 @@ use super::*;
 use keys::KeyName as K;
 use mdshared_ui::segments;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeyOrigin {
+    Page,
+    Settings { in_list: bool },
+    Picker,
+}
+
 impl App {
+    #[cfg(not(test))]
+    pub(super) fn now(&self) -> Instant {
+        self.clock.now()
+    }
+
+    #[cfg(test)]
+    pub(super) fn now(&self) -> Instant {
+        self.test_now
+    }
+
+    pub(super) fn wheel_beside_menu(&mut self, dy: f32) {
+        self.fx.menu = None;
+        self.menu_down = false;
+        self.scroll_by(dy);
+        self.redraw();
+    }
+
     /// The wheel and the keys: the target moves, the page glides to it.
     pub(super) fn scroll_by(&mut self, dy: f32) {
         let (content, view) = (self.max_scroll + self.view.h, self.view.h);
@@ -219,7 +243,7 @@ impl App {
             K::End => Nudge::Max,
             _ => return false,
         };
-        if repeat && self.desk.dragging() != Some(s) {
+        if repeat && (self.desk.dragging() != Some(s) || self.nudging.as_ref() != Some(name)) {
             return true;
         }
         if !repeat {
@@ -250,7 +274,8 @@ impl App {
         if self.desk.dragging() != Some(s) {
             return;
         }
-        let (cmd, toast) = self.desk.end_gesture(&mut self.model, s, Instant::now());
+        let now = self.now();
+        let (cmd, toast) = self.desk.end_gesture(&mut self.model, s, now);
         if let Some(c) = cmd {
             self.send(c);
         }
@@ -373,6 +398,7 @@ impl App {
                 {
                     self.focus = Some(p.focus);
                     self.lost = false;
+                    self.redraw();
                 }
             }
             None => {}
@@ -466,6 +492,7 @@ impl App {
     /// Another key coming up (Right, when Left was pressed before it was let go) ends nothing.
     pub(super) fn key_up(&mut self, name: Option<&K>) {
         self.held_over.retain(|k| Some(k) != name);
+        self.key_origins.retain(|(k, _)| Some(k) != name);
         if self.spent.as_ref() == name {
             self.spent = None;
         }
@@ -489,6 +516,34 @@ impl App {
         }
         let held_over = name.is_some_and(|k| self.held_over.contains(k));
         let repeat = repeat || held_over;
+        let origin = if let Some(form) = &self.dialog {
+            KeyOrigin::Settings {
+                in_list: form.focus_in_list(),
+            }
+        } else if self.fx.pick.is_some() {
+            KeyOrigin::Picker
+        } else {
+            KeyOrigin::Page
+        };
+        if !repeat && let Some(key) = name {
+            self.key_origins.retain(|(k, _)| k != key);
+            self.key_origins.push((key.clone(), origin));
+        }
+        if repeat && origin != KeyOrigin::Page {
+            let same_context = self.key_origins.iter().any(|(k, from)| {
+                Some(k) == name
+                    && match (*from, origin) {
+                        (KeyOrigin::Picker, KeyOrigin::Picker) => true,
+                        (KeyOrigin::Settings { in_list: was }, KeyOrigin::Settings { in_list }) => {
+                            was == in_list || !matches!(name, Some(K::Left | K::Right))
+                        }
+                        _ => false,
+                    }
+            });
+            if !same_context {
+                return false;
+            }
+        }
         if !repeat {
             self.spent = None;
         } else if self.spent.is_some() && self.spent.as_ref() == name {

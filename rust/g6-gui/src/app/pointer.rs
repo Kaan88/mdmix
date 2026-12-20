@@ -137,6 +137,8 @@ impl App {
         let mut pk = ColourPick::open(anchor, pick::rgb_or_fallback(original), original);
         pk.effect_before = self.effect_before();
         pk.place(popup_area(self.logical()));
+        self.key_origins
+            .retain(|(_, origin)| *origin != super::keyboard::KeyOrigin::Picker);
         self.fx.pick = Some(pk);
         self.redraw();
     }
@@ -192,9 +194,18 @@ impl App {
             write = Some(intent::rgb_val(b.colour.unwrap_or(intent::RESTORE_DEFAULT)));
         }
         // A drag left in hand must not send its waiting value after the fact: it would overwrite what goes now.
-        self.desk.abandon(Setting::Colour, Instant::now());
+        let now = self.now();
+        self.desk.abandon(Setting::Colour, now);
         if let Some(v) = write {
             self.write_colour(v, if accept { Phase::Release } else { Phase::Click });
+        }
+        if !accept && pk.sent.is_some() {
+            if self.desk.undo.is_some_and(|u| u.setting == Setting::Colour) {
+                self.desk.undo = None;
+            }
+            if let Some(pending) = self.desk.pending.get_mut(&Setting::Colour) {
+                pending.displaced = true;
+            }
         }
         // A cancel after a colour went puts back the effect that colour stopped, at its period and in its colour, and
         // the prefs' record and a resume still waiting (a colour sent forgets them even with no effect running).
@@ -395,6 +406,7 @@ impl App {
         self.let_go();
         self.leave_keys();
         self.held_over.clear();
+        self.key_origins.clear();
         self.spent = None;
         self.picker_release();
         self.pressed = None;
@@ -434,6 +446,14 @@ impl App {
         {
             self.say_update_paused();
             return;
+        }
+        #[cfg(windows)]
+        if self.dialog.is_none()
+            && self.fx.menu.is_none()
+            && self.fx.pick.is_none()
+            && matches!(hit, Some(Hit::Slide(_) | Hit::Tone(_) | Hit::Handle(_)))
+        {
+            self.access_finish_range(self.now());
         }
         let clicks = self.clicks(x, y);
         // Whatever the press is on, also in an open list or the dialog, the keyboard is let go of: no key presses
