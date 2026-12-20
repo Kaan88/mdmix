@@ -1,6 +1,7 @@
 //! Accessibility semantics from the regions and models that drew the frame.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use mdshared_ui::a11y::accesskit::{Action, Node, NodeId, Role, Toggled, TreeUpdate};
 use mdshared_ui::a11y::{self, Request, Tree};
@@ -203,7 +204,11 @@ impl Hits {
                         visible: Some(rect),
                         description: Some((
                             format!("{name}: {label}"),
-                            Kind::Choice(selected == Some(i)),
+                            if name == "Speed" {
+                                Kind::Button
+                            } else {
+                                Kind::Choice(selected == Some(i))
+                            },
                         )),
                         help: row.help.clone(),
                         ..row
@@ -325,7 +330,24 @@ impl Access {
         self.targets.clear();
         let root = self.tree.root();
         let mut focus = root;
-        let mut children = if let Some(form) = frame.settings {
+        let popup_setting = if frame.settings.is_some() {
+            None
+        } else if frame.fx.pick.is_some() {
+            Some(Setting::Colour)
+        } else {
+            frame
+                .fx
+                .menu
+                .as_ref()
+                .and_then(|menu| match menu.items.first()?.id {
+                    Hit::Set(s, _) => Some(s),
+                    _ => None,
+                })
+        };
+        let mut children = self.window_contents(frame, &mut focus, popup_setting);
+        let overlay =
+            frame.settings.is_some() || frame.fx.pick.is_some() || frame.fx.menu.is_some();
+        let mut front = if let Some(form) = frame.settings {
             let (dialog, selected) = self.settings(form);
             focus = selected;
             vec![dialog]
@@ -342,19 +364,24 @@ impl Access {
             children
         } else if let Some(menu) = &frame.fx.menu {
             // Keep the owner reachable so that Collapse works. All other input belongs to the open menu.
-            let setting = menu.items.first().and_then(|item| match item.id {
-                Hit::Set(s, _) => Some(s),
-                _ => None,
-            });
             let mut children = Vec::new();
-            if let Some((group, row)) = setting.and_then(|s| opener(frame.hits, s))
+            if let Some((group, row)) = popup_setting.and_then(|s| opener(frame.hits, s))
                 && let Some(owner) = self.region(frame, group, row, true)
             {
                 let name = row
                     .description
                     .as_ref()
                     .map_or("Choices", |(name, _)| name.as_str());
-                let author = format!("{}/choices", region_author(frame.page, group, name));
+                // A queued selection from an older list must never select the item that took its place.
+                let mut hash = DefaultHasher::new();
+                for item in &menu.items {
+                    item.id.hash(&mut hash);
+                }
+                let author = format!(
+                    "{}/choices/{}",
+                    region_author(frame.page, group, name),
+                    hash.finish()
+                );
                 let popup = a11y::menu(&mut self.tree, menu, name, &author);
                 a11y::set_controls(&mut self.tree, owner, popup.popup);
                 a11y::set_active_descendant(&mut self.tree, owner, popup.active);
@@ -378,9 +405,9 @@ impl Access {
             }
             children
         } else {
-            self.window_contents(frame, &mut focus)
+            Vec::new()
         };
-        // Keep live regions outside overlays, and keep their IDs while the toast is current. Their
+        // Keep live regions reachable in the current scope and keep their IDs while the toast is current. Their
         // animated position and fade have no semantic effect.
         for (key, toast) in frame.fx.toasts.current() {
             let author = format!("toast/{key}");
@@ -388,6 +415,19 @@ impl Access {
             let mut node = a11y::live_text(&toast.text, &author, Rect::default());
             node.clear_bounds();
             self.tree.add(id, node);
+            if overlay {
+                front.push(id);
+            } else {
+                children.push(id);
+            }
+        }
+        if overlay {
+            let author = "window-overlay";
+            let id = a11y::id(author);
+            let mut group = a11y::group("", author, Rect::default(), front);
+            group.clear_bounds();
+            self.tree.add(id, group);
+            self.tree.hide_behind(id);
             children.push(id);
         }
         self.tree
@@ -397,7 +437,12 @@ impl Access {
         (update.tree.is_some() || !update.nodes.is_empty() || focus_changed).then_some(update)
     }
 
-    fn window_contents(&mut self, frame: &Frame<'_>, focus: &mut NodeId) -> Vec<NodeId> {
+    fn window_contents(
+        &mut self,
+        frame: &Frame<'_>,
+        focus: &mut NodeId,
+        popup_setting: Option<Setting>,
+    ) -> Vec<NodeId> {
         let mut children = Vec::new();
         let Some(regions) = &frame.hits.access else {
             return children;
@@ -408,8 +453,11 @@ impl Access {
             let mut section_bounds = Rect::default();
             for group in regions.0.iter().filter(|g| g.section == section) {
                 let mut rows = Vec::new();
-                let mut choices = HashMap::<Focus, (String, Vec<NodeId>)>::new();
+                let mut choices = HashMap::<NodeId, Vec<NodeId>>::new();
                 for row in &group.rows {
+                    if popup_setting.map(Hit::Open) == Some(row.hit) {
+                        continue;
+                    }
                     if let Some(id) = self.region(frame, group, row, false) {
                         if *focus == self.tree.root()
                             && frame.focus.is_some()
@@ -419,20 +467,20 @@ impl Access {
                         }
                         if matches!(row.hit, Hit::Nav(_)) {
                             tabs.push(id);
-                        } else if let Some(f) = row.focus.filter(|f| f.choice().is_some())
+                        } else if row.focus.is_some_and(|f| f.choice().is_some())
                             && let Some((name, Kind::Choice(_))) = &row.description
                             && let Some((label, _)) = name.split_once(": ")
                         {
                             let author =
                                 format!("{}/choices", region_author(frame.page, group, label));
                             let parent = a11y::id(&author);
-                            let (_, options) = choices.entry(f).or_insert_with(|| {
+                            let options = choices.entry(parent).or_insert_with(|| {
                                 let mut node = Node::new(Role::RadioGroup);
                                 node.set_label(label);
                                 node.set_author_id(author.as_str());
                                 self.tree.add(parent, node);
                                 rows.push(parent);
-                                (author, Vec::new())
+                                Vec::new()
                             });
                             options.push(id);
                         } else {
@@ -440,8 +488,8 @@ impl Access {
                         }
                     }
                 }
-                for (_, (author, options)) in choices {
-                    if let Some(node) = self.tree.get_mut(a11y::id(&author)) {
+                for (parent, options) in choices {
+                    if let Some(node) = self.tree.get_mut(parent) {
                         node.set_children(options);
                     }
                 }
@@ -832,36 +880,40 @@ impl Access {
                 | Row::Number { help, .. } => help.as_str(),
                 _ => "",
             };
-            let mut add =
-                |row_id, author: &str, mut node: Node, rect, selected, target: Option<Target>| {
-                    let id = a11y::id(author);
-                    if let Some(reason) = reason {
-                        disable(
-                            &mut node,
-                            &if help.is_empty() {
-                                reason.into()
-                            } else {
-                                format!("{reason} {help}")
-                            },
-                        );
-                    } else {
-                        if !selected {
-                            node.remove_action(Action::Focus);
-                        }
-                        if !help.is_empty() {
-                            node.set_description(help);
-                        }
-                        self.targets.insert(
-                            id,
-                            target.unwrap_or(Target::SettingsRow { id: row_id, rect }),
-                        );
-                        if selected && form.focus_id() == Some(row_id) {
-                            focus = id;
-                        }
+            let mut add = |row_id,
+                           author: &str,
+                           mut node: Node,
+                           rect,
+                           selected: bool,
+                           target: Option<Target>| {
+                let id = a11y::id(author);
+                if let Some(reason) = reason {
+                    disable(
+                        &mut node,
+                        &if help.is_empty() {
+                            reason.into()
+                        } else {
+                            format!("{reason} {help}")
+                        },
+                    );
+                } else {
+                    if !selected {
+                        node.remove_action(Action::Focus);
                     }
-                    self.tree.add(id, node);
-                    children.push(id);
-                };
+                    if !help.is_empty() {
+                        node.set_description(help);
+                    }
+                    self.targets.insert(
+                        id,
+                        target.unwrap_or(Target::SettingsRow { id: row_id, rect }),
+                    );
+                    if selected && form.focus_id() == Some(row_id) {
+                        focus = id;
+                    }
+                }
+                self.tree.add(id, node);
+                children.push(id);
+            };
             match row {
                 Row::Choice {
                     id,
@@ -966,7 +1018,19 @@ impl Access {
                     self.tree.add(id, a11y::text(text, &author, form.rect()));
                     children.push(id);
                 }
-                _ => {}
+                other => {
+                    if let Some(id) = other.id() {
+                        let author = format!("settings/{id}");
+                        let node_id = a11y::id(&author);
+                        let rect = form.row_rect(id);
+                        let mut node = a11y::text(&format!("Setting {id}"), &author, rect);
+                        if let Some(reason) = reason {
+                            disable(&mut node, reason);
+                        }
+                        self.tree.add(node_id, node);
+                        children.push(node_id);
+                    }
+                }
             }
         }
         let close = a11y::id("settings-close");
