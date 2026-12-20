@@ -71,6 +71,9 @@ impl App {
         #[cfg(windows)]
         self.access_output_left();
         let of_output = crate::desk::per_output;
+        if matches!(self.pressed, Some(Hit::Set(s, _)) if of_output(s)) {
+            self.pressed = None;
+        }
         if self.capture.as_ref().is_some_and(|c| of_output(c.setting)) {
             self.capture = None;
         }
@@ -159,9 +162,13 @@ impl App {
         }
         if matches!(self.model.conn, Conn::Away(_)) {
             self.capture = None;
-            // The picker goes without its Apply or Cancel: a colour still waiting in it must not be sent after it.
-            if self.fx.pick.take().is_some() {
-                self.desk.abandon(Setting::Colour, now);
+            if matches!(self.pressed, Some(Hit::Set(..))) {
+                self.pressed = None;
+            }
+            // A control that went away can't finish its gesture, including a picker without Apply or Cancel.
+            self.fx.pick = None;
+            if let Some(setting) = self.desk.dragging() {
+                self.desk.abandon(setting, now);
             }
             // Its choices can't be written any more.
             self.fx.menu = None;

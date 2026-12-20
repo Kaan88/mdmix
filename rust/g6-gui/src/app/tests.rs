@@ -2470,6 +2470,7 @@ fn letting_the_window_go_forgets_the_pointer_and_keeps_the_geometry() {
 struct ProfileG6 {
     m: crate::model::Model,
     sent: Vec<(Setting, Val, Vec<g6_proto::wire::HidReport>)>,
+    cascade: bool,
 }
 
 impl crate::worker::Device for ProfileG6 {
@@ -2480,6 +2481,17 @@ impl crate::worker::Device for ProfileG6 {
     ) -> Result<(), String> {
         self.sent.push((w.setting, w.val, reports.to_vec()));
         w.setting.put(w.val, &mut self.m);
+        if self.cascade
+            && matches!(w.setting, Setting::EffectOn(_))
+            && self
+                .m
+                .status
+                .sbx
+                .is_some_and(|effects| effects.iter().all(|e| e.enabled != Some(true)))
+        {
+            Setting::Sbx.put(Val::On(false), &mut self.m);
+            Setting::Eq.put(Val::On(false), &mut self.m);
+        }
         Ok(())
     }
     fn os_write(&mut self, _w: &crate::worker::Write, _os: &intent::OsWrite) -> Result<(), String> {
@@ -2576,6 +2588,7 @@ fn a_saved_profile_loads_back_exactly_its_settings() {
     let mut g6 = ProfileG6 {
         m: app.model.clone(),
         sent: Vec::new(),
+        cascade: false,
     };
     for (s, v) in changed {
         assert_ne!(s.current(&app.model), Some(v), "{s:?} changes");
@@ -2585,17 +2598,28 @@ fn a_saved_profile_loads_back_exactly_its_settings() {
     // What the command line would send for the file.
     let actions = g6_cli::profile::load_profile_actions(first.0.to_str().unwrap()).unwrap();
     let profile = intent::profile_intents(&actions, &app.model).unwrap();
+    app.model.heard = app.model.status.clone();
+    let mut want: Vec<Setting> = profile
+        .iter()
+        .filter_map(|&(s, v)| {
+            (matches!(
+                s,
+                Setting::EffectOn(_) | Setting::Sbx | Setting::ScoutMode | Setting::Eq
+            ) || s.confirmed(v, &app.model) != Some(true))
+            .then_some(s)
+        })
+        .collect();
+    let count = want.len();
     while rx.try_recv().is_ok() {}
     let said = app.load_profile_from(&first.0);
     assert!(said.starts_with("Loading "), "{said}");
-    assert!(said.contains("5 settings"), "{said}");
+    assert!(said.contains(&format!("{count} settings")), "{said}");
     through(&mut app, &rx, &mut g6);
     let sent: Vec<Setting> = g6.sent.iter().map(|(s, _, _)| *s).collect();
-    let mut want: Vec<Setting> = changed.iter().map(|(s, _)| *s).collect();
     let mut got = sent.clone();
     want.sort();
     got.sort();
-    assert_eq!(got, want, "only the settings that differ are sent");
+    assert_eq!(got, want, "only changes and their linked switches are sent");
     for (s, v, reports) in &g6.sent {
         let i = profile.iter().position(|(ps, _)| ps == s).unwrap();
         assert_eq!(profile[i].1, *v, "{s:?} goes back to the profile's value");
@@ -2632,7 +2656,7 @@ fn a_saved_profile_loads_back_exactly_its_settings() {
         toasts(&app).last().map(String::as_str),
         Some(
             format!(
-                "Loaded {}: 5 settings set.",
+                "Loaded {}: {count} settings set.",
                 first.0.file_name().unwrap().to_string_lossy()
             )
             .as_str()
@@ -2644,6 +2668,124 @@ fn a_saved_profile_loads_back_exactly_its_settings() {
     let second = TempFile::new("round-trip-again");
     assert!(app.save_profile_to(&second.0).starts_with("Saved "));
     assert_eq!(std::fs::read_to_string(&second.0).unwrap(), text);
+}
+
+#[test]
+fn profile_switches_effects_without_losing_sbx_or_eq_and_restores_smart_volume() {
+    use g6_proto::model::SbxControl;
+
+    let (mut app, rx) = test_app();
+    let surround = Setting::EffectOn(SbxControl::Surround.index() as u8);
+    let bass = Setting::EffectOn(SbxControl::Bass.index() as u8);
+    let smart_level = Setting::EffectLevel(SbxControl::SmartVolume.index() as u8);
+    for (s, v) in [
+        (Setting::DirectMode, Val::On(false)),
+        (Setting::Sbx, Val::On(true)),
+        (Setting::Eq, Val::On(true)),
+        (Setting::SmartMode, Val::Int(2)),
+        (smart_level, Val::Int(74)),
+    ] {
+        s.put(v, &mut app.model);
+    }
+    for i in 0..5 {
+        let s = Setting::EffectOn(i);
+        s.put(Val::On(s == surround), &mut app.model);
+    }
+    app.model.heard = app.model.status.clone();
+    let mut g6 = ProfileG6 {
+        m: app.model.clone(),
+        sent: Vec::new(),
+        cascade: true,
+    };
+    let values = [
+        (surround, Val::On(false)),
+        (bass, Val::On(true)),
+        (Setting::SmartMode, Val::Int(0)),
+        (smart_level, Val::Int(74)),
+        (Setting::Sbx, Val::On(true)),
+        (Setting::Eq, Val::On(true)),
+    ];
+    for cmd in app.desk.load_profile(&app.model, "Bass", &values).unwrap() {
+        app.send(cmd);
+    }
+    through(&mut app, &rx, &mut g6);
+    for (s, v) in values {
+        assert_eq!(s.current(&g6.m), Some(v), "{s:?}");
+    }
+    assert_eq!(
+        g6.sent.iter().map(|(s, _, _)| *s).collect::<Vec<_>>(),
+        values.map(|(s, _)| s)
+    );
+}
+
+#[test]
+fn profile_load_sends_an_unanswered_value_even_when_it_matches_the_display() {
+    let (mut app, _) = test_app();
+    let setting = Setting::MicBoost;
+    setting.put(Val::Int(10), &mut app.model);
+    app.model.heard.mic_boost_db = None;
+    let writes = app
+        .desk
+        .load_profile(&app.model, "Studio", &[(setting, Val::Int(10))])
+        .unwrap();
+    assert!(matches!(writes.as_slice(), [Cmd::Write(w)] if w.setting == setting));
+}
+
+#[test]
+fn profile_save_appends_json_and_uses_only_the_values_the_g6_answered() {
+    let (mut app, _) = test_app();
+    app.model.stale = true;
+    app.model.status.mic_boost_db = Some(20);
+    app.model.heard.mic_boost_db = None;
+    let studio = TempFile::new("Studio");
+    std::fs::write(&studio.0, "keep this").unwrap();
+    let said = app.save_profile_to(&studio.0.with_extension(""));
+    assert!(said.ends_with("already exists. Choose it in the list to replace it."));
+    assert_eq!(std::fs::read(&studio.0).unwrap(), b"keep this");
+    let bass = TempFile::new("Bass 2.0");
+    let said = app.save_profile_to(&bass.0.with_extension(""));
+    assert!(said.starts_with("Saved "), "{said}");
+    let profile = g6_cli::profile::load_profile_actions(bass.0.to_str().unwrap()).unwrap();
+    assert!(
+        !profile
+            .iter()
+            .any(|a| matches!(a, g6_proto::plan::Action::MicBoost(_)))
+    );
+}
+
+#[test]
+fn a_failed_read_discards_the_waiting_slider_value_and_stale_device_press() {
+    let (mut app, _) = test_app();
+    let at = Instant::now();
+    let s = Setting::EqPreamp;
+    let mut drag = |v| {
+        app.desk
+            .intent(&app.model, s, Val::Int(v), Phase::Drag, at)
+            .unwrap()
+    };
+    assert!(drag(20).is_some());
+    assert!(drag(30).is_none());
+    app.pressed = Some(Hit::Set(Setting::Eq, Val::On(true)));
+    app.read_done_at(
+        ReadResult {
+            status: Err("gone".into()),
+            ..first_read(None)
+        },
+        at,
+    );
+    assert!(app.pressed.is_none());
+    let due = at + crate::desk::THROTTLE * 2;
+    assert!(app.desk.tick(&app.model, due).is_none());
+    assert!(app.desk.end_gesture(&mut app.model, s, due).0.is_none());
+    app.pressed = Some(Hit::Retry);
+    app.read_done_at(
+        ReadResult {
+            status: Err("still gone".into()),
+            ..first_read(None)
+        },
+        at,
+    );
+    assert_eq!(app.pressed, Some(Hit::Retry));
 }
 
 /// A file that is refused (not a profile, a setting a profile can't hold, a value out of range, nothing in it) writes

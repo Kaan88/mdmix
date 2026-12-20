@@ -520,12 +520,17 @@ impl Setting {
         })
     }
 
-    /// Whether Undo may re-send the value from before. Not for the output switch, Direct mode or a preset: what Undo
-    /// should re-send for those is an open device question (`doc/gui-plan.md`).
+    /// Whether Undo may re-send the value from before as a single write.
     pub fn undoable(self) -> bool {
         !matches!(
             self,
-            Setting::Output | Setting::DirectMode | Setting::EqPreset | Setting::SbxProfile
+            Setting::Output
+                | Setting::DirectMode
+                | Setting::EqPreset
+                | Setting::SbxProfile
+                | Setting::SmartMode
+                | Setting::DefaultDevice(_)
+                | Setting::DefaultComm(_)
         )
     }
 
