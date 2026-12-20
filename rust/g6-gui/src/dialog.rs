@@ -4,8 +4,10 @@
 
 use mdshared_app::backdrop::Backdrop;
 use mdshared_ui::corners::{self, Corners};
-use mdshared_ui::settings::Row;
+use mdshared_ui::gfx::{Face, Painter, Rect};
 use mdshared_ui::settings::pages::{Form, Item, Page};
+use mdshared_ui::settings::{Row, Value};
+use mdshared_ui::theme::Palette;
 
 use crate::facts::DASH;
 use crate::model::{Conn, Model};
@@ -101,6 +103,85 @@ fn stale_program(cmd: &str) -> &str {
         .unwrap_or(cmd)
 }
 
+/// The Device page's facts, read-only: the id, the label and the help line under it.
+const FACTS: [(u32, &str, &str); 3] = [
+    (FIRMWARE, "Firmware", "Read from the G6."),
+    (
+        CONNECTION,
+        "Connection",
+        "Looked up when the window opens and on Read again.",
+    ),
+    (
+        TRANSPORT,
+        "Transport",
+        "USB Audio Control comes with the volume reads.",
+    ),
+];
+
+/// A fact's row. The toolkit's paged form has no read-only row at this pin (its inline form has `show_as_value`), so
+/// the row is a disabled text row, which gives it its place, no focus and no pointer, and [`paint_facts`] draws
+/// it over, plainly. A toolkit `Item::value` is the right fix: then this goes.
+fn fact(id: u32, value: String) -> Item {
+    let (_, label, help) = FACTS.iter().find(|f| f.0 == id).expect("a fact");
+    Item::new(Row::text(id, *label, value)).disabled(*help)
+}
+
+/// Paints the Device page's facts as plain information over what the form drew: the label in the text's ink, the
+/// value right-aligned in the same, the help line muted, with no field and nothing faint. Call it right after the
+/// form's own draw, inside the same picture. The numbers are the toolkit's page row (`BESIDE_H`, `LABEL_SIZE`, ...).
+pub fn paint_facts(p: &mut Painter, pal: &Palette, form: &Form) {
+    for (id, label, help) in FACTS {
+        let row = form.row_rect(id);
+        let Some(Value::Text(value)) = form.value(id) else {
+            continue;
+        };
+        if row.w <= 0.0 {
+            continue;
+        }
+        // Over the row's label, field and help, but not the line under it.
+        let line = p.px().max(1.0);
+        let old = p.clip(row);
+        p.fill(Rect::new(row.x, row.y, row.w, row.h - line), pal.popup);
+        let left = row.x + FACT_PAD;
+        let right = form.control_rect(id).right();
+        let w = p.measure(Face::Ui, FACT_SIZE, &value).min(right - left);
+        p.text(
+            Face::Ui,
+            FACT_LABEL,
+            left,
+            row.y + 13.5,
+            label,
+            pal.text,
+            (right - left - w - 12.0).max(0.0),
+        );
+        p.text(
+            Face::Ui,
+            FACT_HELP,
+            left,
+            row.y + 29.5,
+            help,
+            pal.muted,
+            right - left,
+        );
+        p.text(
+            Face::Ui,
+            FACT_SIZE,
+            right - w,
+            row.y + 13.5,
+            &value,
+            pal.text,
+            w,
+        );
+        p.restore(old);
+    }
+}
+
+// The toolkit's page row, as drawn: the text starts this far inside the page, in these sizes.
+const FACT_PAD: f32 = 24.0;
+const FACT_LABEL: f32 = 13.5;
+const FACT_SIZE: f32 = 13.0;
+const FACT_HELP: f32 = 11.5;
+
 pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
     let appearance = Page::new(
         "Appearance",
@@ -143,16 +224,12 @@ pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
     let device = Page::new(
         "Device",
         vec![
-            Item::new(Row::text(
+            fact(
                 FIRMWARE,
-                "Firmware",
                 model.status.firmware.clone().unwrap_or_else(|| DASH.into()),
-            ))
-            .disabled("Read from the G6."),
-            Item::new(Row::text(CONNECTION, "Connection", connection))
-                .disabled("Looked up when the window opens and on Read again."),
-            Item::new(Row::text(TRANSPORT, "Transport", "HID, interface 4"))
-                .disabled("USB Audio Control comes with the volume reads."),
+            ),
+            fact(CONNECTION, connection),
+            fact(TRANSPORT, "HID, interface 4".into()),
             Item::gap(),
             Item::new(Row::action(READ, "Status", "Read again")),
         ],
@@ -440,5 +517,61 @@ mod tests {
             bmp.pixels
         };
         assert_eq!(pixels(false), pixels(true));
+    }
+
+    /// Firmware, Connection and Transport read as information, not as disabled fields: no field box, the label,
+    /// the value and the help in readable inks, and the form still gives them no focus.
+    #[test]
+    fn the_device_facts_are_plain_text_and_not_stops() {
+        for pal in [LIGHT, mdshared_ui::theme::DARK] {
+            let size = (900.0, 700.0);
+            let window = Rect::new(0.0, 0.0, size.0, size.1);
+            let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let mut f = form_at(&Prefs::default(), &Sample::Busy.model(), 1);
+            f.draw(&mut p, &pal, window, false);
+            paint_facts(&mut p, &pal, &f);
+            for (id, ..) in FACTS {
+                assert!(f.row_rect(id).w > 0.0, "{id}");
+                assert!(!f.focus_row(id), "{id} takes no focus");
+                let c = f.control_rect(id);
+                let px_at = |x: u32, y: u32| {
+                    let i = ((y * bmp.width + x) * 4) as usize;
+                    [
+                        bmp.pixels[i],
+                        bmp.pixels[i + 1],
+                        bmp.pixels[i + 2],
+                        bmp.pixels[i + 3],
+                    ]
+                };
+                let at = |x: f32, y: f32| px_at(x as u32, y as u32);
+                // Where the field's box was: its corners and its edge show the page, not a frame.
+                let page = [pal.popup[0], pal.popup[1], pal.popup[2], 255];
+                for (x, y) in [
+                    (c.x + 1.0, c.y + 1.0),
+                    (c.x + 1.0, c.bottom() - 2.0),
+                    (c.right() - 2.0, c.y + c.h / 2.0),
+                ] {
+                    assert_eq!(at(x, y), page, "row {id} at {x},{y}");
+                }
+                // The value is drawn in the text's own ink, not the faint one.
+                let row = f.row_rect(id);
+                let mut ink = 0;
+                for y in row.y as u32..row.bottom() as u32 {
+                    for x in (row.x as u32..row.right() as u32).step_by(1) {
+                        let px = px_at(x, y);
+                        let d = (0..3)
+                            .map(|k| (i32::from(px[k]) - i32::from(pal.text[k])).abs())
+                            .max()
+                            .unwrap();
+                        if d < 24 {
+                            ink += 1;
+                        }
+                    }
+                }
+                assert!(ink > 30, "row {id}: {ink} px in the text's ink");
+            }
+        }
     }
 }
