@@ -574,7 +574,9 @@ fn output_before(dev: &mut dyn Device, meant: Output, wrote: bool) -> Option<(Ou
         return None;
     }
     let again = dev.output_now();
-    again.map(|at| (at, first == again))
+    again
+        .or(first)
+        .map(|at| (at, again.is_some() && first == again))
 }
 
 const OUTPUT_CHECK_AGE: Duration = Duration::from_millis(100);
@@ -597,9 +599,6 @@ fn confirm_switch(dev: &mut dyn Device, to: Output) -> bool {
 }
 
 fn restore_output(dev: &mut dyn Device, w: &Write, restore: &[HidReport]) -> Option<String> {
-    if dev.leaving() {
-        return None;
-    }
     dev.send(w, restore).err().map(|e| {
         format!("The output switched, but its saved EQ and SBX could not be restored: {e}")
     })
@@ -785,12 +784,31 @@ fn serve_checked(
     let confirmed = switched.is_some_and(|to| {
         (known.quiet.holds() || saved_output.is_some()) && confirm_switch(dev, to)
     });
-    if confirmed && let Some((i, w, restore)) = saved_output.take() {
-        writes[i].follow_up = restore_output(dev, w, &restore);
+    let mut rejected = None;
+    let mut restore_failed = false;
+    if confirmed && saved_output.is_some() && !dev.leaving() {
+        rejected = dev.output_now().filter(|&at| Some(at) != switched);
+        if rejected.is_none()
+            && !dev.leaving()
+            && let Some((i, w, restore)) = saved_output.take()
+        {
+            writes[i].follow_up = restore_output(dev, w, &restore);
+            restore_failed = writes[i].follow_up.is_some();
+        }
     }
     let mute_notice = known
         .quiet
         .release(dev, asked(switch_failed || blocked.is_some()));
+    if confirmed
+        && rejected.is_none()
+        && let Some((i, w, restore)) = saved_output.take()
+    {
+        rejected = dev.output_now().filter(|&at| Some(at) != switched);
+        if rejected.is_none() {
+            writes[i].follow_up = restore_output(dev, w, &restore);
+            restore_failed = writes[i].follow_up.is_some();
+        }
+    }
     let mut status = dev.read();
     // A turn that sent a Direct mode change has had the clock follow it already: a read right after could still
     // show the old Direct mode, and healing from it would turn the clock back.
@@ -838,29 +856,45 @@ fn serve_checked(
             }
         }
         let shown = status.as_ref().ok().and_then(|s| s.output.as_deref());
-        match other(&status) {
+        match (rejected, other(&status)) {
+            (Some(at), _) => {
+                dev.switch_unsure();
+                known.switch_unsure();
+                stop = Some(format!("{NOT_SENT_STILL}{}", at.name()));
+            }
             // Made only when the G6 is seen on the output it was sent to.
-            None if shown == Some(to.name()) || confirmed => {
+            (None, None) if shown == Some(to.name()) || confirmed => {
                 if let Some((i, w, restore)) = saved_output.take() {
                     dev.output_pause(crate::quiet::UNMUTE_SETTLE);
-                    if !dev.leaving() {
+                    if let Some(at) = dev.output_now().filter(|&at| at != to) {
+                        rejected = Some(at);
+                        stop = Some(format!("{NOT_SENT_STILL}{}", at.name()));
+                    } else {
                         writes[i].follow_up = restore_output(dev, w, &restore);
-                        status = dev.read();
+                        restore_failed = writes[i].follow_up.is_some();
                     }
+                    status = dev.read();
                 }
-                dev.switch_sent(true);
-                known.switched(to);
+                if rejected.is_none() {
+                    known.switched(to);
+                }
+                if rejected.is_some() || restore_failed {
+                    dev.switch_unsure();
+                    known.switch_unsure();
+                } else {
+                    dev.switch_sent(true);
+                }
             }
             // The window closing cut the re-reads short, or no read gave the output: unknown.
-            None => {
+            (None, None) => {
                 dev.switch_unsure();
                 known.switch_unsure();
             }
-            Some(_) if cut => {
+            (None, Some(_)) if cut => {
                 dev.switch_unsure();
                 known.switch_unsure();
             }
-            Some(o) => {
+            (None, Some(o)) => {
                 dev.switch_unsure();
                 known.switch_unsure();
                 stop = Some(format!("{NOT_SENT_STILL}{o}"));

@@ -66,8 +66,9 @@ impl Known {
     pub fn settled_output(&self) -> Option<Output> {
         self.settled
     }
-    /// Our own switch to `to` was seen made. The memory was written with it.
+    /// Our own switch to `to` was seen made. Give the output to the next turn even without a full read.
     pub fn switched(&mut self, to: Output) {
+        self.seen = Some(to);
         self.settled = Some(to);
         self.told = true;
     }

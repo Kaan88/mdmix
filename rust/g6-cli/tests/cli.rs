@@ -135,6 +135,7 @@ enum Device {
         RecordingTransport,
         Option<Option<g6_proto::model::Output>>,
         f64,
+        Option<g6_proto::model::Output>,
     ),
     /// A real G6 whose every HID write fails, as an open or write error does.
     Failing,
@@ -208,7 +209,7 @@ impl Env for TestEnv {
         if OUTPUT_READ_FAILS.with(|n| n.replace(n.get().saturating_sub(1))) > 0 {
             return Err(CliError::msg("the read timed out"));
         }
-        if let Device::Switching(rec, scripted, _) = &self.device {
+        if let Device::Switching(rec, scripted, now, after_settle) = &self.device {
             use g6_proto::{commands::select_output, model::Output};
             if let Some(to) = [Output::Speakers, Output::Headphones]
                 .into_iter()
@@ -221,6 +222,9 @@ impl Env for TestEnv {
                         .any(|r| r == reports)
                 })
             {
+                if *now >= 0.15 && after_settle.is_some() {
+                    return Ok(*after_settle);
+                }
                 return Ok(scripted.unwrap_or(Some(to)));
             }
         }
@@ -249,13 +253,13 @@ impl Env for TestEnv {
 
     fn monotonic(&mut self) -> f64 {
         match self.device {
-            Device::Switching(_, _, now) => now,
+            Device::Switching(_, _, now, _) => now,
             _ => 0.0,
         }
     }
 
     fn sleep(&mut self, seconds: f64) {
-        if let Device::Switching(_, _, now) = &mut self.device {
+        if let Device::Switching(_, _, now, _) = &mut self.device {
             *now += seconds;
         }
     }
@@ -1665,7 +1669,7 @@ fn live_on(code: u8) -> Exchanges {
 fn real_run(args: &[&str], tmp: &TempDir, status: Exchanges) -> (Vec<HidReport>, String) {
     let rec = RecordingTransport::default();
     let mut env = TestEnv {
-        device: Device::Switching(rec.clone(), None, 0.0),
+        device: Device::Switching(rec.clone(), None, 0.0, None),
         status: Some(status),
         toggle: tmp.0.join("toggle"),
     };
@@ -1760,9 +1764,13 @@ Headphones sbx=-,-,-,-,- master=- eq=1 preamp=- bands=-,-,-,-,-,-,-,-,-,-
 }
 
 #[test]
-fn cli_does_not_restore_when_the_switch_is_refused_or_unanswered() {
+fn cli_does_not_restore_when_the_switch_is_refused_unanswered_or_reversed() {
     use g6_proto::{commands::select_output, model::Output};
-    for (name, output) in [("refused", Some(Output::Speakers)), ("unanswered", None)] {
+    for (name, output, after_settle) in [
+        ("refused", Some(Output::Speakers), None),
+        ("unanswered", None, None),
+        ("reversed", Some(Output::Headphones), Some(Output::Speakers)),
+    ] {
         let tmp = TempDir::new(name);
         let memory = tmp.0.join("output-memory.txt");
         std::fs::write(&memory,
@@ -1770,7 +1778,7 @@ fn cli_does_not_restore_when_the_switch_is_refused_or_unanswered() {
         ).unwrap();
         let rec = RecordingTransport::default();
         let mut env = TestEnv {
-            device: Device::Switching(rec.clone(), Some(output), 0.0),
+            device: Device::Switching(rec.clone(), Some(output), 0.0, after_settle),
             status: Some(live_on(0x02)),
             toggle: tmp.0.join("toggle"),
         };

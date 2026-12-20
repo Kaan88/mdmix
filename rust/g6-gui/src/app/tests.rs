@@ -2789,6 +2789,28 @@ fn a_failed_read_discards_the_waiting_slider_value_and_stale_device_press() {
 }
 
 #[test]
+fn profile_save_waits_for_output_settings_but_allows_direct_mode_without_decoder() {
+    let (mut app, _) = test_app();
+    let file = TempFile::new("profile-partial-output");
+    app.model.status.direct_mode = Some(false);
+    app.model.status.eq_enabled = Some(true);
+    app.model.heard = app.model.status.clone();
+    app.model.heard.eq_enabled = None;
+    let retry = "The G6 left some settings out. Try again in a moment.";
+    assert_eq!(app.save_profile_to(&file.0), retry);
+    assert!(!file.0.exists());
+    app.model.heard = app.model.status.clone();
+    app.model.heard.output = None;
+    assert_eq!(app.save_profile_to(&file.0), retry);
+    assert!(!file.0.exists());
+    app.model.status.direct_mode = Some(true);
+    app.model.heard = app.model.status.clone();
+    app.model.heard.decoder_mode = None;
+    app.model.stale = true;
+    assert!(app.save_profile_to(&file.0).starts_with("Saved "));
+}
+
+#[test]
 fn a_change_of_output_clears_only_a_per_output_choice_press() {
     use g6_proto::model::Output::{Headphones, Speakers};
 

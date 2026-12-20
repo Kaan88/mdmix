@@ -59,7 +59,9 @@ mdmix, changes since 0.7.0 (not released yet). Rename this file to `v<version>.m
   notifications because the app can't detect a minimized window there.
 - **Windows accessibility:** UI Automation exposes the pages, control names, values and disabled reasons,
   dropdowns, colour picker and Settings. Status toasts and foreground G6 connection changes are announced politely.
-- **Output switches:** saved EQ and SBX are restored only once the G6 confirms the new output.
+- **Output switches:** saved EQ and SBX are restored only once the G6 confirms the new output. The commands
+  `g6 --set-output` and `g6 --toggle-output` take a little longer when they have saved settings to restore and exit
+  with status 1 if the G6 stays on the other output.
 - **Profiles and Undo:** profile loads restore linked SBX and EQ choices together. Saving uses the last values
   the G6 actually reported and asks you to select an existing JSON file before replacing it. Undo respects the
-  output a change was made on.
+  output a change was made on. Smart Volume mode and Windows default device choices no longer offer Undo.

@@ -522,8 +522,10 @@ impl Desk {
             ..ProfileLoad::default()
         };
         let mut cmds = Vec::new();
-        let changed =
-            |s: Setting, v| self.pending.contains_key(&s) || s.confirmed(v, m) != Some(true);
+        let switching = self.output_meant(m) != crate::facts::output_of(&m.status);
+        let needs_write =
+            |s: Setting, v| (switching && per_output(s)) || s.confirmed(v, m) != Some(true);
+        let changed = |s: Setting, v| self.pending.contains_key(&s) || needs_write(s, v);
         let linked = |s| {
             matches!(
                 s,
@@ -540,7 +542,7 @@ impl Desk {
                     && s == Setting::EffectLevel(
                         g6_proto::model::SbxControl::SmartVolume.index() as u8
                     ));
-            if !affected && !self.pending.contains_key(&s) && s.confirmed(v, m) == Some(true) {
+            if !affected && !self.pending.contains_key(&s) && !needs_write(s, v) {
                 continue;
             }
             let on = self.sent_on(m, s);

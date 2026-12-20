@@ -73,6 +73,7 @@ struct G6 {
     before_restore: Option<Event>,
     close_at_mute_read: bool,
     markers: usize,
+    committed: bool,
 }
 
 impl G6 {
@@ -91,6 +92,7 @@ impl G6 {
             match e {
                 Event::Unplug => self.gone = true,
                 Event::Close => self.leaving = true,
+                Event::Speakers => self.output = Speakers,
                 Event::Ask(tx, c) => tx.send(c).unwrap(),
                 Event::Default(name) => self.default = name,
                 Event::Panic => panic!("a panic the test makes"),
@@ -105,6 +107,7 @@ type Set = fn(&mut G6);
 enum Event {
     Unplug,
     Close,
+    Speakers,
     Ask(Sender<Cmd>, Cmd),
     /// The system's default moves to another endpoint of the G6.
     Default(&'static str),
@@ -152,6 +155,7 @@ impl Fake {
             before_restore: None,
             close_at_mute_read: false,
             markers: 0,
+            committed: false,
         })))
     }
     fn g6(&self) -> MutexGuard<'_, G6> {
@@ -277,7 +281,9 @@ impl Device for Fake {
         self.g6().note.clone()
     }
     fn switch_sent(&mut self, sent: bool) {
-        self.g6().memory_dropped |= !sent;
+        let mut g = self.g6();
+        g.memory_dropped |= !sent;
+        g.committed |= sent;
     }
     fn end_frames(&mut self) {}
     fn present(&mut self) -> Option<bool> {
@@ -417,6 +423,7 @@ fn a_confirmed_restore_runs_before_unmute_and_failure_still_unmutes() {
         assert!(r[0].writes[0].result.is_ok());
         assert_eq!(r[0].writes[0].follow_up.is_some(), fail);
         assert_eq!(r[0].accepted_output, Some(Headphones));
+        assert_eq!(g6.g6().committed, !fail);
         assert_eq!(
             g6.told(),
             if wanted {
@@ -431,7 +438,14 @@ fn a_confirmed_restore_runs_before_unmute_and_failure_still_unmutes() {
 
 #[test]
 fn an_unconfirmed_or_interrupted_restore_never_leaves_playback_muted() {
-    for stage in ["unconfirmed", "query", "settling", "restoring", "unplug"] {
+    for stage in [
+        "unconfirmed",
+        "query",
+        "settling",
+        "restoring",
+        "unplug",
+        "moved",
+    ] {
         let g6 = Fake::new();
         {
             let mut g = g6.g6();
@@ -443,6 +457,7 @@ fn an_unconfirmed_or_interrupted_restore_never_leaves_playback_muted() {
                 "settling" => g.before_restore = Some(Event::Close),
                 "restoring" => g.close_in_restore = true,
                 "unplug" => g.before_restore = Some(Event::Unplug),
+                "moved" => g.before_restore = Some(Event::Speakers),
                 _ => unreachable!(),
             }
         }
@@ -454,13 +469,25 @@ fn an_unconfirmed_or_interrupted_restore_never_leaves_playback_muted() {
                 .iter()
                 .filter(|s| s.as_str() == "restore")
                 .count(),
-            usize::from(matches!(stage, "restoring" | "unplug")),
+            usize::from(matches!(
+                stage,
+                "query" | "settling" | "restoring" | "unplug"
+            )),
             "{stage}"
         );
+        if matches!(stage, "query" | "settling") {
+            let g = g6.g6();
+            let pos = |what| g.log.iter().position(|s| s == what).unwrap();
+            assert!(pos("unmute") < pos("restore"), "{stage}");
+        }
+        if stage == "moved" {
+            assert!(!g6.g6().committed);
+        }
         if stage == "unplug" {
             assert!(r[0].mute_notice.is_some());
             assert!(r[0].writes[0].follow_up.is_some());
             assert!(known.quiet.holds());
+            assert_eq!(known.seen, Some(Headphones));
             assert!(g6.g6().note.is_some());
             g6.g6().gone = false;
             let mut dev = g6.clone();

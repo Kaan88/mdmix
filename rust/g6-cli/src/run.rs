@@ -685,32 +685,40 @@ pub fn apply_requested_changes(
                     seen = env.read_output().ok().flatten().or(seen);
                     if seen == Some(to) {
                         env.sleep(0.15);
-                        restore_error = send(device, restore, io.out).err();
+                        seen = env.read_output().ok().flatten().or(seen);
                         break;
                     }
                     let left = until - env.monotonic();
                     if left <= 0.0 {
-                        if let Some(at) = seen {
-                            if let Some(Err(e)) = pending.map(PendingMemory::commit_unsure) {
-                                writeln!(
-                                    io.out,
-                                    "warning: the output settings could not be saved ({e})"
-                                )?;
-                            }
-                            return Err(CliError::Msg(format!(
-                                "The G6 still reports {}. Saved EQ and SBX were not sent. {}",
-                                at.name(),
-                                not_sent(&later_options(cli, actions.as_slice()))
-                            )));
+                        break;
+                    }
+                    env.sleep(left.min(0.05));
+                }
+                match seen {
+                    Some(at) if at == to => {
+                        restore_error = send(device, restore, io.out).err();
+                        uncertain = restore_error.is_some();
+                    }
+                    Some(at) => {
+                        if let Some(Err(e)) = pending.map(PendingMemory::commit_unsure) {
+                            writeln!(
+                                io.out,
+                                "warning: the output settings could not be saved ({e})"
+                            )?;
                         }
+                        return Err(CliError::Msg(format!(
+                            "The G6 reports {}. Saved EQ and SBX were not sent. {}",
+                            at.name(),
+                            not_sent(&later_options(cli, actions.as_slice()))
+                        )));
+                    }
+                    None => {
                         uncertain = true;
                         writeln!(
                             io.out,
                             "warning: the G6 did not report its output; saved EQ and SBX were not sent"
                         )?;
-                        break;
                     }
-                    env.sleep(left.min(0.05));
                 }
             }
         } else {
@@ -753,7 +761,10 @@ pub fn apply_requested_changes(
             )?;
         }
         if let Some(e) = restore_error {
-            return Err(e);
+            return Err(CliError::Msg(format!(
+                "The output switched, but the saved EQ and SBX were not fully sent: {e}. {}",
+                not_sent(&later_options(cli, actions.as_slice()))
+            )));
         }
     }
     Ok(())

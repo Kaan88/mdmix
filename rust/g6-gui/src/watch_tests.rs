@@ -224,6 +224,7 @@ fn output_of(r: &ReadResult) -> Option<&str> {
 fn grouped_output_checks_retry_silence_and_refresh_without_querying_every_write() {
     for (answers, flip_after, sent, queries) in [
         (vec![None, Some(Headphones)], None, 0, 2),
+        (vec![Some(Headphones), None], None, 0, 2),
         (vec![], Some(3), 3, 3),
         (
             vec![Some(Speakers), Some(Headphones), Some(Speakers)],

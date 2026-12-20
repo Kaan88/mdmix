@@ -93,6 +93,24 @@ impl App {
             .into());
         }
         if f == ProfileFile::Save {
+            let m = &self.model;
+            let output_in_doubt = m.heard.output.is_none()
+                || self.desk.output_meant(m) != crate::facts::output_of(&m.heard);
+            let mut output_settings = [
+                Setting::Sbx,
+                Setting::SmartMode,
+                Setting::Eq,
+                Setting::EqPreamp,
+            ]
+            .into_iter()
+            .chain((0..5).flat_map(|i| [Setting::EffectOn(i), Setting::EffectLevel(i)]))
+            .chain((0..10).map(Setting::EqBand));
+            let missing_output_settings = !m.direct()
+                && output_settings
+                    .any(|s| s.current(m).is_some_and(|v| s.confirmed(v, m).is_none()));
+            if output_in_doubt || missing_output_settings {
+                return Err("The G6 left some settings out. Try again in a moment.".into());
+            }
             g6_cli::profile::profile_to_save(&self.model.heard)
                 .map_err(|e| capital(&e.to_string()))?;
         }

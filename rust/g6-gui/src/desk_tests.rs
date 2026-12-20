@@ -2843,6 +2843,26 @@ fn a_new_pending_edit_copies_the_previous_value_only_on_the_same_output() {
 }
 
 #[test]
+fn a_profile_for_the_pending_output_does_not_skip_a_value_from_the_old_one() {
+    let mut rig = on_speakers();
+    let band = Setting::EqBand(0);
+    let value = Val::Int(10);
+    band.put(value, &mut rig.m);
+    rig.m.heard = rig.m.status.clone();
+    assert!(
+        rig.act(Setting::Output, Val::Int(1), Phase::Click)
+            .is_some()
+    );
+    let writes = rig
+        .desk
+        .load_profile(&rig.m, "Studio", &[(band, value)])
+        .unwrap();
+    assert!(
+        matches!(writes.as_slice(), [Cmd::Write(w)] if w.setting == band && w.on == Some(Output::Headphones))
+    );
+}
+
+#[test]
 fn smart_mode_and_endpoint_defaults_offer_no_undo() {
     for s in [
         Setting::SmartMode,
