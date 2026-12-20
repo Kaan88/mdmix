@@ -691,7 +691,7 @@ mod tests {
                 let apart = centre(pal.muted, split..row.bottom() as u32 - 1)
                     - centre(pal.text, row.y as u32..split);
                 assert!(
-                    (apart - f64::from(want)).abs() < 2.0,
+                    (apart - want).abs() < 2.0,
                     "{label}: lines {apart} apart in a {} px row",
                     row.h
                 );
