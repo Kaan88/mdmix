@@ -415,21 +415,29 @@ tests and shots, not by resizing the live window.
   - **Segmented choices.** One stop, the ring round the whole bar. Left and Right are a click on the segment beside;
     one per press (repeats do nothing) and not round at the ends, so a held key is one write and the output can't flip
     back and forth. Up, Down, Home, End and the page keys still scroll: a person who means to look further down must
-    not change the output. Enter and Space do nothing there.
+    not change the output. Enter and Space do nothing there, unless no segment is the value shown (the decoder mode isn't
+    reported in Direct mode): then the arrows write nothing and Enter or Space picks the first.
   - **Dropdowns.** Enter or Space opens with the current choice highlighted; Up/Down/Home/End move, Enter or Space
     picks, Escape or Tab closes. The focus stays on the dropdown, also when it was opened with the pointer and closed
     with a key. The colour picker and the settings dialog give the focus back the same way; their own keys are the
     toolkit's. The Enter held on what opened one of them presses nothing inside it.
-  - **Ring.** `focus::draw_ring`, on the keyboard's use only: the pointer's press hides it, so a slider that was clicked
-    has the arrow keys without a ring until one is used. Hidden in a window that isn't in front, and under the dialog
+  - **Ring.** `focus::draw_ring`, where the keys go: a button that was clicked has neither focus nor ring, a slider that
+    was taken with the pointer has both, as the arrow keys move it. Hidden in a window that isn't in front, and under the dialog
     and the picker. In full accent on a dimmed card too (the controls there still work). The sidebar's entries and the Faster/Slower segments have it inside their edge, since they touch
     their neighbours.
   - **Focus kept.** A control that goes inert under the keyboard (a read, Direct mode's reconnect, G6 unplugged) loses
-    the focus, so no key presses it, and gets it back when it is live again unless something else was focused or
-    pressed meanwhile (`App::settle_focus`). One that is gone for good leaves its place: Tab goes to what took it. A
-    window that loses the focus keeps the control's. What has the focus is scrolled into view, also when a key uses it
+    the focus (a slider's key gesture ends first), so no key presses it, and gets it back when it is live again unless a
+    key or a press was used for anything else meanwhile (`App::settle_focus`): the page scrolled, a shortcut, Escape. One that is gone for good leaves its place: Tab goes to what took it. A
+    window that loses the focus keeps the control's when Tab went there, and lets go of a slider that was clicked
+    (`App::leave_keys`), also when it hides in the tray. What has the focus is scrolled into view, also when a key uses it
     after the wheel took it away; the sum is done on where a scroll under way will end (`App::landed`).
-  - winit's synthetic key presses (keys already down when the window gets the focus) are not acted on.
+  - **No write that wasn't meant.** A key's repeats move a slider only in a gesture that a press of it began there
+    (`App::slider_key`), so a key held to scroll never takes over a slider that has the focus again. Keys already down
+    when the window gets the focus (winit's synthetic presses) press nothing, and their next press counts as a repeat
+    until they come up, since X11 reports the first repeat as a press. With Alt, the Windows key or a Mac's Control held
+    nothing is picked, pressed or scrolled; in an open list also with Ctrl. A saved lighting profile's buttons are named
+    by the profile (`kit::Saved`), not by its place, so Enter twice on Delete deletes one. A lighting effect is refused
+    while the G6 is away, like any other write.
   - Not the toolkit's `focus::Focus`: see `doc/gui-audit.md`. Wanted in the toolkit: a `focused` look for
     `segments::draw_selector*`, with its corner radius public (the ring is drawn here, `widgets::segmented`), and a way
     to open `settings::Form` with its ring showing when a key opened it.

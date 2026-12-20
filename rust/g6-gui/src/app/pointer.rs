@@ -399,8 +399,9 @@ impl App {
     /// count starts again, so click, Alt-Tab, back, click is not a double click.
     pub(super) fn focus_lost(&mut self) {
         self.let_go();
-        // The keys' gesture ends, and the keyboard is where it was when the window is back.
-        self.release_keys();
+        self.leave_keys();
+        self.held_over.clear();
+        self.spent = None;
         self.picker_release();
         self.pressed = None;
         self.menu_down = false;

@@ -1,9 +1,10 @@
 //! Tests of `app`.
 
 use super::*;
-use crate::kit::Side;
+use crate::kit::{Saved, Side};
 
 mod keyboard;
+mod unmeant_keys;
 
 /// The toolkit's slider, given the rectangle the kit drew it in, puts the value where the thumb is drawn (half a
 /// thumb, 9 px, in from each end), so a press on the thumb keeps the value and a press elsewhere takes the value
@@ -158,14 +159,14 @@ fn saved_lighting_jobs_change_the_store_and_apply_writes_the_light() {
     assert!(app.model.saved.swatches.is_empty());
     app.model.colour = Some([9, 9, 9]);
     while rx.try_recv().is_ok() {}
-    app.run_job(Job::ApplyLighting(0));
+    app.run_job(Job::ApplyLighting(Saved::of("Profile 1")));
     let sent: Vec<Cmd> = rx.try_iter().collect();
     assert!(
         sent.iter()
             .any(|c| matches!(c, Cmd::Write(w) if format!("{w:?}").contains("Colour"))),
         "{sent:?}"
     );
-    app.run_job(Job::DeleteLighting(0));
+    app.run_job(Job::DeleteLighting(Saved::of("Profile 1")));
     assert!(app.model.saved.profiles.is_empty());
     app.run_job(Job::VoiceTest);
     assert!(!app.sounding);
@@ -216,7 +217,10 @@ fn saved_lighting_errors_abort_the_change_and_never_claim_success() {
         ["Saved the lighting as Profile 1."]
     );
     STORE_FAIL.with(|f| f.borrow_mut().load = Some("denied".into()));
-    assert_eq!(job_toasts(&mut app, Job::DeleteLighting(0)), read);
+    assert_eq!(
+        job_toasts(&mut app, Job::DeleteLighting(Saved::of("Profile 1"))),
+        read
+    );
     assert_eq!(
         app.model.saved.profiles.len(),
         1,
@@ -235,7 +239,10 @@ fn saved_lighting_errors_abort_the_change_and_never_claim_success() {
         1,
         "a failed save leaves no new profile"
     );
-    assert_eq!(job_toasts(&mut app, Job::DeleteLighting(0)), written);
+    assert_eq!(
+        job_toasts(&mut app, Job::DeleteLighting(Saved::of("Profile 1"))),
+        written
+    );
     assert_eq!(
         app.model.saved.profiles.len(),
         1,
@@ -278,7 +285,7 @@ fn a_default_speed_effect_is_saved_with_its_period() {
     assert_eq!(saved.period, Some(Effect::Pulsate.default_period()));
     app.model.effect_period = Some(5.0);
     while rx.try_recv().is_ok() {}
-    app.run_job(Job::ApplyLighting(0));
+    app.run_job(Job::ApplyLighting(Saved::of("Profile 1")));
     let runs: Vec<f64> = rx
         .try_iter()
         .filter_map(|c| match c {
@@ -320,7 +327,7 @@ fn applying_a_profile_starts_its_effect_at_the_saved_period() {
             ..Default::default()
         });
     while rx.try_recv().is_ok() {}
-    app.run_job(Job::ApplyLighting(0));
+    app.run_job(Job::ApplyLighting(Saved::of("Slow")));
     let runs: Vec<f64> = rx
         .try_iter()
         .filter_map(|c| match c {
@@ -1423,7 +1430,7 @@ fn deleting_a_profile_gone_from_the_file_says_so() {
             ..Default::default()
         });
     STORE_FAIL.with(|f| f.borrow_mut().file = Some(Default::default()));
-    let toasts = job_toasts(&mut app, Job::DeleteLighting(0));
+    let toasts = job_toasts(&mut app, Job::DeleteLighting(Saved::of("Old")));
     STORE_FAIL.with(|f| *f.borrow_mut() = StoreFail::default());
     assert_eq!(toasts, ["Old is no longer saved."]);
     assert!(app.model.saved.profiles.is_empty());

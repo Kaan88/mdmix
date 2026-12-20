@@ -66,12 +66,26 @@ pub enum Job {
     RemoveSwatch,
     /// Keep the lighting shown as a new lighting profile.
     SaveLighting,
-    /// Apply saved lighting profile `n`.
-    ApplyLighting(u8),
-    /// Delete saved lighting profile `n`.
-    DeleteLighting(u8),
+    /// Apply a saved lighting profile.
+    ApplyLighting(Saved),
+    /// Delete a saved lighting profile.
+    DeleteLighting(Saved),
     /// Save the settings to a file, or load them from one: `g6 --profile-save` / `--profile-load`.
     Profile(crate::intent::ProfileFile),
+}
+
+/// A saved lighting profile by its name (as the store compares names: whatever the case), not by its place in the
+/// list: when one is deleted the next takes its place, and the press that deleted the first must not be one on it too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Saved(u64);
+
+impl Saved {
+    pub fn of(name: &str) -> Saved {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        name.to_ascii_lowercase().hash(&mut h);
+        Saved(h.finish())
+    }
 }
 
 /// [`Job::SpeakerTest`] on every speaker of the setup.

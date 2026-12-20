@@ -16,6 +16,11 @@ impl App {
         self.close_picker(false);
         // A key that was moving a slider comes up in the dialog.
         self.release_keys();
+        self.dialog_from = self.focus.or(self
+            .place
+            .as_ref()
+            .map(|p| p.focus)
+            .filter(|f| *f == Focus::Settings));
         self.dialog = Some(dialog::form_at(&self.prefs, &self.model, page));
         self.pressed = None;
         self.fx.menu = None;

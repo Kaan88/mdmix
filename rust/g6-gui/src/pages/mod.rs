@@ -48,8 +48,8 @@ mod prelude {
     pub(crate) use crate::intent::{self, SWATCHES, Setting, Val};
     pub(crate) use crate::kit::widgets;
     pub(crate) use crate::kit::{
-        self, Bind, Card, Ctl, Draw, Env, Hit, Item, Job, Part, SliderKind, Tone, Why, dd, dimmed,
-        row, seg, value,
+        self, Bind, Card, Ctl, Draw, Env, Hit, Item, Job, Part, Saved, SliderKind, Tone, Why, dd,
+        dimmed, row, seg, value,
     };
     pub(crate) use crate::levels::{Meters, NO_METER};
     pub(crate) use crate::model::{Conn, MONITORING, MixerView, Model, Page, RECORDING, Strip};

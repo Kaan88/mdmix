@@ -19,11 +19,11 @@ const SAMPLES: [Sample; 5] = [
 ];
 
 /// The window tall enough that nothing is scrolled out of view, drawn for its hits alone.
-fn draw_all(app: &mut App) {
+pub(super) fn draw_all(app: &mut App) {
     draw_sized(app, 0.0, (1180.0, 4000.0), Bitmap::new(1, 1));
 }
 
-fn app_on(page: Page, sample: Sample) -> (App, Receiver<Cmd>) {
+pub(super) fn app_on(page: Page, sample: Sample) -> (App, Receiver<Cmd>) {
     let (mut app, rx) = test_app();
     app.model = sample.model();
     app.model.os = Os::WINDOWS;
@@ -32,18 +32,54 @@ fn app_on(page: Page, sample: Sample) -> (App, Receiver<Cmd>) {
     (app, rx)
 }
 
-fn press(app: &mut App, key: K) {
+pub(super) fn press(app: &mut App, key: K) {
     assert!(!app.key_down(Some(&key), None, false), "nothing closes");
 }
 
-fn hold(app: &mut App, key: K) {
+pub(super) fn hold(app: &mut App, key: K) {
     for _ in 0..10 {
         assert!(!app.key_down(Some(&key), None, true));
     }
 }
 
+/// The page with every kind of control live: Smart Volume on (its mode is a dropdown then), an effect with a period,
+/// saved colours and profiles.
+pub(super) fn full(page: Page) -> (App, Receiver<Cmd>) {
+    let (mut app, rx) = app_on(page, Sample::Busy);
+    fill(&mut app);
+    app.model.effect = Some(Effect::Pulsate);
+    draw_all(&mut app);
+    (app, rx)
+}
+
+fn fill(app: &mut App) {
+    if let Some(sbx) = &mut app.model.status.sbx {
+        sbx[3].enabled = Some(true);
+    }
+    app.model.saved.swatches = vec![[1, 2, 3], [255, 0, 0]];
+    app.model.saved.profiles = [("One", 1), ("Two", 2)]
+        .map(|(name, red)| g6_device::lighting_store::LightingProfile {
+            name: name.into(),
+            rgb: Some([red, 2, 3]),
+            ..Default::default()
+        })
+        .into();
+}
+
+/// A click on the control called `f`, on a part of it that is its own.
+pub(super) fn click(app: &mut App, f: Focus) {
+    let s = app.hits.focused(f).expect("a control to click");
+    let (x, y) = (0..20)
+        .flat_map(|i| (0..20).map(move |j| (i as f32 / 20.0 + 0.02, j as f32 / 20.0 + 0.02)))
+        .map(|(i, j)| (s.rect.x + i * s.rect.w, s.rect.y + j * s.rect.h))
+        .find(|&(x, y)| app.hits.at(x, y) == Some(s.hit))
+        .expect("a part of it to press");
+    app.pressed_at(x, y);
+    assert!(!app.released_at(x, y));
+}
+
 /// The settings written since the last look.
-fn written(rx: &Receiver<Cmd>) -> Vec<(Setting, Val)> {
+pub(super) fn written(rx: &Receiver<Cmd>) -> Vec<(Setting, Val)> {
     rx.try_iter()
         .filter_map(|c| match c {
             Cmd::Write(w) => Some((w.setting, w.val)),
@@ -126,15 +162,7 @@ fn every_control_of_every_page_is_reached_by_the_keyboard() {
             for page in Page::ALL {
                 let (mut app, rx) = app_on(page, sample);
                 app.model.os = os;
-                app.model.saved.swatches = vec![[1, 2, 3], [255, 0, 0]];
-                app.model
-                    .saved
-                    .profiles
-                    .push(g6_device::lighting_store::LightingProfile {
-                        name: "One".into(),
-                        rgb: Some([1, 2, 3]),
-                        ..Default::default()
-                    });
+                fill(&mut app);
                 let gears = match page {
                     Page::Playback | Page::Microphone => crate::model::OS_ENDPOINTS as u8,
                     _ => 0,
@@ -154,6 +182,85 @@ fn every_control_of_every_page_is_reached_by_the_keyboard() {
                 assert!(rx.try_recv().is_err(), "walking about writes nothing");
             }
         }
+    }
+}
+
+/// What a press left behind: the commands sent and everything of the window it can change.
+fn outcome(app: &App, rx: &Receiver<Cmd>) -> String {
+    let cmds: Vec<Cmd> = rx.try_iter().collect();
+    let menu = app.fx.menu.as_ref().map(|m| m.items.len());
+    let effect = (app.model.effect, app.model.effect_period);
+    let open = (menu, app.fx.pick.is_some(), app.dialog.is_some(), app.gear);
+    let saved = app.model.saved.to_text();
+    let said = toasts(app);
+    format!(
+        "{cmds:?} {:?} {open:?} {effect:?} {saved:?} {said:?}",
+        app.page
+    )
+}
+
+/// The keys do what a click does: for each stop of each page, Enter on it and a click on it (for a choice, an arrow and
+/// a click on the segment beside) send the same commands and leave the window the same.
+#[test]
+fn the_keys_do_what_a_click_does_on_every_stop() {
+    let mut seen = Vec::new();
+    for page in Page::ALL {
+        let open = || {
+            let (mut app, rx) = full(page);
+            app.from_stage = (page != Page::Chain).then_some((page, 0));
+            draw_all(&mut app);
+            (app, rx)
+        };
+        let (app, _rx) = open();
+        let stops = app.hits.tab_order(None).into_iter().flat_map(|s| {
+            let group = app.hits.group_of(s.focus);
+            if group.is_empty() { vec![s] } else { group }
+        });
+        for f in stops.map(|s| s.focus) {
+            let ((mut keyed, krx), (mut clicked, crx)) = (open(), open());
+            keyed.focus = Some(f);
+            seen.push(f);
+            if let Some(s) = f.slider() {
+                press(&mut keyed, K::Left);
+                press(&mut keyed, K::Right);
+                assert!(written(&krx).iter().any(|(of, _)| *of == s), "{f:?}");
+                continue;
+            }
+            if let Some(s) = f.choice() {
+                let hits = keyed.hits.choice(f).unwrap().to_vec();
+                let now = Hit::Set(s, s.current(&keyed.model).unwrap());
+                let at = hits.iter().position(|h| *h == now).unwrap();
+                let (key, to) = match at {
+                    0 => (K::Right, 1),
+                    _ => (K::Left, at - 1),
+                };
+                press(&mut keyed, key);
+                let bar = clicked.hits.focused(f).unwrap().rect;
+                let beside = |(h, r): &(Hit, Rect)| *h == hits[to] && bar.contains(r.cx(), r.cy());
+                let (_, r) = clicked.hits.iter().find(beside).unwrap();
+                clicked.pressed_at(r.cx(), r.cy());
+                clicked.released_at(r.cx(), r.cy());
+            } else {
+                press(&mut keyed, K::Enter);
+                click(&mut clicked, f);
+            }
+            let by_key = outcome(&keyed, &krx);
+            assert_eq!(by_key, outcome(&clicked, &crx), "{page:?} {f:?}");
+        }
+    }
+    for f in [
+        Focus::Side(Side::Output),
+        Focus::Side(Side::Mute),
+        Focus::Side(Side::Volume),
+        Focus::Open(Setting::SmartMode),
+        Focus::Pick(Setting::EffectPeriod, 0, 1),
+        Focus::Pick(Setting::Colour, 1, 0),
+        Focus::Back,
+        Focus::Settings,
+        Focus::Refresh,
+        Focus::Gear(0),
+    ] {
+        assert!(seen.contains(&f), "{f:?}");
     }
 }
 
@@ -464,6 +571,13 @@ fn the_colour_picker_is_opened_and_left_with_the_keys() {
         assert!(app.fx.pick.is_none());
         assert_eq!(app.ringed(), Some(row));
     }
+    // Opened with the pointer and closed with a key, the keyboard is on the row too.
+    let (mut app, _rx) = app_on(Page::Lighting, Sample::Busy);
+    click(&mut app, row);
+    assert!(app.fx.pick.is_some());
+    assert_eq!(app.focus, None);
+    press(&mut app, K::Escape);
+    assert_eq!(app.ringed(), Some(row));
 }
 
 /// The title row's button opens the settings dialog; the Enter held on it presses nothing in there, every stop of
@@ -471,6 +585,8 @@ fn the_colour_picker_is_opened_and_left_with_the_keys() {
 #[test]
 fn the_settings_dialog_is_opened_walked_and_closed_with_the_keys() {
     let (mut app, rx) = app_on(Page::Sbx, Sample::Busy);
+    // The options of the tray are in use with its icon.
+    app.prefs.tray = true;
     app.focus = Some(Focus::Settings);
     let theme = app.prefs.theme;
     press(&mut app, K::Enter);
@@ -499,6 +615,10 @@ fn the_settings_dialog_is_opened_walked_and_closed_with_the_keys() {
         dialog::PROFILE_LOAD,
         dialog::AUTOSTART,
         dialog::TRAY,
+        dialog::BACKDROP,
+        dialog::CLOSE_TRAY,
+        dialog::MIN_TRAY,
+        dialog::START_MIN,
     ] {
         assert!(seen.contains(&id), "{id} in {seen:?}");
     }
@@ -509,26 +629,27 @@ fn the_settings_dialog_is_opened_walked_and_closed_with_the_keys() {
     assert!(rx.try_recv().is_err());
 }
 
-/// The ring is the keyboard's: a press of the pointer takes it away, a slider pressed has the arrow keys without one
-/// until one is used, and it is gone while the window is behind another, where the focus is kept.
+/// The ring is where the keys go: a button pressed with the pointer has neither, a slider taken with it has both. It is
+/// gone while the window is behind another.
 #[test]
-fn the_ring_shows_for_the_keyboard_alone() {
+fn the_ring_shows_where_the_keys_go() {
     let (mut app, _rx) = app_on(Page::Microphone, Sample::Busy);
     press(&mut app, K::Tab);
     assert_eq!(app.ringed(), app.focus);
     assert!(app.ringed().is_some());
-    let f = Focus::Slide(Setting::NoiseReduction);
-    let r = app.hits.focused(f).expect("a slider").rect;
-    app.pressed_at(r.cx(), r.cy());
-    app.released_at(r.cx(), r.cy());
-    assert_eq!((app.focus, app.ringed()), (Some(f), None));
-    press(&mut app, K::Left);
-    assert_eq!(app.ringed(), Some(f));
     app.focused = false;
-    app.focus_lost();
-    assert_eq!((app.focus, app.ringed()), (Some(f), None));
+    assert_eq!(app.ringed(), None);
     app.focused = true;
-    assert_eq!(app.ringed(), Some(f));
+    click(&mut app, Focus::Switch(Setting::NoiseReductionSwitch));
+    assert_eq!((app.focus, app.ringed()), (None, None));
+    let f = Focus::Slide(Setting::NoiseReduction);
+    click(&mut app, f);
+    assert_eq!((app.focus, app.ringed()), (Some(f), Some(f)));
+    // Pressed beside it, the ring goes, and the window is drawn again for that.
+    let before = app.redraws.get();
+    app.focus_by_pointer(None);
+    assert_eq!(app.ringed(), None);
+    assert!(app.redraws.get() > before);
 }
 
 /// Tab goes on from the control the pointer pressed last, and from the one Escape let go.
@@ -566,20 +687,35 @@ fn the_focus_comes_back_after_a_read_and_tab_goes_on_from_what_is_gone() {
         draw_all(&mut app);
         app.model.conn = Conn::Reading;
         draw_all(&mut app);
-        for key in [K::Enter, K::Space, K::Left] {
-            press(&mut app, key);
-        }
-        assert!(written(&rx).is_empty());
         assert_eq!(app.focus, None, "{f:?}");
+        // The Enter that turned it on, still held, is not a new use of the keyboard.
+        hold(&mut app, K::Enter);
         app.model.conn = Conn::Connected;
         draw_all(&mut app);
         assert_eq!(app.focus, Some(f));
+        // A key for something else is: the page scrolled, or Escape. Tab then goes on from the place.
+        for key in [K::Enter, K::Space, K::Left, K::Down, K::Escape] {
+            app.focus = Some(f);
+            draw_all(&mut app);
+            app.model.conn = Conn::Away("gone".into());
+            draw_all(&mut app);
+            press(&mut app, key.clone());
+            app.model.conn = Conn::Connected;
+            draw_all(&mut app);
+            assert_eq!(app.focus, None, "{f:?} {key:?}");
+            press(&mut app, K::Tab);
+            app.mods.shift = true;
+            press(&mut app, K::Tab);
+            app.mods.shift = false;
+            assert_eq!(app.focus, Some(f), "{key:?}");
+        }
+        assert!(written(&rx).is_empty());
     }
     // The only saved profile deleted: Tab lands on what took the place of its Delete.
     let (mut app, _rx) = app_on(Page::Lighting, Sample::Busy);
     app.run_job(Job::SaveLighting);
     draw_all(&mut app);
-    let gone = Focus::Run(Job::DeleteLighting(0));
+    let gone = Focus::Run(Job::DeleteLighting(Saved::of("Profile 1")));
     app.focus = Some(gone);
     draw_all(&mut app);
     press(&mut app, K::Enter);
@@ -626,21 +762,24 @@ fn what_has_the_keyboard_is_scrolled_into_view() {
     assert!(in_view(&app, f));
 }
 
-/// Every control draws its ring, in both themes, on the pages Direct mode dims too, and the ring is all that changes: every pixel that differs is within
-/// the ring's reach of the control.
+/// Every control draws its ring, in both themes, where a card is dimmed too (Direct mode, the light off) and in the
+/// banner, and the ring is all that changes: every pixel that differs is within its reach of the control.
 #[test]
 fn every_stop_has_a_ring_and_nothing_else_moves() {
     let size = (1100.0, 1500.0);
     for theme in [Theme::Light, Theme::Dark] {
-        let dimmed = [Page::Sbx, Page::Equalizer].map(|p| (p, true));
+        let dimmed = [Page::Sbx, Page::Equalizer, Page::Lighting].map(|p| (p, true));
+        let mut seen = Vec::new();
         for (page, dim) in Page::ALL.map(|p| (p, false)).into_iter().chain(dimmed) {
-            let (mut app, _rx) = app_on(page, Sample::Busy);
+            let (mut app, _rx) = full(page);
             app.prefs.theme = theme;
             app.model.status.direct_mode = Some(dim);
-            app.model.effect = Some(Effect::Pulsate);
-            app.model.saved.swatches = vec![[1, 2, 3]];
+            app.model.status.rgb_enabled = Some(!dim);
             app.gear = (page == Page::Playback).then_some(0);
-            app.ring = true;
+            app.from_stage = (page == Page::Sbx).then_some((page, 0));
+            if page == Page::Profiles {
+                app.model.conn = Conn::Away("gone".into());
+            }
             let blank = || Bitmap::new(1100, 1500);
             let plain = draw_sized(&mut app, 0.0, size, blank());
             let accent = app.pal().accent;
@@ -649,11 +788,19 @@ fn every_stop_has_a_ring_and_nothing_else_moves() {
             for s in app.hits.tab_order(None) {
                 // (A dial and a slider are two.)
                 let dial = s.focus.slider().is_some_and(|s| app.hits.is_dial(s));
-                let kind = (std::mem::discriminant(&s.focus), s.zone, dial);
+                let of = match s.focus {
+                    Focus::Side(_) => format!("{:?}", s.focus),
+                    Focus::Pick(of, ..) => format!("{of:?}"),
+                    // Some are on a dimmed card, some beside its title.
+                    Focus::Switch(of) if dim => format!("{of:?}"),
+                    _ => String::new(),
+                };
+                let kind = (std::mem::discriminant(&s.focus), s.zone, dial, of);
                 if kinds.contains(&kind) {
                     continue;
                 }
                 kinds.push(kind);
+                seen.push(s.focus);
                 app.focus = Some(s.focus);
                 let ringed = draw_sized(&mut app, 0.0, size, blank());
                 let near = s.rect.inset(-8.0);
@@ -680,6 +827,16 @@ fn every_stop_has_a_ring_and_nothing_else_moves() {
                 }
                 assert!(lit > 20, "{theme:?} {page:?} {:?}: {lit}", s.focus);
             }
+        }
+        for f in [
+            Focus::Retry,
+            Focus::Back,
+            Focus::Side(Side::Mute),
+            Focus::Side(Side::Volume),
+            Focus::Switch(Setting::VolumeRing),
+            Focus::Pick(Setting::EffectPeriod, 0, 0),
+        ] {
+            assert!(seen.contains(&f), "{f:?}");
         }
     }
 }

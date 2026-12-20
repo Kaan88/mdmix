@@ -42,7 +42,7 @@ impl App {
                     | K::Tab
             );
         }
-        if self.mods.ctrl || self.mods.alt {
+        if self.mods.ctrl || self.other_mods() {
             return false;
         }
         if *name == K::Escape && self.focus.is_some() {
@@ -58,12 +58,11 @@ impl App {
         }
         // A G6 that is away or being read has no slider to move: the keyboard leaves the slider, until it is back.
         if self.model.conn != Conn::Connected && self.focus.and_then(Focus::slider).is_some() {
-            self.focus = None;
-            self.lost = true;
+            self.lose_focus();
         }
         let Some(f) = self.focus else { return false };
         if f.slider().is_some() {
-            return self.slider_key(f, name);
+            return self.slider_key(f, name, repeat);
         }
         if matches!(name, K::Enter | K::Space) {
             // Once per press: a held key's repeats are swallowed, so a switch doesn't flip-flop and a stage doesn't
@@ -79,15 +78,21 @@ impl App {
     /// Enter or Space on what has the keyboard: what a click on it does. False when there is nothing to press.
     fn press_focus(&mut self, f: Focus) -> bool {
         self.use_focus(f);
-        // The arrows change a choice, and the segment Enter would press is the one it is at.
+        // The arrows change a choice, and the segment Enter would press is the one it is at. At none (the decoder mode
+        // isn't reported in Direct mode), it is the first.
         if f.choice().is_some() {
+            if self.hits_fresh
+                && self.segment_shown(f).is_none()
+                && let Some(hit) = self.first_segment(f)
+            {
+                self.activate_hit(hit);
+            }
             return true;
         }
         let Some(hit) = self.focus_hit(f) else {
             // Gone or gated on the drawn page: the focus goes with it. On stale hits it waits for the frame.
             if self.hits_fresh {
-                self.focus = None;
-                self.lost = true;
+                self.lose_focus();
                 return false;
             }
             return true;
@@ -120,7 +125,8 @@ impl App {
     /// Left and Right on a segmented choice: the next segment that can be chosen, from the one shown now (a pending
     /// one included), as a click on it. One per press: a held key's repeats do nothing, so it neither floods the G6
     /// with writes nor runs along the choices, and it doesn't go round at the ends, so the output can't flip back and
-    /// forth. The other keys are the page's: Down and End scroll, as a person who wants to see more expects.
+    /// forth. From no choice shown there is no beside, and they write nothing (Enter picks the first). The other keys
+    /// are the page's: Down and End scroll, as a person who wants to see more expects.
     fn choice_key(&mut self, f: Focus, name: &K, repeat: bool) -> bool {
         if !matches!(name, K::Left | K::Right) {
             return false;
@@ -129,24 +135,34 @@ impl App {
         if repeat || !self.hits_fresh {
             return true;
         }
-        let Some(hits) = self.hits.choice(f) else {
+        let (Some(hits), Some(at)) = (self.hits.choice(f), self.segment_shown(f)) else {
             return true;
         };
-        let shown = self.desk.shown(&self.model);
-        let mut at = hits
-            .iter()
-            .position(|h| matches!(h, Hit::Set(s, v) if s.current(&shown) == Some(*v)));
-        let chosen = loop {
-            at = segments::selector_key(at, hits.len(), name);
-            match at.map(|i| hits[i]) {
-                Some(hit) if !hit.acts() => {}
-                hit => break hit,
-            }
-        };
+        // Past a segment that can't be chosen, to the next one or the end: never more steps than segments.
+        let chosen = std::iter::successors(Some(at), |i| {
+            segments::selector_key(Some(*i), hits.len(), name).filter(|to| to != i)
+        })
+        .skip(1)
+        .take(hits.len())
+        .map(|i| hits[i])
+        .find(|h| h.acts());
         if let Some(hit) = chosen {
             self.activate_hit(hit);
         }
         true
+    }
+
+    /// Which segment of a choice is the value shown now (a pending one included), if it is one of them.
+    fn segment_shown(&self, f: Focus) -> Option<usize> {
+        let now = f.choice()?.current(&self.desk.shown(&self.model))?;
+        let hits = self.hits.choice(f)?;
+        hits.iter()
+            .position(|h| matches!(h, Hit::Set(_, v) if *v == now))
+    }
+
+    /// The first segment of a choice that can be chosen.
+    fn first_segment(&self, f: Focus) -> Option<Hit> {
+        self.hits.choice(f)?.iter().copied().find(|h| h.acts())
     }
 
     /// The arrow keys in a group: up and down the sidebar's list, along a row of swatches. They move the focus and
@@ -175,7 +191,9 @@ impl App {
         true
     }
 
-    fn slider_key(&mut self, f: Focus, name: &K) -> bool {
+    /// A repeat only goes on with a gesture the key began on this slider: a key held since before the slider had the
+    /// keyboard (scrolling the page, or down when the window got the focus) never starts to move it.
+    fn slider_key(&mut self, f: Focus, name: &K, repeat: bool) -> bool {
         let Some(s) = f.slider().filter(|_| self.hits.has_slider(f)) else {
             return false;
         };
@@ -190,6 +208,9 @@ impl App {
             K::End => Nudge::Max,
             _ => return false,
         };
+        if repeat && self.desk.dragging() != Some(s) {
+            return true;
+        }
         self.use_focus(f);
         // From the value shown (a pending one included), so keys held down add up before the G6 answers.
         let shown = self.desk.shown(&self.model);
@@ -233,6 +254,29 @@ impl App {
         self.lost = false;
     }
 
+    /// What has the keyboard went out of use: it is let go of, after a slider's key gesture is ended, and has the
+    /// keyboard again when it is live, unless a key is used for something else meanwhile.
+    fn lose_focus(&mut self) {
+        self.drop_focus();
+        self.lost = true;
+    }
+
+    /// The window is left (another is in front, or it hides in the tray): the keys' gesture ends. A focus taken with
+    /// the keyboard is kept for when the window is back; a slider that was clicked is let go, since a person coming
+    /// back to scroll the page has forgotten it.
+    pub(super) fn leave_keys(&mut self) {
+        if self.by_pointer {
+            self.drop_focus();
+        } else {
+            self.release_keys();
+        }
+    }
+
+    /// A modifier is held that no key of the window goes with: Alt, the Windows key, a Mac's Control.
+    fn other_mods(&self) -> bool {
+        self.mods.alt || self.mods.control || self.logo
+    }
+
     /// Where `f` is in the Tab order: in the frame drawn last, or where it was when it was last in one.
     fn place_of(&self, f: Focus) -> Option<Place> {
         self.hits
@@ -240,35 +284,38 @@ impl App {
             .or_else(|| self.place.clone().filter(|p| p.focus == f))
     }
 
-    /// The focus as it is drawn: its ring shows for the keyboard alone (a slider taken with the pointer has the arrow
-    /// keys without one, until one is used), in a window that is in front, and not under a dialog or the picker.
+    /// The focus as it is drawn: its ring shows in a window that is in front, and not under a dialog or the picker. A
+    /// button pressed with the pointer has no focus and so no ring; a slider has both, since the arrow keys move it.
     pub(super) fn ringed(&self) -> Option<Focus> {
-        self.focus.filter(|_| {
-            self.ring && self.focused && self.dialog.is_none() && self.fx.pick.is_none()
-        })
+        self.focus
+            .filter(|_| self.focused && self.dialog.is_none() && self.fx.pick.is_none())
     }
 
     /// A press of the pointer on a control, or on nothing: the keyboard is let go of, and Tab goes on from the
     /// control pressed. A slider keeps the keyboard, so the arrow keys move it.
     pub(super) fn focus_by_pointer(&mut self, at: Option<Focus>) {
+        // The ring goes.
+        if self.focus.is_some() {
+            self.redraw();
+        }
         self.drop_focus();
         if let Some(f) = at {
             self.place = self.hits.place(f);
         }
-        self.ring = false;
+        self.by_pointer = true;
     }
 
     /// The keyboard goes back to the control a menu or the picker was opened from, closed with a key: where it still
     /// is, or, opened with the pointer, the control pressed.
     pub(super) fn focus_back(&mut self) {
+        self.focus_back_to(self.place.as_ref().map(|p| p.focus));
+    }
+
+    fn focus_back_to(&mut self, f: Option<Focus>) {
         if self.focus.is_none() {
-            self.focus = self
-                .place
-                .as_ref()
-                .map(|p| p.focus)
-                .filter(|f| self.hits.focused(*f).is_some());
+            self.focus = f.filter(|f| self.hits.focused(*f).is_some());
+            self.by_pointer = false;
         }
-        self.ring = true;
     }
 
     /// What Enter or Space on a focused button does now. A stage, the back button, a page's entry and the Settings
@@ -294,17 +341,15 @@ impl App {
 
     /// After a frame: a button that has the keyboard and was not drawn as one that acts (gone, or gated while the G6
     /// is away or not read) loses it, so no key presses what isn't there. It gets it back when it is drawn live again
-    /// and nothing else was pressed or focused meanwhile: a read, or the G6 reconnecting after Direct mode, leaves the
-    /// keyboard where it was. A slider's focus is left to the keys, which keep its gesture's rules.
+    /// and no key or press was used for anything else meanwhile: a read, or the G6 reconnecting after Direct mode,
+    /// leaves the keyboard where it was, while a person who went on to scroll the page keeps scrolling it.
     pub(super) fn settle_focus(&mut self) {
         match self.focus {
             Some(f) => {
                 if let Some(p) = self.hits.place(f) {
                     self.place = Some(p);
-                } else if f.slider().is_none() {
-                    self.place = self.place.take().filter(|p| p.focus == f);
-                    self.focus = None;
-                    self.lost = true;
+                } else {
+                    self.lose_focus();
                 }
             }
             None if self.lost => {
@@ -345,14 +390,13 @@ impl App {
         self.focus = Some(to.focus);
         self.place = self.hits.place(to.focus);
         self.lost = false;
-        self.ring = true;
+        self.by_pointer = false;
         self.reveal(to);
         self.redraw();
     }
 
-    /// The control `f` is used with a key: its ring shows, and it is scrolled into view if the wheel took it out.
+    /// The control `f` is used with a key: it is scrolled into view if the wheel took it out.
     fn use_focus(&mut self, f: Focus) {
-        self.ring = true;
         if self.hits_fresh
             && let Some(s) = self.hits.focused(f)
         {
@@ -379,17 +423,34 @@ impl App {
         Rect::new(r.x, r.y - to_go.round(), r.w, r.h)
     }
 
-    pub(super) fn key(&mut self, event_loop: &ActiveEventLoop, event: &winit::event::KeyEvent) {
+    pub(super) fn key(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        event: &winit::event::KeyEvent,
+        synthetic: bool,
+    ) {
         let name = keys::key_name(&event.logical_key);
         if event.state != ElementState::Pressed {
             self.key_up(name.as_ref());
+        } else if synthetic {
+            self.key_held_over(name);
         } else if self.key_down(name.as_ref(), event.text.as_deref(), event.repeat) {
             self.close_or_hide(event_loop);
         }
     }
 
+    /// A key was down already when the window got the focus (the Enter that started it, a page scrolled in the window
+    /// that was in front): winit reports a press that wasn't made here, and it presses nothing.
+    pub(super) fn key_held_over(&mut self, name: Option<K>) {
+        self.held_over.extend(name);
+    }
+
     /// A nudge key coming up ends the keys' gesture: the last value is sent as the release and read back.
     pub(super) fn key_up(&mut self, name: Option<&K>) {
+        self.held_over.retain(|k| Some(k) != name);
+        if self.spent.as_ref() == name {
+            self.spent = None;
+        }
         let nudge_key = matches!(
             name,
             Some(K::Left | K::Right | K::Up | K::Down | K::PageUp | K::PageDown | K::Home | K::End)
@@ -402,23 +463,32 @@ impl App {
     /// A key pressed, or its repeat while it is held: the dialog's, the picker's or the open menu's, else the focused
     /// control's, else a shortcut or a scroll. True when it asked to close the window.
     pub(super) fn key_down(&mut self, name: Option<&K>, typed: Option<&str>, repeat: bool) -> bool {
+        let held_over = name.is_some_and(|k| self.held_over.contains(k));
+        let repeat = repeat || held_over;
+        if !repeat {
+            self.spent = None;
+        } else if self.spent.is_some() && self.spent.as_ref() == name {
+            return false;
+        }
         // Enter held on what opened a menu, the picker or the dialog doesn't go on to press in it, and one key press
         // closes one thing.
         let once = repeat && matches!(name, Some(K::Enter | K::Space | K::Escape));
+        // Alt+Space and the like are the system's, also where the toolkit doesn't look at them. (A letter may need
+        // AltGr to be typed.)
+        let others = self.other_mods() && !matches!(name, Some(K::Char(_)));
+        let not_ours = once || others || held_over;
         if let Some(f) = &mut self.dialog {
-            if let Some(name) = name.filter(|_| !once) {
+            if let Some(name) = name.filter(|_| !not_ours) {
                 let out = f.key(name, self.mods, typed);
                 self.dialog_outcome(out);
-                if self.dialog.is_none()
-                    && self.place.as_ref().map(|p| p.focus) == Some(Focus::Settings)
-                {
-                    self.focus_back();
+                if self.dialog.is_none() {
+                    self.focus_back_to(self.dialog_from);
                 }
             }
             return false;
         }
         if self.fx.pick.is_some() {
-            if let Some(name) = name.filter(|_| !once) {
+            if let Some(name) = name.filter(|_| !not_ours) {
                 self.picker_key(name, typed);
                 if self.fx.pick.is_none() {
                     self.focus_back();
@@ -429,11 +499,19 @@ impl App {
         if self.fx.menu.is_some() {
             return !once && self.menu_key(name);
         }
-        if self.focus_key(name, repeat) {
+        if self.focus_key(name, repeat) || once {
+            return false;
+        }
+        // The key is for the page now, so what was lost doesn't come back under it: held on, it would move a slider.
+        if name.is_some() {
+            self.lost = false;
+        }
+        if self.other_mods() {
             return false;
         }
         match (name, self.mods.ctrl) {
-            (Some(K::Char('z')), true) => self.undo(),
+            // Once per press: it writes.
+            (Some(K::Char('z')), true) if !repeat => self.undo(),
             (Some(K::F(5)), _) | (Some(K::Char('r')), true) => self.ask_read(true),
             (Some(K::Char(',')), true) => self.open_dialog(0),
             (Some(K::Down), _) => self.scroll_by(-WHEEL_LINE / 2.0),
@@ -448,8 +526,12 @@ impl App {
     }
 
     /// A key with a dropdown's list open: the arrows, Home and End move along it, Enter and Space pick, Escape and Tab
-    /// close it, and the keyboard is back on the dropdown.
+    /// close it, and the keyboard is back on the dropdown. Nothing with Ctrl, Alt or the Windows key held: Alt+Space is
+    /// the window's menu, not a choice.
     fn menu_key(&mut self, name: Option<&K>) -> bool {
+        if self.mods.ctrl || self.other_mods() {
+            return false;
+        }
         let Some(m) = &mut self.fx.menu else {
             return false;
         };
@@ -466,6 +548,8 @@ impl App {
             Some(K::Escape | K::Tab) => {
                 self.fx.menu = None;
                 self.focus_back();
+                // Held, it doesn't go on to walk the page.
+                self.spent = name.cloned();
             }
             Some(K::Enter | K::Space) => {
                 let chosen = m.chosen();

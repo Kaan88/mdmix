@@ -254,6 +254,11 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
     }
     Ok(match (shot, shots) {
         (Some(_), Some(_)) => return Err("--shot and --shots don't go together".into()),
+        (Some(s), None) if s.focus.is_some() && (s.dialog.is_some() || s.picker) => {
+            return Err(
+                "--focus is the page's ring, which is hidden under --dialog and --picker".into(),
+            );
+        }
         (Some(s), None) => Mode::Shot(s),
         (None, Some(d)) => Mode::Shots(d),
         (None, None) => Mode::Run { page, tray },
@@ -337,6 +342,8 @@ mod tests {
             "--shot sbx dark --size 5x5",
             "--shot sbx dark --scale 9",
             "--shot sbx dark --focus 0",
+            "--shot sbx dark --focus 2 --dialog device",
+            "--shot lighting dark --picker --focus 2",
             "--shot sbx dark --shots out",
             "--wat",
             "--page",

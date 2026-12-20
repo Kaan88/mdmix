@@ -158,8 +158,7 @@ pub(crate) fn lighting_profiles(m: &Model) -> Card<'static> {
         .saved
         .profiles
         .iter()
-        .enumerate()
-        .map(|(i, p)| {
+        .map(|p| {
             let mut what = Vec::new();
             match (p.on, p.rgb) {
                 (Some(false), _) => what.push("light off".to_string()),
@@ -177,14 +176,14 @@ pub(crate) fn lighting_profiles(m: &Model) -> Card<'static> {
                     format!("{} ({})", p.name, what.join(", ")),
                     Ctl::Button {
                         label: "Apply".into(),
-                        hit: Hit::Run(Job::ApplyLighting(i as u8)),
+                        hit: Hit::Run(Job::ApplyLighting(Saved::of(&p.name))),
                     },
                 ),
                 (
                     String::new(),
                     Ctl::Button {
                         label: "Delete".into(),
-                        hit: Hit::Run(Job::DeleteLighting(i as u8)),
+                        hit: Hit::Run(Job::DeleteLighting(Saved::of(&p.name))),
                     },
                 ),
             ])

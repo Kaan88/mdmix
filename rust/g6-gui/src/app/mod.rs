@@ -378,12 +378,25 @@ struct App {
     /// control (Tab gives it; Enter and Space press a button, the arrow keys change a choice). One focus for all, so
     /// the slider's key gesture ends whenever the focus moves anywhere.
     focus: Option<Focus>,
-    /// The focus shows its ring: the keyboard was used since the pointer last pressed.
-    ring: bool,
+    /// The focus was taken with the pointer (a slider pressed), not with a key: it is let go when the window loses its
+    /// own focus, where one taken with Tab is kept.
+    by_pointer: bool,
     /// Where the keyboard is or was last, or what the pointer pressed last: Tab goes on from there.
     place: Option<Place>,
     /// The control at `place` had the keyboard and went out of use under it: it gets it back when it is live again.
     lost: bool,
+    /// Keys that were down already when the window got the focus: their next press is not a new one (X11 reports the
+    /// first repeat as a press).
+    held_over: Vec<keys::KeyName>,
+    /// The key that closed a menu: its repeats do nothing more until it comes up or another is pressed.
+    spent: Option<keys::KeyName>,
+    /// The Windows key (Super) is held. The toolkit's `Mods` leaves it out; on a Mac it is Command, its `ctrl`.
+    logo: bool,
+    /// What had the keyboard when the settings dialog opened: it has it again when a key closes the dialog.
+    dialog_from: Option<Focus>,
+    /// How many frames were asked for, for the tests, which have no window.
+    #[cfg(test)]
+    redraws: std::cell::Cell<u32>,
     /// The chain stage the page was opened from: the page shows the "Signal chain" button, which goes back to it.
     from_stage: Option<(Page, u8)>,
     /// The endpoint whose gear is open on the page.
@@ -485,9 +498,15 @@ impl App {
             desk: Desk::default(),
             capture: None,
             focus: None,
-            ring: false,
+            by_pointer: false,
             place: None,
             lost: false,
+            held_over: Vec::new(),
+            spent: None,
+            logo: false,
+            dialog_from: None,
+            #[cfg(test)]
+            redraws: Default::default(),
             from_stage: None,
             gear: None,
             hits_fresh: false,
@@ -530,6 +549,8 @@ impl App {
     }
 
     fn redraw(&self) {
+        #[cfg(test)]
+        self.redraws.set(self.redraws.get() + 1);
         if let Some(w) = &self.window {
             w.request_redraw();
         }
@@ -1264,7 +1285,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.sync_frost();
                 self.redraw();
             }
-            WindowEvent::ModifiersChanged(m) => self.mods = Mods::from_winit(m.state()),
+            WindowEvent::ModifiersChanged(m) => {
+                self.mods = Mods::from_winit(m.state());
+                self.logo = !keys::MAC && m.state().super_key();
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 // Surface px to content px: on the shadow's resize band negative or past the content (an edge).
                 #[cfg(target_os = "linux")]
@@ -1321,15 +1345,11 @@ impl ApplicationHandler<UserEvent> for App {
                     self.scroll_by(dy);
                 }
             }
-            // Keys held while the window gets the focus (the Enter that started it, Alt+Tab's Tab) are reported as
-            // presses that were not made in it: they must not press what has the keyboard.
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic,
                 ..
-            } if !(is_synthetic && event.state == ElementState::Pressed) => {
-                self.key(event_loop, &event);
-            }
+            } => self.key(event_loop, &event, is_synthetic),
             _ => {}
         }
     }
