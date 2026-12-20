@@ -686,31 +686,39 @@ mod tests {
                     let got = strongest(&bmp, r, pal.popup, ink);
                     assert!(got >= DRAWN, "{label}: {what} ink reaches {got}");
                 }
-                // The help line is 16 px under the label's line in a 40 px row and 20 px in a taller one (stated
-                // here, not taken from `fact_lines`): the centres of the two lines' ink, which a font moves by a
-                // pixel or so.
-                let want = if row.h > 41.0 { 20.0 } else { 16.0 };
-                // The label's ink is above the middle of the two lines, the help's below it.
+                // The label and the help are where the toolkit drew its own (the first picture, before the facts
+                // were painted over it): the same rows of ink, whatever the font. The label was faint there.
                 let split = row.y as u32 + if row.h > 41.0 { 26 } else { 21 };
-                let centre = |ink: [u8; 3], rows: std::ops::Range<u32>| {
-                    // The rows with ink: some pixel at a third of its contrast against the page.
+                let extent = |img: &Bitmap, ink: [u8; 3], rows: std::ops::Range<u32>| {
                     let ys: Vec<u32> = rows
                         .filter(|y| {
                             (left as u32..left as u32 + 40).any(|x| {
-                                dist(rgb_at(&bmp, x, *y), pal.popup) >= 0.35 * dist(ink, pal.popup)
+                                dist(rgb_at(img, x, *y), pal.popup) >= 0.3 * dist(ink, pal.popup)
                             })
                         })
                         .collect();
                     assert!(!ys.is_empty(), "{label}: no ink in its rows");
-                    f64::from(ys[0] + ys[ys.len() - 1]) / 2.0
+                    (ys[0], ys[ys.len() - 1])
                 };
-                let apart = centre(pal.muted, split..row.bottom() as u32 - 1)
-                    - centre(pal.text, row.y as u32..split);
-                assert!(
-                    (apart - want).abs() < 2.0,
-                    "{label}: lines {apart} apart in a {} px row",
-                    row.h
-                );
+                let last = row.bottom() as u32 - 1;
+                for (what, now, was) in [
+                    (
+                        "label",
+                        extent(&bmp, pal.text, row.y as u32..split),
+                        extent(&before, pal.faint, row.y as u32..split),
+                    ),
+                    (
+                        "help",
+                        extent(&bmp, pal.muted, split..last),
+                        extent(&before, pal.muted, split..last),
+                    ),
+                ] {
+                    assert!(
+                        now.0.abs_diff(was.0) <= 1 && now.1.abs_diff(was.1) <= 1,
+                        "{label}: {what} ink rows {now:?}, the toolkit's {was:?}, in a {} px row",
+                        row.h
+                    );
+                }
                 // Nothing of the dialog right of the control (its border) is touched.
                 for y in row.y as u32..row.bottom() as u32 {
                     for x in c.right() as u32..row.right() as u32 + 4 {
