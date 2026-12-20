@@ -941,6 +941,14 @@ impl Worker {
         (worker, rx)
     }
 
+    #[cfg(test)]
+    pub fn idle_with_completion() -> (Worker, Receiver<Cmd>, Sender<()>) {
+        let (mut worker, commands) = Self::idle();
+        let (done, stopped) = mpsc::channel();
+        worker.done = Some(stopped);
+        (worker, commands, done)
+    }
+
     /// Hands a command to the worker. False when the worker is gone.
     pub fn ask(&self, cmd: Cmd) -> bool {
         self.tx.as_ref().is_some_and(|tx| tx.send(cmd).is_ok())

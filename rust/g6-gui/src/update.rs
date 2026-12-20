@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use mdshared_app::bundle::{self, Blocker};
-use mdshared_app::update::{Platform, Version};
+use mdshared_app::update::{Platform, Version, verify_sha256};
 use mdshared_app::updater::{self, Fetch, Guarded, InstallError, Offer};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -20,6 +20,7 @@ pub const APP: updater::App = updater::App {
 };
 pub const FIRST_CHECK: Duration = Duration::from_secs(2);
 const DAY: u64 = 24 * 60 * 60;
+const CHECK_INTERVALS: [u64; 4] = [300, 900, 3600, DAY];
 pub const UNCHECKED: &str = "No check this session.";
 pub const CHECK_FAILED: &str = "Could not check for updates. Try again in a moment.";
 
@@ -44,6 +45,36 @@ pub fn check(app: &updater::App, fetch: Fetch<'_>) -> Result<Option<Offer>, Stri
     updater::check(app, fetch)
 }
 
+/// No staging or installation locks during network I/O. Guarded verifies these bytes
+/// again during the swap and takes ownership through its ordinary fetch interface.
+pub struct Payload {
+    offer: Offer,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+impl Payload {
+    pub fn download(offer: Offer, fetch: Fetch<'_>) -> Result<Self, InstallError> {
+        const LIMIT: usize = 128 * 1024 * 1024;
+        let mut files = Vec::new();
+        for download in std::iter::once(&offer.app).chain(&offer.engine) {
+            let bytes = fetch(&download.url, LIMIT, Duration::from_secs(600))
+                .map_err(InstallError::Failed)?;
+            if bytes.len() > LIMIT
+                || download
+                    .size()
+                    .is_some_and(|size| size != bytes.len() as u64)
+                || !verify_sha256(&bytes, &download.sha256)
+            {
+                return Err(InstallError::Failed(
+                    "The payload size or SHA-256 did not match.".into(),
+                ));
+            }
+            files.push((download.url.clone(), bytes));
+        }
+        Ok(Self { offer, files })
+    }
+}
+
 #[derive(Clone)]
 pub struct Installation {
     session: Guarded,
@@ -64,8 +95,13 @@ impl Installation {
             )
         })?;
         #[cfg(windows)]
-        if !files.app.parent().is_some_and(windows::writable) {
-            return Err(WINDOWS_PROTECTED);
+        {
+            if windows::is_reparse(&files.app.with_file_name("g6.exe")) {
+                return Err(CLI_PLACEHOLDER);
+            }
+            if !files.app.parent().is_some_and(windows::writable) {
+                return Err(windows::protected_reason(&files.app));
+            }
         }
         let target = mdshared_app::relaunch::target(Some(&files)).ok_or(CHANGED)?;
         // Don't change the Installed Apps entry of a different copy on this computer.
@@ -104,44 +140,57 @@ impl Installation {
         // No companion recovery here: only Update may download or replace an executable.
     }
 
-    pub fn install(&self, offer: &Offer, fetch: Fetch<'_>) -> Result<(), InstallError> {
-        #[cfg(not(windows))]
-        {
-            self.session.install(offer, fetch)
-        }
+    pub fn swap(&self, payload: Payload) -> Result<(), InstallError> {
         #[cfg(windows)]
-        {
-            self.install_windows(offer, fetch)
-        }
+        let _held = self.reserve()?;
+        let files = std::cell::RefCell::new(payload.files);
+        self.session.install(&payload.offer, &|url, _, _| {
+            let mut files = files.borrow_mut();
+            let index = files
+                .iter()
+                .position(|(name, _)| name == url)
+                .ok_or("The verified payload is missing.")?;
+            Ok(files.swap_remove(index).1)
+        })
     }
 
     #[cfg(windows)]
-    fn install_windows(&self, offer: &Offer, fetch: Fetch<'_>) -> Result<(), InstallError> {
-        let held = std::cell::RefCell::new(None);
+    fn reserve(&self) -> Result<Option<std::fs::File>, InstallError> {
         if let Some(companion) = &self.companion {
-            drop(windows::reserve_companion(companion)?);
-        } else if windows::has_companion(&self.target) {
-            return Err(InstallError::InstallationChanged);
+            return windows::reserve_companion(companion).map(Some);
         }
-        self.session.install(offer, &|url, cap, timeout| {
-            let bytes = fetch(url, cap, timeout)?;
-            // On Windows the toolkit can rename some running images. mdmix requires the
-            // companion to be closed. Reserve it after its download and through the swap.
-            if let Some(companion) = &self.companion
-                && offer
-                    .engine
-                    .as_ref()
-                    .is_some_and(|engine| engine.url == url)
-            {
-                *held.borrow_mut() =
-                    Some(windows::reserve_companion(companion).map_err(|e| e.to_string())?);
+        match self.target.with_file_name("g6.exe").symlink_metadata() {
+            Ok(_) => Err(InstallError::InstallationChanged),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                Err(InstallError::InstallerRequired)
             }
-            Ok(bytes)
-        })
+            Err(e) => Err(InstallError::Failed(e.to_string())),
+        }
+    }
+
+    pub fn before_download(&self) -> Result<(), InstallError> {
+        #[cfg(windows)]
+        drop(self.reserve()?);
+        Ok(())
+    }
+
+    pub fn error_message(&self, error: &InstallError) -> &'static str {
+        #[cfg(windows)]
+        if matches!(error, InstallError::InstallerRequired) {
+            return windows::protected_reason(&self.target);
+        }
+        install_error(error)
     }
 }
 
-pub const WINDOWS_PROTECTED: &str = "This folder is protected. Run the current Setup to update it.";
+pub const WINDOWS_PROTECTED: &str =
+    "This folder is protected. Replace this copy with the current Windows zip.";
+#[cfg(windows)]
+pub const SETUP_REQUIRED: &str =
+    "This folder is protected. Quit mdmix and run the current Setup with the same install scope.";
+pub const DRAIN_TIMEOUT: &str = "Update cancelled because the G6 worker did not finish in time. You can still use the window. Device controls will return when the worker finishes.";
+pub const CLI_PLACEHOLDER: &str = "Use a local, extracted copy of g6.exe before updating mdmix.";
 pub const CHANGED: &str = "This installation changed. Close and reopen mdmix to update.";
 pub const CLI_LOCKED: &str = "Close any running g6 command and try again.";
 
@@ -173,18 +222,36 @@ fn unavailable(platform: Option<Platform>, blocker: Option<Blocker>, image: bool
 pub fn install_error(error: &InstallError) -> &'static str {
     match error {
         InstallError::Busy => "Another mdmix is installing an update. Try again in a moment.",
-        InstallError::InstallerRequired => WINDOWS_PROTECTED,
+        InstallError::InstallerRequired => "This copy needs a manual update.",
         InstallError::InstallationChanged => CHANGED,
         InstallError::Failed(why) if why == CLI_LOCKED => CLI_LOCKED,
+        InstallError::Failed(why) if why == CLI_PLACEHOLDER => CLI_PLACEHOLDER,
         InstallError::Failed(why)
             if why.to_ascii_lowercase().contains("hash")
                 || why.contains("SHA-256")
-                || why.contains("size") =>
+                || why.contains("size")
+                || why.contains("bytes long") =>
         {
             "The download did not match the release. Try again in a moment."
         }
+        InstallError::Failed(why)
+            if why.contains("signature")
+                || why.contains("identifier")
+                || why.contains("different application") =>
+        {
+            "The downloaded app could not be verified. Use the current DMG to update mdmix."
+        }
+        InstallError::Failed(why) if why.contains("exchange application bundles") => {
+            "This disk cannot safely replace the app bundle. Use the current DMG to update mdmix."
+        }
+        _ if cfg!(target_os = "macos") => {
+            "Could not install the update. Check your connection and use the current DMG if the problem persists."
+        }
+        _ if cfg!(windows) => {
+            "Could not install the update. Check your connection and close any running g6 command."
+        }
         _ => {
-            "Could not download or replace the update. Check your connection and close any running g6 command."
+            "Could not install the update. Check your connection and use the current AppImage if the problem persists."
         }
     }
 }
@@ -192,6 +259,7 @@ pub fn install_error(error: &InstallError) -> &'static str {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Ready,
+    Downloading,
     Preparing,
     Installing,
 }
@@ -208,7 +276,8 @@ pub struct State {
     pub checking: bool,
     manual: bool,
     next_check: Instant,
-    checked_this_run: bool,
+    retry: usize,
+    scheduled: Option<(u64, u64, Instant)>,
     offer: Option<Offer>,
     dismissed: Vec<Version>,
     pub result: String,
@@ -222,7 +291,8 @@ impl State {
             checking: false,
             manual: false,
             next_check: now + FIRST_CHECK,
-            checked_this_run: false,
+            retry: 0,
+            scheduled: None,
             offer: None,
             dismissed: Vec::new(),
             result: UNCHECKED.into(),
@@ -234,18 +304,40 @@ impl State {
         self.phase != Phase::Ready
     }
 
+    pub fn blocks_input(&self) -> bool {
+        matches!(self.phase, Phase::Preparing | Phase::Installing)
+    }
+
+    pub fn blocks_quit(&self) -> bool {
+        self.phase == Phase::Installing
+    }
+
     pub fn deadline(&self, enabled: bool) -> Option<Instant> {
         (enabled && !self.checking && !self.busy()).then_some(self.next_check)
     }
 
     pub fn due(&mut self, now: Instant, enabled: bool, last: u64, wall: u64) -> bool {
-        if self.deadline(enabled).is_none_or(|at| now < at) {
+        if self.deadline(enabled).is_none() {
             return false;
         }
-        // check_due at this toolkit pin opts in to each launch. Add the daily interval
-        // for a process that keeps running. A backwards clock must not postpone it forever.
-        if self.checked_this_run && wall >= last && wall - last < DAY {
-            self.next_check = now + Duration::from_secs(DAY - (wall - last));
+        let ready = if let Some((from, delay, fallback)) = self.scheduled {
+            if wall < from {
+                now >= fallback
+            } else {
+                wall - from >= delay
+            }
+        } else {
+            now >= self.next_check
+        };
+        if !ready {
+            if let Some((from, delay, fallback)) = self.scheduled {
+                let left = if wall < from {
+                    fallback.saturating_duration_since(now)
+                } else {
+                    Duration::from_secs(delay.saturating_sub(wall - from))
+                };
+                self.next_check = now + left.min(Duration::from_secs(3600));
+            }
             return false;
         }
         updater::check_due(enabled, true, last, wall)
@@ -271,9 +363,27 @@ impl State {
         now: Instant,
         enabled: bool,
     ) -> Option<String> {
+        self.checked_at(answer, now, updater::unix_now(), enabled)
+    }
+
+    pub fn checked_at(
+        &mut self,
+        answer: Result<Option<Offer>, String>,
+        now: Instant,
+        wall: u64,
+        enabled: bool,
+    ) -> Option<String> {
         self.checking = false;
-        self.checked_this_run = true;
-        self.next_check = now + Duration::from_secs(DAY);
+        let delay = if answer.is_ok() {
+            self.retry = 0;
+            DAY
+        } else {
+            let delay = CHECK_INTERVALS[self.retry];
+            self.retry = (self.retry + 1).min(CHECK_INTERVALS.len() - 1);
+            delay
+        };
+        self.scheduled = Some((wall, delay, now + Duration::from_secs(delay)));
+        self.next_check = now + Duration::from_secs(delay.min(3600));
         let manual = std::mem::take(&mut self.manual);
         if !manual && !enabled {
             self.result = "Automatic checks are off.".into();
@@ -282,6 +392,9 @@ impl State {
         self.result = match answer {
             Ok(Some(offer)) => {
                 let version = &offer.version;
+                if manual {
+                    self.dismissed.retain(|v| v != version);
+                }
                 let text = format!("mdmix {version} is available.");
                 if self
                     .offer
@@ -317,20 +430,12 @@ impl State {
         }
     }
 
-    pub fn prepare(&mut self) -> bool {
+    pub fn begin_download(&mut self) -> Option<Offer> {
         if self.busy() || self.checking || self.visible_offer().is_none() {
-            return false;
-        }
-        self.error = None;
-        self.phase = Phase::Preparing;
-        true
-    }
-
-    pub fn start_install(&mut self) -> Option<Offer> {
-        if self.phase != Phase::Preparing {
             return None;
         }
-        self.phase = Phase::Installing;
+        self.error = None;
+        self.phase = Phase::Downloading;
         self.offer.clone()
     }
 

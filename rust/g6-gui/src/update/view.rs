@@ -9,8 +9,13 @@ use crate::kit::{Env, Focus, Hit, Job};
 pub const CHECK_UPDATES: u32 = 31;
 pub const CHECK_NOW: u32 = 32;
 const VERSION_ROW: u32 = 33;
+pub const INSTALL: u32 = 34;
 
 pub fn settings(enabled: bool, last: &str) -> Page {
+    settings_with_update(enabled, last, None)
+}
+
+pub fn settings_with_update(enabled: bool, last: &str, action: Option<(&str, &str)>) -> Page {
     Page::new(
         "Updates",
         vec![
@@ -20,9 +25,12 @@ pub fn settings(enabled: bool, last: &str) -> Page {
                 format!("mdmix {VERSION}"),
             ))
             .disabled(""),
-            Item::new(Row::toggle(CHECK_UPDATES, "Check for updates", enabled)),
+            Item::new(Row::toggle(CHECK_UPDATES, "Check automatically", enabled)),
             Item::new(Row::action(CHECK_NOW, last, "Check now")),
-        ],
+        ]
+        .into_iter()
+        .chain(action.map(|(label, button)| Item::new(Row::action(INSTALL, label, button))))
+        .collect(),
     )
 }
 
@@ -30,6 +38,11 @@ pub fn bar(state: &State, blocker: Option<&str>) -> Option<InfoBar> {
     let offer = state.visible_offer()?;
     let version = &offer.version;
     let bar = match state.phase {
+        Phase::Downloading => InfoBar::new(
+            Severity::Info,
+            format!("Downloading mdmix {version}…"),
+            "You can keep using mdmix while the download is checked.",
+        ),
         Phase::Preparing => InfoBar::new(
             Severity::Info,
             "Preparing update…",
@@ -80,6 +93,18 @@ pub fn preview(name: &str) -> Option<InfoBar> {
         "download" => Some(super::WINDOWS_PROTECTED),
         "installing" => {
             state.phase = Phase::Installing;
+            None
+        }
+        "downloading" => {
+            state.phase = Phase::Downloading;
+            None
+        }
+        "preparing" => {
+            state.phase = Phase::Preparing;
+            None
+        }
+        "error" => {
+            state.error = Some(super::DRAIN_TIMEOUT);
             None
         }
         _ => return None,

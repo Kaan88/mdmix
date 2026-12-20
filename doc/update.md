@@ -1,19 +1,24 @@
 # Release and update contract
 
 Settings → Updates shows the running version, the automatic-check switch and the last result
-this session. **Check now** works with automatic checks off. With the switch on, the first check
+this session. **Check now** works with **Check automatically** off. With the switch on, the first check
 runs shortly after launch, including hidden starts, and subsequent checks run about every 24
-hours. mdmix remembers the time of the last check. Background failures stay in the log and the
+hours, using elapsed wall time to catch up after sleep. Failed checks retry after about 5, 15,
+and 60 minutes, then daily. mdmix remembers the time of the last successful check. Background failures stay in the log and the
 Updates page. A manual failure says “Could not check for updates. Try again in a moment.”
 
 The banner offers **Update**, **Release notes**, and **Later**. Later defers that version
-until the next launch. A copy that needs a manual update shows **Open the download page**
+until the next launch or a manual check. Settings also offers the available update.
+A copy that needs a manual update shows **Open the download page**
 and explains why. Both browser buttons open the fixed mdmix releases page.
 
-On Update, mdmix waits for its device worker to drain accepted writes and finish the same
-lighting cleanup used on quit. It blocks new device commands while it prepares and installs.
-The guarded installer checks the release files and replaces them. A failure resumes the
-device worker and leaves the running window available. On success, mdmix saves the current
+On Update, mdmix downloads and verifies the files in memory while the window, device and Quit
+keep working. Quitting during the download leaves the installed files untouched. After verification,
+mdmix ends active gestures, flushes pending values and waits up to 25 seconds for the worker to
+finish accepted writes and restore the lighting colour. Quit is available during that wait.
+On timeout, mdmix cancels the update, keeps the window usable and waits for the existing worker
+to exit before bringing back the device controls. Only the guarded swap blocks ordinary Quit.
+On a swap failure, mdmix starts the worker again and reads the device. On success, mdmix saves the current
 page, window geometry and effect preferences, drops the old single-instance guard, and
 starts the updated executable, bundle or AppImage at the same installed path. A hidden
 window restarts hidden when the tray is available. The normal device read resumes the

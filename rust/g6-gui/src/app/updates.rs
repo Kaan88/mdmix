@@ -1,30 +1,51 @@
 use super::*;
-use crate::update::{self, Action, Installation, Phase};
+use crate::update::{self, Action, Installation, Payload, Phase};
 use mdshared_app::updater::{self, InstallError, Offer};
 
+const DRAIN_LIMIT: Duration = Duration::from_secs(25);
+const DRAIN_POLL: Duration = Duration::from_millis(50);
+
 pub enum Event {
+    Initialized(updater::App, Result<Installation, &'static str>),
     Checked(Result<Option<Offer>, String>),
+    Downloaded(Result<Payload, InstallError>),
     Installed(Result<(), InstallError>),
 }
 
 impl App {
     pub(super) fn start_updates(&mut self, owns_instance: bool) {
-        self.updates = update::State::new(Instant::now());
-        self.update_app = update::configuration();
-        self.installation = if owns_instance {
-            Installation::open(self.update_app)
-        } else {
-            Err("Reopen mdmix to update after it can lock this copy.")
+        let Some(proxy) = self.jobs.clone() else {
+            return;
         };
-        if let Ok(installation) = &self.installation {
-            let installation = installation.clone();
-            let _ = std::thread::Builder::new()
-                .name("mdmix-update-cleanup".into())
-                .spawn(move || installation.maintain());
+        let started = std::thread::Builder::new()
+            .name("mdmix-update-start".into())
+            .spawn(move || {
+                let config = update::configuration();
+                let installation = if owns_instance {
+                    Installation::open(config)
+                } else {
+                    Err("Close other copies of mdmix, then reopen this one to update.")
+                };
+                if let Ok(installation) = &installation {
+                    installation.maintain();
+                }
+                let _ = proxy.send_event(UserEvent::Update(Box::new(Event::Initialized(
+                    config,
+                    installation,
+                ))));
+            });
+        if started.is_err() {
+            self.updates_initialized = true;
+            self.installation = Err("Reopen mdmix to try starting the updater again.");
         }
     }
 
     pub(super) fn check_update(&mut self, manual: bool) {
+        if !self.updates_initialized {
+            // Keep a manual request made while the local installation is being inspected.
+            self.check_after_init |= manual;
+            return;
+        }
         let Some(proxy) = self.jobs.clone() else {
             return;
         };
@@ -47,9 +68,10 @@ impl App {
     fn update_checked(&mut self, result: Result<Option<Offer>, String>) {
         if let Err(error) = &result {
             crate::log::append(&format!("update check: {error}"));
+        } else {
+            self.prefs.update_checked = updater::unix_now();
+            self.prefs.save();
         }
-        self.prefs.update_checked = updater::unix_now();
-        self.prefs.save();
         if let Some(text) = self
             .updates
             .checked(result, Instant::now(), self.prefs.check_updates)
@@ -68,67 +90,139 @@ impl App {
                     self.say(Toast::plain("Could not open the download page."));
                 }
             }
-            Action::Install => {
-                if self.installation.is_err() {
-                    return;
-                }
-                if self.sounding || self.choosing.is_some() {
-                    self.say(Toast::plain(
-                        "Finish the sound test or file chooser before updating.",
-                    ));
-                    return;
-                }
-                if self.updates.prepare() {
-                    self.focus_lost();
-                    self.close_picker(false);
-                    self.fx.menu = None;
-                    self.dialog = None;
-                    self.fx.leaving = None;
-                    self.worker.drain_for_update();
-                }
+            Action::Install => self.download_update(),
+        }
+        self.sync_dialog();
+        self.redraw();
+    }
+
+    fn download_update(&mut self) {
+        if self.drain_deadline.is_some() {
+            return;
+        }
+        let (Ok(installation), Some(proxy)) = (&self.installation, self.jobs.clone()) else {
+            return;
+        };
+        let Some(offer) = self.updates.begin_download() else {
+            return;
+        };
+        let installation = installation.clone();
+        let started = std::thread::Builder::new()
+            .name("mdmix-update-download".into())
+            .spawn(move || {
+                let result = installation
+                    .before_download()
+                    .and_then(|()| Payload::download(offer, &update::fetch));
+                let _ = proxy.send_event(UserEvent::Update(Box::new(Event::Downloaded(result))));
+            });
+        if let Err(error) = started {
+            self.update_failed(InstallError::Failed(error.to_string()));
+        }
+    }
+
+    pub(super) fn prepare_swap(&mut self, payload: Payload) {
+        if self.sounding || self.choosing.is_some() {
+            self.updates
+                .failed("Finish the sound test or file chooser before updating.");
+            return;
+        }
+        self.finish_update_gestures();
+        self.focus_lost();
+        self.close_picker(false);
+        self.fx.menu = None;
+        self.dialog = None;
+        self.fx.leaving = None;
+        self.finish_update_gestures();
+        self.updates.phase = Phase::Preparing;
+        self.downloaded_update = Some(payload);
+        self.drain_deadline = Some(Instant::now() + DRAIN_LIMIT);
+        self.worker.drain_for_update();
+    }
+
+    fn finish_update_gestures(&mut self) {
+        while let Some(cmd) = self.desk.tick(&self.model, Instant::now()) {
+            self.send_ticked(cmd);
+        }
+    }
+
+    pub(super) fn device_paused(&self) -> bool {
+        self.updates.blocks_input() || self.drain_deadline.is_some()
+    }
+
+    pub(super) fn update_tick(&mut self, now: Instant) -> Option<Instant> {
+        if self.updates_initialized
+            && self.updates.due(
+                now,
+                self.prefs.check_updates,
+                self.prefs.update_checked,
+                updater::unix_now(),
+            )
+        {
+            self.check_update(false);
+        }
+        if let Some(deadline) = self.drain_deadline {
+            if now >= deadline && self.downloaded_update.take().is_some() {
+                self.updates.failed(update::DRAIN_TIMEOUT);
+                self.sync_dialog();
+                self.redraw();
             }
+            if !self.worker.update_drained() {
+                return Some(now + DRAIN_POLL);
+            }
+            self.drain_deadline = None;
+            if let Some(payload) = self.downloaded_update.take() {
+                self.swap_update(payload);
+            } else {
+                self.resume_update_worker();
+            }
+        }
+        self.updates_initialized
+            .then(|| self.updates.deadline(self.prefs.check_updates))
+            .flatten()
+    }
+
+    fn swap_update(&mut self, payload: Payload) {
+        let (Ok(installation), Some(proxy)) = (&self.installation, self.jobs.clone()) else {
+            self.updates
+                .failed("Reopen mdmix and try the update again.");
+            self.resume_update_worker();
+            return;
+        };
+        self.updates.phase = Phase::Installing;
+        let installation = installation.clone();
+        let started = std::thread::Builder::new()
+            .name("mdmix-update-swap".into())
+            .spawn(move || {
+                let result = installation.swap(payload);
+                let _ = proxy.send_event(UserEvent::Update(Box::new(Event::Installed(result))));
+            });
+        if let Err(error) = started {
+            self.update_failed(InstallError::Failed(error.to_string()));
         }
         self.redraw();
     }
 
-    pub(super) fn update_tick(&mut self, now: Instant) -> Option<Instant> {
-        if self.updates.due(
-            now,
-            self.prefs.check_updates,
-            self.prefs.update_checked,
-            updater::unix_now(),
-        ) {
-            self.check_update(false);
-        }
-        if self.updates.phase == Phase::Preparing {
-            if !self.worker.update_drained() {
-                return Some(now + Duration::from_millis(50));
-            }
-            if let (Some(offer), Ok(installation), Some(proxy)) = (
-                self.updates.start_install(),
-                &self.installation,
-                self.jobs.clone(),
-            ) {
-                let installation = installation.clone();
-                let started = std::thread::Builder::new()
-                    .name("mdmix-update-install".into())
-                    .spawn(move || {
-                        let result = installation.install(&offer, &update::fetch);
-                        let _ =
-                            proxy.send_event(UserEvent::Update(Box::new(Event::Installed(result))));
-                    });
-                if let Err(error) = started {
-                    self.update_failed(InstallError::Failed(error.to_string()));
-                }
-                self.redraw();
-            }
-        }
-        self.updates.deadline(self.prefs.check_updates)
-    }
-
     pub(super) fn update_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
         match event {
+            Event::Initialized(config, installation) => {
+                self.update_app = config;
+                self.installation = installation;
+                self.updates_initialized = true;
+                if std::mem::take(&mut self.check_after_init) {
+                    self.check_update(true);
+                }
+                self.sync_dialog();
+                self.redraw();
+            }
             Event::Checked(result) => self.update_checked(result),
+            Event::Downloaded(result) => {
+                match result {
+                    Ok(payload) => self.prepare_swap(payload),
+                    Err(error) => self.update_failed(error),
+                }
+                self.sync_dialog();
+                self.redraw();
+            }
             Event::Installed(Err(error)) => self.update_failed(error),
             Event::Installed(Ok(())) => {
                 if let Ok(installation) = &self.installation {
@@ -141,25 +235,49 @@ impl App {
     }
 
     fn update_failed(&mut self, error: InstallError) {
+        self.update_failed_with(error, Self::resume_update_worker);
+    }
+
+    pub(super) fn update_failed_with(
+        &mut self,
+        error: InstallError,
+        recover: impl FnOnce(&mut Self),
+    ) {
         crate::log::append(&format!("update install: {error}"));
-        let message = update::install_error(&error);
+        let message = self.installation.as_ref().map_or_else(
+            |_| update::install_error(&error),
+            |installation| installation.error_message(&error),
+        );
         if matches!(
             error,
             InstallError::InstallerRequired | InstallError::InstallationChanged
-        ) {
+        ) || message == update::CLI_PLACEHOLDER
+        {
             self.installation = Err(message);
         }
+        let stopped = self.updates.phase == Phase::Installing;
         self.updates.failed(message);
-        self.desk = Desk::default();
-        self.model.effect = None;
-        self.resume = self.prefs.effect;
-        if let Some(proxy) = self.jobs.clone() {
-            self.worker = Worker::start(self.update_peak.clone(), move |r| {
-                let _ = proxy.send_event(UserEvent::Read(Box::new(r)));
-            });
-            self.ask_read(false);
+        if stopped {
+            recover(self);
         }
         self.sync_dialog();
         self.redraw();
+    }
+
+    fn resume_update_worker(&mut self) {
+        if let Some(proxy) = self.jobs.clone() {
+            let worker = Worker::start(self.update_peak.clone(), move |r| {
+                let _ = proxy.send_event(UserEvent::Read(Box::new(r)));
+            });
+            self.resume_with(worker);
+        }
+        self.redraw();
+    }
+
+    pub(super) fn resume_with(&mut self, worker: Worker) {
+        self.model.effect = None;
+        self.resume = self.prefs.effect;
+        self.worker = worker;
+        self.ask_read(false);
     }
 }

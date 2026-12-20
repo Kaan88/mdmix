@@ -28,7 +28,11 @@ fn a_running_copy_updates_both_executables() {
         Ok("solo") => {
             let app = configuration();
             assert!(app.engine.is_none());
-            assert!(updater::installed_files(&app).unwrap().engine.is_none());
+            let files = updater::installed_files(&app).unwrap();
+            assert!(files.engine.is_none());
+            let installation = Installation::from_files(app, files, exe.clone()).unwrap();
+            let mut bytes = fs::read(&exe).unwrap();
+            bytes.extend_from_slice(MARKER);
             let manifest = format!(
                 "manifest: 1\nversion: 9999.0.0\n\
                 windows-x86_64.asset: g6-gui.exe\n\
@@ -36,12 +40,28 @@ fn a_running_copy_updates_both_executables() {
                 windows-x86_64.sha256: {hash}\n\
                 windows-x86_64.engine.url: {BASE}g6.exe\n\
                 windows-x86_64.engine.sha256: {hash}\n",
-                hash = "a".repeat(64),
+                hash = sha256_hex(&bytes),
             );
             let result = updater::offer(&app, manifest.as_bytes(), &app.current_version())
                 .unwrap()
                 .unwrap();
             assert!(result.engine.is_none());
+            installation.before_download().unwrap();
+            let companion = dir.join("g6.exe");
+            let ready = Payload::download(result.clone(), &|_, _, _| {
+                fs::copy(&exe, &companion).unwrap();
+                Ok(bytes.clone())
+            })
+            .unwrap();
+            assert!(matches!(
+                installation.swap(ready),
+                Err(InstallError::InstallationChanged)
+            ));
+            fs::remove_file(&companion).unwrap();
+            let ready = Payload::download(result, &|_, _, _| Ok(bytes.clone())).unwrap();
+            installation.swap(ready).unwrap();
+            assert!(fs::read(&exe).unwrap().ends_with(MARKER));
+            assert!(!companion.exists());
             return;
         }
         Ok("install") => {
@@ -62,6 +82,8 @@ fn a_running_copy_updates_both_executables() {
     let cli = scratch.join("g6.exe");
     fs::copy(&exe, &app).unwrap();
     assert!(child(&app, "solo").status().unwrap().success());
+    fs::remove_file(scratch.join("g6-gui.exe.old")).unwrap();
+    fs::copy(&exe, &app).unwrap();
     fs::copy(&exe, &cli).unwrap();
     let output = child(&app, "install").output().unwrap();
     assert!(
@@ -95,6 +117,8 @@ fn copied_install(dir: &Path) {
     let files = updater::installed_files(&app).unwrap();
     let target = dir.join("g6-gui.exe");
     let companion = dir.join("g6.exe");
+    assert!(windows::matches_install(&target, dir));
+    assert!(!windows::matches_install(&target, dir.parent().unwrap()));
     let normal = format!("{}\\", dir.display());
     let verbatim = format!("{}\\", dir.canonicalize().unwrap().display());
     assert!(super::super::windows::normalized_directory(Path::new(&normal)).is_some());
@@ -137,10 +161,13 @@ fn copied_install(dir: &Path) {
         }
         fetch(url, cap, timeout)
     };
-    assert!(installation.install(&update, &corrupt).is_err());
+    assert!(Payload::download(update.clone(), &corrupt).is_err());
     assert_eq!(fs::read(&target).unwrap(), payload);
     assert_eq!(fs::read(&companion).unwrap(), payload);
+    assert!(!dir.join("g6-gui.exe.new").exists());
 
+    installation.before_download().unwrap();
+    let verified = Payload::download(update.clone(), &fetch).unwrap();
     let mut locked = child(&companion, "companion")
         .stdin(Stdio::piped())
         .spawn()
@@ -150,7 +177,7 @@ fn copied_install(dir: &Path) {
         std::thread::sleep(Duration::from_millis(20));
     }
     let ready = dir.join("companion-ready").is_file();
-    let refused = installation.install(&update, &fetch);
+    let refused = installation.swap(verified);
     // EOF releases the test child before any assertion can panic.
     drop(locked.stdin.take());
     assert!(locked.wait().unwrap().success());
@@ -159,7 +186,16 @@ fn copied_install(dir: &Path) {
     assert_eq!(fs::read(&target).unwrap(), payload);
     assert_eq!(fs::read(&companion).unwrap(), payload);
 
-    installation.install(&update, &fetch).unwrap();
+    let verified = Payload::download(update.clone(), &fetch).unwrap();
+    fs::remove_file(&companion).unwrap();
+    assert!(matches!(
+        installation.swap(verified),
+        Err(InstallError::InstallationChanged)
+    ));
+    fs::write(&companion, &payload).unwrap();
+    installation
+        .swap(Payload::download(update, &fetch).unwrap())
+        .unwrap();
     assert_eq!(fs::read(&target).unwrap(), newer);
     assert_eq!(fs::read(&companion).unwrap(), newer);
 }

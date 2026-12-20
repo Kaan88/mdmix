@@ -295,11 +295,7 @@ pub fn run(page: Option<Page>, tray: bool, restarted: bool) -> i32 {
         // Only an app bundle can open at login.
         app.model.os.autostart = app.bundled;
     }
-    app.start_hidden = (if restarted {
-        tray
-    } else {
-        app.prefs.starts_hidden(tray)
-    }) && app.may_hide();
+    app.start_hidden = starts_hidden(&app.prefs, tray, restarted) && app.may_hide();
     // On macOS the menu-bar item is made on the running loop's thread (AppKit's rule), when the window is.
     if tray || app.prefs.tray {
         if cfg!(target_os = "macos") {
@@ -353,6 +349,10 @@ struct App {
     updates: crate::update::State,
     update_app: mdshared_app::updater::App,
     installation: Result<crate::update::Installation, &'static str>,
+    updates_initialized: bool,
+    check_after_init: bool,
+    downloaded_update: Option<crate::update::Payload>,
+    drain_deadline: Option<Instant>,
     restart: Option<(std::path::PathBuf, bool)>,
     update_peak: Peak,
     /// Set when the window or its surface could not be made: `run` then returns non-zero.
@@ -470,12 +470,24 @@ struct App {
     handovers: Option<std::sync::mpsc::Receiver<Vec<std::ffi::OsString>>>,
 }
 
+fn starts_hidden(prefs: &Prefs, tray: bool, restarted: bool) -> bool {
+    if restarted {
+        tray
+    } else {
+        prefs.starts_hidden(tray)
+    }
+}
+
 impl App {
     fn new(prefs: Prefs, worker: Worker, levels: LevelsHandle, cached: Option<Cached>) -> App {
         App {
             updates: crate::update::State::new(Instant::now()),
             update_app: crate::update::APP,
             installation: Err("This copy needs a manual update."),
+            updates_initialized: false,
+            check_after_init: false,
+            downloaded_update: None,
+            drain_deadline: None,
             restart: None,
             update_peak: Peak::default(),
             failed: false,
@@ -895,7 +907,7 @@ impl App {
     }
 
     fn quit(&mut self, event_loop: &ActiveEventLoop) {
-        if self.updates.busy() {
+        if self.updates.blocks_quit() {
             return;
         }
         self.tear_down();
@@ -1167,8 +1179,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Update(event) => self.update_event(event_loop, *event),
-            UserEvent::Read(r) if !self.updates.busy() => self.read_done(*r),
-            UserEvent::Read(_) => {}
+            UserEvent::Read(r) => self.read_done(*r),
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             UserEvent::Tray(e) => self.tray_event(event_loop, e),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1225,11 +1236,15 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        if self.updates.busy()
+        if self.updates.blocks_input()
             && matches!(
                 event,
                 WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. }
             )
+            && (self.updates.blocks_quit()
+                || !self
+                    .pointer
+                    .is_some_and(|(x, y)| self.hits.at(x, y) == Some(Hit::Close)))
         {
             return;
         }
@@ -1374,28 +1389,26 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         let update_wake = self.update_tick(now);
-        if self.updates.busy() {
-            event_loop
-                .set_control_flow(update_wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
-            return;
-        }
-        // A dragged slider's value that waited out the throttle goes now.
-        if let Some(cmd) = self.desk.tick(&self.model, now) {
-            self.send_ticked(cmd);
-            self.redraw();
-        }
-        // A write the G6 didn't answer for is asked again, at 1 s, 3 s and 7 s; at 8 s the desk gives up and says so.
-        if let Some(t) = self.desk.take_notice() {
-            self.say(t);
-            self.redraw();
-        }
-        if let Some(cmd) = self.desk.follow_up(now) {
-            self.send(cmd);
-            self.redraw();
-        }
-        if let Some(t) = self.desk.timed_out(&mut self.model, now) {
-            self.sync_dialog();
-            self.say(t);
+        let paused = self.device_paused();
+        if !paused {
+            // A dragged slider's value that waited out the throttle goes now.
+            if let Some(cmd) = self.desk.tick(&self.model, now) {
+                self.send_ticked(cmd);
+                self.redraw();
+            }
+            // A write the G6 didn't answer for is asked again, at 1 s, 3 s and 7 s; at 8 s the desk gives up and says so.
+            if let Some(t) = self.desk.take_notice() {
+                self.say(t);
+                self.redraw();
+            }
+            if let Some(cmd) = self.desk.follow_up(now) {
+                self.send(cmd);
+                self.redraw();
+            }
+            if let Some(t) = self.desk.timed_out(&mut self.model, now) {
+                self.sync_dialog();
+                self.say(t);
+            }
         }
         // Whichever toast's time is up goes, and its exit plays from the next frame.
         if self.fx.toasts.tick(now) {
@@ -1411,8 +1424,8 @@ impl ApplicationHandler<UserEvent> for App {
         let due = [
             update_wake,
             self.deadline,
-            self.desk.due(),
-            self.desk.settle_due(),
+            (!paused).then(|| self.desk.due()).flatten(),
+            (!paused).then(|| self.desk.settle_due()).flatten(),
             self.fx.toasts.deadline(),
             self.fx.tip.deadline(),
             meter_wake,

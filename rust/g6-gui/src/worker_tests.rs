@@ -807,6 +807,42 @@ fn no_frames(seen: Vec<Seen>) -> Vec<Seen> {
 }
 
 #[test]
+fn update_drain_waits_for_the_queued_write_and_effect_restore() {
+    let (mut worker, commands, finish) = Worker::idle_with_completion();
+    let (seen, events) = mpsc::channel();
+    let (read, results) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        let mut device = Recorder {
+            seen,
+            status: sample::live_status(),
+            frame_fails: false,
+            put_off: 0,
+        };
+        run(&mut device, &commands, &Peak::default(), &mut |r| {
+            let _ = read.send(r);
+        });
+        drop(device);
+        finish.send(()).unwrap();
+    });
+    assert!(worker.ask(Cmd::Effect(pulsate([9, 8, 7]))));
+    assert!(matches!(events.recv_timeout(LONG).unwrap(), Seen::Frame(_)));
+    assert!(worker.ask(w(Setting::Sbx, Val::On(true))));
+    worker.drain_for_update();
+    assert!(!worker.ask(Cmd::Read { user: true }));
+    let r = results.recv_timeout(LONG).unwrap();
+    assert_eq!(r.writes.len(), 1);
+    assert!(r.writes[0].result.is_ok());
+    thread.join().unwrap();
+    assert!(worker.update_drained());
+    let events = no_frames(events.try_iter().collect());
+    assert!(
+        matches!(events.as_slice(), [Seen::Send(write, _), Seen::Read, Seen::EndFrames, Seen::Send(restore, _)]
+        if write.setting == Setting::Sbx && restore.val == rgb_val([9, 8, 7])),
+        "{events:?}"
+    );
+}
+
+#[test]
 fn a_put_off_format_probe_gets_a_read_of_its_own_after_the_first() {
     let rig = rig_with(false, 1);
     rig.cmds.send(Cmd::Read { user: true }).unwrap();

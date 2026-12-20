@@ -58,6 +58,47 @@ pub mod desktop;
 pub mod settings;
 pub mod signal;
 
+/// Read an installer path as native UTF-16, without going through console output.
+#[cfg(windows)]
+pub fn install_location(install_key: &str, per_user: bool) -> Option<std::path::PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+    };
+    use windows::core::{HSTRING, w};
+
+    let root = if per_user {
+        HKEY_CURRENT_USER
+    } else {
+        HKEY_LOCAL_MACHINE
+    };
+    let key = HSTRING::from(install_key);
+    let mut value = vec![0_u16; 32768];
+    let mut bytes = u32::try_from(value.len() * 2).ok()?;
+    // SAFETY: key and value name are NUL-terminated. The buffer is writable for the
+    // advertised byte count, and the API writes the actual size back through bytes.
+    let result = unsafe {
+        RegGetValueW(
+            root,
+            &key,
+            w!("InstallLocation"),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            None,
+            Some(value.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if result.0 != 0 || !bytes.is_multiple_of(2) {
+        return None;
+    }
+    let end = value
+        .get(..usize::try_from(bytes / 2).ok()?)?
+        .iter()
+        .position(|&c| c == 0)?;
+    (end != 0).then(|| OsString::from_wide(&value[..end]).into())
+}
+
 /// Substrings of the endpoint names Windows gives the G6.
 pub const G6_NAME_MARKERS: [&str; 2] = ["BlasterX G6", "Blaster X G6"];
 

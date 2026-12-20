@@ -6,6 +6,12 @@ use super::*;
 impl App {
     /// Asks the worker for a status read. `user` says a person asked, so the result is announced.
     pub(super) fn ask_read(&mut self, user: bool) {
+        if self.device_paused() {
+            if user {
+                self.say(Toast::plain("Waiting for the device worker to finish."));
+            }
+            return;
+        }
         if !self.model.have_status || matches!(self.model.conn, Conn::Away(_)) {
             self.model.conn = Conn::Reading;
         }
@@ -36,6 +42,11 @@ impl App {
         let may_end = r.may_end_effect();
         if let Some(t) = self.desk.reconcile(&mut self.model, r, Instant::now()) {
             self.say(t);
+        }
+        if self.device_paused() {
+            self.sync_dialog();
+            self.redraw();
+            return;
         }
         // An effect the worker stopped by itself (a frame failed: the G6 went away), or one whose G6 is now away,
         // is gone from the window too. The worker is told to stop whenever the window drops the effect: a read can
@@ -77,6 +88,10 @@ impl App {
     /// A [`Hit::Run`]: a test sound on its own thread (its end comes back as [`UserEvent::Job`]), or a change to
     /// the saved lighting, written at once.
     pub(super) fn run_job(&mut self, job: Job) {
+        if self.device_paused() && !matches!(job, Job::Update(_)) {
+            self.say(Toast::plain("Waiting for the device worker to finish."));
+            return;
+        }
         use g6_device::lighting_store::LightingProfile;
         match job {
             Job::SpeakerTest(_) | Job::VoiceTest => {
@@ -298,7 +313,7 @@ impl App {
     /// colour picker goes through here, so a picked colour stops a running effect and ends the remembered one as the
     /// Colour row's would.
     pub(super) fn intent_sent(&mut self, s: Setting, v: Val, phase: Phase) -> bool {
-        if self.updates.busy() {
+        if self.device_paused() {
             return false;
         }
         // An effect is not one write: the worker streams its frames, and choosing one starts or stops that stream.
@@ -389,6 +404,9 @@ impl App {
     }
 
     pub(super) fn send(&mut self, cmd: Cmd) {
+        if self.device_paused() {
+            return;
+        }
         if !self.worker.ask(cmd) {
             self.model.conn = Conn::Away("The device worker is not running.".into());
             self.desk.pending.clear();
@@ -401,6 +419,9 @@ impl App {
     /// Ctrl+Z: the last single setting back to what it was, as a new write. Undoing back to a static colour stops a
     /// running effect first, as picking that colour would.
     pub(super) fn undo(&mut self) {
+        if self.device_paused() {
+            return;
+        }
         match self.desk.undo(&self.model, Instant::now()) {
             Ok(Some(cmd)) => {
                 if let Cmd::Write(w) = &cmd {

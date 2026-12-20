@@ -6,12 +6,33 @@ use super::*;
 impl App {
     /// The dialog's Device page shows the model, so it is rebuilt when the model changes.
     pub(super) fn sync_dialog(&mut self) {
+        let update_page = self
+            .updates
+            .visible_offer()
+            .filter(|_| !self.updates.busy() && !self.updates.checking)
+            .map(|_| {
+                let action = if let Err(why) = self.installation {
+                    (why, "Open the download page")
+                } else {
+                    (
+                        self.updates
+                            .error
+                            .unwrap_or("A newer version is available."),
+                        "Update",
+                    )
+                };
+                crate::update::view::settings_with_update(
+                    self.prefs.check_updates,
+                    &self.updates.result,
+                    Some(action),
+                )
+            });
         if let Some(f) = &mut self.dialog {
-            f.set_pages(dialog::pages(
-                &self.prefs,
-                &self.model,
-                &self.updates.result,
-            ));
+            let mut pages = dialog::pages(&self.prefs, &self.model, &self.updates.result);
+            if let (Some(page), Some(last)) = (update_page, pages.last_mut()) {
+                *last = page;
+            }
+            f.set_pages(pages);
         }
     }
 
@@ -25,6 +46,7 @@ impl App {
             page,
             &self.updates.result,
         ));
+        self.sync_dialog();
         self.pressed = None;
         self.fx.menu = None;
     }
@@ -34,6 +56,13 @@ impl App {
             Outcome::Changed { id, value } => self.apply_setting(id, &value),
             Outcome::Action(id) if id == dialog::READ => self.ask_read(true),
             Outcome::Action(crate::update::view::CHECK_NOW) => self.check_update(true),
+            Outcome::Action(crate::update::view::INSTALL) => {
+                self.update_action(if self.installation.is_ok() {
+                    crate::update::Action::Install
+                } else {
+                    crate::update::Action::Releases
+                })
+            }
             Outcome::Action(id) if id == dialog::PROFILE_SAVE => {
                 self.profile_file(crate::intent::ProfileFile::Save)
             }

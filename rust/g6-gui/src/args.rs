@@ -25,7 +25,7 @@ USAGE
         --desk                       the desktop round the window, with its corners and shadow
         --dialog <appearance|device|profiles|windows|macos|updates> the settings dialog over the page
         --picker                     the Lighting page's colour picker open over it
-        --update <available|download|installing> sample update banner
+        --update <available|download|downloading|preparing|installing|error> sample update banner
         --menu <setting>             that dropdown open on the page that has it: smart-volume-mode, sbx-profile,
                                      eq-preset, dac-filter, mic-eq-preset, voice-morph-voice, playback-quality,
                                      recording-quality-<0-3> (the last two with their --gear)
@@ -264,7 +264,15 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                         s.menu = Some(v);
                     }
                     "--update" => {
-                        if !matches!(v.as_str(), "available" | "download" | "installing") {
+                        if !matches!(
+                            v.as_str(),
+                            "available"
+                                | "download"
+                                | "downloading"
+                                | "preparing"
+                                | "installing"
+                                | "error"
+                        ) {
                             return Err(format!("unknown update state {v:?}"));
                         }
                         s.update = Some(v);

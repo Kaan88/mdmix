@@ -18,5 +18,6 @@ Changes since 0.7.0 (not released yet).
     still work, through a link named `g6` or by passing `--cli` first.
   - Release manifests list the update downloads and their hashes. See [the release contract](../update.md).
 - **Updates.** mdmix checks shortly after launch and about daily, even in the tray. Settings → Updates shows the app
-  version, the automatic-check switch and Check now. The update bar lets you install, defer the release until the
-  next start, or read the release notes. Copies that need a manual update link to the download page.
+  version, Check automatically, Check now and an Update button when a release is available. Later
+  defers the notice until the next start or manual check. Copies that need a manual update link to the download page.
+  mdmix stays usable during downloads, retries failed checks, and waits for device operations to finish before replacing files.

@@ -357,8 +357,9 @@ fn draw_scrolled(app: &mut App, scroll: f32) {
     let mut bmp = Bitmap::new(1100, 720);
     let mut gfx = Gfx::new();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let banner = crate::update::view::bar(&app.updates, app.installation.as_ref().err().copied());
     let input = FrameIn {
-        update: None,
+        update: banner.as_ref(),
         gear: None,
         model: &shown,
         pal,
@@ -379,6 +380,165 @@ fn draw_scrolled(app: &mut App, scroll: f32) {
     app.hits = draw_frame(&mut p, &input, app.dialog.as_mut(), &mut app.fx).hits;
     app.hits_fresh = true;
     app.settle_focus();
+}
+
+fn update_offer() -> mdshared_app::updater::Offer {
+    use mdshared_app::update::{Download, Version, sha256_hex};
+    mdshared_app::updater::Offer {
+        version: Version::parse("9999.0.0").unwrap(),
+        app: Download::new("https://example.com/payload", sha256_hex(b"payload")),
+        notes: None,
+        engine: None,
+        extras: vec![],
+    }
+}
+
+#[test]
+fn tab_reaches_the_banner_and_enter_defers_the_offer() {
+    use crate::update::Action;
+    let (mut app, _) = test_app();
+    app.updates
+        .checked(Ok(Some(update_offer())), Instant::now(), true);
+    draw_now(&mut app);
+    assert!(app.focus_next(false));
+    assert_eq!(app.focus, Some(Focus::Run(Job::Update(Action::Releases))));
+    assert!(app.focus_next(false));
+    let enter = app.focus_hit(app.focus.unwrap()).unwrap();
+    assert_eq!(enter, Hit::Run(Job::Update(Action::Later)));
+    app.activate_hit(enter);
+    assert!(app.updates.visible_offer().is_none());
+}
+
+#[test]
+fn settings_offers_the_manual_download_even_when_it_covers_the_banner() {
+    let (mut app, _) = test_app();
+    app.dialog = Some(dialog::form_at(
+        &app.prefs,
+        &app.model,
+        0,
+        crate::update::UNCHECKED,
+    ));
+    app.updates
+        .checked(Ok(Some(update_offer())), Instant::now(), true);
+    app.sync_dialog();
+    let id = crate::update::view::INSTALL;
+    assert!(app.dialog.as_ref().unwrap().page_of(id).is_some());
+    app.update_action(crate::update::Action::Later);
+    assert!(app.dialog.as_ref().unwrap().page_of(id).is_none());
+}
+
+#[test]
+fn a_finished_download_restores_the_picker_before_draining() {
+    let (mut app, rx) = picker_over_an_effect();
+    app.write_colour(intent::rgb_val([200, 10, 10]), Phase::Drag);
+    app.write_colour(intent::rgb_val([200, 10, 10]), Phase::Release);
+    while rx.try_recv().is_ok() {}
+    app.updates
+        .checked(Ok(Some(update_offer())), Instant::now(), true);
+    let offer = app.updates.begin_download().unwrap();
+    assert!(!app.device_paused());
+    app.prepare_swap(
+        crate::update::Payload::download(offer, &|_, _, _| Ok(b"payload".to_vec())).unwrap(),
+    );
+    let sent: Vec<_> = rx.try_iter().collect();
+    assert!(
+        matches!(sent.as_slice(), [Cmd::Write(w), Cmd::Effect(_)]
+        if w.val == intent::rgb_val([12, 34, 56])),
+        "{sent:?}"
+    );
+    assert!(app.device_paused());
+    assert!(!app.updates.blocks_quit());
+}
+
+#[test]
+fn a_timed_out_drain_discards_the_update_but_waits_for_the_same_worker() {
+    let (mut app, _) = test_app();
+    let (worker, _, finish) = Worker::idle_with_completion();
+    app.worker = worker;
+    app.updates
+        .checked(Ok(Some(update_offer())), Instant::now(), true);
+    let offer = app.updates.begin_download().unwrap();
+    app.prepare_swap(
+        crate::update::Payload::download(offer, &|_, _, _| Ok(b"payload".to_vec())).unwrap(),
+    );
+    let deadline = app.drain_deadline.unwrap();
+    assert!(app.update_tick(deadline - Duration::from_secs(1)).is_some());
+    assert!(app.downloaded_update.is_some());
+    assert!(app.update_tick(deadline).is_some());
+    assert!(app.downloaded_update.is_none());
+    assert_eq!(app.updates.error, Some(crate::update::DRAIN_TIMEOUT));
+    assert!(!app.updates.blocks_input());
+    assert!(app.device_paused());
+    finish.send(()).unwrap();
+    app.update_tick(deadline + Duration::from_secs(1));
+    assert!(!app.device_paused());
+}
+
+#[test]
+fn preparation_sends_the_displaced_slider_value_before_disconnect() {
+    let (mut app, rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    let now = Instant::now();
+    let a = Setting::EffectLevel(1);
+    let b = Setting::EffectLevel(2);
+    let _ = app
+        .desk
+        .intent(&app.model, a, Val::Int(10), Phase::Drag, now)
+        .unwrap();
+    assert!(
+        app.desk
+            .intent(&app.model, a, Val::Int(11), Phase::Drag, now)
+            .unwrap()
+            .is_none()
+    );
+    let _ = app
+        .desk
+        .intent(&app.model, b, Val::Int(10), Phase::Drag, now)
+        .unwrap();
+    app.updates.checked(Ok(Some(update_offer())), now, true);
+    let offer = app.updates.begin_download().unwrap();
+    app.prepare_swap(
+        crate::update::Payload::download(offer, &|_, _, _| Ok(b"payload".to_vec())).unwrap(),
+    );
+    let writes: Vec<_> = rx.try_iter().collect();
+    assert!(
+        matches!(writes.as_slice(), [Cmd::Write(w)] if w.setting == a && w.val == Val::Int(11)),
+        "{writes:?}"
+    );
+}
+
+#[test]
+fn swap_failure_recovers_with_a_new_read_and_the_saved_effect() {
+    let (mut app, _) = app_remembering(true);
+    app.resume = None;
+    app.updates.phase = crate::update::Phase::Installing;
+    let (worker, rx) = Worker::idle();
+    app.update_failed_with(mdshared_app::updater::InstallError::Busy, |app| {
+        app.resume_with(worker)
+    });
+    assert_eq!(rx.try_recv(), Ok(Cmd::Read { user: false }));
+    app.read_done(first_read(Some(true)));
+    assert!(matches!(rx.try_recv(), Ok(Cmd::Effect(_))));
+    assert!(!app.updates.blocks_quit());
+}
+
+#[test]
+fn restarted_tray_visibility_is_independent_of_the_sign_in_preference() {
+    let prefs = Prefs {
+        start_minimized: false,
+        ..Prefs::default()
+    };
+    let argv = ["--restarted".into(), "--tray".into()];
+    let Ok(crate::args::Mode::Run { tray, .. }) = crate::args::parse(&argv) else {
+        panic!("restart arguments");
+    };
+    assert!(starts_hidden(
+        &prefs,
+        tray,
+        mdshared_app::relaunch::is_restart(argv)
+    ));
+    assert!(!starts_hidden(&prefs, false, true));
+    assert!(!starts_hidden(&prefs, true, false));
 }
 
 /// A press on an EQ handle never moves the band: not on the handle, not 13 px off it, and not when the preamp has

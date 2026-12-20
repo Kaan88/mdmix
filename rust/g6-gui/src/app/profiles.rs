@@ -39,6 +39,10 @@ impl App {
     /// A press on Save… or Load…: what can be refused at once is, before any chooser opens; otherwise the chooser
     /// opens and its answer comes back as [`UserEvent::ProfileChosen`].
     pub(super) fn profile_file(&mut self, f: ProfileFile) {
+        if self.device_paused() {
+            self.say(Toast::plain("Waiting for the device worker to finish."));
+            return;
+        }
         if let Err(t) = self.profile_ready(f) {
             self.say(Toast::plain(t));
             return;
