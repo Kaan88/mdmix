@@ -671,8 +671,7 @@ mod tests {
                 );
             }
             record(&mut app);
-            let tree = app.access.tree.tree.full(a11y::id("mdmix"));
-            assert_eq!(tree.focus, a11y::id(expected));
+            assert_eq!(app.access.tree.focus, a11y::id(expected));
         }
     }
 

@@ -104,6 +104,8 @@ impl Regions {
         for r in self
             .0
             .iter_mut()
+            // Only the page scrolls. A note adds no region, so one that ends the update bar has the page's first index.
+            .filter(|g| g.section == Section::Page)
             .flat_map(|g| &mut g.rows)
             .filter(|r| r.hit_index >= start)
         {
@@ -304,7 +306,7 @@ pub(crate) enum PickerControl {
 pub(crate) struct Access {
     pub tree: Tree,
     pub targets: HashMap<NodeId, Target>,
-    focus: NodeId,
+    pub focus: NodeId,
     output_authors: HashMap<String, String>,
 }
 
