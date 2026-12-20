@@ -128,46 +128,42 @@ fn fact(id: u32, value: String) -> Item {
 
 /// Paints the Device page's facts as plain information over what the form drew: the label in the text's ink, the
 /// value right-aligned in the same, the help line muted, with no field and nothing faint. Call it right after the
-/// form's own draw, inside the same picture. The numbers are the toolkit's page row (`BESIDE_H`, `LABEL_SIZE`, ...).
+/// form's own draw, inside the same picture. The numbers are the toolkit's page row (`BESIDE_H`, `UNDER_H`,
+/// `LABEL_SIZE`, ...): a row of 40 px has its label at +13.5 and its help at +29.5, a taller one (the help did not fit
+/// beside the label) 16 and 36; the value is centred on the control the form laid out.
 pub fn paint_facts(p: &mut Painter, pal: &Palette, form: &Form) {
     for (id, label, help) in FACTS {
         let row = form.row_rect(id);
         let Some(Value::Text(value)) = form.value(id) else {
             continue;
         };
-        if row.w <= 0.0 {
+        let ctrl = form.control_rect(id);
+        // A row too low for its two lines, or with no room, is left as the form drew it.
+        if row.w <= 0.0 || row.h < FACT_MIN_H || ctrl.w <= 0.0 {
             continue;
         }
-        // Over the row's label, field and help, but not the line under it.
+        let left = row.x + FACT_PAD;
+        let right = ctrl.right();
+        let span = (right - left).max(0.0);
+        let (label_cy, help_cy) = fact_lines(row.y, row.h);
+        // Over the row's label, field and help, but not the line under it, nor the dialog's border at the right.
         let line = p.px().max(1.0);
         let old = p.clip(row);
-        p.fill(Rect::new(row.x, row.y, row.w, row.h - line), pal.popup);
-        let left = row.x + FACT_PAD;
-        let right = form.control_rect(id).right();
-        let w = p.measure(Face::Ui, FACT_SIZE, &value).min(right - left);
-        p.text(
-            Face::Ui,
-            FACT_LABEL,
-            left,
-            row.y + 13.5,
-            label,
-            pal.text,
-            (right - left - w - 12.0).max(0.0),
+        p.fill(
+            Rect::new(row.x, row.y, (right - row.x).max(0.0), row.h - line),
+            pal.popup,
         );
-        p.text(
-            Face::Ui,
-            FACT_HELP,
-            left,
-            row.y + 29.5,
-            help,
-            pal.muted,
-            right - left,
-        );
+        // The label keeps its whole width and 12 px more; the value gets what is left, cut with "…".
+        let label_w = (p.measure(Face::Ui, FACT_LABEL, label) + 12.0).ceil();
+        let value = fit(p, &value, (span - label_w).max(0.0));
+        let w = (p.measure(Face::Ui, FACT_SIZE, &value).ceil() + 1.0).min(span);
+        p.text(Face::Ui, FACT_LABEL, left, label_cy, label, pal.text, span);
+        p.text(Face::Ui, FACT_HELP, left, help_cy, help, pal.muted, span);
         p.text(
             Face::Ui,
             FACT_SIZE,
             right - w,
-            row.y + 13.5,
+            ctrl.cy(),
             &value,
             pal.text,
             w,
@@ -176,11 +172,40 @@ pub fn paint_facts(p: &mut Painter, pal: &Palette, form: &Form) {
     }
 }
 
+/// Where a fact's label and help line are, by the row's top and height: the toolkit's 40 px row (help beside the label)
+/// or its taller one (help under it).
+fn fact_lines(y: f32, h: f32) -> (f32, f32) {
+    if h > FACT_BESIDE_H + 1.0 {
+        (y + 16.0, y + 36.0)
+    } else {
+        (y + 13.5, y + 29.5)
+    }
+}
+
+/// `text` as it is when it fits `room`, else its start and "…".
+fn fit(p: &mut Painter, text: &str, room: f32) -> String {
+    if p.measure(Face::Ui, FACT_SIZE, text).ceil() + 1.0 <= room {
+        return text.to_string();
+    }
+    let mut cut: Vec<char> = text.chars().collect();
+    while !cut.is_empty() {
+        cut.pop();
+        let s: String = cut.iter().collect::<String>().trim_end().to_string() + "…";
+        if p.measure(Face::Ui, FACT_SIZE, &s).ceil() + 1.0 <= room {
+            return s;
+        }
+    }
+    String::new()
+}
+
 // The toolkit's page row, as drawn: the text starts this far inside the page, in these sizes.
 const FACT_PAD: f32 = 24.0;
 const FACT_LABEL: f32 = 13.5;
 const FACT_SIZE: f32 = 13.0;
 const FACT_HELP: f32 = 11.5;
+const FACT_BESIDE_H: f32 = 40.0;
+/// Lower than this, a row has no room for its label and help.
+const FACT_MIN_H: f32 = 36.0;
 
 pub fn pages(prefs: &Prefs, model: &Model) -> Vec<Page> {
     let appearance = Page::new(
@@ -519,59 +544,110 @@ mod tests {
         assert_eq!(pixels(false), pixels(true));
     }
 
+    /// The picture of the Device page at 900x700 with the facts painted or not, and the form that drew it.
+    fn device_page(pal: Palette, model: &Model, facts: bool) -> (Bitmap, Form) {
+        let size = (900.0, 700.0);
+        let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let mut f = form_at(&Prefs::default(), model, 1);
+        f.draw(&mut p, &pal, Rect::new(0.0, 0.0, size.0, size.1), false);
+        if facts {
+            paint_facts(&mut p, &pal, &f);
+        }
+        (bmp, f)
+    }
+
+    /// A pixel as `[r, g, b]`.
+    fn rgb_at(bmp: &Bitmap, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * bmp.width + x) * 4) as usize;
+        // 8-bit BGRA.
+        [bmp.pixels[i + 2], bmp.pixels[i + 1], bmp.pixels[i]]
+    }
+
+    /// How many pixels of `rect` are within a few steps of `ink`.
+    fn ink_in(bmp: &Bitmap, rect: Rect, ink: [u8; 3]) -> usize {
+        let mut n = 0;
+        for y in rect.y.max(0.0) as u32..rect.bottom() as u32 {
+            for x in rect.x.max(0.0) as u32..rect.right() as u32 {
+                let px = rgb_at(bmp, x, y);
+                if (0..3).all(|k| (i32::from(px[k]) - i32::from(ink[k])).abs() < 20) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
     /// Firmware, Connection and Transport read as information, not as disabled fields: no field box, the label,
-    /// the value and the help in readable inks, and the form still gives them no focus.
+    /// the value and the help in readable inks (each apart), the dialog's border left alone, and the form still
+    /// gives them no focus.
     #[test]
     fn the_device_facts_are_plain_text_and_not_stops() {
         for pal in [LIGHT, mdshared_ui::theme::DARK] {
-            let size = (900.0, 700.0);
-            let window = Rect::new(0.0, 0.0, size.0, size.1);
-            let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
-            let mut gfx = Gfx::new();
-            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
-            let mut f = form_at(&Prefs::default(), &Sample::Busy.model(), 1);
-            f.draw(&mut p, &pal, window, false);
-            paint_facts(&mut p, &pal, &f);
-            for (id, ..) in FACTS {
+            let model = Sample::Busy.model();
+            let (bmp, mut f) = device_page(pal, &model, true);
+            let (before, _) = device_page(pal, &model, false);
+            for (id, label, _) in FACTS {
                 assert!(f.row_rect(id).w > 0.0, "{id}");
                 assert!(!f.focus_row(id), "{id} takes no focus");
-                let c = f.control_rect(id);
-                let px_at = |x: u32, y: u32| {
-                    let i = ((y * bmp.width + x) * 4) as usize;
-                    [
-                        bmp.pixels[i],
-                        bmp.pixels[i + 1],
-                        bmp.pixels[i + 2],
-                        bmp.pixels[i + 3],
-                    ]
-                };
-                let at = |x: f32, y: f32| px_at(x as u32, y as u32);
+                let (row, c) = (f.row_rect(id), f.control_rect(id));
                 // Where the field's box was: its corners and its edge show the page, not a frame.
-                let page = [pal.popup[0], pal.popup[1], pal.popup[2], 255];
                 for (x, y) in [
                     (c.x + 1.0, c.y + 1.0),
                     (c.x + 1.0, c.bottom() - 2.0),
                     (c.right() - 2.0, c.y + c.h / 2.0),
                 ] {
-                    assert_eq!(at(x, y), page, "row {id} at {x},{y}");
+                    assert_eq!(rgb_at(&bmp, x as u32, y as u32), pal.popup, "row {id}");
                 }
-                // The value is drawn in the text's own ink, not the faint one.
-                let row = f.row_rect(id);
-                let mut ink = 0;
+                // The label (left of the field), the value (right) and the help (muted, under the label).
+                let (left, lines) = (row.x + FACT_PAD, fact_lines(row.y, row.h));
+                let label_box = Rect::new(left, lines.0 - 8.0, 60.0, 16.0);
+                let value_box = Rect::new(c.right() - 60.0, c.cy() - 8.0, 60.0, 16.0);
+                let help_box = Rect::new(left, lines.1 - 6.0, 60.0, 12.0);
+                assert!(ink_in(&bmp, label_box, pal.text) > 8, "{label}: label ink");
+                assert!(ink_in(&bmp, value_box, pal.text) > 8, "{label}: value ink");
+                assert!(ink_in(&bmp, help_box, pal.muted) > 8, "{label}: help ink");
+                // Nothing of the dialog right of the control (its border) is touched.
                 for y in row.y as u32..row.bottom() as u32 {
-                    for x in (row.x as u32..row.right() as u32).step_by(1) {
-                        let px = px_at(x, y);
-                        let d = (0..3)
-                            .map(|k| (i32::from(px[k]) - i32::from(pal.text[k])).abs())
-                            .max()
-                            .unwrap();
-                        if d < 24 {
-                            ink += 1;
-                        }
+                    for x in c.right() as u32..row.right() as u32 + 4 {
+                        assert_eq!(
+                            rgb_at(&bmp, x, y),
+                            rgb_at(&before, x, y),
+                            "{label} at {x},{y}"
+                        );
                     }
                 }
-                assert!(ink > 30, "row {id}: {ink} px in the text's ink");
             }
         }
+    }
+
+    /// A long Connection value is cut and never takes the label's room.
+    #[test]
+    fn a_long_connection_keeps_its_label() {
+        let mut model = Sample::Away.model();
+        model.conn =
+            Conn::Away("No G6 could be found. Is it connected to this computer? ".repeat(3));
+        let (bmp, f) = device_page(LIGHT, &model, true);
+        let (row, c) = (f.row_rect(CONNECTION), f.control_rect(CONNECTION));
+        let label = Rect::new(row.x + FACT_PAD, row.y + 5.0, 60.0, 16.0);
+        assert!(
+            ink_in(&bmp, label, LIGHT.text) > 20,
+            "the label is drawn whole"
+        );
+        // The value ends at the control's edge and its text does not run into the label's words.
+        let gap = Rect::new(row.x + FACT_PAD + 70.0, row.y + 8.0, 10.0, 12.0);
+        assert!(c.right() > gap.right());
+        let (mut bmp2, mut gfx) = (Bitmap::new(8, 8), Gfx::new());
+        let mut p = Painter::new(&mut bmp2, &mut gfx, 1.0);
+        let shown = fit(&mut p, "Not connected: ".repeat(30).as_str(), 200.0);
+        assert!(shown.ends_with('…') && p.measure(Face::Ui, FACT_SIZE, &shown) <= 200.0);
+    }
+
+    /// The taller row the toolkit makes when the help does not fit beside the label has its lines lower.
+    #[test]
+    fn the_facts_follow_the_row_height() {
+        assert_eq!(fact_lines(100.0, 40.0), (113.5, 129.5));
+        assert_eq!(fact_lines(100.0, 45.0), (116.0, 136.0));
     }
 }

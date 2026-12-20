@@ -230,7 +230,12 @@ pub(crate) fn strips_rack(
             _ => None,
         };
         // The fader stops above the "no meter" line, so no track runs through the words.
-        let fader_h = fd.h - if level.is_none() { NO_METER_H } else { 0.0 };
+        let fader_h = fd.h
+            - if level.is_none() {
+                NO_METER_H + 7.0
+            } else {
+                0.0
+            };
         let fader = Rect::new(x, fd.y, fader_w, fader_h);
         let fader_hit = env.slide_hit(*fader_bind, frac.is_some(), Hit::Slide);
         widgets::slide(p, env, &pal, fader, frac, SliderKind::UPRIGHT, fader_hit);

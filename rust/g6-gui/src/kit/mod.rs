@@ -24,6 +24,8 @@ pub mod row;
 pub mod widgets;
 
 pub use card::{Card, Draw, Part, flow, strip_widths};
+#[cfg(test)]
+pub use card::{place, rack_width};
 pub use env::Env;
 pub use hit::{ALL_SPEAKERS, Bind, Focus, Hit, Hits, Job, Why};
 pub use metrics::*;

@@ -119,9 +119,14 @@ pub fn strip_w(p: &mut Painter, names: &[String], master: bool) -> f32 {
         .iter()
         .map(|n| p.measure(Face::Ui, SIZE_SMALL, n))
         .fold(0.0_f32, f32::max);
-    (widest + 10.0)
-        .ceil()
-        .max(if master { MASTER_STRIP_W } else { STRIP_W })
+    // A strip without a level says so under its fader, on one line.
+    let least = if master { MASTER_STRIP_W } else { STRIP_W }.max(no_meter_w(p));
+    (widest + 10.0).ceil().max(least)
+}
+
+/// The width of what a strip without a level says, with 6 px of air.
+fn no_meter_w(p: &mut Painter) -> f32 {
+    (p.measure(Face::Ui, SIZE_SMALL, crate::levels::NO_METER) + 6.0).ceil()
 }
 
 /// What each strip of a rack `room` wide gets: all as wide as the widest name needs when that fits, else each as wide
@@ -132,7 +137,13 @@ pub fn strip_widths(p: &mut Painter, names: &[String], master: bool, room: f32) 
     if uniform * names.len() as f32 <= room + 0.5 {
         return vec![uniform; names.len()];
     }
-    compact_widths(p, names, master)
+    let mut w = compact_widths(p, names, master);
+    // Not even those fit (a very narrow window): every strip gives up its share, so none leaves its card.
+    let sum: f32 = w.iter().sum();
+    if sum > room && sum > 0.0 {
+        w.iter_mut().for_each(|x| *x *= (room / sum).max(0.0));
+    }
+    w
 }
 
 fn compact_widths(p: &mut Painter, names: &[String], master: bool) -> Vec<f32> {
@@ -161,6 +172,15 @@ fn rack_w(p: &mut Painter, card: &Card, rack: &Rack, compact: bool) -> f32 {
         + cells.iter().map(Cell::natural).sum::<f32>()
         + 8.0;
     strips.max(head).ceil()
+}
+
+#[cfg(test)]
+/// The width a mixer group wants (0 for another card): its strips as wide as the widest name, or `compact`: each as
+/// wide as its own.
+pub fn rack_width(p: &mut Painter, card: &Card, compact: bool) -> f32 {
+    card.rack
+        .as_ref()
+        .map_or(0.0, |r| rack_w(p, card, r, compact))
 }
 
 /// A mixer group's height when its page has `avail` px of view left for `lines` lines of groups: as high as it
@@ -300,25 +320,33 @@ pub fn place(p: &mut Painter, area: Rect, cards: &[Card], view_h: f32) -> Vec<Re
     while i < cards.len() {
         let k = kind(&cards[i]);
         let run = cards[i..].iter().take_while(|c| kind(c) == k).count();
-        let racks = |p: &mut Painter, compact: bool| -> Vec<Cell> {
-            cards[i..i + run]
-                .iter()
-                .map(|c| match &c.rack {
-                    Some(rack) => Cell::fixed(rack_w(p, c, rack, compact).min(area.w)),
-                    None => Cell::fixed(COL_MIN).grow(1.0),
-                })
-                .collect()
-        };
         let cells: Vec<Cell> = if k == 1 {
-            // Groups beside each other: where they don't fit on one line, with every strip as wide as its name needs.
-            let natural = racks(p, false);
-            let total = natural.iter().map(Cell::natural).sum::<f32>()
-                + GRID_GAP * natural.len().saturating_sub(1) as f32;
-            if total > area.w {
-                racks(p, true)
+            // Groups beside each other: with every strip as wide as its name needs only where that saves a line
+            // (a window that is a little wider keeps the uniform strips).
+            let widths = |p: &mut Painter, compact: bool| -> Vec<f32> {
+                cards[i..i + run]
+                    .iter()
+                    .map(|c| rack_w(p, c, c.rack.as_ref().expect("a rack"), compact).min(area.w))
+                    .collect()
+            };
+            let lines = |ws: &[f32]| -> usize {
+                let cells: Vec<Cell> = ws.iter().map(|w| Cell::fixed(*w).cross(1.0)).collect();
+                let mut ys: Vec<i32> = flex
+                    .layout(Rect::new(area.x, y, area.w, 0.0), &cells)
+                    .iter()
+                    .map(|r| r.y as i32)
+                    .collect();
+                ys.dedup();
+                ys.len()
+            };
+            let natural = widths(p, false);
+            let compact = widths(p, true);
+            let chosen = if lines(&compact) < lines(&natural) {
+                compact
             } else {
                 natural
-            }
+            };
+            chosen.into_iter().map(Cell::fixed).collect()
         } else {
             cards[i..i + run]
                 .iter()
@@ -451,12 +479,11 @@ mod tests {
         assert!(r.iter().all(|c| c.h == RACK_H));
     }
 
-    #[test]
-    fn groups_too_wide_for_a_line_give_up_the_room_of_their_short_names_and_fit_the_view() {
-        let rack = |t: &str, names: &[&str]| {
+    fn racks() -> [Card<'static>; 3] {
+        let rack = |t: &'static str, names: &[&str]| {
             Card::new(t, vec![]).rack(names.iter().map(|n| n.to_string()).collect(), false)
         };
-        let cards = [
+        [
             rack("Group", &["Line In"]),
             rack(
                 "Monitoring",
@@ -466,22 +493,78 @@ mod tests {
                 "Recording",
                 &["Mic", "SPDIF In", "What U Hear", "Line In", "Line"],
             ),
-        ];
-        // Wide: one line of three at the full height, every strip as wide as the widest name.
-        let wide = placed(&cards, 2000.0);
-        assert!(wide.iter().all(|c| c.y == 20.0 && c.h == RACK_H));
-        // Narrow: compact strips are narrower than the uniform ones.
+        ]
+    }
+
+    /// The widths of `cards` as groups, uniform strips and per-name strips, whatever the font is.
+    fn rack_widths(cards: &[Card], compact: bool) -> Vec<f32> {
         let (mut bmp, mut gfx) = (Bitmap::new(8, 8), Gfx::new());
         let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
-        let names = &cards[1].rack.as_ref().unwrap().names;
-        let uniform = strip_w(&mut p, names, false) * 4.0;
-        let compact: f32 = strip_widths(&mut p, names, false, 10.0).iter().sum();
-        assert!(compact < uniform);
-        assert_eq!(strip_widths(&mut p, names, false, uniform).len(), 4);
-        assert_eq!(
-            strip_widths(&mut p, names, false, uniform)[0],
-            strip_w(&mut p, names, false)
-        );
+        cards
+            .iter()
+            .map(|c| rack_width(&mut p, c, compact))
+            .collect()
+    }
+
+    fn placed_in(cards: &[Card], w: f32, view_h: f32) -> Vec<Rect> {
+        let (mut bmp, mut gfx) = (Bitmap::new(8, 8), Gfx::new());
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        place(&mut p, Rect::new(10.0, 20.0, w, 0.0), cards, view_h)
+    }
+
+    #[test]
+    fn strips_are_as_wide_as_the_names_only_where_that_saves_a_line() {
+        let cards = racks();
+        let (nat, com) = (rack_widths(&cards, false), rack_widths(&cards, true));
+        assert!(com[1] < nat[1], "the names' own widths are narrower");
+        // Room for the first two groups with uniform strips: one line, the uniform widths.
+        let r = placed_in(&cards[..2], nat[0] + GRID_GAP + nat[1], 10_000.0);
+        assert_eq!(r[0].y, r[1].y);
+        assert_eq!((r[0].w, r[1].w), (nat[0], nat[1]));
+        // A little less: only the narrow strips fit them both on a line, so they are used.
+        let r = placed_in(&cards[..2], com[0] + GRID_GAP + com[1], 10_000.0);
+        assert_eq!(r[0].y, r[1].y);
+        assert_eq!((r[0].w, r[1].w), (com[0], com[1]));
+        let wide = placed_in(&cards, 4.0 * (nat[0] + nat[1] + nat[2]), 10_000.0);
+        assert!(wide.iter().all(|c| c.y == 20.0 && c.h == RACK_H));
+        assert_eq!(wide[1].w, nat[1]);
+    }
+
+    #[test]
+    fn a_strip_never_leaves_its_group_however_narrow_the_area() {
+        let cards = racks();
+        let (mut bmp, mut gfx) = (Bitmap::new(8, 8), Gfx::new());
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let names = &cards[2].rack.as_ref().unwrap().names;
+        for room in [900.0, 400.0, 300.0, 200.0, 120.0] {
+            let w = strip_widths(&mut p, names, false, room);
+            assert_eq!(w.len(), names.len());
+            let uniform = strip_w(&mut p, names, false) * names.len() as f32;
+            if uniform <= room {
+                assert!(w.iter().all(|x| *x == w[0]), "uniform with room: {w:?}");
+            }
+            assert!(w.iter().sum::<f32>() <= room + 0.01, "{room}: {w:?}");
+        }
+        // A group wider than its area is the area's width.
+        let r = placed_in(&cards[2..], 150.0, 10_000.0);
+        assert_eq!(r[0].w, 150.0);
+    }
+
+    #[test]
+    fn groups_are_220_px_high_at_the_least_and_340_at_the_most() {
+        let cards = racks();
+        // The area is as wide as the wider of the two big groups: two lines of groups, in any font.
+        let com = rack_widths(&cards, true);
+        let narrow = com[1].max(com[2]);
+        let high = |view_h: f32| {
+            let r = placed_in(&cards[1..], narrow, view_h);
+            assert!(r[1].y > r[0].y, "two lines");
+            r[0].h
+        };
+        assert_eq!(high(10_000.0), RACK_H);
+        assert_eq!(high(2.0 * 300.0 + GRID_GAP), 300.0);
+        assert_eq!(high(100.0), RACK_MIN_H);
+        assert_eq!(high(-50.0), RACK_MIN_H);
     }
 
     #[test]
