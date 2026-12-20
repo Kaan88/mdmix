@@ -5,7 +5,7 @@ runs on Windows, macOS and Linux and replaces Sound Blaster Command. Use it to s
 Direct mode, the DAC filter, the mixer, the microphone and the lighting from one small native app. It needs no
 account, runs no background service and sends no telemetry. It comes with a `g6` command line tool for scripts.
 
-> **Status: in development. The latest release is 0.7.0.** Windows is the main target. On macOS the window and the
+> **Status: in development. The latest release is 0.8.0.** Windows is the main target. On macOS the window and the
 > `g6` command line set the G6 and the Mac's sound settings, with a menu-bar icon and opening at login. On
 > Linux the window and `g6` set the G6 and the ALSA volumes and mutes, with a tray icon, start at sign-in and an
 > AppImage, and Direct mode switches the ALSA clock so 352.8 and 384 kHz play (see [doc/linux.md](doc/linux.md)).

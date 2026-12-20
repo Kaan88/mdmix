@@ -1181,7 +1181,7 @@ dependencies = [
 
 [[package]]
 name = "g6-cli"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "clap",
  "ctrlc",
@@ -1193,7 +1193,7 @@ dependencies = [
 
 [[package]]
 name = "g6-device"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "g6-proto",
  "hidapi",
@@ -1201,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "g6-gui"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "accesskit_winit",
  "g6-cli",
@@ -1219,7 +1219,7 @@ dependencies = [
 
 [[package]]
 name = "g6-osaudio"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "mdshared-app",
  "objc2-core-audio",
@@ -1231,14 +1231,14 @@ dependencies = [
 
 [[package]]
 name = "g6-proto"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "g6-testui"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "eframe",
  "g6-cli",
