@@ -4,6 +4,8 @@ use super::*;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use g6_proto::memory::OutputSettings;
+use g6_proto::model::Output;
 use g6_proto::plan::Action;
 use g6_proto::status::DeviceStatus;
 use g6_proto::wire::HidReport;
@@ -64,6 +66,14 @@ struct G6 {
     /// What happens at the first output query, and at the first read after it.
     at_query: Vec<Event>,
     at_read: Vec<Event>,
+    clock: Option<Instant>,
+    saved_eq: bool,
+    restore_fails: bool,
+    close_in_restore: bool,
+    before_restore: Option<Event>,
+    close_at_mute_read: bool,
+    markers: usize,
+    committed: bool,
 }
 
 impl G6 {
@@ -82,6 +92,7 @@ impl G6 {
             match e {
                 Event::Unplug => self.gone = true,
                 Event::Close => self.leaving = true,
+                Event::Speakers => self.output = Speakers,
                 Event::Ask(tx, c) => tx.send(c).unwrap(),
                 Event::Default(name) => self.default = name,
                 Event::Panic => panic!("a panic the test makes"),
@@ -96,6 +107,7 @@ type Set = fn(&mut G6);
 enum Event {
     Unplug,
     Close,
+    Speakers,
     Ask(Sender<Cmd>, Cmd),
     /// The system's default moves to another endpoint of the G6.
     Default(&'static str),
@@ -136,6 +148,14 @@ impl Fake {
             leaving: false,
             at_query: Vec::new(),
             at_read: Vec::new(),
+            clock: None,
+            saved_eq: false,
+            restore_fails: false,
+            close_in_restore: false,
+            before_restore: None,
+            close_at_mute_read: false,
+            markers: 0,
+            committed: false,
         })))
     }
     fn g6(&self) -> MutexGuard<'_, G6> {
@@ -169,8 +189,19 @@ impl Fake {
 }
 
 impl Device for Fake {
-    fn send(&mut self, w: &Write, _r: &[HidReport]) -> Result<(), String> {
+    fn send(&mut self, w: &Write, r: &[HidReport]) -> Result<(), String> {
         let mut g = self.g6();
+        if let Target::Hid(Action::SetOutput(to)) = w.target
+            && r != g6_proto::commands::select_output(to)
+        {
+            g.say("restore".into());
+            g.leaving |= g.close_in_restore;
+            return if g.gone || g.restore_fails {
+                Err("restore failed".into())
+            } else {
+                Ok(())
+            };
+        }
         if g.gone || g.send_fails {
             g.say("send failed".into());
             return Err("the write failed".into());
@@ -230,6 +261,7 @@ impl Device for Fake {
     }
     fn mark_mute(&mut self, endpoint: &str) -> Result<(), String> {
         let mut g = self.g6();
+        g.markers += 1;
         if g.no_disk {
             return Err("the disk is full".into());
         }
@@ -249,7 +281,9 @@ impl Device for Fake {
         self.g6().note.clone()
     }
     fn switch_sent(&mut self, sent: bool) {
-        self.g6().memory_dropped |= !sent;
+        let mut g = self.g6();
+        g.memory_dropped |= !sent;
+        g.committed |= sent;
     }
     fn end_frames(&mut self) {}
     fn present(&mut self) -> Option<bool> {
@@ -264,13 +298,47 @@ impl Device for Fake {
             g.late -= 1;
             return Some(Speakers);
         }
+        let answer = (!g.gone && !g.silent).then_some(g.output);
+        if g.saved_eq && answer == Some(Headphones) {
+            g.say("confirmed".into());
+        }
+        answer
+    }
+    fn output_after_read(&mut self) -> Option<Output> {
+        let g = self.g6();
         (!g.gone && !g.silent).then_some(g.output)
+    }
+    fn output_memory(&mut self, _: &DeviceStatus, _: Output) -> Option<OutputSettings> {
+        self.g6().saved_eq.then_some(OutputSettings {
+            eq: Some(true),
+            ..Default::default()
+        })
+    }
+    fn output_clock(&self) -> Instant {
+        self.g6().clock.unwrap_or_else(Instant::now)
+    }
+    fn output_pause(&mut self, delay: Duration) {
+        let mut g = self.g6();
+        if let Some(clock) = &mut g.clock {
+            *clock += delay;
+            if delay == UNMUTE_SETTLE
+                && let Some(event) = g.before_restore.take()
+            {
+                g.happen(vec![event]);
+            }
+        } else {
+            drop(g);
+            pause(self, delay);
+        }
     }
     fn mutes_switches(&self) -> bool {
         self.g6().wanted
     }
     fn playback_mute(&mut self, endpoint: Option<&str>) -> Result<(String, bool), String> {
-        let g = self.g6();
+        let mut g = self.g6();
+        if endpoint.is_none() && g.close_at_mute_read {
+            g.leaving = true;
+        }
         if g.unreadable || g.gone {
             return Err("no endpoint.".into());
         }
@@ -322,6 +390,115 @@ fn switch(to: Output) -> Cmd {
         target: Target::Hid(Action::SetOutput(to)),
         on: None,
     })
+}
+
+#[test]
+fn closing_during_the_mute_state_read_owes_nothing() {
+    let g6 = Fake::new();
+    g6.g6().close_at_mute_read = true;
+    let result = g6.turn(vec![switch(Headphones)]);
+    assert_eq!(
+        result[0].writes[0].result,
+        Err("not sent: the window is closing".into())
+    );
+    let g = g6.g6();
+    assert_eq!(g.markers, 0);
+    assert_eq!(g.note, None);
+    assert!(!g.muted);
+    assert!(g.log.iter().all(|s| s == "read"));
+}
+
+#[test]
+fn a_confirmed_restore_runs_before_unmute_and_failure_still_unmutes() {
+    for (wanted, fail) in [(true, false), (true, true), (false, false)] {
+        let g6 = Fake::new();
+        {
+            let mut g = g6.g6();
+            g.wanted = wanted;
+            g.saved_eq = true;
+            g.restore_fails = fail;
+            g.clock = Some(Instant::now());
+        }
+        let r = g6.turn(vec![switch(Headphones)]);
+        assert!(r[0].writes[0].result.is_ok());
+        assert_eq!(r[0].writes[0].follow_up.is_some(), fail);
+        assert_eq!(r[0].accepted_output, Some(Headphones));
+        assert_eq!(g6.g6().committed, !fail);
+        assert_eq!(
+            g6.told(),
+            if wanted {
+                vec!["mute", "to Headphones", "confirmed", "restore", "unmute"]
+            } else {
+                vec!["to Headphones", "confirmed", "restore"]
+            }
+        );
+        assert_eq!(g6.g6().note, None);
+    }
+}
+
+#[test]
+fn an_unconfirmed_or_interrupted_restore_never_leaves_playback_muted() {
+    for stage in [
+        "unconfirmed",
+        "query",
+        "settling",
+        "restoring",
+        "unplug",
+        "moved",
+    ] {
+        let g6 = Fake::new();
+        {
+            let mut g = g6.g6();
+            g.clock = Some(Instant::now());
+            g.saved_eq = true;
+            match stage {
+                "unconfirmed" => g.stubborn = true,
+                "query" => g.at_query.push(Event::Close),
+                "settling" => g.before_restore = Some(Event::Close),
+                "restoring" => g.close_in_restore = true,
+                "unplug" => g.before_restore = Some(Event::Unplug),
+                "moved" => g.before_restore = Some(Event::Speakers),
+                _ => unreachable!(),
+            }
+        }
+        let mut known = Known::default();
+        let r = g6.turn_knowing(&mut known, vec![switch(Headphones)]);
+        assert_eq!(
+            g6.g6()
+                .log
+                .iter()
+                .filter(|s| s.as_str() == "restore")
+                .count(),
+            usize::from(matches!(
+                stage,
+                "query" | "settling" | "restoring" | "unplug"
+            )),
+            "{stage}"
+        );
+        if matches!(stage, "query" | "settling") {
+            let g = g6.g6();
+            let pos = |what| g.log.iter().position(|s| s == what).unwrap();
+            assert!(pos("unmute") < pos("restore"), "{stage}");
+        }
+        if stage == "moved" {
+            assert!(!g6.g6().committed);
+        }
+        if stage == "unplug" {
+            assert!(r[0].mute_notice.is_some());
+            assert!(r[0].writes[0].follow_up.is_some());
+            assert!(known.quiet.holds());
+            assert_eq!(known.seen, Some(Headphones));
+            assert!(g6.g6().note.is_some());
+            g6.g6().gone = false;
+            let mut dev = g6.clone();
+            assert_eq!(
+                known.quiet.release(&mut dev, None).as_deref(),
+                Some(UNMUTED)
+            );
+        }
+        assert!(!g6.g6().muted, "{stage}");
+        assert_eq!(g6.g6().note, None, "{stage}");
+    }
 }
 
 fn eq() -> Cmd {
@@ -856,7 +1033,8 @@ fn the_unmute_goes_first_as_the_window_closes() {
     thread.join().unwrap();
     let g = g6.g6();
     assert!(!g.muted);
-    assert!(g.when("unmute") < g.when("Colour"));
+    let index = |what| g.log.iter().rposition(|entry| entry == what).unwrap();
+    assert!(index("unmute") < index("Colour"));
 }
 
 /// The window closes during the read before the switch: the switch isn't sent, with its settings missing and unmuted.

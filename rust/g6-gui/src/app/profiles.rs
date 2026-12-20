@@ -93,7 +93,25 @@ impl App {
             .into());
         }
         if f == ProfileFile::Save {
-            g6_cli::profile::profile_to_save(&self.model.status)
+            let m = &self.model;
+            let output_in_doubt = m.heard.output.is_none()
+                || self.desk.output_meant(m) != crate::facts::output_of(&m.heard);
+            let mut output_settings = [
+                Setting::Sbx,
+                Setting::SmartMode,
+                Setting::Eq,
+                Setting::EqPreamp,
+            ]
+            .into_iter()
+            .chain((0..5).flat_map(|i| [Setting::EffectOn(i), Setting::EffectLevel(i)]))
+            .chain((0..10).map(Setting::EqBand));
+            let missing_output_settings = !m.direct()
+                && output_settings
+                    .any(|s| s.current(m).is_some_and(|v| s.confirmed(v, m).is_none()));
+            if output_in_doubt || missing_output_settings {
+                return Err("The G6 left some settings out. Try again in a moment.".into());
+            }
+            g6_cli::profile::profile_to_save(&self.model.heard)
                 .map_err(|e| capital(&e.to_string()))?;
         }
         Ok(())
@@ -119,10 +137,20 @@ impl App {
     }
 
     /// Saves the settings the G6 last reported to `path`, whole or not at all (`g6 --profile-save`). A name without an
-    /// extension gets `.json`. What to say.
+    /// JSON extension gets `.json` appended. A different name needs its own overwrite confirmation.
     pub(super) fn save_profile_to(&mut self, path: &Path) -> String {
-        let path = if path.extension().is_none() {
-            path.with_extension("json")
+        let path = if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(".json");
+            let path = PathBuf::from(name);
+            if path.exists() {
+                let name = file_name(&path);
+                return format!("{name} already exists. Choose it in the list to replace it.");
+            }
+            path
         } else {
             path.to_path_buf()
         };
@@ -130,7 +158,7 @@ impl App {
             return t;
         }
         let saved = path_text(&path).and_then(|p| {
-            g6_cli::profile::save_profile(p, &self.model.status).map_err(|e| e.to_string())
+            g6_cli::profile::save_profile(p, &self.model.heard).map_err(|e| e.to_string())
         });
         match saved {
             Ok(profile) => format!(

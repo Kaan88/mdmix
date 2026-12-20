@@ -131,6 +131,12 @@ fn status_from(ex: &Exchanges) -> DeviceStatus {
 
 enum Device {
     Recording(RecordingTransport),
+    Switching(
+        RecordingTransport,
+        Option<Option<g6_proto::model::Output>>,
+        f64,
+        Option<g6_proto::model::Output>,
+    ),
     /// A real G6 whose every HID write fails, as an open or write error does.
     Failing,
     /// A dry run whose device lookup found this.
@@ -165,10 +171,10 @@ impl Env for TestEnv {
         match &self.device {
             // a real run only ever reaches the recording transport
             Device::DryRun(_) => assert!(dry_run, "only a recording device runs for real"),
-            Device::Recording(_) | Device::Failing => {}
+            Device::Recording(_) | Device::Switching(..) | Device::Failing => {}
         }
         match &self.device {
-            Device::Recording(r) => Ok(Box::new(r.clone())),
+            Device::Recording(r) | Device::Switching(r, ..) => Ok(Box::new(r.clone())),
             Device::Failing => Ok(Box::new(Failing)),
             Device::DryRun(lookup) => open_dry_run_device(Ok(lookup.clone()), debug, out),
         }
@@ -203,6 +209,25 @@ impl Env for TestEnv {
         if OUTPUT_READ_FAILS.with(|n| n.replace(n.get().saturating_sub(1))) > 0 {
             return Err(CliError::msg("the read timed out"));
         }
+        if let Device::Switching(rec, scripted, now, after_settle) = &self.device {
+            use g6_proto::{commands::select_output, model::Output};
+            if let Some(to) = [Output::Speakers, Output::Headphones]
+                .into_iter()
+                .find(|&o| {
+                    let reports = select_output(o);
+                    rec.log
+                        .borrow()
+                        .hid
+                        .windows(reports.len())
+                        .any(|r| r == reports)
+                })
+            {
+                if *now >= 0.15 && after_settle.is_some() {
+                    return Ok(*after_settle);
+                }
+                return Ok(scripted.unwrap_or(Some(to)));
+            }
+        }
         match &self.status {
             Some(ex) => Ok(status_from(ex)
                 .output
@@ -227,10 +252,17 @@ impl Env for TestEnv {
     }
 
     fn monotonic(&mut self) -> f64 {
-        0.0
+        match self.device {
+            Device::Switching(_, _, now, _) => now,
+            _ => 0.0,
+        }
     }
 
-    fn sleep(&mut self, _seconds: f64) {}
+    fn sleep(&mut self, seconds: f64) {
+        if let Device::Switching(_, _, now, _) = &mut self.device {
+            *now += seconds;
+        }
+    }
 
     fn output_meter(&mut self) -> Option<Box<dyn FnMut() -> f64>> {
         None
@@ -1637,7 +1669,7 @@ fn live_on(code: u8) -> Exchanges {
 fn real_run(args: &[&str], tmp: &TempDir, status: Exchanges) -> (Vec<HidReport>, String) {
     let rec = RecordingTransport::default();
     let mut env = TestEnv {
-        device: Device::Recording(rec.clone()),
+        device: Device::Switching(rec.clone(), None, 0.0, None),
         status: Some(status),
         toggle: tmp.0.join("toggle"),
     };
@@ -1729,6 +1761,39 @@ Headphones sbx=-,-,-,-,- master=- eq=1 preamp=- bands=-,-,-,-,-,-,-,-,-,-
     want.extend(eq_switch(true));
     want.extend(eq_switch(true));
     assert_eq!(sent, want);
+}
+
+#[test]
+fn cli_does_not_restore_when_the_switch_is_refused_unanswered_or_reversed() {
+    use g6_proto::{commands::select_output, model::Output};
+    for (name, output, after_settle) in [
+        ("refused", Some(Output::Speakers), None),
+        ("unanswered", None, None),
+        ("reversed", Some(Output::Headphones), Some(Output::Speakers)),
+    ] {
+        let tmp = TempDir::new(name);
+        let memory = tmp.0.join("output-memory.txt");
+        std::fs::write(&memory,
+            "last Speakers\nHeadphones sbx=-,-,-,-,- master=- eq=1 preamp=- bands=-,-,-,-,-,-,-,-,-,-\n",
+        ).unwrap();
+        let rec = RecordingTransport::default();
+        let mut env = TestEnv {
+            device: Device::Switching(rec.clone(), Some(output), 0.0, after_settle),
+            status: Some(live_on(0x02)),
+            toggle: tmp.0.join("toggle"),
+        };
+        let result = run(&argv(&["--set-output", "Headphones"]), &mut env);
+        assert_eq!(rec.log.borrow().hid, select_output(Output::Headphones));
+        assert_eq!(result.result.is_err(), output.is_some());
+        if output.is_none() {
+            assert!(result.out.contains("saved EQ and SBX were not sent"));
+        }
+        assert!(
+            !std::fs::read_to_string(&memory)
+                .unwrap()
+                .contains("last Headphones")
+        );
+    }
 }
 
 #[test]

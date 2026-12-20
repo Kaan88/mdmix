@@ -83,6 +83,7 @@ pub struct Undo {
     pub setting: Setting,
     pub before: Val,
     pub after: Val,
+    pub on: Option<Output>,
 }
 
 /// A pending value whose read-back left the setting unanswered: follow-up reads at growing gaps, then one toast.
@@ -262,7 +263,13 @@ impl Desk {
         // The target is built now, so a value that can't be written is said at once and never shown as pending.
         s.target(v, &self.shown(m))
             .map_err(|e| Toast::about(s, e))?;
-        if phase == Phase::Click && !self.pending.contains_key(&s) && s.current(m) == Some(v) {
+        let changing_output =
+            per_output(s) && self.output_meant(m) != crate::facts::output_of(&m.status);
+        if !changing_output
+            && phase == Phase::Click
+            && !self.pending.contains_key(&s)
+            && s.current(m) == Some(v)
+        {
             return Ok(None);
         }
         // A press (or a release) that leaves the value where it is writes nothing: a dial or a slider taken where it
@@ -282,9 +289,11 @@ impl Desk {
             });
             return Ok(None);
         }
+        let on = self.sent_on(m, s);
         let before = self
             .pending
             .get(&s)
+            .filter(|p| p.on == on)
             .map_or_else(|| s.current(m), |p| p.before);
         self.pending.insert(
             s,
@@ -293,7 +302,7 @@ impl Desk {
                 before,
                 undo,
                 displaced: false,
-                on: self.sent_on(m, s),
+                on,
                 out: false,
                 batch: false,
             },
@@ -513,13 +522,34 @@ impl Desk {
             ..ProfileLoad::default()
         };
         let mut cmds = Vec::new();
+        let switching = self.output_meant(m) != crate::facts::output_of(&m.status);
+        let needs_write =
+            |s: Setting, v| (switching && per_output(s)) || s.confirmed(v, m) != Some(true);
+        let changed = |s: Setting, v| self.pending.contains_key(&s) || needs_write(s, v);
+        let linked = |s| {
+            matches!(
+                s,
+                Setting::EffectOn(_) | Setting::Sbx | Setting::ScoutMode | Setting::Eq
+            )
+        };
+        let linked_changed = values.iter().any(|&(s, v)| linked(s) && changed(s, v));
+        let smart_changed = values
+            .iter()
+            .any(|&(s, v)| s == Setting::SmartMode && changed(s, v));
         for &(s, v) in values {
-            if !self.pending.contains_key(&s) && !s.unreadable() && s.current(m) == Some(v) {
+            let affected = (linked_changed && linked(s))
+                || (smart_changed
+                    && s == Setting::EffectLevel(
+                        g6_proto::model::SbxControl::SmartVolume.index() as u8
+                    ));
+            if !affected && !self.pending.contains_key(&s) && !needs_write(s, v) {
                 continue;
             }
+            let on = self.sent_on(m, s);
             let before = self
                 .pending
                 .get(&s)
+                .filter(|p| p.on == on)
                 .map_or_else(|| s.current(m), |p| p.before);
             self.pending.insert(
                 s,
@@ -528,7 +558,7 @@ impl Desk {
                     before,
                     undo: false,
                     displaced: false,
-                    on: self.sent_on(m, s),
+                    on,
                     out: false,
                     batch: true,
                 },
@@ -588,6 +618,10 @@ impl Desk {
         let Some(u) = self.undo.take() else {
             return Err(Toast::plain("Nothing to undo."));
         };
+        if u.on.is_some() && u.on != self.output_meant(m) {
+            self.undo = Some(u);
+            return Err(Toast::plain("Nothing to undo on this output."));
+        }
         if u.setting.current(m) != Some(u.after) {
             return Err(Toast::about(
                 u.setting,
@@ -620,6 +654,7 @@ impl Desk {
             // Whose values these are is as doubtful: they answer nothing that was asked for the output shown.
             s.sbx = None;
             s.sbx_enabled = None;
+            s.smart_volume_mode = None;
             s.eq_enabled = None;
             s.eq_preamp_db = None;
             s.eq_bands_db = None;
@@ -713,7 +748,9 @@ impl Desk {
         // in between.
         if before.is_some()
             && crate::facts::output_of(&m.status) != before
-            && self.undo.is_some_and(|u| per_output(u.setting))
+            && self.undo.is_some_and(|u| {
+                per_output(u.setting) && u.on != crate::facts::output_of(&m.status)
+            })
         {
             self.undo = None;
         }
@@ -847,7 +884,16 @@ impl Desk {
         let wrote = !r.writes.is_empty();
         let about = r.writes.first().map(|w| w.setting);
         m.mixer_why = r.mixer.is_none().then(|| r.mixer_why.clone()).flatten();
+        let before = crate::facts::output_of(&m.status);
         m.apply(r.status, r.mixer);
+        let output = crate::facts::output_of(&m.status);
+        if output.is_some() && output != before {
+            for (&s, p) in &mut self.pending {
+                if per_output(s) && p.on == output {
+                    p.before = s.current(m);
+                }
+            }
+        }
         if let Some(why) = why {
             // A Windows mixer write doesn't go through the G6's HID interface: one that Windows took was made, read
             // or not, and is settled against the mixer read like any other.
@@ -1200,6 +1246,7 @@ impl Desk {
                 setting: s,
                 before,
                 after,
+                on: p.on,
             }),
             // Undoing is not undone again; a setting without Undo leaves none behind.
             _ => None,
@@ -1220,13 +1267,14 @@ fn join_toasts(first: Option<Toast>, then: Option<Toast>) -> Option<Toast> {
 
 /// The settings the G6 keeps for each output on its own: the SBX switches and the EQ (`g6_proto::memory`), the SBX
 /// levels (`doc/protocol.md`, "Output"), and the EQ preset and SBX profile, which are judged against the read of the
-/// output in use. Whether the Smart Volume mode is one is not known.
+/// output in use. Smart Volume mode can write the per-output Smart Volume level as well.
 pub fn per_output(s: Setting) -> bool {
     matches!(
         s,
         Setting::Sbx
             | Setting::EffectOn(_)
             | Setting::EffectLevel(_)
+            | Setting::SmartMode
             | Setting::Eq
             | Setting::EqPreset
             | Setting::EqPreamp

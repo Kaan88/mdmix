@@ -16,8 +16,6 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use g6_proto::model::Output;
-
 use crate::prefs::Prefs;
 use crate::worker::{Device, PRESENCE_EVERY, pause};
 
@@ -31,23 +29,23 @@ const MUTE_LEAD: Duration = Duration::from_millis(2);
 /// How long the G6 is waited for to report the new output, before playback is unmuted all the same. One query that is
 /// never answered takes 500 ms of it.
 #[cfg(not(test))]
-const CONFIRM_WAIT: Duration = Duration::from_millis(1500);
+pub(crate) const CONFIRM_WAIT: Duration = Duration::from_millis(1500);
 #[cfg(test)]
-const CONFIRM_WAIT: Duration = Duration::from_millis(500);
+pub(crate) const CONFIRM_WAIT: Duration = Duration::from_millis(500);
 
 /// Between two of those queries.
 #[cfg(not(test))]
-const CONFIRM_GAP: Duration = Duration::from_millis(50);
+pub(crate) const CONFIRM_GAP: Duration = Duration::from_millis(50);
 #[cfg(test)]
-const CONFIRM_GAP: Duration = Duration::from_millis(1);
+pub(crate) const CONFIRM_GAP: Duration = Duration::from_millis(1);
 
 /// How long playback stays muted once the G6 reports the new output. The G6 answers within a millisecond of taking the
 /// switch, and it goes on sending the new output's values after that, so its answer alone does not say that its
 /// analogue side has settled. Not measured on the hardware: if the jump is still heard, this is the figure to raise.
 #[cfg(not(test))]
-const UNMUTE_SETTLE: Duration = Duration::from_millis(150);
+pub(crate) const UNMUTE_SETTLE: Duration = Duration::from_millis(150);
 #[cfg(test)]
-const UNMUTE_SETTLE: Duration = Duration::from_millis(2);
+pub(crate) const UNMUTE_SETTLE: Duration = Duration::from_millis(2);
 
 /// How often, and how far apart, an unmute that failed is tried at once, before it is said. The window closing waits for
 /// them ([`crate::worker::Worker::stop`]).
@@ -133,6 +131,9 @@ impl Quiet {
                 return;
             }
         };
+        if dev.leaving() {
+            return;
+        }
         if let Err(e) = dev.mark_mute(&name) {
             crate::log::append(&format!(
                 "playback was not muted for the output switch: it could not be noted on disk: {e}"
@@ -158,24 +159,6 @@ impl Quiet {
                     self.clear(dev);
                 }
             }
-        }
-    }
-
-    /// After the switch went out: waits until the G6 reports `to`, a short while at most.
-    pub fn wait_for(&self, dev: &mut dyn Device, to: Output) {
-        if self.hold.is_none() {
-            return;
-        }
-        let until = Instant::now() + CONFIRM_WAIT;
-        while !dev.leaving() {
-            if dev.output_now() == Some(to) {
-                pause(dev, UNMUTE_SETTLE);
-                return;
-            }
-            if Instant::now() >= until {
-                return;
-            }
-            pause(dev, CONFIRM_GAP);
         }
     }
 

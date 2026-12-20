@@ -10,7 +10,7 @@ mdmix, changes since 0.7.0 (not released yet). Rename this file to `v<version>.m
   - If mdmix cannot read its settings, it tells you when the window opens. Automatic update checks and settings
     saves pause for that session, so the saved settings are preserved.
   - It follows an output switched outside it. Unplug the headphones and the G6 moves to Speakers by itself; the window now shows that within about a second and a half, with the output's own EQ and SBX, also while a lighting effect runs. It says "The G6 switched to Speakers." and changes nothing on the G6. A change you make just then, meant for the output left (EQ, SBX and its levels), is not sent to the new one. (#31)
-  - Switching the output mutes playback for a moment, so a jump in volume between Speakers and Headphones isn't heard. Playback is unmuted as soon as the G6 reports the new output, and also when the switch fails or the window closes. If mdmix is killed or the G6 is unplugged in that moment, it unmutes the next time it finds the G6, also after a restart. Playback you muted before the switch stays muted, and so does a mute you click in the window during it. Limit: a mute made in the system's mixer or with a media key during that moment can't be told from mdmix's own, so it is undone; so is one made after mdmix was killed in that moment and before its next start. Turn it off in the settings dialog, Device, "Mute while switching output". The `g6` command line switches as before. (#30)
+  - Switching the output mutes playback for a moment, so a jump in volume between Speakers and Headphones isn't heard. Playback is unmuted after the new output settles and its saved settings are restored, and also when the switch fails or the window closes. If mdmix is killed or the G6 is unplugged in that moment, it unmutes the next time it finds the G6, also after a restart. Playback you muted before the switch stays muted, and so does a mute you click in the window during it. Limit: a mute made in the system's mixer or with a media key during that moment can't be told from mdmix's own, so it is undone; so is one made after mdmix was killed in that moment and before its next start. Turn it off in the settings dialog, Device, "Mute while switching output". (#30)
   - The whole window can be used from the keyboard. Tab and Shift+Tab go through every control: the sidebar (output, mute, volume, pages), the page, and the Settings button. Before, only sliders, switches and some buttons were reached.
     - Enter or Space presses a button, opens a page, a gear, a dropdown or the colour picker, and picks a colour swatch.
     - In a dropdown the arrows, Home and End move, Enter picks and Escape closes.
@@ -66,3 +66,9 @@ mdmix, changes since 0.7.0 (not released yet). Rename this file to `v<version>.m
   notifications because the app can't detect a minimized window there.
 - **Windows accessibility:** UI Automation exposes the pages, control names, values and disabled reasons,
   dropdowns, colour picker and Settings. Status toasts and foreground G6 connection changes are announced politely.
+- **Output switches:** saved EQ and SBX are restored only once the G6 confirms the new output. The commands
+  `g6 --set-output` and `g6 --toggle-output` take a little longer when they have saved settings to restore and exit
+  with status 1 if the G6 stays on the other output.
+- **Profiles and Undo:** profile loads restore linked SBX and EQ choices together. Saving uses the last values
+  the G6 actually reported and asks you to select an existing JSON file before replacing it. Undo respects the
+  output a change was made on. Smart Volume mode and Windows default device choices no longer offer Undo.

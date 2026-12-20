@@ -916,7 +916,8 @@ fn undo_re_sends_the_old_value_as_a_new_write() {
         Some(Undo {
             setting: s,
             before: was,
-            after: Val::Int(7)
+            after: Val::Int(7),
+            on: crate::facts::output_of(&rig.m.status),
         })
     );
     let c = rig.desk.undo(&rig.m, rig.t).unwrap();
@@ -2080,6 +2081,7 @@ fn dragging_in_the_picker_writes_the_colour_throttled_and_the_release_ends_it() 
             setting: Setting::Colour,
             before: rgb_val([255, 0, 0]),
             after: last,
+            on: None,
         })
     );
     // Every report sent is the CLI's for `--lighting-rgb R G B`.
@@ -2742,12 +2744,16 @@ fn undo_does_not_write_the_old_output_s_value_to_the_new_one() {
     for (s, kept, away) in [
         (Setting::Eq, false, false),
         (Setting::Eq, false, true),
+        (Setting::EffectLevel(4), false, false),
         (Setting::Aec, true, false),
         (Setting::Aec, true, true),
     ] {
         let mut rig = on_speakers();
-        let was = s.current(&rig.m) == Some(Val::On(true));
-        rig.click(s, Val::On(!was));
+        let change = match s.current(&rig.m) {
+            Some(Val::Int(v)) => Val::Int(if v == 70 { 20 } else { 70 }),
+            value => Val::On(value != Some(Val::On(true))),
+        };
+        rig.click(s, change);
         assert!(rig.desk.undo.is_some(), "{s:?}");
         if away {
             rig.dev.gone = true;
@@ -2760,12 +2766,156 @@ fn undo_does_not_write_the_old_output_s_value_to_the_new_one() {
     }
 }
 
+#[test]
+fn pending_switch_keeps_undo_on_its_original_output_until_the_switch_is_known() {
+    let mut rig = on_speakers();
+    let surround = Setting::EffectLevel(0);
+    surround.put(Val::Int(20), &mut rig.m);
+    rig.dev.status.sbx = rig.m.status.sbx;
+    rig.click(surround, Val::Int(70));
+    let step = rig.desk.undo.expect("confirmed Surround");
+    assert_eq!(step.on, Some(Output::Speakers));
+    assert!(
+        rig.act(Setting::Output, Val::Int(1), Phase::Click)
+            .is_some()
+    );
+    assert!(rig.desk.undo(&rig.m, rig.t).is_err());
+    assert_eq!(rig.desk.undo, Some(step));
+}
+
+#[test]
+fn undo_after_a_switch_uses_the_new_outputs_value_before_the_edit() {
+    let mut rig = on_speakers();
+    let band = Setting::EqBand(0);
+    band.put(Val::Int(0), &mut rig.m);
+    assert!(
+        rig.act(Setting::Output, Val::Int(1), Phase::Click)
+            .is_some()
+    );
+    let same_as_old_output = rig.act(band, Val::Int(0), Phase::Click).unwrap();
+    assert!(matches!(same_as_old_output, Cmd::Write(w) if w.on == Some(Output::Headphones)));
+    let mut incoming = rig.m.clone();
+    incoming.status.output = Some("Headphones".into());
+    band.put(Val::Int(50), &mut incoming);
+    let answer = |s, v| WriteOutcome {
+        setting: s,
+        val: v,
+        result: Ok(()),
+        follow_up: None,
+        recheck: false,
+    };
+    rig.desk.reconcile(
+        &mut rig.m,
+        plain_read(
+            incoming.status.clone(),
+            vec![answer(Setting::Output, Val::Int(1))],
+        ),
+        rig.t,
+    );
+    band.put(Val::Int(0), &mut incoming);
+    rig.desk.reconcile(
+        &mut rig.m,
+        plain_read(incoming.status, vec![answer(band, Val::Int(0))]),
+        rig.t,
+    );
+    let undo = rig.desk.undo(&rig.m, rig.t).unwrap().unwrap();
+    assert!(
+        matches!(undo, Cmd::Write(w) if w.val == Val::Int(50) && w.on == Some(Output::Headphones))
+    );
+}
+
+#[test]
+fn a_new_pending_edit_copies_the_previous_value_only_on_the_same_output() {
+    let mut rig = on_speakers();
+    let band = Setting::EqBand(0);
+    band.put(Val::Int(0), &mut rig.m);
+    assert!(rig.act(band, Val::Int(40), Phase::Click).is_some());
+    band.put(Val::Int(10), &mut rig.m);
+    assert!(rig.act(band, Val::Int(30), Phase::Click).is_some());
+    assert_eq!(rig.desk.pending[&band].before, Some(Val::Int(0)));
+    assert!(
+        rig.act(Setting::Output, Val::Int(1), Phase::Click)
+            .is_some()
+    );
+    assert!(rig.act(band, Val::Int(20), Phase::Click).is_some());
+    assert_eq!(rig.desk.pending[&band].on, Some(Output::Headphones));
+    assert_eq!(rig.desk.pending[&band].before, Some(Val::Int(10)));
+}
+
+#[test]
+fn a_profile_for_the_pending_output_does_not_skip_a_value_from_the_old_one() {
+    let mut rig = on_speakers();
+    let band = Setting::EqBand(0);
+    let value = Val::Int(10);
+    band.put(value, &mut rig.m);
+    rig.m.heard = rig.m.status.clone();
+    assert!(
+        rig.act(Setting::Output, Val::Int(1), Phase::Click)
+            .is_some()
+    );
+    let writes = rig
+        .desk
+        .load_profile(&rig.m, "Studio", &[(band, value)])
+        .unwrap();
+    assert!(
+        matches!(writes.as_slice(), [Cmd::Write(w)] if w.setting == band && w.on == Some(Output::Headphones))
+    );
+}
+
+#[test]
+fn smart_mode_and_endpoint_defaults_offer_no_undo() {
+    for s in [
+        Setting::SmartMode,
+        Setting::DefaultDevice(0),
+        Setting::DefaultComm(0),
+    ] {
+        let mut desk = Desk::default();
+        let before = if s == Setting::SmartMode {
+            Val::Int(2)
+        } else {
+            Val::On(false)
+        };
+        let after = if s == Setting::SmartMode {
+            Val::Int(0)
+        } else {
+            Val::On(true)
+        };
+        desk.remember(
+            s,
+            Pending {
+                val: after,
+                before: Some(before),
+                undo: false,
+                displaced: false,
+                on: None,
+                out: true,
+                batch: false,
+            },
+            after,
+        );
+        assert!(desk.undo.is_none(), "{s:?}");
+        assert!(!confirmation(s, after, false, false).contains("Ctrl+Z"));
+    }
+}
+
 /// The G6 keeps the SBX levels per output too (its dumps in `doc/protocol.md`, "Output").
 #[test]
 fn an_sbx_level_belongs_to_the_output_it_was_set_on() {
     let mut rig = on_speakers();
     let s = Setting::EffectLevel(0);
     let c = rig.act(s, Val::Int(70), Phase::Click).expect("a write");
+    assert!(matches!(&c, Cmd::Write(w) if w.on == Some(Output::Speakers)));
+    rig.dev.status.output = Some("Headphones".into());
+    rig.known.seen = Some(Output::Headphones);
+    rig.run(vec![c]);
+    assert!(rig.dev.writes.is_empty());
+}
+
+#[test]
+fn smart_mode_belongs_to_the_output_whose_level_it_can_change() {
+    let mut rig = on_speakers();
+    let s = Setting::SmartMode;
+    let c = rig.act(s, Val::Int(2), Phase::Click).expect("a write");
     assert!(matches!(&c, Cmd::Write(w) if w.on == Some(Output::Speakers)));
     rig.dev.status.output = Some("Headphones".into());
     rig.known.seen = Some(Output::Headphones);

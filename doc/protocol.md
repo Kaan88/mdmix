@@ -68,7 +68,9 @@ All values below are bytes in hex. "F32" is a little-endian float32.
   SBC's own memory per output; they can differ from the dump the G6 pushes after the switch (`5a 11 32 ...`). SBC
   does not always send the whole SBX part (twice none, once only `00` and `07`); mdmix always sends what it kept.
   mdmix keeps the same memory (`g6-proto::memory`): it reads the G6 before switching, keeps the left output's values
-  and writes back the target's. CLI and GUI share one file, `output-memory.txt` in the per-user data folder
+  and writes back the target's in a separate batch after a fresh answer confirms the switch and a 150 ms wait.
+  If the target is never confirmed, none of its saved settings go out. CLI and GUI share one file,
+  `output-memory.txt` in the per-user data folder
   (`g6_device::output_memory_path`: `%LOCALAPPDATA%\g6-gui`, `~/Library/Application Support/g6-gui`,
   `$XDG_DATA_HOME/g6-gui`, or `~/.local/share/g6-gui` when `XDG_DATA_HOME` is not set). It also records the last switch target: when the G6 is found on another output, the
   entry of the output left outside mdmix is dropped as stale. A dry run reads nothing and writes nothing back.

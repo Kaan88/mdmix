@@ -76,9 +76,19 @@ impl Device for Remembers {
         if self.wrong_reads > 0 {
             self.wrong_reads -= 1;
             s.output = Some("Headphones".into());
+        } else if self.asked.is_some() {
+            s.output = Some("Headphones".into());
         }
         Ok(s)
     }
+    fn output_now(&mut self) -> Option<Output> {
+        Some(if self.asked.is_some() {
+            Output::Headphones
+        } else {
+            Output::Speakers
+        })
+    }
+    fn output_pause(&mut self, _: Duration) {}
     fn mixer(&mut self) -> Option<MixerView> {
         None
     }
@@ -345,7 +355,7 @@ fn an_output_switch_writes_back_what_was_kept_for_the_output() {
 }
 
 #[test]
-fn after_another_write_the_output_left_is_read_again_until_two_reads_agree() {
+fn the_output_left_is_reread_if_the_jack_moved_during_the_full_status() {
     assert_eq!(sample::live_status().output.as_deref(), Some("Speakers"));
     let mut dev = Remembers {
         sent: Vec::new(),
@@ -1706,11 +1716,19 @@ struct Lagging {
     fail_switch: bool,
     /// After the first read, every read finds the G6 silent.
     silent_after: bool,
+    saved_eq: bool,
+    restore_reads: Vec<usize>,
+    clock: Instant,
 }
 
 impl Device for Lagging {
-    fn send(&mut self, w: &Write, _r: &[HidReport]) -> Result<(), String> {
+    fn send(&mut self, w: &Write, r: &[HidReport]) -> Result<(), String> {
         if let Target::Hid(Action::SetOutput(o)) = &w.target {
+            if r != g6_proto::commands::select_output(*o) {
+                assert_eq!(self.shown, *o);
+                self.restore_reads.push(self.since);
+                return Ok(());
+            }
             if self.fail_switch {
                 return Err("the write failed".into());
             }
@@ -1743,6 +1761,18 @@ impl Device for Lagging {
         Ok(())
     }
     fn end_frames(&mut self) {}
+    fn output_memory(&mut self, _: &DeviceStatus, _: Output) -> Option<OutputSettings> {
+        self.saved_eq.then_some(OutputSettings {
+            eq: Some(true),
+            ..Default::default()
+        })
+    }
+    fn output_clock(&self) -> Instant {
+        self.clock
+    }
+    fn output_pause(&mut self, delay: Duration) {
+        self.clock += delay;
+    }
     fn switch_sent(&mut self, sent: bool) {
         self.commits.push(if sent { "sent" } else { "dropped" });
     }
@@ -1766,6 +1796,29 @@ fn lagging(lag: usize) -> Lagging {
         reads: 0,
         fail_switch: false,
         silent_after: false,
+        saved_eq: false,
+        restore_reads: Vec::new(),
+        clock: Instant::now(),
+    }
+}
+
+#[test]
+fn saved_eq_waits_for_a_late_read_and_is_never_sent_for_a_refused_switch() {
+    for lag in [2, usize::MAX] {
+        let mut dev = lagging(lag);
+        dev.saved_eq = true;
+        let mut q = Queue::default();
+        q.add(output_write(Output::Headphones));
+        let r = serve(&mut dev, &q);
+        assert_eq!(dev.sent, [Setting::Output]);
+        if lag == 2 {
+            assert_eq!(dev.restore_reads, [3]);
+            assert_eq!(dev.since, 4, "read back after the restore");
+            assert_eq!(r.accepted_output, Some(Output::Headphones));
+        } else {
+            assert!(dev.restore_reads.is_empty());
+            assert_eq!(dev.commits, ["unsure"]);
+        }
     }
 }
 
