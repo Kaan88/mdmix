@@ -240,36 +240,59 @@ fn the_mixer_at_the_smallest_window_shows_its_groups_whole_in_whatever_font() {
             );
             let (mutes, faders) = mixer_parts(&out);
             let at = |f: fn(&Setting) -> bool| mutes.iter().find(|(s, _)| f(s)).map(|m| m.1);
-            let play = at(|s| matches!(s, Setting::MasterMute)).expect("Playback's Mute");
-            let rec = at(|s| matches!(s, Setting::RecordingMute(_))).expect("Recording's Mute");
-            // Every Mute button is there whole.
-            assert_eq!(
-                mutes
-                    .iter()
-                    .filter(|(s, _)| matches!(s, Setting::MasterMute))
-                    .count(),
-                1
-            );
-            for (s, r) in &mutes {
-                assert_eq!((r.w, r.h), MUTE_SIZE, "{} {s:?} is cut", os.name);
-            }
-            // Whether Playback and Monitoring can share a line is the fonts' business: they do when their strips,
-            // each as wide as its name, fit the page beside each other, and otherwise Monitoring wraps under Playback
-            // from the page's left edge.
             let mut bmp = Bitmap::new(8, 8);
             let mut gfx = Gfx::new();
             let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
             let cards = mixer_cards(&model);
+            // Every Mute button of every strip can be reached: whole and in the view at some scroll of the page.
+            let strips: usize = cards
+                .iter()
+                .filter_map(|c| c.rack.as_ref())
+                .map(|r| r.names.len())
+                .sum();
+            let mut seen: Vec<Setting> = Vec::new();
+            let mut scroll = 0.0;
+            loop {
+                let (_, at_scroll) = render_model(
+                    &model,
+                    Page::Mixer,
+                    pal,
+                    size,
+                    scroll,
+                    &Meters::none(),
+                    Instant::now(),
+                );
+                for (s, r) in mixer_parts(&at_scroll).0 {
+                    if (r.w, r.h) == MUTE_SIZE && !seen.contains(&s) {
+                        seen.push(s);
+                    }
+                }
+                if scroll >= out.max_scroll {
+                    break;
+                }
+                scroll = (scroll + 100.0).min(out.max_scroll);
+            }
+            assert_eq!(
+                seen.len(),
+                strips,
+                "{}: Mute buttons reached {seen:?}",
+                os.name
+            );
+            // Whether Playback and Monitoring can share a line is the fonts' business: they do when their strips,
+            // each as wide as its name, fit the page beside each other, and otherwise Monitoring wraps under Playback
+            // from the page's left edge. With room for the two lines everything is in the view without a scroll.
             let room = out.view.w - 2.0 * PAD;
             if let Some(mon) = at(|s| matches!(s, Setting::MonitoringMute(0))) {
+                let play = at(|s| matches!(s, Setting::MasterMute)).expect("Playback's Mute");
                 let fits = kit::rack_width(&mut p, &cards[0], true)
                     + kit::GRID_GAP
                     + kit::rack_width(&mut p, &cards[1], true)
                     <= room;
                 if fits {
+                    let rec = at(|s| matches!(s, Setting::RecordingMute(_)))
+                        .expect("Recording's Mute is in view beside two lines of groups");
                     assert_eq!(play.y, mon.y, "{}: side by side", os.name);
                     assert!(rec.y > play.y, "{}: Recording is under them", os.name);
-                    // Two lines of groups: all in the view, each fader long enough.
                     for (s, r) in &mutes {
                         assert!(
                             r.y >= out.view.y && r.bottom() <= out.view.bottom(),
