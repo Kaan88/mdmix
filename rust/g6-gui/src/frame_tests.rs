@@ -89,6 +89,12 @@ fn render_model(
     (bmp, out)
 }
 
+/// The first control of the page in the Tab order.
+fn first_on_page(out: &FrameOut) -> Option<Focus> {
+    let order = out.hits.tab_order(None);
+    order.iter().find(|s| s.zone == Zone::Page).map(|s| s.focus)
+}
+
 /// A page opened from a chain stage at the narrowest window: the back button is in the page's padding box, on
 /// the title's line, and the title starts after it with what is left of the width, for every page and both themes.
 #[test]
@@ -130,7 +136,7 @@ fn the_back_button_fits_beside_the_title_at_the_narrowest_window() {
                 b.right() + 12.0 + tw <= room,
                 "{page:?}: the title fits after it"
             );
-            assert_eq!(out.hits.focus_order()[0].0, Focus::Back, "{page:?}");
+            assert_eq!(first_on_page(&out), Some(Focus::Back), "{page:?}");
         }
     }
 }
@@ -183,6 +189,181 @@ fn the_mixer_draws_a_level_only_when_there_is_a_meter() {
     assert!(lowest > 150, "a change at y {lowest} is above the strips");
     // The words are the plan's, and only a strip without a source draws them.
     assert_eq!(NO_METER, "no meter");
+}
+
+/// The mute buttons of the Mixer's three groups and its faders, as drawn.
+fn mixer_parts(out: &FrameOut) -> (Vec<(Setting, Rect)>, Vec<Rect>) {
+    let mutes = out
+        .hits
+        .iter()
+        .filter_map(|(h, r)| match h {
+            Hit::Set(
+                s @ (Setting::MasterMute | Setting::MonitoringMute(_) | Setting::RecordingMute(_)),
+                _,
+            ) if r.x >= out.view.x => Some((s, r)),
+            _ => None,
+        })
+        .collect();
+    (mutes, out.hits.slides().map(|(_, r)| r).collect())
+}
+
+/// The Mixer's group cards for `model` (as the frame places them).
+fn mixer_cards(model: &Model) -> Vec<kit::Card<'static>> {
+    pages::cards(Page::Mixer, model, &Meters::none(), Instant::now(), None)
+}
+
+/// A Busy model of `os`.
+fn busy_on(os: crate::os::Os) -> Model {
+    let mut m = Sample::Busy.model();
+    m.os = os;
+    m
+}
+
+/// What a Mute button is whole: its height and width as the strip draws it (the hits are clipped to the view).
+const MUTE_SIZE: (f32, f32) = (46.0, 24.0);
+
+#[test]
+fn the_mixer_at_the_smallest_window_shows_its_groups_whole_in_whatever_font() {
+    use crate::os::Os;
+    let size = (760.0, 600.0);
+    for os in [Os::WINDOWS, Os::MACOS, Os::LINUX] {
+        for pal in [DARK, LIGHT] {
+            let model = busy_on(os);
+            let (_, out) = render_model(
+                &model,
+                Page::Mixer,
+                pal,
+                size,
+                0.0,
+                &Meters::none(),
+                Instant::now(),
+            );
+            let (mutes, faders) = mixer_parts(&out);
+            let at = |f: fn(&Setting) -> bool| mutes.iter().find(|(s, _)| f(s)).map(|m| m.1);
+            let play = at(|s| matches!(s, Setting::MasterMute)).expect("Playback's Mute");
+            let rec = at(|s| matches!(s, Setting::RecordingMute(_))).expect("Recording's Mute");
+            // Every Mute button is there whole.
+            assert_eq!(
+                mutes
+                    .iter()
+                    .filter(|(s, _)| matches!(s, Setting::MasterMute))
+                    .count(),
+                1
+            );
+            for (s, r) in &mutes {
+                assert_eq!((r.w, r.h), MUTE_SIZE, "{} {s:?} is cut", os.name);
+            }
+            // Whether Playback and Monitoring can share a line is the fonts' business: they do when their strips,
+            // each as wide as its name, fit the page beside each other, and otherwise Monitoring wraps under Playback
+            // from the page's left edge.
+            let mut bmp = Bitmap::new(8, 8);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let cards = mixer_cards(&model);
+            let room = out.view.w - 2.0 * PAD;
+            if let Some(mon) = at(|s| matches!(s, Setting::MonitoringMute(0))) {
+                let fits = kit::rack_width(&mut p, &cards[0], true)
+                    + kit::GRID_GAP
+                    + kit::rack_width(&mut p, &cards[1], true)
+                    <= room;
+                if fits {
+                    assert_eq!(play.y, mon.y, "{}: side by side", os.name);
+                    assert!(rec.y > play.y, "{}: Recording is under them", os.name);
+                    // Two lines of groups: all in the view, each fader long enough.
+                    for (s, r) in &mutes {
+                        assert!(
+                            r.y >= out.view.y && r.bottom() <= out.view.bottom(),
+                            "{} {s:?} {r:?} outside {:?}",
+                            os.name,
+                            out.view
+                        );
+                    }
+                    for f in faders
+                        .iter()
+                        .filter(|f| f.x >= out.view.x && f.y < rec.bottom())
+                    {
+                        assert!(f.bottom() <= out.view.bottom(), "{f:?}");
+                        assert!(f.h >= 55.0, "a fader {} px high", f.h);
+                    }
+                } else {
+                    assert!(
+                        mon.y > play.y,
+                        "{}: Monitoring wraps under Playback",
+                        os.name
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Every strip's fader and Mute button is inside the card of its group, wide or narrow, in any font.
+#[test]
+fn the_mixer_s_strips_stay_inside_their_cards() {
+    use crate::os::Os;
+    for os in [Os::WINDOWS, Os::MACOS, Os::LINUX] {
+        for size in [(1180.0, 780.0), (760.0, 600.0), (560.0, 600.0)] {
+            let model = busy_on(os);
+            let (_, out) = render_model(
+                &model,
+                Page::Mixer,
+                DARK,
+                size,
+                0.0,
+                &Meters::none(),
+                Instant::now(),
+            );
+            let mut bmp = Bitmap::new(8, 8);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let cards = mixer_cards(&model);
+            let area = Rect::new(out.view.x + PAD, 0.0, out.view.w - 2.0 * PAD, 0.0);
+            let racks: Vec<Rect> = kit::place(&mut p, area, &cards, 600.0)
+                .into_iter()
+                .zip(&cards)
+                .filter(|(_, c)| c.rack.is_some())
+                .map(|(r, _)| r)
+                .collect();
+            let (mutes, faders) = mixer_parts(&out);
+            let parts = mutes
+                .iter()
+                .map(|m| m.1)
+                .chain(faders.iter().copied().filter(|f| f.x >= out.view.x));
+            for r in parts {
+                assert!(
+                    racks.iter().any(|c| r.x >= c.x && r.right() <= c.right()),
+                    "{} {size:?}: {r:?} leaves its card, cards {racks:?}",
+                    os.name
+                );
+            }
+        }
+    }
+}
+
+/// With room for every group on one line even with the strips as wide as the widest name, they are (one width for
+/// all), and the groups are the full 340 px high, wherever the window is higher than that.
+#[test]
+fn the_mixer_with_room_keeps_its_uniform_strips_and_full_height() {
+    let (_, out) = render(Page::Mixer, Sample::Busy, DARK, (1900.0, 900.0));
+    let (mutes, _) = mixer_parts(&out);
+    let ys: Vec<f32> = mutes.iter().map(|(_, r)| r.y).collect();
+    assert!(ys.iter().all(|y| *y == ys[0]), "{ys:?}");
+    assert!(ys[0] - out.view.y > 340.0);
+    // Uniform strips: Monitoring's Mute buttons are evenly spaced.
+    let mon: Vec<f32> = mutes
+        .iter()
+        .filter(|(s, _)| matches!(s, Setting::MonitoringMute(_)))
+        .map(|(_, r)| r.x)
+        .collect();
+    assert!(mon.len() >= 3);
+    let step = mon[1] - mon[0];
+    assert!(
+        mon.windows(2).all(|w| (w[1] - w[0] - step).abs() < 0.01),
+        "{mon:?}"
+    );
+    let (_, out2) = render(Page::Mixer, Sample::Busy, DARK, (1900.0, 1400.0));
+    let (mutes2, _) = mixer_parts(&out2);
+    assert_eq!(mutes2[0].1.y - out2.view.y, ys[0] - out.view.y);
 }
 
 #[test]
@@ -340,6 +521,53 @@ fn frame_pixels(at: Option<(f32, f32)>, dialog: bool) -> Vec<u8> {
     };
     draw_frame(&mut p, &input, form.as_mut(), &mut Fx::still());
     bmp.pixels
+}
+
+/// The window's own frame draws the Device facts plainly: the field boxes of the disabled rows are painted over.
+#[test]
+fn the_frame_draws_the_device_facts_over_their_disabled_rows() {
+    for pal in [DARK, LIGHT] {
+        let model = Sample::Busy.model();
+        let size = (900.0, 700.0);
+        let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
+        let mut gfx = Gfx::new();
+        let mut form = crate::dialog::form_at(&Prefs::default(), &model, 1);
+        let meters = Meters::none();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let input = FrameIn {
+            update: None,
+            gear: None,
+            model: &model,
+            pal,
+            page: Page::Playback,
+            size,
+            scroll: 0.0,
+            maximized: false,
+            hover: None,
+            pointer: None,
+            now: Instant::now(),
+            pressed: None,
+            dragging: None,
+            focus: None,
+            back: false,
+            frosted: false,
+            meters: &meters,
+        };
+        draw_frame(&mut p, &input, Some(&mut form), &mut Fx::still());
+        for id in [
+            crate::dialog::FIRMWARE,
+            crate::dialog::CONNECTION,
+            crate::dialog::TRANSPORT,
+        ] {
+            let c = form.control_rect(id);
+            assert!(c.w > 0.0);
+            for (x, y) in [(c.x + 1.0, c.y + 1.0), (c.x + 1.0, c.bottom() - 2.0)] {
+                let i = ((y as u32 * bmp.width + x as u32) * 4) as usize;
+                let px = [bmp.pixels[i + 2], bmp.pixels[i + 1], bmp.pixels[i]];
+                assert_eq!(px, pal.popup, "row {id}: a field box is drawn at {x},{y}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -761,4 +989,199 @@ fn macos_names_the_unselected_inputs_only_when_the_selection_is_known() {
         let rec = draw(&m, Page::Microphone);
         assert!(!tips(&rec).iter().any(|t| t == unselected));
     }
+}
+
+/// A frosted list over the Mixer's moving meters: its blurred copy is taken at the first frame and never again while
+/// the levels move or the pointer does, and once more when the app says the page under it changed. The plain list
+/// takes none.
+#[test]
+fn a_frosted_list_blurs_the_page_once_not_at_every_frame() {
+    let mut model = Sample::Busy.model();
+    model.os = crate::os::Os::WINDOWS;
+    let size = (1180.0, 780.0);
+    let taken = |frosted: bool| {
+        let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
+        let mut gfx = Gfx::new();
+        let mut fx = Fx::still();
+        let start = Instant::now();
+        let meters = Meters::busy(start);
+        let over = Rect::new(300.0, 120.0, 200.0, 28.0);
+        fx.menu = Some(crate::fx::choices(
+            crate::intent::Setting::EqPreset,
+            &model,
+            over,
+            frosted,
+        ));
+        let mut draw = |fx: &mut Fx, ms: u64| {
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let input = FrameIn {
+                update: None,
+                gear: None,
+                model: &model,
+                pal: DARK,
+                page: Page::Mixer,
+                size,
+                scroll: 0.0,
+                maximized: false,
+                hover: None,
+                pointer: None,
+                now: start + Duration::from_millis(ms),
+                pressed: None,
+                dragging: None,
+                focus: None,
+                back: false,
+                frosted,
+                meters: &meters,
+            };
+            draw_frame(&mut p, &input, None, fx);
+        };
+        for i in 0..6 {
+            draw(&mut fx, i * 400);
+            if let Some(m) = &mut fx.menu {
+                m.pointer(320.0, 180.0 + i as f32 * 20.0);
+            }
+        }
+        let steady = fx.menu.as_ref().map(|m| m.glass_taken());
+        if let Some(m) = &mut fx.menu {
+            m.under_changed();
+        }
+        draw(&mut fx, 3000);
+        (steady, fx.menu.as_ref().map(|m| m.glass_taken()))
+    };
+    assert_eq!(taken(true), (Some(1), Some(2)));
+    assert_eq!(taken(false), (Some(0), Some(0)));
+}
+
+/// The row under the pointer, and the one the arrow keys are on, stand out from how they look at rest as much on a
+/// frosted list as on the plain one, in both themes, drawn as the window draws them.
+#[test]
+fn the_row_under_the_pointer_shows_on_a_frosted_list() {
+    let mut model = Sample::Busy.model();
+    model.os = crate::os::Os::WINDOWS;
+    let step = |pal: mdshared_ui::theme::Palette, frosted: bool, keys: bool| {
+        let mut bmp = Bitmap::new(1180, 780);
+        let mut gfx = Gfx::new();
+        let mut fx = Fx::still();
+        let meters = Meters::none();
+        fx.menu = Some(crate::fx::choices(
+            crate::intent::Setting::DacFilter,
+            &model,
+            Rect::new(400.0, 300.0, 200.0, 28.0),
+            frosted,
+        ));
+        let mut grey = |fx: &mut Fx, at: (usize, usize)| {
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let input = FrameIn {
+                update: None,
+                gear: None,
+                model: &model,
+                pal,
+                page: Page::Equalizer,
+                size: (1180.0, 780.0),
+                scroll: 0.0,
+                maximized: false,
+                hover: None,
+                pointer: None,
+                now: Instant::now(),
+                pressed: None,
+                dragging: None,
+                focus: None,
+                back: false,
+                frosted,
+                meters: &meters,
+            };
+            draw_frame(&mut p, &input, None, fx);
+            i32::from(bmp.pixels[(at.1 * 1180 + at.0) * 4])
+        };
+        grey(&mut fx, (0, 0));
+        // Right of the labels, in the first row.
+        let list = fx.menu.as_ref().expect("a list").rect();
+        let at = (list.right() as usize - 12, list.y as usize + 22);
+        let rest = grey(&mut fx, at);
+        let list = fx.menu.as_mut().expect("a list");
+        assert!(if keys {
+            list.highlight(0)
+        } else {
+            list.pointer(at.0 as f32, at.1 as f32)
+        });
+        (grey(&mut fx, at) - rest).abs()
+    };
+    for (pal, keys) in [(LIGHT, false), (DARK, false), (LIGHT, true), (DARK, true)] {
+        let (plain, frosted) = (step(pal, false, keys), step(pal, true, keys));
+        assert!(plain >= 12, "the plain list's row: {plain}");
+        assert!((plain - frosted).abs() <= 3, "{plain} and {frosted}");
+    }
+}
+
+/// Where the fill of a highlighted row is lost on what the list shows through, the toolkit marks the keyboard's row with
+/// a line. The pointer's row never gets one.
+#[test]
+fn only_the_keyboards_row_is_marked_by_a_line() {
+    let model = Sample::Busy.model();
+    let area = Rect::new(0.0, 0.0, 400.0, 400.0);
+    let drawn = |under: u8, keyboard: bool| {
+        let mut bmp = Bitmap::new(400, 400);
+        let mut gfx = Gfx::new();
+        let mut m = crate::fx::choices(
+            crate::intent::Setting::DacFilter,
+            &model,
+            Rect::new(20.0, 20.0, 200.0, 28.0),
+            true,
+        );
+        let pal = crate::fx::list_pal(&DARK, &m);
+        for _ in 0..2 {
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            p.fill(area, [under; 3]);
+            m.draw_in(&mut p, &pal, area);
+            if !keyboard {
+                m.pointer(60.0, 70.0);
+            } else if m.chosen().is_none() {
+                m.step(true);
+            }
+        }
+        (m.chosen(), bmp.pixels)
+    };
+    // The same row in both, so only the line can differ; over some grey the fill is lost and there is one.
+    let mut lines = 0;
+    for under in (40..=160u8).step_by(8) {
+        let (keys, pointer) = (drawn(under, true), drawn(under, false));
+        assert!(keys.0.is_some() && keys.0 == pointer.0);
+        lines += usize::from(keys.1 != pointer.1);
+    }
+    assert!(lines > 0, "the keyboard's row is marked somewhere");
+}
+
+/// A frosted list opened while the page still moves ends on the page at rest: it is blurred anew until that is there,
+/// and then no more. So for a page switch; a scroll that glides and a dialog that fades move by the same animator.
+#[test]
+fn a_frosted_list_follows_a_page_that_still_moves() {
+    let mut rig = Rig::new();
+    rig.frame(Page::Playback, 0, None);
+    rig.switch();
+    rig.frame(Page::Equalizer, 16, None);
+    let list = |rig: &Rig| {
+        crate::fx::choices(
+            crate::intent::Setting::DacFilter,
+            &rig.model,
+            Rect::new(400.0, 200.0, 200.0, 28.0),
+            true,
+        )
+    };
+    rig.fx.menu = Some(list(&rig));
+    rig.frame(Page::Equalizer, 16, None);
+    assert!(rig.fx.page.running(), "opened in the middle of it");
+    rig.settle(Page::Equalizer);
+    let taken = |rig: &Rig| rig.fx.menu.as_ref().expect("a list").glass_taken();
+    let (moved, blurs) = (rig.bmp.pixels.clone(), taken(&rig));
+    for _ in 0..3 {
+        rig.frame(Page::Equalizer, 400, None);
+    }
+    assert_eq!(taken(&rig), blurs, "at rest nothing is blurred again");
+    // The same list opened on the page at rest.
+    rig.fx.menu = Some(list(&rig));
+    rig.settle(Page::Equalizer);
+    assert!(
+        rig.bmp.pixels == moved,
+        "nothing of the switch is left in it"
+    );
 }

@@ -15,6 +15,10 @@ pub(crate) struct System;
 /// How long a `pactl` call may take: a sound server that hangs must not hold up a read of the mixer.
 const PACTL_LIMIT: Duration = Duration::from_secs(3);
 
+/// How long an `amixer` call may take. It answers in milliseconds; a window that closes may be waiting for the one that
+/// unmutes the G6.
+const AMIXER_LIMIT: Duration = Duration::from_secs(2);
+
 /// Why `program` could not be started.
 fn start_error(program: &str, e: &std::io::Error) -> String {
     match e.kind() {
@@ -48,17 +52,8 @@ fn outcome(
     Ok(String::from_utf8_lossy(stdout).into_owned())
 }
 
-/// Runs `program` with `args` in the C locale; its stdout, or why it failed.
-fn run(program: &str, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(program)
-        .args(args)
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(|e| start_error(program, &e))?;
-    outcome(program, out.status, &out.stdout, &out.stderr)
-}
-
-/// [`run`], given at most `limit`: past it the child is killed and reaped, and the run is an error.
+/// Runs `program` with `args` in the C locale; its stdout, or why it failed. It is given at most `limit`: past it the
+/// child is killed and reaped, and the run is an error.
 fn run_within(program: &str, args: &[&str], limit: Duration) -> Result<String, String> {
     let mut child = Command::new(program)
         .args(args)
@@ -91,10 +86,15 @@ fn run_within(program: &str, args: &[&str], limit: Duration) -> Result<String, S
             .map(|p| Box::new(p) as Box<dyn Read + Send>),
     );
     let deadline = Instant::now() + limit;
+    // Short at first: most calls are done in a few milliseconds.
+    let mut nap = Duration::from_millis(1);
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(nap);
+                nap = (nap * 2).min(Duration::from_millis(10));
+            }
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -117,6 +117,11 @@ fn run_within(program: &str, args: &[&str], limit: Duration) -> Result<String, S
     outcome(program, status, &out, &err)
 }
 
+/// `amixer` with `args`, within [`AMIXER_LIMIT`].
+fn amixer(args: &[&str]) -> Result<String, String> {
+    run_within("amixer", args, AMIXER_LIMIT)
+}
+
 impl Alsa for System {
     fn usb_cards(&mut self) -> Vec<(u32, String)> {
         let Ok(dir) = std::fs::read_dir("/proc/asound") else {
@@ -132,19 +137,15 @@ impl Alsa for System {
     }
 
     fn contents(&mut self, card: u32) -> Result<String, String> {
-        run("amixer", &["-c", &card.to_string(), "contents"])
+        amixer(&["-c", &card.to_string(), "contents"])
     }
 
     fn cget(&mut self, card: u32, id: &str) -> Result<String, String> {
-        run("amixer", &["-c", &card.to_string(), "cget", id])
+        amixer(&["-c", &card.to_string(), "cget", id])
     }
 
     fn cset(&mut self, card: u32, id: &str, value: &str) -> Result<(), String> {
-        run(
-            "amixer",
-            &["-q", "-c", &card.to_string(), "cset", id, value],
-        )
-        .map(|_| ())
+        amixer(&["-q", "-c", &card.to_string(), "cset", id, value]).map(|_| ())
     }
 }
 

@@ -110,7 +110,7 @@ to open it. The workflow also builds update assets; see [the release contract](d
 **Linux**: the AppImage (`tools/release-appimage.sh` builds it) is one file: make it executable and start it.
 On its first start it adds mdmix to your launcher (`~/.local/share/applications/g6-gui.desktop` and its icon, running
 the AppImage where it is; moved or updated, it writes it again); `mdmix-<version>-linux-x86_64.AppImage
---remove-launcher` takes it away. `ln -s` the AppImage to a file named `g6` on your PATH for the command line (or start
+--remove-launcher` takes it away (turn off "Start at sign-in" in Settings before deleting the AppImage). `ln -s` the AppImage to a file named `g6` on your PATH for the command line (or start
 it with `--cli` first). Both ways load the GUI binary first and need its libraries, including fontconfig and X11.
 Use the tarball's `g6` on headless systems without those libraries. Your user needs a udev rule to open the G6,
 once: the AppImage can't install it, so follow

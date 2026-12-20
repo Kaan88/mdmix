@@ -127,7 +127,11 @@ impl App {
             return;
         }
         self.finish_update_gestures();
+        let nudging = self.nudging.clone();
+        let held_over = std::mem::take(&mut self.held_over);
         self.focus_lost();
+        self.held_over = held_over;
+        self.key_held_over(nudging);
         self.close_picker(false);
         self.fx.menu = None;
         self.dialog = None;
@@ -227,8 +231,7 @@ impl App {
             Event::Installed(Ok(())) => {
                 if let Ok(installation) = &self.installation {
                     self.restart = Some((installation.target(), self.hidden || self.start_hidden));
-                    self.tear_down();
-                    event_loop.exit();
+                    self.quit(event_loop);
                 }
             }
         }
@@ -266,18 +269,16 @@ impl App {
 
     fn resume_update_worker(&mut self) {
         if let Some(proxy) = self.jobs.clone() {
-            let worker = Worker::start(self.update_peak.clone(), move |r| {
-                let _ = proxy.send_event(UserEvent::Read(Box::new(r)));
-            });
-            self.resume_with(worker);
+            let peak = self.update_peak.clone();
+            self.resume_with(|| launch_device_worker(peak, proxy));
         }
         self.redraw();
     }
 
-    pub(super) fn resume_with(&mut self, worker: Worker) {
+    pub(super) fn resume_with(&mut self, spawn: impl FnOnce() -> Worker) {
         self.model.effect = None;
         self.resume = self.prefs.effect;
-        self.worker = worker;
+        self.worker = start_device_worker(&self.prefs, spawn);
         self.ask_read(false);
     }
 }

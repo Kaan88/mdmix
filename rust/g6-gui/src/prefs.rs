@@ -103,6 +103,8 @@ pub struct Prefs {
     pub start_minimized: bool,
     pub check_updates: bool,
     pub update_checked: u64,
+    /// Playback is muted while the window switches the output (`crate::quiet`).
+    pub mute_switch: bool,
     /// The lighting effect that was running (kind and period in seconds), started again when the app opens and
     /// finds the G6. A static colour or Off clears it; closing the window or unplugging the G6 does not.
     pub effect: Option<SavedEffect>,
@@ -125,6 +127,7 @@ impl Default for Prefs {
             start_minimized: true,
             check_updates: true,
             update_checked: 0,
+            mute_switch: true,
             effect: None,
         }
     }
@@ -173,6 +176,7 @@ impl Prefs {
                 "start_minimized" => p.start_minimized = v != "false",
                 "check_updates" => p.check_updates = v != "false",
                 "update_checked" => p.update_checked = v.parse().unwrap_or(0),
+                "mute_switch" => p.mute_switch = v != "false",
                 "effect" => effect = Effect::from_name(v).ok(),
                 "effect_period" => period = v.parse::<f64>().ok(),
                 "effect_colour" => colour = Some(parse_hex(v)),
@@ -238,6 +242,9 @@ impl Prefs {
         }
         if self.update_checked != 0 {
             w.line("update_checked", &self.update_checked.to_string());
+        }
+        if !self.mute_switch {
+            w.line("mute_switch", "false");
         }
         if let Some(e) = self.effect {
             w.line("effect", e.effect.name());
@@ -384,6 +391,7 @@ backdrop=off
             start_minimized: false,
             check_updates: false,
             update_checked: 123,
+            mute_switch: false,
             effect: Some(SavedEffect {
                 effect: Effect::Pulsate,
                 period: 1.5,
@@ -392,6 +400,15 @@ backdrop=off
             }),
         };
         assert_eq!(Prefs::parse(&p.to_text()), p);
+    }
+
+    /// A file from before the option, or one it can't be read from, mutes while switching: that is the default.
+    #[test]
+    fn muting_while_switching_is_on_unless_turned_off() {
+        let got = |line: &str| Prefs::parse(&format!("[g6-gui]\n{line}\n")).mute_switch;
+        assert!(got("") && got("mute_switch=true") && got("mute_switch=maybe"));
+        assert!(!got("mute_switch=false"));
+        assert!(!Prefs::default().to_text().contains("mute_switch"));
     }
 
     #[test]

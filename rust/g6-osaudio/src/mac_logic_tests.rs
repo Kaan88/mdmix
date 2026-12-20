@@ -746,3 +746,17 @@ fn macos_names_and_formats() {
         None
     );
 }
+
+#[test]
+fn the_playback_mute_is_read_with_the_name_a_write_takes() {
+    let mut f = Fake::new();
+    assert_eq!(playback_mute(&mut f, None), Ok(("Speakers".into(), false)));
+    set_endpoint_mute(&mut f, Flow::Playback, Some("Speakers"), true).unwrap();
+    assert_eq!(
+        playback_mute(&mut f, Some("Speakers")),
+        Ok(("Speakers".into(), true))
+    );
+    assert!(playback_mute(&mut f, Some("Headphones")).is_err());
+    f.devices.clear();
+    assert!(playback_mute(&mut f, None).is_err());
+}

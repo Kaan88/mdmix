@@ -46,9 +46,11 @@ mod os;
 mod pages;
 mod pick;
 mod prefs;
+mod quiet;
 mod sample;
 mod shot;
 mod update;
+mod watch;
 mod worker;
 
 use std::path::Path;

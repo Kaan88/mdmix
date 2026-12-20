@@ -16,14 +16,18 @@ On Update, mdmix downloads and verifies the files in memory while the window, de
 keep working. The banner and Settings both show when a download is in progress. Quitting during
 the download leaves the installed files untouched. After verification,
 mdmix ends active gestures, flushes pending values and waits up to 25 seconds for the worker to
-finish accepted writes and restore the lighting colour. Quit is available during that wait.
+finish accepted writes, undo any playback mute owed after an output switch, and restore the
+lighting colour. Quit is available during that wait.
 On timeout, mdmix cancels the update, keeps the window usable and waits for the existing worker
 to exit before bringing back the device controls. Only the guarded swap blocks ordinary Quit.
 On a swap failure, mdmix starts the worker again and reads the device. On success, mdmix saves the current
 page, window geometry and effect preferences, drops the old single-instance guard, and
-starts the updated executable, bundle or AppImage at the same installed path. A hidden
+starts the updated executable, bundle or AppImage at the same installed path. The update restart
+replaces any pending ordinary restart and waits for the old instance lock, including from the tray. A hidden
 window restarts hidden when the tray is available. The normal device read resumes the
-saved lighting effect, subject to the device's light setting. Existing sign-in entries
+saved lighting effect, subject to the device's light setting. Both normal startup and recovery
+after a failed update load the saved Mute while switching output preference and check
+muted-for-switch.txt for an unmute still owed. Existing sign-in entries
 keep using the installed path.
 
 ## Release assets

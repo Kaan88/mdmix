@@ -8,7 +8,8 @@
 ; It is written to HKCU even in an all-users (admin) install, on purpose: the app's setting can only change HKCU,
 ; and an HKLM value would start mdmix for every user with no way to turn it off from the app. In admin mode it is
 ; therefore the installing admin's account that gets it. Setup and the uninstaller remove the value only while it
-; points at this install's g6-gui.exe (RunValueIsOurs), so a value for another copy is left alone.
+; points at this install's g6-gui.exe (RunValueIsOurs), or the one it was upgraded from, so a value for another copy
+; is left alone.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -124,6 +125,8 @@ Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait pos
 
 [Code]
 const RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+// Where Task Manager's Startup apps keeps that the user turned a Run value off (its first byte is odd).
+const ApprovedKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
 
 // True if the HKCU Run value "mdmix G6" starts Exe (the path in quotes, compared case-insensitively).
 function RunValueIsOurs(const Exe: String): Boolean;
@@ -144,12 +147,33 @@ begin
   Result := CompareText(V, Exe) = 0;
 end;
 
-// Deletes the Run value, set by Setup or by the app's own setting, if it starts this install's exe.
-procedure RemoveOurRunValue;
+// True if the user turned the Run value off in Task Manager.
+function RunValueTurnedOff: Boolean;
+var Data: AnsiString;
 begin
-  if RunValueIsOurs(ExpandConstant('{app}\{#AppExe}')) then
+  Result := RegQueryBinaryValue(HKEY_CURRENT_USER, ApprovedKey, '{#RunValue}', Data);
+  if Result then Result := Length(Data) > 0;
+  if Result then Result := Ord(Data[1]) mod 2 = 1;
+end;
+
+// Forgets what Task Manager kept about the Run value, while that value starts the exe in Dir.
+procedure ForgetApprovalOf(const Dir: String);
+begin
+  if RunValueIsOurs(AddBackslash(Dir) + '{#AppExe}') then
+    if RegValueExists(HKEY_CURRENT_USER, ApprovedKey, '{#RunValue}') then
+      if not RegDeleteValue(HKEY_CURRENT_USER, ApprovedKey, '{#RunValue}') then
+        Log('Could not delete the StartupApproved value {#RunValue}');
+end;
+
+// Deletes the Run value, set by Setup or by the app's own setting, if it starts the exe in Dir, and Task Manager's
+// note about it.
+procedure RemoveRunValueOf(const Dir: String);
+begin
+  if RunValueIsOurs(AddBackslash(Dir) + '{#AppExe}') then begin
+    ForgetApprovalOf(Dir);
     if not RegDeleteValue(HKEY_CURRENT_USER, RunKey, '{#RunValue}') then
       Log('Could not delete the Run value {#RunValue}');
+  end;
 end;
 
 // A running tray app holds g6-gui.exe open: ask the user to quit it first. Silent: abort and log.
@@ -169,12 +193,46 @@ begin
   end;
 end;
 
-// Upgrade: if the app's own setting (or an earlier Setup) has mdmix starting with Windows, keep the task ticked.
-procedure InitializeWizard;
+// True if the command line has /Name=... (also with nothing after the =).
+function ParamGiven(const Name: String): Boolean;
 begin
-  if WizardForm.PrevAppDir <> '' then
-    if RunValueIsOurs(AddBackslash(WizardForm.PrevAppDir) + '{#AppExe}') then
-      WizardSelectTasks('autostart');
+  Result := ExpandConstant('{param:' + Name + '|*none*}') <> '*none*';
+end;
+
+// True if /MERGETASKS names the task Name, to tick it ("name", "*name") or to untick it ("!name").
+function MergeTaskGiven(const Name: String): Boolean;
+var List, Part: String; P: Integer;
+begin
+  Result := False;
+  List := ExpandConstant('{param:MERGETASKS|}') + ',';
+  while (List <> '') and not Result do begin
+    P := Pos(',', List);
+    Part := Trim(Copy(List, 1, P - 1));
+    Delete(List, 1, P);
+    if (Copy(Part, 1, 1) = '!') or (Copy(Part, 1, 1) = '*') then Delete(Part, 1, 1);
+    Result := CompareText(Trim(Part), Name) = 0;
+  end;
+end;
+
+// Upgrade: the start task says what is so now: ticked if mdmix starts with Windows, by its own setting or an earlier
+// Setup; else unticked, whether the user turned it off in mdmix (the Run value is gone, or another copy's) or in
+// Task Manager. Otherwise the tick Setup remembers from the last time (UsePreviousTasks) would turn it on again.
+// A task list on the command line (/TASKS), or in a file it names, stays as it is. /MERGETASKS only changes the tasks it
+// names, so it counts when this one is among them. A first install isn't touched.
+// Done once, as the tasks page comes up (in a silent setup too): before that, in InitializeWizard, the list is still
+// empty and WizardSelectTasks does nothing.
+var StartTaskSet: Boolean;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID <> wpSelectTasks) or StartTaskSet then exit;
+  StartTaskSet := True;
+  if WizardForm.PrevAppDir = '' then exit;
+  if ParamGiven('TASKS') or MergeTaskGiven('autostart') or ParamGiven('LOADINF') then exit;
+  if RunValueIsOurs(AddBackslash(WizardForm.PrevAppDir) + '{#AppExe}') and not RunValueTurnedOff then
+    WizardSelectTasks('autostart')
+  else
+    WizardSelectTasks('!autostart');
 end;
 
 // PATH: the user's PATH (HKCU\Environment) in a per-user install, the machine PATH in an all-users one.
@@ -328,7 +386,13 @@ begin
       DropOldPath(ExpandConstant('{app}'));
       SetPathRecord('');
     end else UpdatePath(ExpandConstant('{app}'));
-    if not WizardIsTaskSelected('autostart') then RemoveOurRunValue;
+    // Ticked, the Run value is written already; a "turned off" from before must not outlive that choice.
+    if WizardIsTaskSelected('autostart') then ForgetApprovalOf(ExpandConstant('{app}'))
+    else begin
+      RemoveRunValueOf(ExpandConstant('{app}'));
+      // An upgrade into another folder: the old folder's value goes too, while it is that one's.
+      if WizardForm.PrevAppDir <> '' then RemoveRunValueOf(WizardForm.PrevAppDir);
+    end;
   end;
 end;
 
@@ -338,7 +402,7 @@ begin
   if CurUninstallStep = usUninstall then begin
     if PathIsOurs(ExpandConstant('{app}'), PrevHadPathTask) then RemoveFromPath(ExpandConstant('{app}'));
     DropPathRecord;
-    RemoveOurRunValue;
+    RemoveRunValueOf(ExpandConstant('{app}'));
   end;
   if CurUninstallStep = usPostUninstall then begin
     // Settings, status cache and log. Kept unless the user says otherwise (silent uninstall keeps them).

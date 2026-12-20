@@ -6,6 +6,9 @@
 //! `~/.config/autostart/mdmix-g6-gui.desktop`. macOS had none before.
 
 use mdshared_app::autostart::{self, Command, Identity};
+#[cfg(any(target_os = "macos", test))]
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::Duration;
 
 pub use mdshared_app::autostart::State;
 
@@ -30,10 +33,26 @@ fn command(exe: std::path::PathBuf) -> Command {
     Command::new(exe).arg("--tray")
 }
 
-/// What the entry is now, for this program. It reads the registry or a file, and on macOS, when there is an entry,
-/// asks `launchctl` (for at most 3 s), so it is read when the settings dialog opens and kept in the model
-/// (`Model::autostart`). The tests read nothing of this machine's.
-pub fn state() -> State {
+/// What the window learns of the entry: what a change came to, if one was asked for, and what there is now.
+#[derive(Debug)]
+pub struct Answer {
+    pub set: Option<(bool, Result<(), String>)>,
+    pub state: State,
+}
+
+/// Changes the entry if `set` says so, then reads it. On macOS each step can take `launchctl` up to 3 s, so the window
+/// asks on a thread there (`App::ask_autostart`). The tests touch nothing of this machine's: what is set is there.
+pub fn ask(set: Option<bool>) -> Answer {
+    let set = set.map(|on| (on, self::set(on)));
+    let state = match &set {
+        Some((true, Ok(()))) if cfg!(test) => State::Ours,
+        _ => state(),
+    };
+    Answer { set, state }
+}
+
+/// What the entry is now, for this program: the registry's value, a file, and on macOS `launchctl`'s word on it.
+fn state() -> State {
     if cfg!(test) {
         return State::Off;
     }
@@ -42,9 +61,8 @@ pub fn state() -> State {
     })
 }
 
-/// Adds or removes the entry. Turning it on also takes back a "turned off" in Task Manager or Login Items. The tests
-/// write nothing.
-pub fn set(on: bool) -> Result<(), String> {
+/// Adds or removes the entry. Turning it on also takes back a "turned off" in Task Manager or Login Items.
+fn set(on: bool) -> Result<(), String> {
     if cfg!(test) {
         return Ok(());
     }
@@ -67,9 +85,74 @@ pub fn set(on: bool) -> Result<(), String> {
     })
 }
 
+/// How long quitting waits for what was asked of [`Asks`]: as long as `launchctl` may take once. A change writes or
+/// removes the entry's file before it asks `launchctl`.
+pub const QUIT_WAIT: Duration = Duration::from_secs(3);
+
+/// macOS: the thread that asks for the entry, one for all of it, so two clicks reach the system in their order.
+#[cfg(any(target_os = "macos", test))]
+pub struct Asks {
+    asks: Sender<(u64, Option<bool>)>,
+    /// Hung up when the thread leaves.
+    left: Receiver<()>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Asks {
+    /// `take` is called on the thread with what each [`Asks::ask`] was given.
+    pub fn start(mut take: impl FnMut(u64, Option<bool>) + Send + 'static) -> Asks {
+        let (asks, rx) = mpsc::channel::<(u64, Option<bool>)>();
+        let (here, left) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let _here = here;
+            for (click, set) in rx {
+                take(click, set);
+            }
+        });
+        Asks { asks, left }
+    }
+
+    pub fn ask(&self, click: u64, set: Option<bool>) {
+        let _ = self.asks.send((click, set));
+    }
+
+    /// Asks no more, and waits `most` for what was asked already to be done. False when it took longer.
+    pub fn finish(self, most: Duration) -> bool {
+        drop(self.asks);
+        self.left.recv_timeout(most) != Err(RecvTimeoutError::Timeout)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finishing waits for all that was asked, in order, and not for ever.
+    #[test]
+    fn the_asking_thread_finishes_what_was_asked() {
+        let (tx, taken) = mpsc::channel();
+        let asks = Asks::start(move |click, set| {
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = tx.send((click, set));
+        });
+        for (click, set) in [(0, None), (1, Some(true)), (2, Some(false))] {
+            asks.ask(click, set);
+        }
+        assert!(asks.finish(Duration::from_secs(60)));
+        assert_eq!(
+            taken.try_iter().collect::<Vec<_>>(),
+            [(0, None), (1, Some(true)), (2, Some(false))]
+        );
+        // One that never answers, as long as `never` is there.
+        let (never, stuck) = mpsc::channel::<()>();
+        let asks = Asks::start(move |_, _| {
+            let _ = stuck.recv();
+        });
+        asks.ask(1, Some(true));
+        assert!(!asks.finish(Duration::from_millis(50)));
+        drop(never);
+    }
+
     use mdshared_app::autostart::{Plan, Target, classify, plan};
     use std::path::{Path, PathBuf};
 
@@ -146,6 +229,41 @@ mod tests {
                 assert_eq!(read(&text, exe), State::Disabled, "{off}");
             }
         }
+    }
+
+    /// A path an entry can't hold is refused, not written in part: a line break anywhere, a double quote on Windows
+    /// (Linux escapes one).
+    #[test]
+    fn a_path_an_entry_cannot_hold_is_refused() {
+        let xdg = || Target::XdgAutostart("/c/autostart".into());
+        let agents = || Target::LaunchAgents("/h/Library/LaunchAgents".into());
+        let refused = |target: Target, exe: &str| {
+            plan(&target, &identity(false), Some(&command(exe.into()))).is_err()
+        };
+        for exe in ["/a/two\nlines/g6-gui", "/a/cr\r/g6-gui"] {
+            assert!(refused(xdg(), exe) && refused(agents(), exe), "{exe:?}");
+        }
+        for exe in [
+            "C:\\a\nb\\g6-gui.exe",
+            "C:\\a\rb\\g6-gui.exe",
+            "C:\\a\"b\\g6-gui.exe",
+        ] {
+            assert!(refused(Target::RunValue, exe), "{exe:?}");
+        }
+        assert!(!refused(xdg(), "/a/my \"apps\"/g6-gui"));
+    }
+
+    /// Linux and macOS compare the path as it is: one that differs in case is another copy.
+    #[test]
+    fn another_case_is_another_program_off_windows() {
+        let target = Target::XdgAutostart("/c/autostart".into());
+        let entry = "[Desktop Entry]\nExec=\"/opt/mdmix/g6-gui\" --tray\n";
+        let read = |exe: &str| classify(&target, Some(entry), false, Path::new(exe));
+        assert_eq!(read("/opt/mdmix/g6-gui"), State::Ours);
+        assert_eq!(
+            read("/opt/MDMIX/g6-gui"),
+            State::Other("/opt/mdmix/g6-gui".into())
+        );
     }
 
     /// Every system's own entry reads back as this program's, and says `--tray`.

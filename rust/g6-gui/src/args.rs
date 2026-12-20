@@ -28,9 +28,12 @@ USAGE
         --update <available|download|downloading|preparing|installing|error> sample update banner
         --menu <setting>             that dropdown open on the page that has it: smart-volume-mode, sbx-profile,
                                      eq-preset, dac-filter, mic-eq-preset, voice-morph-voice, playback-quality,
-                                     recording-quality-<0-3> (the last two with their --gear)
+                                     recording-quality-<0-3> (the last two with their --gear); frosted with a
+                                     backdrop, as in the window
+        --row <n>                    that list's n-th choice highlighted as the arrow keys do it
         --gear <0-5>                 the Windows settings of that endpoint open (0 playback, then Line In,
                                      External Mic, SPDIF In, What U Hear, Mic)
+        --focus <n>                  the keyboard's ring where Tab pressed n times takes it
         --out <file.png>             default: target/g6-gui-shots/<name>.png
         --size <WxH>                 logical px (default 1180x780)
         --scale <n>                  device pixels per logical px (default 1)
@@ -82,6 +85,10 @@ pub struct ShotArgs {
     /// The dropdown whose choices are open, by its name (`dropdown`).
     pub menu: Option<String>,
     pub update: Option<String>,
+    /// The choice of that list the arrow keys are on, from 1.
+    pub row: Option<usize>,
+    /// The keyboard's ring, on the control that Tab pressed this many times reaches.
+    pub focus: Option<usize>,
 }
 
 impl ShotArgs {
@@ -100,6 +107,8 @@ impl ShotArgs {
             gear: None,
             menu: None,
             update: None,
+            row: None,
+            focus: None,
         }
     }
 
@@ -140,6 +149,12 @@ impl ShotArgs {
         if let Some(state) = &self.update {
             s += &format!("update-{state}-");
         }
+        if let Some(n) = self.row {
+            s += &format!("row{n}-");
+        }
+        if let Some(n) = self.focus {
+            s += &format!("focus{n}-");
+        }
         s += self.page.key();
         s += if self.dark { "-dark" } else { "-light" };
         if self.size != (1180, 780) {
@@ -148,6 +163,10 @@ impl ShotArgs {
         s + ".png"
     }
 }
+
+/// macOS: given to the copy that a start beside an older version may open (`app::reopen_bundle`), so that one doesn't
+/// open another. Not in the help: nobody types it.
+pub const NO_REOPEN: &str = "--no-reopen";
 
 /// Every dropdown of the window by the name `--menu` takes.
 pub fn dropdown(name: &str) -> Option<Setting> {
@@ -197,6 +216,8 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             "--remove-launcher" => return Ok(Mode::RemoveLauncher),
             "--tray" => tray = true,
             mdshared_app::relaunch::FLAG => {}
+            // Read by `app::claim_single_instance`; a start with it is an ordinary one otherwise.
+            NO_REOPEN => {}
             "--page" => {
                 let v = value(&mut it, a)?;
                 page = Some(Page::from_key(&v).ok_or_else(|| format!("unknown page {v:?}"))?);
@@ -224,7 +245,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             }
             "--shots" => shots = Some(PathBuf::from(value(&mut it, a)?)),
             "--backdrop" | "--sample" | "--dialog" | "--out" | "--size" | "--scale" | "--gear"
-            | "--menu" | "--update" => {
+            | "--menu" | "--row" | "--focus" | "--update" => {
                 let v = value(&mut it, a)?;
                 let s = shot
                     .as_mut()
@@ -277,6 +298,22 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                         }
                         s.update = Some(v);
                     }
+                    "--row" => {
+                        s.row = Some(
+                            v.parse::<usize>()
+                                .ok()
+                                .filter(|n| *n > 0)
+                                .ok_or_else(|| format!("--row is 1 or more, not {v:?}"))?,
+                        )
+                    }
+                    "--focus" => {
+                        s.focus = Some(
+                            v.parse::<usize>()
+                                .ok()
+                                .filter(|n| (1..=999).contains(n))
+                                .ok_or_else(|| format!("--focus is 1 to 999, not {v:?}"))?,
+                        )
+                    }
                     "--size" => s.size = parse_size(&v)?,
                     _ => {
                         s.scale = v
@@ -290,8 +327,27 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
+    if shot
+        .as_ref()
+        .is_some_and(|s| s.menu.is_some() && (s.dialog.is_some() || s.picker))
+    {
+        return Err(
+            "--menu doesn't go with --dialog or --picker: only one is open at a time".into(),
+        );
+    }
+    if shot
+        .as_ref()
+        .is_some_and(|s| s.row.is_some() && s.menu.is_none())
+    {
+        return Err("--row is a choice of the list that --menu opens".into());
+    }
     Ok(match (shot, shots) {
         (Some(_), Some(_)) => return Err("--shot and --shots don't go together".into()),
+        (Some(s), None) if s.focus.is_some() && (s.dialog.is_some() || s.picker) => {
+            return Err(
+                "--focus is the page's ring, which is hidden under --dialog and --picker".into(),
+            );
+        }
         (Some(s), None) => Mode::Shot(s),
         (None, Some(d)) => Mode::Shots(d),
         (None, None) => Mode::Run { page, tray },
@@ -351,6 +407,18 @@ mod tests {
         );
     }
 
+    /// A start opened beside an older version is an ordinary one: its window shows.
+    #[test]
+    fn a_reopened_start_is_not_hidden() {
+        assert_eq!(
+            parse(&[NO_REOPEN.to_string()]),
+            Ok(Mode::Run {
+                page: None,
+                tray: false
+            })
+        );
+    }
+
     #[test]
     fn a_shot_takes_its_options() {
         let Ok(Mode::Shot(s)) = parse(&args(
@@ -374,8 +442,15 @@ mod tests {
             "--backdrop mica",
             "--shot sbx dark --size 5x5",
             "--shot sbx dark --scale 9",
+            "--shot sbx dark --focus 0",
+            "--shot sbx dark --focus 2 --dialog device",
+            "--shot lighting dark --picker --focus 2",
             "--shot sbx dark --shots out",
             "--shot sbx dark --menu nope",
+            "--shot eq dark --menu eq-preset --row 0",
+            "--shot eq dark --row 2",
+            "--shot eq dark --menu eq-preset --dialog device",
+            "--shot lighting dark --picker --menu eq-preset",
             "--shot sbx dark --menu recording-quality-4",
             "--wat",
             "--page",

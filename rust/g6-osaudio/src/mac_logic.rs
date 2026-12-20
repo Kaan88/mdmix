@@ -329,14 +329,8 @@ pub(crate) fn set_endpoint_channel_volume(
     ))
 }
 
-/// Sets the mute: the main element's where there is one, else each channel's.
-pub(crate) fn set_endpoint_mute(
-    hal: &mut dyn Hal,
-    flow: Flow,
-    endpoint: Option<&str>,
-    m: bool,
-) -> Result<(), String> {
-    let dev = endpoint_device(hal, flow, endpoint)?;
+/// The elements of the mute: the main one where it has it, else the channels that do.
+fn mute_elements(hal: &mut dyn Hal, dev: DeviceId, flow: Flow) -> Result<Vec<u32>, String> {
     let elements: Vec<u32> = if hal.mute(dev, flow, 0).is_some() {
         vec![0]
     } else {
@@ -350,6 +344,37 @@ pub(crate) fn set_endpoint_mute(
             flow_text(flow)
         ));
     }
+    Ok(elements)
+}
+
+/// The playback side's name and whether it is muted.
+pub(crate) fn playback_mute(
+    hal: &mut dyn Hal,
+    endpoint: Option<&str>,
+) -> Result<(String, bool), String> {
+    let flow = Flow::Playback;
+    let dev = endpoint_device(hal, flow, endpoint)?;
+    let mutes: Vec<Option<bool>> = mute_elements(hal, dev, flow)?
+        .into_iter()
+        .map(|el| hal.mute(dev, flow, el))
+        .collect();
+    match mutes.first() {
+        Some(Some(m)) if mutes.iter().all(|x| x == &Some(*m)) => {
+            Ok((PLAYBACK_NAME.to_string(), *m))
+        }
+        _ => Err("macOS gives the G6's channels no one mute.".into()),
+    }
+}
+
+/// Sets the mute: the main element's where there is one, else each channel's.
+pub(crate) fn set_endpoint_mute(
+    hal: &mut dyn Hal,
+    flow: Flow,
+    endpoint: Option<&str>,
+    m: bool,
+) -> Result<(), String> {
+    let dev = endpoint_device(hal, flow, endpoint)?;
+    let elements = mute_elements(hal, dev, flow)?;
     let mut wrote = Ok(());
     for &el in &elements {
         if let Err(e) = hal.set_mute(dev, flow, el, m) {

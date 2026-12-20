@@ -131,10 +131,12 @@ Each of these is a reinvention too, and each needs the window on a desktop to ch
   window", which is this app. The feature should add no crate (softbuffer is already a dependency here; not
   built to check). It is the largest remaining piece.
 - **The tray icon** (`g6-osaudio/src/win_desktop.rs`, `Shell_NotifyIconW` by hand) against `mdshared_ui::tray`.
-  Blocked on the hand-over gap above; with it, `g6-osaudio` loses its tray and keeps only the autostart entry,
-  which the toolkit has no call for.
+  Blocked on the hand-over gap above; with it, `g6-osaudio` loses its tray. (Start at sign-in is the toolkit's `autostart` since
+  pin `1641f1e`.)
 - **Focus** (`kit::Focus`, `Hits::focus_order`, `app/keyboard.rs`) against `mdshared_ui::focus::Focus`: Tab order
-  declared each frame, rings on keyboard use only, scopes for the dialog and the menu.
+  declared each frame, rings on keyboard use only, scopes for the dialog and the menu. Not taken up with the keyboard
+  access of `f/keyboard-access` (`doc/gui-plan.md`): it gives a gone widget's focus to its neighbour, which here could
+  write to the G6 on the next Enter, and it has no way to give a control its focus back once it is live again.
 - **The page's scrolling** (`frame.rs`, `App::scroll_by`) against `scrollarea::ScrollArea`: clip, wheel, keys and
   bringing the focused control into view in one model.
 - **The window's saved place** (`prefs.rs`, `place_on`) against `window_state`. It changes two keys of the

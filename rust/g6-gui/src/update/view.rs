@@ -4,11 +4,11 @@ use mdshared_ui::settings::Row;
 use mdshared_ui::settings::pages::{Item, Page};
 
 use super::{Action, Phase, State, VERSION};
-use crate::kit::{Env, Focus, Hit, Job};
+use crate::kit::{Env, Hit, Job};
 
 pub const CHECK_UPDATES: u32 = 31;
 pub const CHECK_NOW: u32 = 32;
-const VERSION_ROW: u32 = 33;
+pub(crate) const VERSION_ROW: u32 = 33;
 pub const INSTALL: u32 = 34;
 
 pub fn settings(enabled: bool, last: &str) -> Page {
@@ -19,12 +19,7 @@ pub fn settings_with_update(enabled: bool, last: &str, action: Option<(&str, &st
     Page::new(
         "Updates",
         vec![
-            Item::new(Row::text(
-                VERSION_ROW,
-                "Version",
-                format!("mdmix {VERSION}"),
-            ))
-            .disabled(""),
+            crate::dialog::fact(VERSION_ROW, format!("mdmix {VERSION}")),
             Item::new(Row::toggle(CHECK_UPDATES, "Check automatically", enabled)),
             Item::new(Row::action(CHECK_NOW, last, "Check now")),
         ]
@@ -131,10 +126,10 @@ pub fn draw(p: &mut Painter, env: &mut Env, bar: &InfoBar, width: f32, top: f32)
         if env.pressed == Some(hit) {
             look.pressed = button;
         }
-        if env.focus == Some(Focus::Run(job)) {
+        if env.focused(hit) {
             look.focused = button;
         }
-        env.hits.add_focusable(hit, r);
+        env.hits.add(hit, r);
     }
     infobar::draw_infobar_with(p, &env.pal, rect, bar, look);
     rect.bottom() + 4.0
