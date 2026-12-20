@@ -7,14 +7,26 @@
 //! A G6 left muted is the worst that can happen here, so the unmute is owed from before the mute is written and is
 //! made on every way out: a switch that failed or was never confirmed, the window closing, a panic ([`Quiet::end`]).
 //! One that fails is tried again and then said, and the worker keeps trying (a G6 unplugged half way is unmuted when it
-//! is back). Playback that was muted before, or whose mute can't be read, is left alone.
+//! is back). The debt is on disk too ([`mark`]), from before the mute until the unmute was made: a program killed in
+//! between, a logoff or a power cut leaves the file, and the next start unmutes ([`Quiet::load`]) whenever the G6 is
+//! there. Where the file can't be written, nothing is muted. Playback that was muted before, or whose mute can't be
+//! read, is left alone.
 
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use g6_proto::model::Output;
 
+use crate::prefs::Prefs;
 use crate::worker::{Device, PRESENCE_EVERY, pause};
+
+/// How long after the mute the switch goes out: what the system has already handed the G6 to play is played by then.
+/// Not measured on the hardware.
+#[cfg(not(test))]
+const MUTE_LEAD: Duration = Duration::from_millis(30);
+#[cfg(test)]
+const MUTE_LEAD: Duration = Duration::from_millis(2);
 
 /// How long the G6 is waited for to report the new output, before playback is unmuted all the same. One query that is
 /// never answered takes 500 ms of it.
@@ -57,15 +69,34 @@ pub struct Quiet {
     yielded: bool,
     /// The unmute failed and that was said.
     told: bool,
+    /// The debt is an earlier run's, from the file.
+    inherited: bool,
     /// When it is tried again.
     retry: Option<Instant>,
 }
 
 impl Quiet {
+    /// At the start: the unmute an earlier run still owed, whether switches are muted now or not.
+    pub fn load(dev: &mut dyn Device) -> Quiet {
+        let hold = dev.marked_mute();
+        Quiet {
+            inherited: hold.is_some(),
+            retry: hold.is_some().then(Instant::now),
+            hold,
+            ..Quiet::default()
+        }
+    }
+
+    /// Nothing is owed any more.
+    fn clear(&mut self, dev: &mut dyn Device) {
+        *self = Quiet::default();
+        dev.unmark_mute();
+    }
+
     /// Before the switch goes out: mutes playback if it isn't muted. A mute that fails doesn't stop the switch.
     pub fn begin(&mut self, dev: &mut dyn Device) {
         // Still muted from a switch before this one: its unmute is owed already.
-        if self.hold.is_some() || !dev.mutes_switches() || dev.leaving() {
+        if self.hold.is_some() || !dev.mutes_switches() {
             return;
         }
         let name = match dev.playback_mute(None) {
@@ -78,15 +109,28 @@ impl Quiet {
                 return;
             }
         };
-        // Owed before it is written: a mute that says it failed may have been made all the same.
+        if let Err(e) = dev.mark_mute(&name) {
+            crate::log::append(&format!(
+                "playback was not muted for the output switch: it could not be noted on disk: {e}"
+            ));
+            return;
+        }
+        // Owed before it is written, whatever comes of writing it.
         *self = Quiet {
             hold: Some(name.clone()),
             ..Quiet::default()
         };
-        if let Err(e) = dev.set_playback_mute(&name, true) {
-            crate::log::append(&format!(
-                "playback was not muted for the output switch: {e}"
-            ));
+        match dev.set_playback_mute(&name, true) {
+            Ok(()) => pause(dev, MUTE_LEAD),
+            Err(e) => {
+                crate::log::append(&format!(
+                    "playback was not muted for the output switch: {e}"
+                ));
+                // One that says it failed may have been made all the same: owed unless it reads unmuted.
+                if matches!(dev.playback_mute(Some(&name)), Ok((_, false))) {
+                    self.clear(dev);
+                }
+            }
         }
     }
 
@@ -113,23 +157,28 @@ impl Quiet {
     /// having failed.
     pub fn release(&mut self, dev: &mut dyn Device, asked: Option<bool>) -> Option<String> {
         let name = self.hold.clone()?;
-        match asked {
-            Some(true) => self.yielded = true,
-            Some(false) => self.yielded = false,
-            None => {}
-        }
+        self.last_asked(asked);
         if self.yielded {
             return None;
         }
-        let tries = if self.told { 1 } else { UNMUTE_TRIES };
-        match unmute(dev, &name, tries) {
+        // An old debt: the endpoint may have been unmuted since, by the person or by coming back.
+        let old = self.told || self.inherited;
+        if old && matches!(dev.playback_mute(Some(&name)), Ok((_, false))) {
+            let told = self.told;
+            self.clear(dev);
+            return told.then(|| UNMUTED.to_string());
+        }
+        match unmute(dev, &name, if old { 1 } else { UNMUTE_TRIES }) {
             Ok(()) => {
-                let told = self.told;
-                *self = Quiet::default();
-                told.then(|| UNMUTED.to_string())
+                self.clear(dev);
+                old.then(|| UNMUTED.to_string())
             }
             Err(why) => {
                 self.retry = Some(Instant::now() + PRESENCE_EVERY);
+                // An earlier run's endpoint that isn't there is no news: the G6 isn't plugged in yet.
+                if self.inherited && dev.playback_mute(Some(&name)).is_err() {
+                    return None;
+                }
                 if std::mem::replace(&mut self.told, true) {
                     return None;
                 }
@@ -144,14 +193,34 @@ impl Quiet {
         }
     }
 
-    /// The person's own playback mute (or unmute) was written: the mute is theirs now, whatever it is. One that failed
-    /// leaves ours, which is then undone; not one refused because the window is closing.
-    pub fn person(&mut self, written: bool, leaving: bool) {
-        if written {
-            *self = Quiet::default();
-        } else if !leaving {
+    /// The playback mute the person asked for last and that isn't written: a mute is left to them, an unmute is ours to
+    /// make. `None` asks for nothing new.
+    pub fn last_asked(&mut self, asked: Option<bool>) {
+        self.yielded = asked.unwrap_or(self.yielded);
+    }
+
+    /// Whether an unmute is owed.
+    pub fn holds(&self) -> bool {
+        self.hold.is_some()
+    }
+
+    /// The person's own playback mute (`muted`) was written, to the endpoint `at` (`None`: not known). The held
+    /// endpoint's mute is theirs from now on; one written to another endpoint leaves ours to be undone.
+    pub fn person(&mut self, dev: &mut dyn Device, muted: bool, at: Option<&str>) {
+        let Some(held) = self.hold.as_deref() else {
+            return;
+        };
+        if at.map_or(muted, |at| at == held) {
+            self.clear(dev);
+        } else {
             self.yielded = false;
         }
+    }
+
+    /// The endpoint muted on our account while the person's own mute waits to be written: the window must not show it
+    /// as muted yet.
+    pub fn disguised(&self) -> Option<&str> {
+        self.hold.as_deref().filter(|_| self.yielded)
     }
 
     /// When an unmute that failed is due again.
@@ -159,14 +228,23 @@ impl Quiet {
         self.retry.filter(|_| self.hold.is_some())
     }
 
-    /// The worker ends, however it does: what is still owed is unmuted, unless the person asked for the mute.
+    /// The worker ends, however it does: what is still owed is unmuted, unless the person asked for the mute. An unmute
+    /// that fails leaves its file, for the next start.
     pub fn end(&mut self, dev: &mut dyn Device) {
-        if let Some(name) = self.hold.take().filter(|_| !self.yielded)
-            && let Err(why) = unmute(dev, &name, UNMUTE_TRIES)
-        {
-            crate::log::report(&format!(
-                "playback is still muted: it was muted for an output switch and could not be unmuted: {why}"
-            ));
+        let Some(name) = self.hold.take() else {
+            return;
+        };
+        if self.yielded {
+            self.clear(dev);
+            return;
+        }
+        match unmute(dev, &name, UNMUTE_TRIES) {
+            Ok(()) => self.clear(dev),
+            Err(why) => crate::log::report(&format!(
+                "playback is still muted: it was muted for an output switch and could not be unmuted ({}); the next \
+                 start tries again",
+                why.trim_end_matches('.')
+            )),
         }
     }
 }
@@ -187,6 +265,54 @@ fn unmute(dev: &mut dyn Device, name: &str, tries: usize) -> Result<(), String> 
         Ok((_, false)) => Ok(()),
         _ => Err(why),
     }
+}
+
+// ---- the debt on disk ----
+
+/// The file that says playback is muted for an output switch, next to the settings.
+const FILE: &str = "muted-for-switch.txt";
+/// What its one line starts with; the endpoint's name follows.
+const HEAD: &str = "muted ";
+
+/// Where it is; `None` where there is no settings folder (and in tests, so none touches the real one).
+pub fn marker_path() -> Option<PathBuf> {
+    Prefs::path().map(|p| p.with_file_name(FILE))
+}
+
+/// Notes that `endpoint` is about to be muted.
+pub fn mark(path: &Path, endpoint: &str) -> Result<(), String> {
+    g6_device::write_atomic(path, &format!("{HEAD}{endpoint}\n"))
+}
+
+/// Takes the note away: the endpoint is unmuted, or muted by the person.
+pub fn unmark(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::log::report(&format!("{} not removed: {e}", path.display()));
+    }
+}
+
+/// The endpoint an earlier run left muted. A file that doesn't say is removed.
+pub fn marked(path: &Path) -> Option<String> {
+    let text = match std::fs::read(path) {
+        Ok(t) => String::from_utf8(t).unwrap_or_default(),
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                crate::log::report(&format!("{} not read: {e}", path.display()));
+            }
+            return None;
+        }
+    };
+    let name = text
+        .strip_prefix(HEAD)
+        .and_then(|t| t.strip_suffix('\n'))
+        .filter(|n| !n.trim().is_empty() && !n.contains(char::is_control));
+    if name.is_none() {
+        crate::log::report(&format!("{} names no endpoint; removed", path.display()));
+        unmark(path);
+    }
+    name.map(str::to_string)
 }
 
 #[cfg(test)]

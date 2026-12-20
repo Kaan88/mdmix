@@ -1616,3 +1616,64 @@ fn an_unconfirmed_direct_mode_leaves_the_clock_and_the_next_read_heals() {
             .contains("could not be counted")
     );
 }
+
+/// A worker whose thread needs `takes` to leave once it is told to, and says whether it got there.
+fn leaving_worker(takes: Duration, owed: bool) -> (Worker, Arc<AtomicBool>) {
+    let (tx, rx) = mpsc::channel::<Cmd>();
+    let (done_tx, done) = mpsc::channel::<()>();
+    let left = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&left);
+    let owed = Arc::new(AtomicBool::new(owed));
+    let owes = Arc::clone(&owed);
+    thread::spawn(move || {
+        while rx.recv().is_ok() {}
+        thread::sleep(takes);
+        flag.store(true, Ordering::SeqCst);
+        owes.store(false, Ordering::SeqCst);
+        // the colour put back, say
+        thread::sleep(takes);
+        let _ = done_tx.send(());
+    });
+    let worker = Worker {
+        tx: Some(tx),
+        done: Some(done),
+        leaving: Arc::default(),
+        mute_switches: Arc::default(),
+        owed,
+    };
+    (worker, left)
+}
+
+/// Closing waits past its usual time only while playback is still muted for a switch.
+#[test]
+fn closing_waits_longer_for_an_unmute_only() {
+    let long = STOP_WAIT * 4;
+    let (mut w, left) = leaving_worker(long, false);
+    w.stop();
+    assert!(!left.load(Ordering::SeqCst));
+    let (mut w, left) = leaving_worker(long, true);
+    let t = Instant::now();
+    w.stop();
+    assert!(left.load(Ordering::SeqCst), "the unmute was waited for");
+    assert!(t.elapsed() < STOP_MUTED);
+    // and not for ever
+    let (mut w, left) = leaving_worker(STOP_MUTED * 3, true);
+    let t = Instant::now();
+    w.stop();
+    assert!(!left.load(Ordering::SeqCst));
+    assert!(t.elapsed() >= STOP_MUTED);
+    // a second call has nothing to wait for
+    let t = Instant::now();
+    w.stop();
+    assert!(t.elapsed() < STOP_WAIT);
+}
+
+/// A panic on the window's thread drops the worker without a `stop`.
+#[test]
+fn a_dropped_worker_is_waited_for() {
+    let (w, left) = leaving_worker(STOP_WAIT / 5, true);
+    let leaving = Arc::clone(&w.leaving);
+    drop(w);
+    assert!(left.load(Ordering::SeqCst));
+    assert!(leaving.load(Ordering::SeqCst));
+}
