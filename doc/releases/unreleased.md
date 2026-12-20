@@ -7,3 +7,13 @@ mdmix, changes since 0.7.0 (not released yet). Rename this file to `v<version>.m
 - **The window:**
   - It follows an output switched outside it. Unplug the headphones and the G6 moves to Speakers by itself; the window now shows that within about a second and a half, with the output's own EQ and SBX, also while a lighting effect runs. It says "The G6 switched to Speakers." and changes nothing on the G6. A change you make just then, meant for the output left (EQ, SBX and its levels), is not sent to the new one. (#31)
   - Switching the output mutes playback for a moment, so a jump in volume between Speakers and Headphones isn't heard. Playback is unmuted as soon as the G6 reports the new output, and also when the switch fails or the window closes. If mdmix is killed or the G6 is unplugged in that moment, it unmutes the next time it finds the G6, also after a restart. Playback you muted before the switch stays muted, and so does a mute you click in the window during it. Limit: a mute made in the system's mixer or with a media key during that moment can't be told from mdmix's own, so it is undone; so is one made after mdmix was killed in that moment and before its next start. Turn it off in the settings dialog, Device, "Mute while switching output". The `g6` command line switches as before. (#30)
+  - The whole window can be used from the keyboard. Tab and Shift+Tab go through every control: the sidebar (output, mute, volume, pages), the page, and the Settings button. Before, only sliders, switches and some buttons were reached.
+    - Enter or Space presses a button, opens a page, a gear, a dropdown or the colour picker, and picks a colour swatch.
+    - In a dropdown the arrows, Home and End move, Enter picks and Escape closes.
+    - Left and Right change a choice such as the output or the mic boost, one step for each press. A held key changes it once, so the output doesn't flip back and forth. Where nothing is chosen yet, Enter picks the first.
+    - The arrows also move along the sidebar's pages and a row of colour swatches.
+    - A control stays focused through a status read or a reconnect of the G6, and when you switch to another window and back.
+    - A key you hold to scroll the page never moves a slider.
+    - A button you clicked has no focus ring. A slider you clicked has one, as the arrow keys move it, until you click elsewhere or leave the window.
+  - A lighting effect or a saved lighting profile chosen while the G6 is away is refused with a message, not sent later.
+  - Tab starts at the control you clicked last, and the page scrolls to the control in focus.

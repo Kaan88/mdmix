@@ -1200,7 +1200,7 @@ use crate::fx::Fx;
 use crate::intent::rgb_of;
 use crate::intent::rgb_val;
 use crate::intent::test_device::hex_reports;
-use crate::kit::{Hit, Why};
+use crate::kit::{Hit, Saved, Why};
 use crate::levels::Meters;
 use crate::model::Page;
 use crate::pick::{self, ColourPick, Press};
@@ -1411,8 +1411,8 @@ fn the_test_sounds_and_saved_lighting_have_their_buttons() {
         Job::SaveSwatch,
         Job::RemoveSwatch,
         Job::SaveLighting,
-        Job::ApplyLighting(0),
-        Job::DeleteLighting(0),
+        Job::ApplyLighting(Saved::of("A")),
+        Job::DeleteLighting(Saved::of("A")),
     ] {
         assert!(light.contains(&j), "{j:?}");
     }

@@ -395,8 +395,56 @@ tests and shots, not by resizing the live window.
   fitting at the narrowest window (760 px, every page, both themes; a unit test, not a shot).
   **Unverified:** nothing was run in a window or on a G6: the ring's look on stages and switches (light, dark,
   Mica/Acrylic), the back button's look (no shot draws it; `shot.rs` has no back-button option), and that winit marks
-  key repeats with `repeat` on every platform. Other pages' buttons (segments, dropdowns, sidebar
-  entries) are not in the Tab order yet.
+  key repeats with `repeat` on every platform. The other pages' controls came with `f/keyboard-access`, below, which
+  also changed the order (the sidebar first).
+- **Keyboard access (branch `f/keyboard-access`, design item #25, 2026-12-20):** everything the pointer can do in the
+  window can be done with the keyboard.
+  - **What has a stop.** `Hits::add` makes a stop of every region that acts, named by `Focus::of`, which has no
+    wildcard: a new kind of `Hit` doesn't compile until it says how the keyboard gets to it. A test presses Tab and the
+    arrows through every page (each sample, system, gear, saved lighting, opened from a stage) and checks every
+    acting region against what they reached. Left out on purpose: the caption buttons (the system's Alt+F4, Win+Up,
+    Win+Down), the empty title row and window edges (the system's window keys), and the EQ curve's handles (the band's
+    slider under the curve is the same value). An `Inert` region is no stop, so its tip is the pointer's alone.
+  - **Order.** The sidebar (output, mute, volume, pages), the banner's Retry, the page as drawn, the title row's
+    Settings button, then round (`kit::Zone`). A setting drawn in the sidebar and on the page is two stops
+    (`Focus::Side`), each with its own ring. With nothing focused Tab goes on from what the pointer pressed last, or
+    what Escape let go; after a change of page, from the page's first control.
+  - **Groups.** The pages' list, a row of swatches and the effect's Faster/Slower are one stop each; the arrows
+    (Up/Down, or Left/Right), Home and End move the focus in them and press nothing. Tab enters the list at the page
+    shown and a row of swatches at the colour set.
+  - **Segmented choices.** One stop, the ring round the whole bar. Left and Right are a click on the segment beside;
+    one per press (repeats do nothing) and not round at the ends, so a held key is one write and the output can't flip
+    back and forth. Up, Down, Home, End and the page keys still scroll: a person who means to look further down must
+    not change the output. Enter and Space do nothing there, unless no segment is the value shown (the decoder mode isn't
+    reported in Direct mode): then the arrows write nothing and Enter or Space picks the first.
+  - **Dropdowns.** Enter or Space opens with the current choice highlighted; Up/Down/Home/End move, Enter or Space
+    picks, Escape or Tab closes. The focus stays on the dropdown, also when it was opened with the pointer and closed
+    with a key. The colour picker and the settings dialog give the focus back the same way; their own keys are the
+    toolkit's. The Enter held on what opened one of them presses nothing inside it.
+  - **Ring.** `focus::draw_ring`, where the keys go: a button that was clicked has neither focus nor ring, a slider that
+    was taken with the pointer has both, as the arrow keys move it. Hidden in a window that isn't in front, and under the dialog
+    and the picker. In full accent on a dimmed card too (the controls there still work). The sidebar's entries and the Faster/Slower segments have it inside their edge, since they touch
+    their neighbours.
+  - **Focus kept.** A control that goes inert under the keyboard (a read, Direct mode's reconnect, G6 unplugged) loses
+    the focus (a slider's key gesture ends first), so no key presses it, and gets it back when it is live again unless a
+    key or a press was used for anything else meanwhile (`App::settle_focus`): the page scrolled, a shortcut, Escape. One that is gone for good leaves its place: Tab goes to what took it. A
+    window that loses the focus keeps the control's when Tab went there, and lets go of a slider that was clicked
+    (`App::leave_keys`), also when it hides in the tray. What has the focus is scrolled into view, also when a key uses it
+    after the wheel took it away; the sum is done on where a scroll under way will end (`App::landed`).
+  - **No write that wasn't meant.** A key's repeats move a slider only in a gesture that a press of it began there
+    (`App::slider_key`), so a key held to scroll never takes over a slider that has the focus again. Keys already down
+    when the window gets the focus (winit's synthetic presses) press nothing, and their next press counts as a repeat
+    until they come up, since X11 reports the first repeat as a press. With Alt, the Windows key or a Mac's Control held
+    nothing is picked, pressed or scrolled; in an open list also with Ctrl. A saved lighting profile's buttons are named
+    by the profile (`kit::Saved`), not by its place, so Enter twice on Delete deletes one. A lighting effect is refused
+    while the G6 is away, like any other write.
+  - Not the toolkit's `focus::Focus`: see `doc/gui-audit.md`. Wanted in the toolkit: a `focused` look for
+    `segments::draw_selector*`, with its corner radius public (the ring is drawn here, `widgets::segmented`), and a way
+    to open `settings::Form` with its ring showing when a key opened it.
+  - `g6-gui --shot <page> <theme> --focus <n>` draws the ring where Tab pressed n times takes it.
+
+  **Not verified:** not run in a window. The keys' feel, the ring over Mica and Acrylic on a real desktop, the system's
+  window keys on this frameless window, and that Linux and macOS mark repeats and synthetic presses.
 - **Keyboard nudge (branch `f/slider-keys`):** a slider has the keyboard after a press on it, or Tab / Shift+Tab (next
   or previous slider of the page in drawing order, scrolled into view); Escape, a press elsewhere or a page switch
   lets it go. Left/Down are one step down, Right/Up one up (the slider's own step: 1 for percents, 0.5 dB for the EQ,
@@ -874,7 +922,7 @@ G5, for `Hit::Slide` and `travel_rect` (they take the cut region as the slider's
 
 **Not verified:** none of this has been run on a real G6 or in a real window. The macOS code has not been compiled.
 
-**Deferred design items:** #25 keyboard access, #26 the greyed-out device info in Settings, #27 the Mixer at the
+**Deferred design items:** #26 the greyed-out device info in Settings, #27 the Mixer at the
 smallest window (760 x 600).
 
 ### After 0.7.0: the output switched outside the window (#31, 2026-12-20)
@@ -892,7 +940,8 @@ smallest window (760 x 600).
   stale. A switch made by `g6` through the same memory is told apart by its last target, and a switch of the window's
   own that shows late keeps the entry it just made.
 - The window says "The G6 switched to Speakers.", lets go of a slider of the output left without writing or judging it,
-  ignores a held arrow key until it is pressed again, and drops an Undo step of that output.
+  ignores a held arrow key until it is pressed again (the desk ends the slider's gesture, and a key's repeats only go on
+  with one), and drops an Undo step of that output.
 - Right before a write that belongs to one output (the EQ, SBX, its levels) the worker asks for the output, and refuses
   the write when the G6 is on the other one: the last read can be a second old. No answer: the last read stands.
 
