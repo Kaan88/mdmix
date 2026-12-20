@@ -185,6 +185,7 @@ impl Installation {
     }
 }
 
+#[cfg(any(windows, test))]
 pub const WINDOWS_PROTECTED: &str =
     "This folder is protected. Replace this copy with the current Windows zip.";
 pub const SETUP_REQUIRED: &str =

@@ -558,7 +558,7 @@ fn a_finished_download_applies_the_picker_before_draining() {
     app.fx.pick = Some(ColourPick::open(
         Rect::new(10.0, 10.0, 100.0, 28.0),
         colour,
-        app.model.colour,
+        app.model.colour.map(intent::rgb_val),
     ));
     app.updates
         .checked(Ok(Some(update_offer())), Instant::now(), true);
@@ -2906,7 +2906,7 @@ fn an_update_restart_satisfies_a_start_received_while_quitting() {
     assert!(!app.restart.unwrap().1);
 }
 
-fn downloaded_fixture(app: &mut App) -> crate::update::Payload {
+pub(super) fn downloaded_fixture(app: &mut App) -> crate::update::Payload {
     app.updates
         .checked(Ok(Some(update_offer())), Instant::now(), true);
     let offer = app.updates.begin_download().unwrap();
@@ -2962,4 +2962,49 @@ fn a_finished_download_waits_for_a_sound_test() {
     app.sounding = false;
     app.update_tick(Instant::now());
     assert_eq!(app.updates.phase, crate::update::Phase::Preparing);
+}
+
+#[test]
+fn the_long_update_error_leaves_the_whole_sidebar_at_minimum_size() {
+    let (mut app, _) = keyboard::full(Page::Mixer);
+    let now = Instant::now();
+    app.updates.checked(Ok(Some(update_offer())), now, true);
+    app.updates.failed(crate::update::DRAIN_TIMEOUT);
+    let size = (760.0, 600.0);
+    draw_sized(&mut app, 0.0, size, Bitmap::new(760, 600));
+    let banner = app
+        .hits
+        .focused(Focus::Run(Job::Update(crate::update::Action::Later)))
+        .unwrap();
+    assert!(banner.rect.right() <= size.0 && banner.rect.bottom() <= app.view.y);
+    for page in Page::ALL {
+        let hit = Hit::Nav(page);
+        let rect = app.hits.rect_of(hit).expect("whole sidebar");
+        assert_eq!(Some(rect), app.hits.whole_of(hit));
+        assert!(rect.bottom() <= size.1);
+    }
+}
+
+#[test]
+fn an_output_switch_started_during_the_drain_stays_quiet_after_failure() {
+    use g6_proto::model::Output;
+    let (mut app, _) = test_app();
+    app.prefs.notifications = true;
+    app.model.os = crate::os::Os::WINDOWS;
+    app.hidden = true;
+    let now = Instant::now();
+    let mut first = first_read(None);
+    first.accepted_output = Some(Output::Speakers);
+    app.read_done_at(first, now);
+    app.updates.phase = crate::update::Phase::Preparing;
+    let mut attempt = first_read(None);
+    attempt.switch_attempted = Some(Output::Headphones);
+    app.read_done_at(attempt, now);
+    app.updates.failed("test failure");
+    let mut result = first_read(None);
+    result.accepted_output = Some(Output::Headphones);
+    result.outside = Some(Output::Headphones);
+    result.outside_mdmix = true;
+    app.read_done_at(result, now);
+    assert!(app.notices_sent.is_empty());
 }

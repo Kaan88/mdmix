@@ -601,6 +601,39 @@ mod tests {
     }
 
     #[test]
+    fn preparing_an_update_sends_the_readers_waiting_slider_value() {
+        let (mut app, writes) = app_at(Page::Equalizer);
+        let now = Instant::now();
+        let id = *app
+            .access
+            .tree
+            .targets
+            .iter()
+            .find_map(|(id, target)| {
+                matches!(
+                    target,
+                    Target::Region {
+                        hit: Hit::Slide(Setting::EqPreamp),
+                        ..
+                    }
+                )
+                .then_some(id)
+            })
+            .unwrap();
+        app.access_request_at(Request::SetNumber(id, 2.0), now);
+        assert!(matches!(writes.try_recv(), Ok(Cmd::Write(_))));
+        record(&mut app);
+        app.access_request_at(Request::SetNumber(id, 3.0), now);
+        assert!(writes.try_recv().is_err());
+        let payload = super::super::tests::downloaded_fixture(&mut app);
+        app.prepare_swap(payload);
+        assert!(app.access.range_release.is_none());
+        assert!(
+            matches!(writes.try_recv(), Ok(Cmd::Write(w)) if w.setting == Setting::EqPreamp && w.val == Val::Int(30))
+        );
+    }
+
+    #[test]
     fn a_reader_range_releases_at_its_deadline_and_output_change_cancels_the_timer() {
         let (mut app, writes) = app_at(Page::Equalizer);
         let now = Instant::now();
