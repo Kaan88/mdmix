@@ -29,25 +29,37 @@ impl App {
         }
     }
 
+    /// The controls stand for another output now: a slider of the one left is out of the hand (the desk drops what it
+    /// still had to send), an arrow key held on one moves nothing until it is pressed again, and an open list of that
+    /// output's choices closes.
+    fn output_left(&mut self) {
+        let of_output = crate::desk::per_output;
+        if self.capture.as_ref().is_some_and(|c| of_output(c.setting)) {
+            self.capture = None;
+        }
+        self.stale_keys = self.focus.and_then(Focus::slider).is_some_and(of_output);
+        let list = self.fx.menu.as_ref().is_some_and(|m| {
+            m.items
+                .iter()
+                .any(|i| matches!(i.id, Hit::Set(s, _) if of_output(s)))
+        });
+        if list {
+            self.fx.menu = None;
+        }
+    }
+
     pub(super) fn read_done(&mut self, r: ReadResult) {
         // The writes of the turn are settled against its read; a read the user asked for says how it went.
         let read_ok = r.status.is_ok();
         let ended = r.effect_ended.clone();
         let may_end = r.may_end_effect();
-        // The G6 switched its output itself: a slider of the output left is out of the hand (the desk drops what it
-        // still had to send), and an open list of that output's choices closes.
-        if r.outside.is_some() {
-            if self
-                .capture
-                .as_ref()
-                .is_some_and(|c| crate::desk::per_output(c.setting))
-            {
-                self.capture = None;
-            }
-            self.fx.menu = None;
-        }
+        let before = self.desk.output_meant(&self.model);
         if let Some(t) = self.desk.reconcile(&mut self.model, r, Instant::now()) {
             self.say(t);
+        }
+        let after = self.desk.output_meant(&self.model);
+        if before.is_some() && after.is_some() && before != after {
+            self.output_left();
         }
         // An effect the worker stopped by itself (a frame failed: the G6 went away), or one whose G6 is now away,
         // is gone from the window too. The worker is told to stop whenever the window drops the effect: a read can

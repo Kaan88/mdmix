@@ -1738,13 +1738,11 @@ fn a_switch_outside_the_window_takes_an_eq_slider_out_of_the_hand() {
         let r = app.hits.rect_of(Hit::Slide(s)).expect("the slider");
         app.grab(s, r, r.cx(), r.cy());
         assert!(app.capture.is_some());
-        app.open_menu(Setting::EqPreset);
         while rx.try_recv().is_ok() {}
         let mut r2 = switched(&app);
         r2.mixer = app.model.mixer.clone();
         app.read_done(r2);
         assert_eq!(app.capture.is_none(), let_go, "{s:?}");
-        assert!(app.fx.menu.is_none());
         app.pointer_moved(r.x + 1.0, r.y + 1.0);
         app.let_go();
         let wrote = rx.try_iter().any(|c| matches!(c, Cmd::Write(_)));
@@ -1771,5 +1769,79 @@ fn muting_while_switching_follows_the_settings() {
         });
         assert_eq!(app.prefs.mute_switch, !on);
         assert_eq!(app.worker.mutes_switches(), !on);
+    }
+}
+
+/// What a read that finds the G6 on the other output gives.
+fn other_output(app: &App) -> ReadResult {
+    use g6_proto::model::Output;
+    let mut status = app.model.status.clone();
+    let to = if status.output.as_deref() == Some("Speakers") {
+        Output::Headphones
+    } else {
+        Output::Speakers
+    };
+    status.output = Some(to.name().into());
+    ReadResult {
+        status: Ok(status),
+        mixer: app.model.mixer.clone(),
+        outside: Some(to),
+        ..first_read(None)
+    }
+}
+
+fn busy_app(page: Page) -> (App, Receiver<Cmd>) {
+    let (mut app, rx) = test_app();
+    app.model = crate::sample::Sample::Busy.model();
+    app.page = page;
+    draw_now(&mut app);
+    (app, rx)
+}
+
+/// Only a list of the output's own choices closes when the output changes, and only when it does.
+#[test]
+fn an_open_list_closes_only_for_the_output_it_belongs_to() {
+    for (s, page, meant, open) in [
+        (Setting::EqPreset, Page::Equalizer, false, false),
+        (Setting::DacFilter, Page::Playback, false, true),
+        // opened for the output a switch of ours is on its way to
+        (Setting::EqPreset, Page::Equalizer, true, true),
+    ] {
+        let (mut app, _rx) = busy_app(page);
+        let r = other_output(&app);
+        if meant {
+            let i = i64::from(r.outside == Some(g6_proto::model::Output::Headphones));
+            app.intent(Setting::Output, Val::Int(i), Phase::Click);
+        }
+        app.open_menu(s);
+        assert!(app.fx.menu.is_some(), "{s:?}");
+        app.read_done(r);
+        assert_eq!(app.fx.menu.is_some(), open, "{s:?}, meant {meant}");
+    }
+}
+
+/// An arrow key held down across the switch moves nothing on the new output until it is pressed again.
+#[test]
+fn a_held_key_stops_at_the_output_s_change() {
+    use keys::KeyName as K;
+    for (s, page, stops) in [
+        (Setting::EqPreamp, Page::Equalizer, true),
+        (Setting::MasterVolume, Page::Mixer, false),
+    ] {
+        let (mut app, rx) = busy_app(page);
+        app.focus = Some(Focus::Slide(s));
+        assert!(app.slider_key(Some(&K::Right), false));
+        let r = other_output(&app);
+        app.read_done(r);
+        while rx.try_recv().is_ok() {}
+        app.desk = Desk::default();
+        assert!(app.slider_key(Some(&K::Right), true), "swallowed or used");
+        assert_eq!(app.desk.pending.is_empty(), stops, "{s:?}");
+        assert!(app.slider_key(Some(&K::Right), false));
+        assert!(!app.desk.pending.is_empty(), "{s:?}: pressed again");
+        let one = app.desk.pending[&s].val;
+        assert!(app.slider_key(Some(&K::Right), true));
+        assert_ne!(app.desk.pending[&s].val, one, "{s:?}: and held again");
+        assert_eq!(app.focus, Some(Focus::Slide(s)), "the focus stays");
     }
 }

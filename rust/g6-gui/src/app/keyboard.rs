@@ -100,6 +100,11 @@ impl App {
             K::End => Nudge::Max,
             _ => return false,
         };
+        // Held down since before the output changed: what it was moving belongs to the output left.
+        if repeat && self.stale_keys {
+            return true;
+        }
+        self.stale_keys = false;
         // From the value shown (a pending one included), so keys held down add up before the G6 answers.
         let shown = self.desk.shown(&self.model);
         if let Some(v) = s

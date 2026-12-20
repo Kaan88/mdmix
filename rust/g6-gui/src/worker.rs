@@ -457,6 +457,23 @@ pub fn pause(dev: &dyn Device, d: Duration) {
     }
 }
 
+/// How long after an answer that a write's output isn't in use the G6 is asked once more: right after another write it
+/// can answer wrongly for a moment. Not measured on the hardware.
+#[cfg(not(test))]
+const ASK_AGAIN: Duration = Duration::from_millis(50);
+#[cfg(test)]
+const ASK_AGAIN: Duration = Duration::from_millis(1);
+
+/// The output the G6 is on right before a write meant for `meant`, when it answers.
+fn output_before(dev: &mut dyn Device, meant: Output) -> Option<Output> {
+    let first = dev.output_now()?;
+    if first == meant {
+        return Some(first);
+    }
+    pause(dev, ASK_AGAIN);
+    dev.output_now().or(Some(first))
+}
+
 /// The playback mute the last of `writes` that sets it asks for.
 fn mute_in<'a>(writes: impl DoubleEndedIterator<Item = &'a Write>) -> Option<bool> {
     writes.rev().find_map(|w| match (w.setting, w.val) {
@@ -479,6 +496,8 @@ fn serve_checked(
     asked: &mut dyn FnMut(bool) -> Option<bool>,
 ) -> (ReadResult, Option<String>) {
     let mut wrote = false;
+    // The G6 was asked for its output before the part's first write meant for one.
+    let mut checked = false;
     // The output a switch that went out was to enter, and whether its send failed.
     let mut switched: Option<Output> = None;
     let mut switch_failed = false;
@@ -490,6 +509,15 @@ fn serve_checked(
         .map(|w| {
             let mut follow_up = None;
             let mut recheck = false;
+            // It may have switched by itself since the last read: a value kept per output must not reach the other one.
+            if let Some(on) = w.on
+                && !checked
+                && blocked.is_none()
+                && !dev.leaving()
+            {
+                checked = true;
+                known.seen = output_before(dev, on).or(known.seen);
+            }
             let seen = known.seen;
             // Where the person's own mute goes, when ours is in place.
             let mute_at = (w.setting == Setting::MasterMute && known.quiet.holds())
@@ -524,7 +552,9 @@ fn serve_checked(
                         if matches!(action, Action::SetOutput(_)) {
                             known.quiet.begin(dev);
                         }
-                        dev.send(w, &r)?;
+                        let sent = dev.send(w, &r);
+                        known.sent(Instant::now());
+                        sent?;
                         // Linux: the ALSA clock source follows the Direct mode just sent. One that doesn't is said
                         // apart: the Direct mode write itself went out.
                         if let Some(direct) = action.direct_mode_after(&[Batch::Hid(r)]) {
@@ -974,6 +1004,7 @@ fn run_loop(
                         // plugged back in, or listed while the last read failed: read it, as a start would
                         (Some(false), Some(true)) => {
                             deliver(read_quietly(dev, known));
+                            watch.rest(Instant::now());
                             continue;
                         }
                         // unplugged: the window shows it away without waiting for a write to fail
@@ -1065,6 +1096,7 @@ fn run_loop(
                     deliver(read_quietly(dev, known));
                 }
                 look_at = Instant::now() + PRESENCE_EVERY;
+                watch.rest(Instant::now());
             }
         }
     }

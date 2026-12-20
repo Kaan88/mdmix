@@ -148,7 +148,11 @@ impl Memory {
     /// left then was never read: what is kept for it is stale and is dropped ([`Memory::found_on`]).
     pub fn switching(&mut self, before: &DeviceStatus, target: Output) -> Option<OutputSettings> {
         let Some(current) = before.output.as_deref().and_then(Output::from_name) else {
-            // nothing can be kept, but the switch still goes: the next one must know where it went
+            // Nothing can be kept, but the switch still goes: the next one must know where it went. The output the last
+            // switch went to was in use since its settings were kept, and those it has now weren't read: stale.
+            if let Some(last) = self.last_target {
+                self.clear(last);
+            }
             self.last_target = Some(target);
             return None;
         };
@@ -469,6 +473,28 @@ mod tests {
         assert_eq!(
             Memory::from_text("Speakers sbx=1\nnonsense\n"),
             Memory::default()
+        );
+    }
+
+    /// The read before a switch that leaves the output out keeps nothing, so what is kept for the output in use is from
+    /// before it was used.
+    #[test]
+    fn a_switch_from_an_unknown_output_drops_what_is_stale() {
+        let on = |o: Option<&str>, eq: bool| DeviceStatus {
+            output: o.map(Into::into),
+            eq_enabled: Some(eq),
+            ..DeviceStatus::default()
+        };
+        let mut m = Memory::default();
+        m.switching(&on(Some("Speakers"), true), Output::Headphones);
+        m.switching(&on(Some("Headphones"), false), Output::Speakers);
+        // Speakers changed meanwhile; the read before the next switch doesn't say which output it is
+        assert_eq!(m.switching(&on(None, false), Output::Headphones), None);
+        assert_eq!(m.last_target, Some(Output::Headphones));
+        assert_eq!(
+            m.switching(&on(Some("Headphones"), false), Output::Speakers),
+            None,
+            "no old settings are written back"
         );
     }
 

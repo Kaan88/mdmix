@@ -22,6 +22,8 @@ struct G6 {
     output: Output,
     /// Answers the output query gives first, in place of the truth.
     answers: VecDeque<Option<Output>>,
+    /// A read is asked for as the next of `answers` is given.
+    ask: Option<Sender<Cmd>>,
     /// The output query is never answered.
     silent: bool,
     /// The G6 answers its output only after this many status reads show the old one.
@@ -44,6 +46,7 @@ impl Fake {
         Fake(Arc::new(Mutex::new(G6 {
             output: Speakers,
             answers: VecDeque::new(),
+            ask: None,
             silent: false,
             lag: 0,
             target: Speakers,
@@ -107,7 +110,13 @@ impl Device for Fake {
             return None;
         }
         let o = g.output;
-        g.answers.pop_front().unwrap_or(Some(o))
+        let Some(answer) = g.answers.pop_front() else {
+            return Some(o);
+        };
+        if let Some(tx) = g.ask.take() {
+            tx.send(Cmd::Read { user: false }).unwrap();
+        }
+        answer
     }
     fn found_on(&mut self, now: Output) {
         self.g6().memory.push(format!("found on {}", now.name()));
@@ -354,6 +363,7 @@ fn answers_that_never_agree_stop_asking_for_reads() {
         settled: Some(Speakers),
         told: true,
         there: Some(true),
+        sent_at: None,
         quiet: Quiet::default(),
     };
     let mut w = Watch::new(start);
@@ -370,4 +380,92 @@ fn answers_that_never_agree_stop_asking_for_reads() {
     assert!(!ask(start + READS_SPAN / 2));
     // later it may again
     assert!(ask(start + READS_SPAN));
+}
+
+/// #31: an EQ edit made right after the G6 switched itself, before the watch has seen it.
+#[test]
+fn a_write_for_the_output_just_left_is_not_sent() {
+    let eq = |on| {
+        let mut q = crate::worker::Queue::default();
+        q.add(Cmd::Write(Write {
+            setting: Setting::Eq,
+            val: Val::On(true),
+            target: Target::Hid(Action::Eq(true)),
+            on: Some(on),
+        }));
+        q
+    };
+    let turn = |g6: &Fake, known: &mut Known, q| {
+        let mut out = Vec::new();
+        crate::worker::serve_parts_seen(&mut g6.clone(), q, known, &mut |r| out.push(r));
+        out.remove(0)
+    };
+    let read = || crate::worker::Queue {
+        read: true,
+        ..Default::default()
+    };
+    let g6 = Fake::new();
+    let mut known = Known::default();
+    turn(&g6, &mut known, read());
+    g6.jack(Headphones);
+    let r = turn(&g6, &mut known, eq(Speakers));
+    assert_eq!(g6.g6().sent, 0);
+    assert_eq!(
+        r.writes[0].result,
+        Err("not sent: the G6 reports Headphones".into())
+    );
+    assert_eq!(known.seen, Some(Headphones));
+    assert_eq!(r.outside, Some(Headphones), "and the switch is noticed");
+    // one for the output in use goes, whatever was last read
+    known.seen = Some(Speakers);
+    turn(&g6, &mut known, eq(Headphones));
+    assert_eq!(g6.g6().sent, 1);
+    // one wrong answer, or none, stops nothing
+    g6.g6().answers.push_back(Some(Speakers));
+    turn(&g6, &mut known, eq(Headphones));
+    assert_eq!(g6.g6().sent, 2);
+    g6.g6().silent = true;
+    turn(&g6, &mut known, eq(Headphones));
+    assert_eq!(g6.g6().sent, 3);
+}
+
+/// A read in a turn of its own right after a write can be wrong too.
+#[test]
+fn a_read_soon_after_a_write_is_no_outside_switch() {
+    let mut dev = Fake::new();
+    let mut k = Known::default();
+    k.note(&mut dev, Speakers, false);
+    k.sent(Instant::now());
+    assert_eq!(k.note(&mut dev, Headphones, false), None);
+    thread::sleep(AFTER_WRITE);
+    assert_eq!(k.note(&mut dev, Headphones, false), Some(Headphones));
+}
+
+/// An answer from before a turn doesn't stand for the one after it.
+#[test]
+fn a_turn_makes_the_watch_start_over() {
+    let now = Instant::now();
+    let known = Known {
+        seen: Some(Speakers),
+        settled: Some(Speakers),
+        ..Known::default()
+    };
+    let mut w = Watch::new(now);
+    assert!(!w.heard_at(Some(Headphones), &known, now));
+    w.rest(now);
+    assert_eq!(w.next, now + WATCH_EVERY);
+    assert!(!w.heard_at(Some(Headphones), &known, now), "heard once");
+    assert!(w.heard_at(Some(Headphones), &known, now));
+
+    // and the loop does start it over: one wrong answer on either side of a command's turn are not two in a row
+    let rig = Rig::new();
+    {
+        let mut g = rig.g6.g6();
+        g.answers = [Some(Headphones), Some(Headphones)].into();
+        g.ask = Some(rig.cmds.clone());
+    }
+    rig.next();
+    rig.queries(3);
+    let g6 = rig.close();
+    assert_eq!(g6.g6().reads, 2, "the first and the one asked for");
 }

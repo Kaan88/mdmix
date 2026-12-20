@@ -391,6 +391,9 @@ struct App {
     /// The window's state as the meter decides on it: a minimised or occluded window polls no level.
     minimized: bool,
     occluded: bool,
+    /// A per-output slider had the keyboard when the output changed: a key held down since then is ignored until it is
+    /// pressed again.
+    stale_keys: bool,
     /// Hidden into the tray or menu bar (closed or minimised to it): a window nobody can see polls no level either.
     hidden: bool,
     /// Motion: the animator and what is kept while it leaves (the toasts' texts, the tooltip's last anchor, the closed
@@ -486,6 +489,7 @@ impl App {
             levels,
             meters: Meters::none(),
             minimized: false,
+            stale_keys: false,
             hidden: false,
             occluded: false,
             fx: Fx::new(),
