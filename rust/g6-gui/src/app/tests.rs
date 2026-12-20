@@ -2292,7 +2292,7 @@ fn cancelling_a_released_picker_drag_cannot_undo_back_to_its_preview() {
             follow_up: None,
             recheck: false,
         });
-        app.desk.reconcile(&mut app.model, read, now);
+        app.desk.reconcile(&mut app.model, read, now)
     };
     app.write_colour(preview, Phase::Drag);
     app.write_colour(preview, Phase::Release);
@@ -2313,8 +2313,9 @@ fn cancelling_a_released_picker_drag_cannot_undo_back_to_its_preview() {
             .any(|c| matches!(c, Cmd::Write(w) if w.val == original))
     );
     assert!(app.desk.undo.is_none());
-    answer(&mut app, original);
-    assert!(app.desk.undo(&app.model, now).unwrap().is_none());
+    let said = answer(&mut app, original).expect("a toast").text;
+    assert!(!said.contains("Ctrl+Z"), "{said}");
+    assert!(app.desk.undo(&app.model, now).is_err(), "nothing to undo");
 }
 
 /// A drag that went out on another colour, then on the colour from before the open, and held a third back: a cancel

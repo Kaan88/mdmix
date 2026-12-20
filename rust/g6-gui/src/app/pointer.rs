@@ -203,8 +203,9 @@ impl App {
             if self.desk.undo.is_some_and(|u| u.setting == Setting::Colour) {
                 self.desk.undo = None;
             }
+            // Putting the colour back is itself an undo: it leaves no step, and its toast offers none.
             if let Some(pending) = self.desk.pending.get_mut(&Setting::Colour) {
-                pending.displaced = true;
+                pending.undo = true;
             }
         }
         // A cancel after a colour went puts back the effect that colour stopped, at its period and in its colour, and
