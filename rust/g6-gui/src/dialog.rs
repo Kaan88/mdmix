@@ -671,6 +671,30 @@ mod tests {
                 assert!(ink_in(&bmp, label_box, pal.text) > 8, "{label}: label ink");
                 assert!(ink_in(&bmp, value_box, pal.text) > 8, "{label}: value ink");
                 assert!(ink_in(&bmp, help_box, pal.muted) > 8, "{label}: help ink");
+                // The help line is 16 px under the label's line in a 40 px row and 20 px in a taller one (stated
+                // here, not taken from `fact_lines`): the centres of the two lines' ink, which a font moves by a
+                // pixel or so.
+                let want = if row.h > 41.0 { 20.0 } else { 16.0 };
+                // The label's ink is above the middle of the two lines, the help's below it.
+                let split = row.y as u32 + if row.h > 41.0 { 26 } else { 21 };
+                let centre = |ink: [u8; 3], rows: std::ops::Range<u32>| {
+                    let ys: Vec<u32> = rows
+                        .filter(|y| {
+                            (left as u32..left as u32 + 40).any(|x| {
+                                let px = rgb_at(&bmp, x, *y);
+                                (0..3).all(|k| (i32::from(px[k]) - i32::from(ink[k])).abs() < 50)
+                            })
+                        })
+                        .collect();
+                    f64::from(ys[0] + ys[ys.len() - 1]) / 2.0
+                };
+                let apart = centre(pal.muted, split..row.bottom() as u32 - 1)
+                    - centre(pal.text, row.y as u32..split);
+                assert!(
+                    (apart - f64::from(want)).abs() < 2.0,
+                    "{label}: lines {apart} apart in a {} px row",
+                    row.h
+                );
                 // Nothing of the dialog right of the control (its border) is touched.
                 for y in row.y as u32..row.bottom() as u32 {
                     for x in c.right() as u32..row.right() as u32 + 4 {

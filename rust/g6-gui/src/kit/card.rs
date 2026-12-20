@@ -575,4 +575,18 @@ mod tests {
         assert_eq!(rack_h(100.0, 2), RACK_MIN_H);
         assert_eq!(rack_h(0.0, 0), RACK_MIN_H);
     }
+
+    /// A strip is wide enough for what it says when it has no level, whatever the font.
+    #[test]
+    fn a_strip_has_room_for_no_meter() {
+        let (mut bmp, mut gfx) = (Bitmap::new(8, 8), Gfx::new());
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let words = p.measure(Face::Ui, SIZE_SMALL, crate::levels::NO_METER);
+        assert!(no_meter_w(&mut p) >= words + 5.0);
+        let short = vec!["A".to_string()];
+        assert!(strip_w(&mut p, &short, false) >= no_meter_w(&mut p));
+        let uniform = strip_w(&mut p, &short, false);
+        assert!(strip_widths(&mut p, &short, false, uniform + 0.5)[0] >= no_meter_w(&mut p));
+        assert!(compact_widths(&mut p, &short, false)[0] >= no_meter_w(&mut p));
+    }
 }
