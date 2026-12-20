@@ -267,11 +267,16 @@ impl ColourPick {
         typed: Option<&str>,
     ) -> (colour_picker::Outcome, Option<Val>) {
         self.ring = true;
+        let outcome = self.picker.key(key, mods, typed);
         #[cfg(windows)]
         {
-            self.access_brightness = false;
+            self.access_brightness = self.picker.focus() == Part::Square
+                && match key {
+                    KeyName::Up | KeyName::Down => true,
+                    KeyName::Left | KeyName::Right => false,
+                    _ => self.access_brightness,
+                };
         }
-        let outcome = self.picker.key(key, mods, typed);
         let changed = match outcome {
             colour_picker::Outcome::Colour => Some(self.colour()),
             _ => None,

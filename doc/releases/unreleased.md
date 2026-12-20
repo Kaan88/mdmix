@@ -13,8 +13,9 @@ mdmix, changes since 0.7.0 (not released yet). Rename this file to `v<version>.m
     - Left and Right change a choice such as the output or the mic boost, one step for each press. A held key changes it once, so the output doesn't flip back and forth. Where nothing is chosen yet, Enter picks the first.
     - The arrows also move along the sidebar's pages and a row of colour swatches.
     - A control stays focused through a status read or a reconnect of the G6, and when you switch to another window and back.
-    - A key you hold to scroll the page never moves a slider.
+    - Held arrows cannot take over a slider gesture or edit a picker or Settings form that opened after the press. Settings opens immediately and releases any slider still held by the mouse.
     - A button you clicked has no focus ring. A slider you clicked has one, as the arrow keys move it, until you click elsewhere or leave the window.
+  - Cancelling the colour picker keeps Undo from bringing back an already-sent preview. Screen readers follow the adjusted colour axis, identify the endpoint behind its gear, and can still read the disabled Update button during a check.
   - A lighting effect or a saved lighting profile chosen while the G6 is away is refused with a message, not sent later.
   - Tab starts at the control you clicked last, and the page scrolls to the control in focus.
   - With the Mica or Acrylic backdrop on, a dropdown's list shows the page under it blurred, like the sidebar and the title row. Without a backdrop, and wherever the system can't show one (Linux always), it stays plain.

@@ -134,6 +134,7 @@ pub enum Why {
     NeedsSmartVolume,
     /// Already Windows' default: Windows has no "not default", another device is made the default instead.
     AlreadyDefault,
+    CheckingUpdate,
     /// A Windows sound setting on a platform that has none.
     NotWindows,
 }
@@ -184,6 +185,7 @@ impl Why {
             }
             Why::NeedsVoiceMorph => "Needs Voice Morph.",
             Why::NeedsSmartVolume => "Needs Smart Vol on.",
+            Why::CheckingUpdate => "Checking for updates.",
             Why::AlreadyDefault => Os::says(
                 "Already the default. Windows has no \"not default\": make another device the default to change it.",
                 "Already the default. macOS has no \"not default\": make another device the default to change it.",
