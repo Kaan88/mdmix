@@ -127,8 +127,15 @@ impl Installation {
         let targets = std::iter::once(files.app.clone())
             .chain(files.engine.iter().cloned())
             .chain(files.extras.iter().cloned())
-            .collect();
+            .collect::<Vec<_>>();
         let session = Guarded::new(app, files)?;
+        // Guarded resolves short names and parent aliases before choosing its staging paths.
+        #[cfg(windows)]
+        let targets = targets
+            .into_iter()
+            .map(std::fs::canonicalize)
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(|error| InstallError::Failed(error.to_string()))?;
         Ok(Self {
             session,
             app,
@@ -228,6 +235,7 @@ pub const CLI_PLACEHOLDER: &str = "Use a local, extracted copy of g6.exe before 
 pub const CHANGED: &str = "This installation changed. Close and reopen mdmix to update.";
 pub const CLI_LOCKED: &str = "Close any running g6 command and try again.";
 const FOREIGN_FILE: &str = "A file from another copy is beside mdmix (its name ends in .old, .new, .zip or .unzip). Move it away, then try again.";
+const FOREIGN_LOCK: &str = "An update lock file is beside mdmix. If no update is running, move the file ending in .update-lock away, then try again.";
 const UPDATE_RECORD: &str = "Could not save the update record in your settings folder. Check that the folder is writable, then try again.";
 
 fn unavailable(platform: Option<Platform>, blocker: Option<Blocker>, image: bool) -> &'static str {
@@ -263,6 +271,7 @@ pub fn install_error(error: &InstallError) -> &'static str {
         InstallError::Failed(why) if why == CLI_LOCKED => CLI_LOCKED,
         InstallError::Failed(why) if why == CLI_PLACEHOLDER => CLI_PLACEHOLDER,
         InstallError::Failed(why) if why == FOREIGN_FILE => FOREIGN_FILE,
+        InstallError::Failed(why) if why == FOREIGN_LOCK => FOREIGN_LOCK,
         InstallError::Failed(why) if why == UPDATE_RECORD => UPDATE_RECORD,
         InstallError::Failed(why)
             if why.to_ascii_lowercase().contains("hash")

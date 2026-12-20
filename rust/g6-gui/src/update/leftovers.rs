@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use mdshared_app::update::{Sha256, sha256_hex};
 use mdshared_app::updater::InstallError;
 
-use super::{CLI_LOCKED, FOREIGN_FILE};
+use super::{CLI_LOCKED, FOREIGN_FILE, FOREIGN_LOCK};
+
+const NOTE_HEADER: &str = "mdmix-update-files: 1";
 
 #[derive(Clone)]
 pub(super) struct Leftovers {
@@ -55,19 +57,32 @@ impl Leftovers {
         if !plain(&path.symlink_metadata()?) {
             return Err(io::Error::other("the update record is not a regular file"));
         }
-        Ok(fs::read_to_string(path)?
-            .lines()
-            .filter_map(|line| line.split_once(' '))
-            .map(|(key, digests)| {
-                (
-                    key.to_owned(),
-                    digests
-                        .split_ascii_whitespace()
-                        .map(str::to_owned)
-                        .collect(),
-                )
-            })
-            .collect())
+        let text = fs::read_to_string(path)?;
+        let mut lines = text.lines();
+        if lines.next() != Some(NOTE_HEADER) {
+            return Err(io::Error::other(
+                "the update record has an unrecognized header",
+            ));
+        }
+        let is_digest =
+            |text: &str| text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit());
+        let mut records = Records::new();
+        for line in lines {
+            let (key, digests) = line
+                .split_once(' ')
+                .ok_or_else(|| io::Error::other("malformed update record"))?;
+            let digests: BTreeSet<_> = digests
+                .split_ascii_whitespace()
+                .map(str::to_owned)
+                .collect();
+            if !is_digest(key) || digests.is_empty() || !digests.iter().all(|d| is_digest(d)) {
+                return Err(io::Error::other("malformed update record"));
+            }
+            if records.insert(key.to_owned(), digests).is_some() {
+                return Err(io::Error::other("duplicate entry in the update record"));
+            }
+        }
+        Ok(records)
     }
 
     fn prepare(&self, records: &Records) -> io::Result<PendingNote<'_>> {
@@ -90,6 +105,7 @@ impl Leftovers {
             published: false,
         };
         let result = (|| {
+            writeln!(file, "{NOTE_HEADER}")?;
             for (target, digests) in records {
                 write!(file, "{target}")?;
                 for digest in digests {
@@ -138,6 +154,13 @@ impl Leftovers {
     fn check_with(&self, records: &Records) -> Result<(), InstallError> {
         for target in &self.targets {
             let suffixes: &[&str] = if target.extension().is_some_and(|ext| ext == "app") {
+                // The pinned toolkit unlinks this lock by name when releasing it.
+                let mut lock = std::ffi::OsString::from(".");
+                lock.push(target.file_name().expect("the bundle has a name"));
+                lock.push(".update-lock");
+                if present(&target.with_file_name(lock)).map_err(failed)? {
+                    return Err(InstallError::Failed(FOREIGN_LOCK.into()));
+                }
                 &[".new", ".zip", ".unzip"]
             } else {
                 &[".new"]
@@ -219,7 +242,9 @@ fn failed(error: io::Error) -> InstallError {
 
 fn retire_error(target: &Path, error: io::Error) -> InstallError {
     if cfg!(windows)
-        && target.file_name().is_some_and(|name| name == "g6.exe")
+        && target
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("g6.exe"))
         && matches!(error.raw_os_error(), Some(5 | 32 | 1224))
     {
         return InstallError::Failed(CLI_LOCKED.into());
@@ -368,7 +393,25 @@ mod tests {
             assert_eq!(fs::read_to_string(path.join("personal")).unwrap(), suffix);
             fs::remove_dir_all(path).unwrap();
         }
+        let lock = dir.0.join(".mdmix.app.update-lock");
+        fs::write(&lock, b"personal file").unwrap();
+        files.maintain().unwrap();
+        assert!(matches!(files.check(), Err(InstallError::Failed(why)) if why == FOREIGN_LOCK));
+        assert!(files.clear_for_swap().is_err());
+        assert_eq!(fs::read(lock).unwrap(), b"personal file");
         assert!(!note.exists());
+    }
+
+    #[test]
+    fn a_personal_file_at_the_note_path_is_left_alone() {
+        let dir = Scratch::new("foreign-note");
+        let target = dir.0.join("g6-gui.exe");
+        fs::write(&target, b"installation").unwrap();
+        let note = dir.0.join("update-files.txt");
+        fs::write(&note, b"personal note").unwrap();
+        let files = Leftovers::new(Some(note.clone()), vec![target]);
+        assert!(files.record(files.snapshot().unwrap()).is_err());
+        assert_eq!(fs::read(note).unwrap(), b"personal note");
     }
 
     #[test]

@@ -116,6 +116,8 @@ is missing.
 If an unrecognized file or directory with an updater suffix is beside mdmix, Update asks
 you to move it away. This includes a Finder-created `mdmix.app.zip` and files left by an
 interrupted update that mdmix cannot identify. Leave the installed files in place.
+On macOS, mdmix also leaves a pre-existing hidden `.update-lock` file beside the bundle
+alone. If no update is running, move that file away before retrying.
 The same checks run again before installation. If mdmix cannot save the update record,
 it leaves the current installation in place.
 
