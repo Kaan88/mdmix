@@ -390,6 +390,9 @@ struct App {
     held_over: Vec<keys::KeyName>,
     /// The key that closed a menu: its repeats do nothing more until it comes up or another is pressed.
     spent: Option<keys::KeyName>,
+    /// The key that moves the focused slider, pressed last of those held: the gesture ends when it comes up, not when an
+    /// earlier one does.
+    nudging: Option<keys::KeyName>,
     /// The Windows key (Super) is held. The toolkit's `Mods` leaves it out; on a Mac it is Command, its `ctrl`.
     logo: bool,
     /// What had the keyboard when the settings dialog opened: it has it again when a key closes the dialog.
@@ -503,6 +506,7 @@ impl App {
             lost: false,
             held_over: Vec::new(),
             spent: None,
+            nudging: None,
             logo: false,
             dialog_from: None,
             #[cfg(test)]

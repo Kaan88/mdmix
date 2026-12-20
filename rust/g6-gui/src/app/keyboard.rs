@@ -211,6 +211,9 @@ impl App {
         if repeat && self.desk.dragging() != Some(s) {
             return true;
         }
+        if !repeat {
+            self.nudging = Some(name.clone());
+        }
         self.use_focus(f);
         // From the value shown (a pending one included), so keys held down add up before the G6 answers.
         let shown = self.desk.shown(&self.model);
@@ -229,6 +232,7 @@ impl App {
         if self.capture.is_some() {
             return;
         }
+        self.nudging = None;
         let Some(s) = self.focus.and_then(Focus::slider) else {
             return;
         };
@@ -445,17 +449,19 @@ impl App {
         self.held_over.extend(name);
     }
 
-    /// A nudge key coming up ends the keys' gesture: the last value is sent as the release and read back.
+    /// The key that moves the slider comes up: the keys' gesture ends, its last value sent as the release and read back.
+    /// Another key coming up (Right, when Left was pressed before it was let go) ends nothing.
     pub(super) fn key_up(&mut self, name: Option<&K>) {
         self.held_over.retain(|k| Some(k) != name);
         if self.spent.as_ref() == name {
             self.spent = None;
         }
-        let nudge_key = matches!(
-            name,
-            Some(K::Left | K::Right | K::Up | K::Down | K::PageUp | K::PageDown | K::Home | K::End)
-        );
-        if nudge_key && self.dialog.is_none() && self.fx.pick.is_none() && self.fx.menu.is_none() {
+        if name.is_some()
+            && self.nudging.as_ref() == name
+            && self.dialog.is_none()
+            && self.fx.pick.is_none()
+            && self.fx.menu.is_none()
+        {
             self.release_keys();
         }
     }
@@ -488,7 +494,9 @@ impl App {
             return false;
         }
         if self.fx.pick.is_some() {
-            if let Some(name) = name.filter(|_| !not_ours) {
+            let in_hex = self.fx.pick.as_ref().is_some_and(ColourPick::in_hex);
+            let word = in_hex && !self.logo && word_key(keys::MAC, self.mods, name);
+            if let Some(name) = name.filter(|_| !not_ours || word && !held_over) {
                 self.picker_key(name, typed);
                 if self.fx.pick.is_none() {
                     self.focus_back();
@@ -564,4 +572,11 @@ impl App {
         self.redraw();
         quit
     }
+}
+
+/// Option with an arrow, Backspace or Delete, on a Mac: a text field moves and deletes by the word with it.
+pub(super) fn word_key(mac: bool, mods: Mods, name: Option<&K>) -> bool {
+    mac && mods.alt
+        && !mods.control
+        && matches!(name, Some(K::Left | K::Right | K::Backspace | K::Delete))
 }

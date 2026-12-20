@@ -2,6 +2,7 @@
 //! one with another modifier, one pressed on a list that changed, one pressed after the G6 went away; and that the
 //! keyboard is where it is expected after the window was left or a dialog closed.
 
+use super::super::keyboard::word_key;
 use super::keyboard::*;
 use super::*;
 use crate::sample::Sample;
@@ -169,6 +170,30 @@ fn a_sliders_key_gesture_ends_with_its_last_value_written() {
     assert_eq!(app.desk.dragging(), Some(s));
 }
 
+/// Turning round on a slider: Left goes down before Right is up. Right coming up doesn't end Left's gesture, and Left
+/// coming up does.
+#[test]
+fn the_gesture_is_the_last_keys_that_went_down() {
+    let s = Setting::MasterVolume;
+    let (mut app, _rx) = app_on(Page::Playback, Sample::Busy);
+    app.focus = Some(Focus::Slide(s));
+    let now = |app: &App| match s.current(&app.desk.shown(&app.model)) {
+        Some(Val::Int(v)) => v,
+        other => panic!("a volume, not {other:?}"),
+    };
+    let was = now(&app);
+    press(&mut app, K::Right);
+    hold(&mut app, K::Right);
+    assert_eq!(now(&app), was + 11);
+    press(&mut app, K::Left);
+    app.key_up(Some(&K::Right));
+    hold(&mut app, K::Left);
+    assert_eq!(now(&app), was, "Left goes on");
+    assert_eq!(app.desk.dragging(), Some(s));
+    app.key_up(Some(&K::Left));
+    assert_eq!(app.desk.dragging(), None);
+}
+
 /// Deleting a saved profile doesn't leave the keyboard on the next one's Delete, before or after the list is drawn
 /// again, and a list that changed under the keyboard doesn't make Apply another profile's.
 #[test]
@@ -259,6 +284,47 @@ fn keys_with_another_modifier_pick_and_scroll_nothing() {
         assert_eq!(app.prefs.theme, theme, "{i}");
         assert!(app.dialog.is_some(), "{i}");
         assert!(rx.try_recv().is_err(), "{i}");
+    }
+}
+
+/// Option moves and deletes by the word in a Mac's text fields, so those four keys are the hex field's there, and
+/// nowhere else: not on the square, nor on another system, where Alt is the system's.
+#[test]
+fn option_edits_by_the_word_in_the_hex_field_on_a_mac() {
+    let words = [K::Left, K::Right, K::Backspace, K::Delete];
+    let alt = Mods {
+        alt: true,
+        ..Mods::default()
+    };
+    for key in &words {
+        assert!(word_key(true, alt, Some(key)));
+        assert!(!word_key(false, alt, Some(key)));
+        assert!(!word_key(true, Mods::default(), Some(key)));
+        let control = Mods {
+            control: true,
+            ..alt
+        };
+        assert!(!word_key(true, control, Some(key)));
+    }
+    for key in [K::Enter, K::Space, K::Up, K::Tab, K::Escape] {
+        assert!(!word_key(true, alt, Some(&key)));
+    }
+    let (mut app, _rx) = app_on(Page::Lighting, Sample::Busy);
+    app.open_picker();
+    let pressed = |app: &mut App, key: K| {
+        let before = app.redraws.get();
+        app.mods.alt = true;
+        press(app, key);
+        app.mods.alt = false;
+        app.redraws.get() > before
+    };
+    assert!(!pressed(&mut app, K::Left), "the square's");
+    while !app.fx.pick.as_ref().unwrap().in_hex() {
+        press(&mut app, K::Tab);
+    }
+    press(&mut app, K::End);
+    for key in [K::Left, K::Right, K::Backspace] {
+        assert_eq!(pressed(&mut app, key), keys::MAC);
     }
 }
 
@@ -391,33 +457,65 @@ fn the_settings_dialog_gives_the_keyboard_back_after_a_click_in_it() {
     }
 }
 
-/// Tab pressed while the page still glides to the control before: the scroll is reckoned from where the glide ends, so
-/// the control is in view then.
-#[test]
-fn tab_during_a_glide_ends_with_the_control_in_view() {
-    let size = (760.0, 600.0);
-    let draw = |app: &mut App, at: f32| {
-        draw_sized(app, at, size, Bitmap::new(1, 1));
-    };
-    let (mut app, _rx) = app_on(Page::Playback, Sample::Busy);
-    draw(&mut app, 0.0);
-    // A frame at rest at the top, after which no time passes: every press comes before the glide moves.
+/// A small window at rest at the top of `page`, after which no time passes: every press comes before the page's glide
+/// has moved it.
+fn gliding(page: Page) -> App {
+    let (mut app, _rx) = app_on(page, Sample::Busy);
+    draw_small(&mut app, 0.0);
     app.fx = Fx::new();
     app.fx.anim.begin_frame(Instant::now());
     let (content, view) = (app.max_scroll + app.view.h, app.view.h);
     let at = app.scroll.offset(&mut app.fx.anim, "scroll", content, view);
     assert_eq!(at, 0.0);
+    app
+}
+
+fn draw_small(app: &mut App, at: f32) {
+    draw_sized(app, at, (760.0, 600.0), Bitmap::new(1, 1));
+}
+
+/// Tabs to `f`, which is under the fold, and gives where the page scrolls to for it.
+fn tab_under_the_fold(app: &mut App, f: Focus) -> f32 {
+    while app.focus != Some(f) {
+        press(app, K::Tab);
+    }
+    let target = app.scroll.target().round();
+    assert!(target > 0.0, "it is under the fold");
+    target
+}
+
+/// Tab pressed while the page still glides to the control before: the scroll is reckoned from where the glide ends, so
+/// the control is in view then.
+#[test]
+fn tab_during_a_glide_ends_with_the_control_in_view() {
+    let mut app = gliding(Page::Playback);
     let r = Rect::new(300.0, 900.0, 50.0, 20.0);
     assert_eq!(app.landed(r), r);
     let f = Focus::Choice(Setting::DecoderMode);
-    while app.focus != Some(f) {
-        press(&mut app, K::Tab);
-    }
-    let target = app.scroll.target();
-    assert!(target > 0.0, "it is under the fold");
-    assert_eq!(app.landed(r).y, r.y - target.round());
+    let target = tab_under_the_fold(&mut app, f);
+    assert_eq!(app.landed(r).y, r.y - target);
     app.fx = Fx::still();
-    draw(&mut app, target.round());
+    draw_small(&mut app, target);
     let there = app.hits.focused(f).unwrap().rect;
     assert!(there.y >= app.view.y && there.bottom() <= app.view.bottom());
+}
+
+/// A list opened while the page still glides to its dropdown hangs where it does when it is opened at rest there.
+#[test]
+fn a_list_opened_during_a_glide_hangs_from_where_its_dropdown_lands() {
+    let f = Focus::Open(Setting::MicEqPreset);
+    let mut app = gliding(Page::Microphone);
+    let target = tab_under_the_fold(&mut app, f);
+    let hangs = |app: &mut App| {
+        press(app, K::Enter);
+        let menu = app.fx.menu.take().expect("a list");
+        app.fx = Fx::still();
+        app.fx.menu = Some(menu);
+        draw_small(app, target);
+        app.fx.menu.as_ref().unwrap().rect()
+    };
+    let gliding = hangs(&mut app);
+    app.fx.menu = None;
+    assert_eq!(app.landed(gliding), gliding, "at rest now");
+    assert_eq!(gliding, hangs(&mut app));
 }

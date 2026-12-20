@@ -84,6 +84,11 @@ impl ColourPick {
         self.ring = true;
     }
 
+    /// Whether the keys are the hex field's.
+    pub fn in_hex(&self) -> bool {
+        self.picker.focus() == Part::Hex
+    }
+
     /// Places the card in `area` (the window, under its title row) and lays the picker out in it. The window does
     /// this every frame, so a scroll or a resize under an open picker moves it along and keeps it inside.
     pub fn place(&mut self, area: Rect) -> Rect {

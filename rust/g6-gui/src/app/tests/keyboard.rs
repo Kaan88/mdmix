@@ -208,10 +208,13 @@ fn the_keys_do_what_a_click_does_on_every_stop() {
         let open = || {
             let (mut app, rx) = full(page);
             app.from_stage = (page != Page::Chain).then_some((page, 0));
+            // No sound is played in the tests; with one playing, each test button says so.
+            (app.sounding, app.speaker_testing) = (true, true);
             draw_all(&mut app);
             (app, rx)
         };
-        let (app, _rx) = open();
+        let (app, rx) = open();
+        let untouched = outcome(&app, &rx);
         let stops = app.hits.tab_order(None).into_iter().flat_map(|s| {
             let group = app.hits.group_of(s.focus);
             if group.is_empty() { vec![s] } else { group }
@@ -246,6 +249,9 @@ fn the_keys_do_what_a_click_does_on_every_stop() {
             }
             let by_key = outcome(&keyed, &krx);
             assert_eq!(by_key, outcome(&clicked, &crx), "{page:?} {f:?}");
+            // Both did something, but for the entry of the page that is open already.
+            let idle = f == Focus::Nav(page);
+            assert_eq!(by_key == untouched, idle, "{page:?} {f:?}: {by_key}");
         }
     }
     for f in [
