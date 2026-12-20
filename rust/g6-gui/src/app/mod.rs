@@ -1638,10 +1638,11 @@ impl ApplicationHandler<UserEvent> for App {
             // Music effect alone (another page, or minimised) are kept out of the picture, so they ask for no frame.
             UserEvent::Levels(e) => {
                 let seen = self.meter_seen();
-                if self.meters.apply(e, Instant::now()) && seen {
-                    if let Some(window) = &self.window {
-                        window.request_redraw();
-                    }
+                if self.meters.apply(e, Instant::now())
+                    && seen
+                    && let Some(window) = &self.window
+                {
+                    window.request_redraw();
                 }
             }
         }
