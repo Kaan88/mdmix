@@ -423,6 +423,14 @@ fn settings_offers_the_manual_download_even_when_it_covers_the_banner() {
     app.sync_dialog();
     let id = crate::update::view::INSTALL;
     assert!(app.dialog.as_ref().unwrap().page_of(id).is_some());
+    app.updates.begin_download().unwrap();
+    app.sync_dialog();
+    let pages = app.dialog.as_ref().unwrap().pages();
+    assert!(pages.last().unwrap().items.iter().any(|item| {
+        matches!(item.row(), mdshared_ui::settings::Row::Action { label, .. }
+            if label == crate::update::DOWNLOADING)
+    }));
+    app.updates.failed("Test download cancelled.");
     app.update_action(crate::update::Action::Later);
     assert!(app.dialog.as_ref().unwrap().page_of(id).is_none());
 }

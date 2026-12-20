@@ -53,7 +53,24 @@ pub fn render(args: &ShotArgs) -> Result<Bitmap, String> {
         } else {
             page
         };
-        dialog::form_at(&prefs, &model, page, crate::update::UNCHECKED)
+        let status = if args.update.as_deref() == Some("downloading") {
+            crate::update::DOWNLOADING
+        } else {
+            crate::update::UNCHECKED
+        };
+        let mut form = dialog::form_at(&prefs, &model, page, status);
+        if args.dialog == Some(usize::MAX) && args.update.as_deref() == Some("available") {
+            let mut pages = dialog::pages(&prefs, &model, "mdmix 0.8.0 is available.");
+            if let Some(updates) = pages.last_mut() {
+                *updates = crate::update::view::settings_with_update(
+                    prefs.check_updates,
+                    "mdmix 0.8.0 is available.",
+                    Some(("A newer version is available.", "Update")),
+                );
+            }
+            form.set_pages(pages);
+        }
+        form
     });
     // No audio runs in a shot. The busy sample shows the meter at fixed readings at fixed instants (a held peak and
     // a quieter level), so the picture is the same every time; the live and away samples have no source and say

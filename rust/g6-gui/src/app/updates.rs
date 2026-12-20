@@ -6,7 +6,7 @@ const DRAIN_LIMIT: Duration = Duration::from_secs(25);
 const DRAIN_POLL: Duration = Duration::from_millis(50);
 
 pub enum Event {
-    Initialized(updater::App, Result<Installation, &'static str>),
+    Initialized(updater::App, Box<Result<Installation, &'static str>>),
     Checked(Result<Option<Offer>, String>),
     Downloaded(Result<Payload, InstallError>),
     Installed(Result<(), InstallError>),
@@ -31,7 +31,7 @@ impl App {
                 }
                 let _ = proxy.send_event(UserEvent::Update(Box::new(Event::Initialized(
                     config,
-                    installation,
+                    Box::new(installation),
                 ))));
             });
         if started.is_err() {
@@ -206,7 +206,7 @@ impl App {
         match event {
             Event::Initialized(config, installation) => {
                 self.update_app = config;
-                self.installation = installation;
+                self.installation = *installation;
                 self.updates_initialized = true;
                 if std::mem::take(&mut self.check_after_init) {
                     self.check_update(true);

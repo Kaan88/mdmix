@@ -9,8 +9,8 @@
 //! through the G6's ALSA mixer controls with `amixer` (`alsa.rs`, `alsa_sys.rs`); the sound server is asked only
 //! which device is its default. Every other platform gets `None` / an error ("not available").
 //!
-//! The mapping and formatting code is pure and tested; only the `win*.rs` modules talk to COM, and they are the only
-//! places in the workspace with `unsafe`. Each public read initialises COM (MTA) on the calling thread and uses its interface
+//! The mapping and formatting code is pure and tested. The `win*.rs` modules talk to COM. Each public audio
+//! read initialises COM (MTA) on the calling thread and uses its interface
 //! pointers on that thread only. [`OutputMeter`] holds COM pointers, so it is neither `Send` nor `Sync`: open it on
 //! the thread that polls it.
 
@@ -60,6 +60,7 @@ pub mod signal;
 
 /// Read an installer path as native UTF-16, without going through console output.
 #[cfg(windows)]
+#[allow(unsafe_code)]
 pub fn install_location(install_key: &str, per_user: bool) -> Option<std::path::PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;

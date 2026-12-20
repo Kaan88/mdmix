@@ -13,7 +13,8 @@ A copy that needs a manual update shows **Open the download page**
 and explains why. Both browser buttons open the fixed mdmix releases page.
 
 On Update, mdmix downloads and verifies the files in memory while the window, device and Quit
-keep working. Quitting during the download leaves the installed files untouched. After verification,
+keep working. The banner and Settings both show when a download is in progress. Quitting during
+the download leaves the installed files untouched. After verification,
 mdmix ends active gestures, flushes pending values and waits up to 25 seconds for the worker to
 finish accepted writes and restore the lighting colour. Quit is available during that wait.
 On timeout, mdmix cancels the update, keeps the window usable and waits for the existing worker
@@ -94,7 +95,7 @@ GitHub's release description. The pinned parser at `6aef65ec` is identical to th
 |---|---|
 | Windows Inno, per-user | Yes in a writable directory. The guarded session replaces the GUI and the companion when present. |
 | Windows Inno, all-users in Program Files | A normal launch lacks write access. On `InstallerRequired`, offer a link to download the current Setup and tell the user to quit mdmix and run it with the same scope. |
-| Windows zip | Yes when extracted to a writable directory outside Cargo's output. For a protected directory, offer the zip and ask the user to replace the pair manually or move the extracted copy to a writable location. |
+| Windows zip | Yes when extracted to a writable directory outside Cargo's output. For a protected directory, point to the current Windows zip for manual replacement. |
 | macOS copy in `/Applications` | Yes if the account can replace the bundle and write beside it. With a protected copy, point to the DMG and ask the user to quit and replace the app manually. |
 | macOS translocated or opened from the DMG | Ask the user to copy mdmix into Applications, quit and open the installed copy. Use `bundle::running_blocker()` to explain the reason. |
 | Linux AppImage | Yes when the toolkit can verify the running Type 2 image and the account can replace it in its folder. Unsupported mount or runtime layouts, restricted `/proc` or write permissions can block it. Offer the new AppImage for manual replacement in that case. |
@@ -116,7 +117,8 @@ from an earlier update can block the next one until it exits.
 The per-user uninstall entry is
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{E6987463-1EB4-4632-8AD3-F59A4EEA153F}_is1`.
 Set `App::uninstall_key` to that entry only when its `InstallLocation` matches the running
-executable's directory. Both paths are canonicalized after dropping trailing separators, so a
+executable's directory. mdmix reads the path as UTF-16 from the registry. Both paths are
+canonicalized after dropping trailing separators, so a
 verbatim path prefix or trailing backslash does not change the match. Use `None` for a zip or
 other unrecognized copy. The toolkit checks that
 `DisplayVersion` exists and tries to update it after both executables are swapped. If the write
@@ -127,7 +129,8 @@ refreshes the executables. Setup or a fresh zip refreshes the accompanying READM
 third-party notices.
 
 Uninstall still removes both executables at their logged paths. Setup's uninstall rules also
-remove the updater's `.lck`, `.new` and `.old` files by name. Quit mdmix and any running `g6`
+remove the updater's `.lck`, `.new` and `.old` files by name and any leftover updater write probe.
+Quit mdmix and any running `g6`
 first. Later Setup runs with the same scope and path use the same AppId, replace both executables
 and refresh Installed Apps from Setup's version. Because the files use `ignoreversion`, an older
 Setup can also overwrite a newer pair. Use the current Setup for manual upgrades.
@@ -163,8 +166,10 @@ the toolkit's AppImage replacement rules. These checks assume the local account 
    `APPIMAGE_EXTRACT_AND_RUN=1` for both and checks the exit code of an invalid CLI option.
 4. On Windows, run `cargo test -p g6-gui a_running_copy_updates_both_executables` from `rust/`.
    It runs a copied debug test executable from a scratch folder and supplies a manifest and
-   payloads through an in-process transport. The test checks a bad companion hash and a running
-   companion, then swaps and launches both replacements without a window or installed-apps entry.
+   payloads through an in-process transport. The test covers a bad companion hash, a running
+   companion after download and a companion that appears during a GUI-only download. It
+   exercises both a GUI-only swap and a swap that launches both replacement executables,
+   all without a window or an Installed Apps entry.
 5. For a full HTTPS and GUI test, build an older debug version and copy it out of Cargo's
    output into a disposable install layout (both executables on Windows, an app bundle on
    macOS, or an AppImage on Linux). Serve a newer release's payloads over HTTPS with a

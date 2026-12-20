@@ -75,8 +75,10 @@ fn a_running_copy_updates_both_executables() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let scratch =
-        std::env::temp_dir().join(format!("mdmix-update-test-{}-{nonce}", std::process::id()));
+    let scratch = std::env::temp_dir().join(format!(
+        "mdmix-update-test-İ-{}-{nonce}",
+        std::process::id()
+    ));
     fs::create_dir(&scratch).unwrap();
     let app = scratch.join("g6-gui.exe");
     let cli = scratch.join("g6.exe");

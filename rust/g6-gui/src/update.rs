@@ -23,6 +23,7 @@ const DAY: u64 = 24 * 60 * 60;
 const CHECK_INTERVALS: [u64; 4] = [300, 900, 3600, DAY];
 pub const UNCHECKED: &str = "No check this session.";
 pub const CHECK_FAILED: &str = "Could not check for updates. Try again in a moment.";
+pub const DOWNLOADING: &str = "Downloading and checking the update…";
 
 pub fn fetch(url: &str, limit: usize, timeout: Duration) -> Result<Vec<u8>, String> {
     mdshared_fetch::fetch_file(crate::APP_NAME, url, limit, timeout)
@@ -237,7 +238,8 @@ pub fn install_error(error: &InstallError) -> &'static str {
         InstallError::Failed(why)
             if why.contains("signature")
                 || why.contains("identifier")
-                || why.contains("different application") =>
+                || why.contains("another application")
+                || why.contains("no bundle of this application") =>
         {
             "The downloaded app could not be verified. Use the current DMG to update mdmix."
         }
@@ -248,7 +250,7 @@ pub fn install_error(error: &InstallError) -> &'static str {
             "Could not install the update. Check your connection and use the current DMG if the problem persists."
         }
         _ if cfg!(windows) => {
-            "Could not install the update. Check your connection and close any running g6 command."
+            "Could not install the update. Try again or use the Windows download page."
         }
         _ => {
             "Could not install the update. Check your connection and use the current AppImage if the problem persists."

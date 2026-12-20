@@ -109,6 +109,28 @@ fn size_errors_from_the_toolkit_have_integrity_wording() {
 }
 
 #[test]
+fn mac_bundle_refusals_give_dmg_instructions() {
+    for why in [
+        "the download is another application (wrong, not correct)",
+        "the download holds no bundle of this application",
+        "the download's code signature does not hold",
+        "this volume cannot exchange application bundles atomically",
+    ] {
+        let message = install_error(&InstallError::Failed(why.into()));
+        assert!(message.contains("DMG"), "{message}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn only_a_companion_lock_prompts_the_user_to_close_g6() {
+    let unrelated = install_error(&InstallError::Failed("disk is full".into()));
+    assert!(!unrelated.contains("running g6"));
+    let locked = install_error(&InstallError::Failed(CLI_LOCKED.into()));
+    assert_eq!(locked, CLI_LOCKED);
+}
+
+#[test]
 fn unsupported_install_kinds_offer_the_download_page() {
     let now = Instant::now();
     let mut updates = State::new(now);

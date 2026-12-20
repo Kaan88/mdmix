@@ -6,6 +6,11 @@ use super::*;
 impl App {
     /// The dialog's Device page shows the model, so it is rebuilt when the model changes.
     pub(super) fn sync_dialog(&mut self) {
+        let status = if self.updates.phase == crate::update::Phase::Downloading {
+            crate::update::DOWNLOADING
+        } else {
+            &self.updates.result
+        };
         let update_page = self
             .updates
             .visible_offer()
@@ -23,12 +28,12 @@ impl App {
                 };
                 crate::update::view::settings_with_update(
                     self.prefs.check_updates,
-                    &self.updates.result,
+                    status,
                     Some(action),
                 )
             });
         if let Some(f) = &mut self.dialog {
-            let mut pages = dialog::pages(&self.prefs, &self.model, &self.updates.result);
+            let mut pages = dialog::pages(&self.prefs, &self.model, status);
             if let (Some(page), Some(last)) = (update_page, pages.last_mut()) {
                 *last = page;
             }
