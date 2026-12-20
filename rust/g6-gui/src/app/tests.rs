@@ -560,21 +560,72 @@ fn a_finished_download_applies_the_picker_before_draining() {
         colour,
         app.model.colour.map(intent::rgb_val),
     ));
-    app.updates
-        .checked(Ok(Some(update_offer())), Instant::now(), true);
-    let offer = app.updates.begin_download().unwrap();
-    assert!(!app.device_paused());
-    app.prepare_swap(
-        crate::update::Payload::download(offer, &|_, _, _| Ok(b"payload".to_vec())).unwrap(),
+    app.write_colour(intent::rgb_val(colour), Phase::Drag);
+    assert_eq!(
+        app.fx.pick.as_ref().unwrap().sent,
+        Some(intent::rgb_val(colour))
     );
-    let sent: Vec<_> = rx.try_iter().collect();
+    let payload = downloaded_fixture(&mut app);
+    app.prepare_swap(payload);
     assert!(
-        sent.iter()
-            .any(|cmd| matches!(cmd, Cmd::Write(w) if w.val == intent::rgb_val(colour))),
-        "{sent:?}"
+        rx.try_iter()
+            .any(|cmd| matches!(cmd, Cmd::Write(w) if w.val == intent::rgb_val(colour)))
     );
+    assert!(app.fx.pick.is_none());
+    assert!(app.prefs.effect.is_none());
     assert!(app.device_paused());
     assert!(!app.updates.blocks_quit());
+}
+
+#[test]
+fn a_finished_download_keeps_a_colour_waiting_for_the_throttle() {
+    let (mut app, rx) = picker_over_an_effect();
+    let colour = [200, 10, 10];
+    let original = app.model.colour.map(intent::rgb_val);
+    app.fx.pick = Some(ColourPick::open(
+        Rect::new(10.0, 10.0, 100.0, 28.0),
+        colour,
+        original,
+    ));
+    // Keep the throttle closed throughout preparation, regardless of redraw time.
+    let now = Instant::now() + Duration::from_secs(60);
+    let first = app.desk.intent(
+        &app.model,
+        Setting::Colour,
+        intent::rgb_val([100, 10, 10]),
+        Phase::Drag,
+        now,
+    );
+    assert!(matches!(first, Ok(Some(Cmd::Write(_)))));
+    let waiting = app.desk.intent(
+        &app.model,
+        Setting::Colour,
+        intent::rgb_val(colour),
+        Phase::Drag,
+        now,
+    );
+    assert!(matches!(waiting, Ok(None)));
+    let payload = downloaded_fixture(&mut app);
+    app.prepare_swap(payload);
+    assert!(rx.try_iter().any(|cmd| matches!(cmd, Cmd::Write(w) if w.setting == Setting::Colour && w.val == intent::rgb_val(colour))));
+}
+
+#[test]
+fn a_finished_download_does_not_apply_an_untouched_picker_placeholder() {
+    let (mut app, rx) = picker_over_an_effect();
+    app.model.colour = None;
+    app.fx.pick = Some(ColourPick::open(
+        Rect::new(10.0, 10.0, 100.0, 28.0),
+        pick::rgb_or_fallback(None),
+        None,
+    ));
+    let effect = app.prefs.effect;
+    let payload = downloaded_fixture(&mut app);
+    app.prepare_swap(payload);
+    assert!(rx.try_iter().next().is_none());
+    assert_eq!(app.prefs.effect, effect);
+    assert_eq!(app.model.effect, Some(Effect::Pulsate));
+    assert!(app.fx.pick.is_none());
 }
 
 #[test]
@@ -591,11 +642,16 @@ fn a_timed_out_drain_discards_the_update_but_waits_for_the_same_worker() {
     let deadline = app.drain_deadline.unwrap();
     assert!(app.update_tick(deadline - Duration::from_secs(1)).is_some());
     assert!(app.downloaded_update.is_some());
+    app.say_update_paused();
+    assert!(app.update_pause_said);
     assert!(app.update_tick(deadline).is_some());
     assert!(app.downloaded_update.is_none());
     assert_eq!(app.updates.error, Some(crate::update::DRAIN_TIMEOUT));
     assert!(!app.updates.blocks_input());
     assert!(app.device_paused());
+    assert!(!app.update_pause_said);
+    app.update_action(crate::update::Action::Install);
+    assert!(app.update_pause_said);
     finish.send(()).unwrap();
     let (replacement, reads) = Worker::idle();
     app.update_tick_with(deadline + Duration::from_secs(1), |app| {
@@ -643,6 +699,7 @@ fn preparation_sends_the_displaced_slider_value_before_disconnect() {
 fn swap_failure_recovers_with_a_new_read_and_the_saved_effect() {
     let (mut app, _) = app_remembering(true);
     app.resume = None;
+    app.model.effect = Some(Effect::Pulsate);
     app.prefs.notifications = true;
     app.updates.phase = crate::update::Phase::Installing;
     let (worker, rx) = Worker::idle();
@@ -658,6 +715,22 @@ fn swap_failure_recovers_with_a_new_read_and_the_saved_effect() {
     app.read_done(first_read(Some(true)));
     assert!(matches!(rx.try_recv(), Ok(Cmd::Effect(_))));
     assert!(!app.updates.blocks_quit());
+}
+
+#[test]
+fn swap_failure_does_not_start_an_inactive_saved_effect() {
+    let (mut app, _) = app_remembering(true);
+    app.resume = None;
+    app.updates.phase = crate::update::Phase::Installing;
+    let (worker, rx) = Worker::idle();
+    app.update_failed_with(mdshared_app::updater::InstallError::Busy, |app| {
+        app.resume_with(|| worker)
+    });
+    assert_eq!(rx.try_recv(), Ok(Cmd::Read { user: false }));
+    app.read_done(first_read(Some(true)));
+    assert!(rx.try_recv().is_err());
+    assert!(app.prefs.effect.is_some());
+    assert!(app.model.effect.is_none());
 }
 
 #[test]

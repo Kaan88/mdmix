@@ -99,13 +99,17 @@ fn later_hides_the_same_offer_and_a_failed_install_can_be_retried() {
 }
 
 #[test]
-fn size_errors_from_the_toolkit_have_integrity_wording() {
-    assert_eq!(
-        install_error(&InstallError::Failed(
-            "g6-gui is 23 bytes long, not the 24 the manifest says".into()
-        )),
-        "The download did not match the release. Try again in a moment.",
-    );
+fn damaged_downloads_show_plain_words() {
+    for reason in [
+        "g6-gui is 23 bytes long, not the 24 the manifest says",
+        "The payload size or SHA-256 did not match.",
+        "The verified payload is missing.",
+    ] {
+        assert_eq!(
+            install_error(&InstallError::Failed(reason.into())),
+            "The download was damaged. Try again.",
+        );
+    }
 }
 
 #[test]

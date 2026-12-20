@@ -20,7 +20,8 @@ finish accepted writes, undo any playback mute owed after an output switch, and 
 lighting colour. Quit is available during that wait.
 On timeout, mdmix cancels the update, keeps the window usable and waits for the existing worker
 to exit before bringing back the device controls. Only a guarded swap already in progress blocks ordinary Quit. Restart closes desktop notifications, and a request to open the window during shutdown makes a hidden restart visible.
-On a swap failure, mdmix starts the worker again and reads the device. On success, mdmix saves the current
+On a swap failure, mdmix starts the worker again and reads the device. It resumes an effect only if
+the effect was running or already waiting for a device read. On success, mdmix saves the current
 page, window geometry and effect preferences, drops the old single-instance guard, and
 starts the updated executable, bundle or AppImage at the same installed path. The update restart
 replaces any pending ordinary restart and waits for the old instance lock, including from the tray. A hidden
@@ -142,7 +143,8 @@ Setup can also overwrite a newer pair. Use the current Setup for manual upgrades
 
 ## Integrity and limits
 
-HTTPS authenticates the release host. The toolkit checks the stated byte count where present and
+HTTPS authenticates the release host. A damaged download is reported as “The download was damaged. Try again.”
+The log records the technical reason. The toolkit checks the stated byte count where present and
 the SHA-256 before replacing a payload. The manifest and payloads come from the same release and
 have no separate signature. An attacker who controls the release can change both. The toolkit's
 macOS updater also checks the bundle ID and the ad-hoc code signature. That seal

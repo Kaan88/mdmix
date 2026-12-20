@@ -23,7 +23,7 @@ impl App {
 
     pub(super) fn say_update_paused(&mut self) {
         if !std::mem::replace(&mut self.update_pause_said, true) {
-            self.say(Toast::plain("Waiting for the G6 worker to finish."));
+            self.say(Toast::plain("mdmix is still finishing with the G6."));
         }
     }
 
@@ -149,7 +149,11 @@ impl App {
         self.focus_lost();
         self.held_over = held_over;
         self.key_held_over(nudging);
-        self.close_picker(true);
+        let picked =
+            self.fx.pick.as_ref().is_some_and(|pk| {
+                pk.sent.is_some() || self.desk.dragging() == Some(Setting::Colour)
+            });
+        self.close_picker(picked);
         self.fx.menu = None;
         self.dialog = None;
         self.fx.leaving = None;
@@ -202,6 +206,7 @@ impl App {
         if let Some(deadline) = self.drain_deadline {
             if now >= deadline && self.downloaded_update.take().is_some() {
                 self.updates.failed(update::DRAIN_TIMEOUT);
+                self.update_pause_said = false;
                 self.sync_dialog();
                 self.redraw();
             }
@@ -235,7 +240,7 @@ impl App {
         let started = std::thread::Builder::new()
             .name("mdmix-update-swap".into())
             .spawn(move || {
-                let result = installation.swap(payload);
+                let result = swap_result(|| installation.swap(payload));
                 let _ = proxy.send_event(UserEvent::Update(Box::new(Event::Installed(result))));
             });
         match started {
@@ -319,9 +324,30 @@ impl App {
     }
 
     pub(super) fn resume_with(&mut self, spawn: impl FnOnce() -> Worker) {
+        self.resume = self
+            .prefs
+            .effect
+            .filter(|_| self.model.effect.is_some() || self.resume.is_some());
         self.model.effect = None;
-        self.resume = self.prefs.effect;
         self.worker = start_device_worker(&self.prefs, spawn);
         self.ask_read(false);
+    }
+}
+
+fn swap_result(swap: impl FnOnce() -> Result<(), InstallError>) -> Result<(), InstallError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(swap))
+        .unwrap_or_else(|_| Err(InstallError::Failed("The update swap panicked.".into())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panicking_swap_returns_an_install_failure() {
+        assert!(matches!(
+            swap_result(|| panic!("test swap panic")),
+            Err(InstallError::Failed(_))
+        ));
     }
 }

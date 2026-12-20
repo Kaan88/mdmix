@@ -77,7 +77,7 @@ fn a_running_copy_updates_both_executables() {
                 installation.swap(ready),
                 Err(InstallError::InstallationChanged)
             ));
-            fs::remove_file(&companion).unwrap();
+            retry_remove(|| fs::remove_file(&companion)).unwrap();
             let ready = Payload::download(result, &|_, _, _| Ok(bytes.clone())).unwrap();
             installation.swap(ready).unwrap();
             assert!(fs::read(&exe).unwrap().ends_with(MARKER));
@@ -210,7 +210,7 @@ fn copied_install(dir: &Path) {
     assert_eq!(fs::read(&companion).unwrap(), payload);
 
     let verified = Payload::download(update.clone(), &fetch).unwrap();
-    fs::remove_file(&companion).unwrap();
+    retry_remove(|| fs::remove_file(&companion)).unwrap();
     assert!(matches!(
         installation.swap(verified),
         Err(InstallError::InstallationChanged)
