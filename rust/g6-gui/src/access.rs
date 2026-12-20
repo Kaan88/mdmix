@@ -248,7 +248,12 @@ impl Hits {
         }
     }
 
-    fn access_note(&mut self, rect: Rect, hit: Hit, description: impl FnOnce() -> (String, Kind)) {
+    pub(crate) fn access_note(
+        &mut self,
+        rect: Rect,
+        hit: Hit,
+        description: impl FnOnce() -> (String, Kind),
+    ) {
         let hit_index = self.len();
         if let Some(group) = self.access.as_mut().and_then(|rs| rs.0.last_mut()) {
             group.rows.push(Region {
@@ -318,6 +323,7 @@ impl Default for Access {
 pub(crate) struct Frame<'a> {
     pub hits: &'a Hits,
     pub model: &'a Model,
+    pub gear: Option<u8>,
     pub page: Page,
     pub scale: f32,
     pub maximized: bool,
@@ -621,13 +627,40 @@ impl Access {
             }
         };
         let key = control_author(frame.page, group, row, name, kind);
-        let author = if let Some(setting) = match row.hit {
+        let setting = match row.hit {
             Hit::Open(s) | Hit::Set(s, _) => Some(s),
             hit => hit.slider_setting(),
-        } && crate::desk::per_output(setting)
-        {
+        };
+        let endpoint = match setting {
+            Some(Setting::Balance(i) | Setting::DefaultDevice(i) | Setting::DefaultComm(i)) => {
+                Some(i)
+            }
+            Some(Setting::RecordingQuality(i)) => Some(i + 1),
+            Some(Setting::PlaybackQuality) => Some(0),
+            // Inert rows have lost their binding. Only these rows in the open gear are endpoint settings.
+            None if matches!(row.hit, Hit::Inert(_))
+                && matches!(
+                    name.as_str(),
+                    "Balance"
+                        | "Set as Default Device"
+                        | "Set as Default Communication Device"
+                        | "Audio Quality"
+                ) =>
+            {
+                frame.gear
+            }
+            _ => None,
+        };
+        let suffix = if let Some(endpoint) = endpoint {
+            Some(format!("endpoint/{endpoint}"))
+        } else if setting.is_some_and(crate::desk::per_output) {
             let output = frame.model.status.output.as_deref().unwrap_or("unknown");
-            let author = format!("{key}/output/{output}");
+            Some(format!("output/{output}"))
+        } else {
+            None
+        };
+        let author = if let Some(suffix) = suffix {
+            let author = format!("{key}/{suffix}");
             self.output_authors.insert(key, author.clone());
             author
         } else if matches!(row.hit, Hit::Inert(_)) {

@@ -194,6 +194,7 @@ pub(super) fn test_app() -> (App, Receiver<Cmd>) {
     app.model = crate::sample::Sample::Live.model();
     app.page = Page::Playback;
     app.fx = Fx::still();
+    app.test_now = Instant::now();
     (app, rx)
 }
 
@@ -909,7 +910,7 @@ fn arrow_keys_nudge_the_focused_slider_through_the_throttle() {
         s.current(&app.desk.shown(&app.model)),
         Some(Val::Int(was - 3))
     );
-    let later = Instant::now() + crate::desk::THROTTLE * 2;
+    let later = app.now() + crate::desk::THROTTLE;
     let Some(Cmd::Write(w)) = app.desk.tick(&app.model, later) else {
         panic!("the newest value goes");
     };
@@ -2259,13 +2260,13 @@ fn a_cancel_puts_back_a_colour_the_tick_sent() {
     let sent = |app: &App| app.fx.pick.as_ref().and_then(|pk| pk.sent);
     app.write_colour(a, Phase::Drag);
     assert_eq!(sent(&app), Some(a));
-    std::thread::sleep(crate::desk::THROTTLE);
+    app.test_now += crate::desk::THROTTLE;
     app.write_colour(original, Phase::Drag);
     assert_eq!(sent(&app), Some(original));
     app.write_colour(b, Phase::Drag);
     assert_eq!(sent(&app), Some(original), "b waits for the throttle");
     while rx.try_recv().is_ok() {}
-    let later = Instant::now() + crate::desk::THROTTLE * 2;
+    let later = app.now() + crate::desk::THROTTLE;
     let cmd = app
         .desk
         .tick(&app.model, later)
@@ -2324,6 +2325,48 @@ fn a_picker_closed_by_the_g6_going_away_sends_nothing_more() {
     assert!(app.desk.tick(&app.model, later).is_none());
 }
 
+#[test]
+fn cancelling_a_released_picker_drag_cannot_undo_back_to_its_preview() {
+    let (mut app, rx) = picker_over_an_effect();
+    let s = Setting::Colour;
+    let original = s.current(&app.model).unwrap();
+    let preview = intent::rgb_val([128, 46, 99]);
+    let now = app.now();
+    let answer = |app: &mut App, val| {
+        let mut read = first_read(Some(true));
+        read.writes.push(crate::worker::WriteOutcome {
+            setting: s,
+            val,
+            result: Ok(()),
+            follow_up: None,
+            recheck: false,
+        });
+        app.desk.reconcile(&mut app.model, read, now)
+    };
+    app.write_colour(preview, Phase::Drag);
+    app.write_colour(preview, Phase::Release);
+    assert!(
+        rx.try_iter()
+            .any(|c| matches!(c, Cmd::Write(w) if w.val == preview))
+    );
+    answer(&mut app, preview);
+    assert!(
+        app.desk
+            .undo
+            .is_some_and(|u| u.setting == s && u.after == preview)
+    );
+
+    app.close_picker(false);
+    assert!(
+        rx.try_iter()
+            .any(|c| matches!(c, Cmd::Write(w) if w.val == original))
+    );
+    assert!(app.desk.undo.is_none());
+    let said = answer(&mut app, original).expect("a toast").text;
+    assert!(!said.contains("Ctrl+Z"), "{said}");
+    assert!(app.desk.undo(&app.model, now).is_err(), "nothing to undo");
+}
+
 /// A drag that went out on another colour, then on the colour from before the open, and held a third back: a cancel
 /// drops the held one from the pending values too, so the row shows what went last and nothing waits on the held one.
 #[test]
@@ -2331,7 +2374,7 @@ fn a_cancel_drops_a_held_colour_from_pending() {
     let (mut app, rx) = picker_over_an_effect();
     let original = intent::rgb_val([12, 34, 56]);
     app.write_colour(intent::rgb_val([1, 1, 1]), Phase::Drag);
-    std::thread::sleep(crate::desk::THROTTLE);
+    app.test_now += crate::desk::THROTTLE;
     app.write_colour(original, Phase::Drag);
     app.write_colour(intent::rgb_val([200, 10, 10]), Phase::Drag);
     while rx.try_recv().is_ok() {}

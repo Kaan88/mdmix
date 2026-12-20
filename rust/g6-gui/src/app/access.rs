@@ -76,6 +76,7 @@ impl App {
         let update = self.access.tree.build(&access::Frame {
             hits: &self.hits,
             model: shown,
+            gear: self.gear,
             page: self.page,
             scale: self.scale,
             maximized: self.maximized,
@@ -135,7 +136,7 @@ impl App {
 
     /// Resolve only nodes in this frame's frontmost input scope. Return true for the window's Close button.
     fn access_request(&mut self, request: Request) -> bool {
-        self.access_request_at(request, Instant::now())
+        self.access_request_at(request, self.now())
     }
 
     fn access_request_at(&mut self, request: Request, now: Instant) -> bool {
@@ -424,7 +425,7 @@ mod tests {
         let bar = crate::update::view::bar(&app.updates, app.installation.as_ref().err().copied());
         let input = FrameIn {
             update: bar.as_ref(),
-            gear: None,
+            gear: app.gear,
             model: &shown,
             pal: app.pal(),
             page: app.page,
@@ -620,6 +621,59 @@ mod tests {
         assert!(
             matches!(writes.try_recv(), Ok(Cmd::Write(w)) if w.setting == Setting::EqPreamp && w.val == Val::Int(30))
         );
+    }
+
+    #[test]
+    fn a_mouse_press_on_a_second_slider_finishes_the_reader_range() {
+        let (mut app, writes) = app_at(Page::Playback);
+        let id = a11y::id("playback/Output/Volume");
+        app.access_request(Request::SetNumber(id, 31.0));
+        assert!(matches!(writes.try_recv(), Ok(Cmd::Write(w)) if w.val == Val::Int(31)));
+        record(&mut app);
+        app.access_request(Request::SetNumber(id, 32.0));
+        assert!(writes.try_recv().is_err());
+
+        let second = Setting::NoiseReduction;
+        let rect = Rect::new(400.0, 200.0, 200.0, 28.0);
+        app.hits = Hits::default();
+        app.hits.add(Hit::Slide(second), rect);
+        app.maximized = true;
+        let Val::Int(value) = second.current(&app.model).unwrap() else {
+            panic!("slider sample");
+        };
+        let thumb = rect.x + 9.0 + value as f32 / 100.0 * (rect.w - 18.0);
+        app.pressed_at(thumb, rect.cy());
+        assert!(app.capture.is_some());
+        assert!(matches!(writes.try_recv(), Ok(Cmd::Write(w))
+            if w.setting == Setting::MasterVolume && w.val == Val::Int(32)));
+    }
+
+    #[test]
+    fn square_arrows_move_accessible_focus_to_the_axis_they_adjust() {
+        let (mut app, _) = app_at(Page::Lighting);
+        app.model.colour = Some([255, 0, 0]);
+        app.open_picker();
+        app.fx
+            .pick
+            .as_mut()
+            .unwrap()
+            .focus_access(access::PickerControl::Brightness);
+        for (key, expected) in [
+            (keys::KeyName::Up, "colour-picker/Brightness"),
+            (keys::KeyName::Right, "colour-picker/Saturation"),
+        ] {
+            let redraws = app.redraws.get();
+            app.key_down(Some(&key), None, false);
+            if key == keys::KeyName::Right {
+                assert!(
+                    app.redraws.get() > redraws,
+                    "saturation was already at its limit"
+                );
+            }
+            record(&mut app);
+            let tree = app.access.tree.tree.full(a11y::id("mdmix"));
+            assert_eq!(tree.focus, a11y::id(expected));
+        }
     }
 
     #[test]

@@ -477,6 +477,7 @@ struct App {
     /// Keys that were down already when the window got the focus: their next press is not a new one (X11 reports the
     /// first repeat as a press).
     held_over: Vec<keys::KeyName>,
+    key_origins: Vec<(keys::KeyName, keyboard::KeyOrigin)>,
     /// The key that closed a menu: its repeats do nothing more until it comes up or another is pressed.
     spent: Option<keys::KeyName>,
     /// The key that moves the focused slider, pressed last of those held: the gesture ends when it comes up, not when an
@@ -489,6 +490,8 @@ struct App {
     /// How many frames were asked for, for the tests, which have no window.
     #[cfg(test)]
     redraws: std::cell::Cell<u32>,
+    #[cfg(test)]
+    test_now: Instant,
     /// The chain stage the page was opened from: the page shows the "Signal chain" button, which goes back to it.
     from_stage: Option<(Page, u8)>,
     /// The endpoint whose gear is open on the page.
@@ -652,12 +655,15 @@ impl App {
             place: None,
             lost: false,
             held_over: Vec::new(),
+            key_origins: Vec::new(),
             spent: None,
             nudging: None,
             logo: false,
             dialog_from: None,
             #[cfg(test)]
             redraws: Default::default(),
+            #[cfg(test)]
+            test_now: Instant::now(),
             from_stage: None,
             gear: None,
             hits_fresh: false,
@@ -1975,8 +1981,7 @@ impl ApplicationHandler<UserEvent> for App {
                             self.redraw();
                         }
                     } else {
-                        self.fx.menu = None;
-                        self.scroll_by(dy);
+                        self.wheel_beside_menu(dy);
                     }
                 } else if self.capture.is_none() {
                     self.scroll_by(dy);

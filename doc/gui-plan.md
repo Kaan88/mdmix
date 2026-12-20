@@ -1041,10 +1041,22 @@ undone; so is one made there between a kill and the next start.
   `pages::Item::value()` mirroring `show_as_value`; then `paint_facts` goes.
 - The window's title row no longer shows the firmware version.
 
+### Input across controls and overlays
+
+A slider accepts key repeats only from the key driving its gesture. Settings and the colour picker check where the
+press began before accepting repeats. Settings also checks whether horizontal arrows began in its page list or in
+the form. Opening Settings releases a pointer slider and requests a frame immediately. A sync with identical
+Settings pages preserves a pointer press in progress.
+
+Windows accessibility uses endpoint-specific IDs for the controls behind each endpoint's gear. The colour
+picker exposes Brightness for vertical square adjustments and Saturation for horizontal ones. Cancelling a colour
+preview clears its Undo step even when the preview already settled. A mouse press on a slider first finishes any
+pending reader slider gesture.
+
 ## In-app updates
 
 Settings → Updates holds the app version, automatic checks and Check now. The update banner sits below the title
 row and above the page and sidebar. It uses the toolkit's InfoBar with the same keyboard focus handling as the
-page's buttons. `--shot playback light --size 760x600 --update available` renders it without a window or device.
+page's buttons. A disabled Update button keeps its accessible name and bounds during a check. `--shot playback light --size 760x600 --update available` renders it without a window or device.
 `download` and `installing` show the manual-download and busy states. See [Updates](update.md) for the release
 contract and the order in which the device worker, installer and restart run.

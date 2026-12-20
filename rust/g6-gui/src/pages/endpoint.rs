@@ -5,7 +5,7 @@ use super::prelude::*;
 
 /// SBC's "Audio Quality": Windows' default format of the endpoint, as a dropdown of the formats it takes. Windows
 /// only (`None` elsewhere): it is the endpoint's format, and SBC sends the G6 nothing for it (`g6-sbc-mit-d`).
-pub(crate) fn quality_row(m: &Model, s: Setting, label: &str) -> Option<Item> {
+fn quality_row(m: &Model, s: Setting, label: &str, endpoint: &str) -> Option<Item> {
     if !m.os.endpoint_settings {
         return None;
     }
@@ -25,7 +25,7 @@ pub(crate) fn quality_row(m: &Model, s: Setting, label: &str) -> Option<Item> {
     Some(
         row(label, dd(text, &options, bind))
             .help(&format!(
-                "{} default format for this endpoint (shared mode).",
+                "{} default format for {endpoint} (shared mode).",
                 m.os.owns()
             ))
             .child()
@@ -91,6 +91,7 @@ pub(crate) fn with_gear(m: &Model, r: kit::RowSpec, i: u8, open: Option<u8>) -> 
 pub(crate) fn endpoint_settings(m: &Model, i: u8) -> Vec<Item> {
     let mx = m.mixer.as_ref();
     let k = usize::from(i);
+    let endpoint = crate::model::os_endpoint(i).2;
     let bal = mx.and_then(|x| x.balance[k]);
     let defaults = mx.and_then(|x| x.defaults[k]);
     let gate = |present: bool, s: Setting| {
@@ -107,7 +108,7 @@ pub(crate) fn endpoint_settings(m: &Model, i: u8) -> Vec<Item> {
         _ => gate(on.is_some(), s),
     };
     let mut out: Vec<Item> = quality_setting(i)
-        .and_then(|s| quality_row(m, s, "Audio Quality"))
+        .and_then(|s| quality_row(m, s, "Audio Quality", endpoint))
         .into_iter()
         .collect();
     if bal.is_some() {
@@ -122,7 +123,7 @@ pub(crate) fn endpoint_settings(m: &Model, i: u8) -> Vec<Item> {
                 },
             )
             .help(&format!(
-                "{} left/right balance of this endpoint.",
+                "{} left/right balance of {endpoint}.",
                 m.os.owns()
             ))
             .child()
@@ -137,7 +138,7 @@ pub(crate) fn endpoint_settings(m: &Model, i: u8) -> Vec<Item> {
                 role(defaults.map(|d| d.0), Setting::DefaultDevice(i)),
             )
             .help(&format!(
-                "{} default device of this direction.",
+                "Set {endpoint} as {} default device.",
                 m.os.owns()
             ))
             .child()
@@ -152,7 +153,9 @@ pub(crate) fn endpoint_settings(m: &Model, i: u8) -> Vec<Item> {
                 defaults.map(|d| d.1),
                 role(defaults.map(|d| d.1), Setting::DefaultComm(i)),
             )
-            .help("Windows' default communication device of this direction.")
+            .help(&format!(
+                "Set {endpoint} as the Windows default communication device."
+            ))
             .child()
             .item(),
         );

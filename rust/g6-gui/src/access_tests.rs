@@ -59,6 +59,7 @@ fn frame<'a>(
     Frame {
         hits: &out.hits,
         model: input.model,
+        gear: input.gear,
         page: input.page,
         scale: 1.0,
         maximized: input.maximized,
@@ -633,6 +634,62 @@ fn a_list_closes_when_its_owner_becomes_inert_without_a_reader() {
     let mut painter = Painter::new(&mut bmp, &mut gfx, 1.0);
     let out = draw_frame_with_hits(&mut painter, &input, None, &mut fx, Hits::default());
     assert!(out.menu_closed && fx.menu.is_none());
+}
+
+#[test]
+fn changing_the_open_gear_invalidates_old_endpoint_controls() {
+    let mut model = Sample::Busy.model();
+    model.os = Os::WINDOWS;
+    let mixer = model.mixer.as_mut().unwrap();
+    mixer.balance[3] = Some(0);
+    mixer.balance[1] = Some(0);
+    let meters = Meters::none();
+    let mut input = inputs(Page::Microphone, &model, &meters);
+    input.size.1 = 1500.0;
+    let mut fx = Fx::still();
+    let mut access = Access::default();
+    input.gear = Some(3);
+    let out = draw(&input, None, &mut fx);
+    let nodes = node_map(access.build(&frame(&out, &input, &fx, None)).unwrap());
+    let (&spdif, node) = nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Balance"))
+        .unwrap();
+    assert!(node.description().unwrap().contains("SPDIF In"));
+    assert!(access.tree.accepts(spdif));
+
+    input.gear = Some(1);
+    let out = draw(&input, None, &mut fx);
+    let nodes = node_map(access.build(&frame(&out, &input, &fx, None)).unwrap());
+    let (&line, node) = nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Balance"))
+        .unwrap();
+    assert!(node.description().unwrap().contains("Line In"));
+    assert!(access.tree.accepts(line));
+    assert!(!access.tree.accepts(spdif));
+}
+
+#[test]
+fn checking_again_keeps_the_update_button_readable_and_disabled() {
+    let model = Sample::Busy.model();
+    let meters = Meters::none();
+    let mut bar = crate::update::view::preview("available").unwrap();
+    bar.set_action_enabled(0, false);
+    let mut input = inputs(Page::Playback, &model, &meters);
+    input.update = Some(&bar);
+    let mut fx = Fx::still();
+    let mut access = Access::default();
+    let out = draw(&input, None, &mut fx);
+    let nodes = node_map(access.build(&frame(&out, &input, &fx, None)).unwrap());
+    let (id, node) = nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Update"))
+        .unwrap();
+    assert_eq!(node.role(), Role::Button);
+    assert!(node.is_disabled());
+    assert!(node.bounds().is_some_and(|r| r.x1 > r.x0 && r.y1 > r.y0));
+    assert!(!access.targets.contains_key(id));
 }
 
 #[test]

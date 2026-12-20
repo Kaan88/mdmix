@@ -32,11 +32,14 @@ impl App {
             if let (Some(page), Some(last)) = (update_page, pages.last_mut()) {
                 *last = page;
             }
-            f.set_pages(pages);
+            if f.pages() != pages {
+                f.set_pages(pages);
+            }
         }
     }
 
     pub(super) fn open_dialog(&mut self, page: usize) {
+        self.let_go();
         // A settings dialog is above the picker: the picker closes (as a cancel) rather than stay under it.
         self.close_picker(false);
         // Only where the row is.
@@ -50,6 +53,8 @@ impl App {
             .as_ref()
             .map(|p| p.focus)
             .filter(|f| *f == Focus::Settings));
+        self.key_origins
+            .retain(|(_, origin)| !matches!(origin, super::keyboard::KeyOrigin::Settings { .. }));
         self.dialog = Some(dialog::form_at(
             &self.prefs,
             &self.model,
@@ -59,6 +64,7 @@ impl App {
         self.sync_dialog();
         self.pressed = None;
         self.fx.menu = None;
+        self.redraw();
     }
 
     /// Asks for the start at sign-in entry, to change it (`set`) or only to read it. The answer comes to

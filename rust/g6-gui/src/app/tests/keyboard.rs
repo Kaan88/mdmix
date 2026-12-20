@@ -88,6 +88,125 @@ pub(super) fn written(rx: &Receiver<Cmd>) -> Vec<(Setting, Val)> {
         .collect()
 }
 
+#[test]
+fn a_repeat_cannot_take_over_a_slider_gesture() {
+    let (mut app, rx) = app_on(Page::Playback, Sample::Busy);
+    let s = Setting::MasterVolume;
+    press(&mut app, K::End);
+    app.intent(s, Val::Int(31), Phase::Drag);
+    assert_eq!(written(&rx), [(s, Val::Int(31))]);
+    app.focus = Some(Focus::Slide(s));
+
+    hold(&mut app, K::End);
+    assert_eq!(s.current(&app.desk.shown(&app.model)), Some(Val::Int(31)));
+    assert!(written(&rx).is_empty());
+}
+
+#[test]
+fn keys_held_elsewhere_do_not_edit_the_picker_or_settings() {
+    let (mut app, rx) = app_on(Page::Lighting, Sample::Busy);
+    app.model.colour = Some([80, 100, 120]);
+    press(&mut app, K::Down);
+    click(&mut app, Focus::Open(Setting::Colour));
+    let initial = app.fx.pick.as_ref().unwrap().colour();
+    hold(&mut app, K::Down);
+    assert_eq!(app.fx.pick.as_ref().unwrap().colour(), initial);
+    assert!(written(&rx).is_empty());
+
+    app.model.os.autostart = false;
+    app.prefs.theme = Theme::from_index(0);
+    app.open_dialog(0);
+    draw_all(&mut app);
+    assert!(app.dialog.as_ref().unwrap().focus_in_list());
+    let theme = app.prefs.theme;
+    press(&mut app, K::Right);
+    for _ in 0..10 {
+        if app.dialog.as_ref().unwrap().focus_id() == Some(dialog::THEME) {
+            break;
+        }
+        press(&mut app, K::Tab);
+    }
+    assert_eq!(app.dialog.as_ref().unwrap().focus_id(), Some(dialog::THEME));
+    hold(&mut app, K::Right);
+    assert_eq!(app.prefs.theme, theme);
+    app.key_up(Some(&K::Right));
+    press(&mut app, K::Right);
+    assert_ne!(app.prefs.theme, theme);
+}
+
+#[test]
+fn settings_shortcut_releases_the_mouse_slider_and_redraws() {
+    let (mut app, rx) = app_on(Page::Playback, Sample::Busy);
+    app.model.os.autostart = false;
+    let s = Setting::MasterVolume;
+    let rect = app.hits.rect_of(Hit::Slide(s)).unwrap();
+    app.pressed_at(rect.x + rect.w * 0.31, rect.cy());
+    assert!(app.capture.is_some());
+    app.pointer_moved(rect.x + rect.w * 0.63, rect.cy());
+    let last = s.current(&app.desk.shown(&app.model)).unwrap();
+    assert_eq!(written(&rx).len(), 1);
+    let redraws = app.redraws.get();
+    app.mods.ctrl = true;
+    press(&mut app, K::Char(','));
+    assert!(app.dialog.is_some() && app.capture.is_none());
+    assert!(app.redraws.get() > redraws);
+    app.pointer_moved(rect.x + rect.w * 0.85, rect.cy());
+    assert_eq!(written(&rx), [(s, last)]);
+}
+
+#[test]
+fn settings_shortcut_redraws_without_an_autostart_read_or_drag() {
+    let (mut app, _) = test_app();
+    app.model.os.autostart = false;
+    let redraws = app.redraws.get();
+    app.mods.ctrl = true;
+    press(&mut app, K::Char(','));
+    assert!(app.dialog.is_some());
+    assert!(app.redraws.get() > redraws);
+}
+
+#[test]
+fn restored_focus_redraws_the_ring() {
+    let (mut app, _) = app_on(Page::Playback, Sample::Busy);
+    let focus = Focus::Slide(Setting::MasterVolume);
+    app.place = Some(app.hits.place(focus).unwrap());
+    app.lost = true;
+    let redraws = app.redraws.get();
+    app.settle_focus();
+    assert_eq!(app.focus, Some(focus));
+    assert!(app.redraws.get() > redraws);
+}
+
+#[test]
+fn wheel_beside_a_list_clears_its_press_and_redraws_a_page_that_cannot_scroll() {
+    let (mut app, _) = app_on(Page::Playback, Sample::Busy);
+    app.open_menu(Setting::DacFilter);
+    assert!(app.fx.menu.is_some());
+    assert_eq!(app.max_scroll, 0.0);
+    app.menu_down = true;
+    let redraws = app.redraws.get();
+    app.wheel_beside_menu(WHEEL_LINE);
+    assert!(app.fx.menu.is_none() && !app.menu_down);
+    assert!(app.redraws.get() > redraws);
+}
+
+#[test]
+fn a_settings_sync_preserves_a_pressed_toggle() {
+    let (mut app, _) = test_app();
+    app.model.os.autostart = false;
+    let id = crate::update::view::CHECK_UPDATES;
+    let page = dialog::pages(&app.prefs, &app.model, &app.updates.result).len() - 1;
+    app.open_dialog(page);
+    draw_all(&mut app);
+    let f = app.dialog.as_mut().unwrap();
+    let r = f.control_rect(id);
+    assert!(r.w > 0.0 && r.h > 0.0);
+    f.press(r.cx(), r.cy(), Mods::default(), 1);
+    app.sync_dialog();
+    let outcome = app.dialog.as_mut().unwrap().release(r.cx(), r.cy());
+    assert!(matches!(outcome, Outcome::Changed { id: changed, .. } if changed == id));
+}
+
 /// Everything Tab stops at, and what the arrow keys reach from there, by pressing the keys.
 fn reached(app: &mut App) -> Vec<Focus> {
     (app.focus, app.place) = (None, None);

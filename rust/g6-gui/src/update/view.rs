@@ -159,6 +159,15 @@ pub fn draw(p: &mut Painter, env: &mut Env, bar: &InfoBar, width: f32, top: f32)
             (label.into(), crate::access::Kind::Button)
         });
     }
+    if env.hits.access.is_some()
+        && !bar.action_enabled(0)
+        && let Some(r) = bar.action_rect(p, rect, 0)
+    {
+        env.hits
+            .access_note(r, Hit::Inert(crate::kit::Why::CheckingUpdate), || {
+                ("Update".into(), crate::access::Kind::Button)
+            });
+    }
     infobar::draw_infobar_with(p, &env.pal, rect, bar, look);
     rect.bottom() + 4.0
 }
