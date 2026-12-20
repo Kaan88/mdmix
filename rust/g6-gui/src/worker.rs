@@ -1357,12 +1357,11 @@ fn run_loop(
                 if presence
                     .due(running.is_some())
                     .is_some_and(|at| at <= Instant::now())
+                    && presence.poll(dev, known, running.is_some(), Instant::now, deliver)
                 {
-                    if presence.poll(dev, known, running.is_some(), Instant::now, deliver) {
-                        presence.deliver(read_quietly(dev, known), running.is_some(), deliver);
-                        watch.rest(Instant::now());
-                        continue;
-                    }
+                    presence.deliver(read_quietly(dev, known), running.is_some(), deliver);
+                    watch.rest(Instant::now());
+                    continue;
                 }
                 if !dev.leaving()
                     && known.there == Some(true)
