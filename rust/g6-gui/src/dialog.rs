@@ -630,16 +630,17 @@ mod tests {
             Conn::Away("No G6 could be found. Is it connected to this computer? ".repeat(3));
         let (bmp, f) = device_page(LIGHT, &model, true);
         let (row, c) = (f.row_rect(CONNECTION), f.control_rect(CONNECTION));
-        let label = Rect::new(row.x + FACT_PAD, row.y + 5.0, 60.0, 16.0);
-        assert!(
-            ink_in(&bmp, label, LIGHT.text) > 20,
-            "the label is drawn whole"
-        );
-        // The value ends at the control's edge and its text does not run into the label's words.
-        let gap = Rect::new(row.x + FACT_PAD + 70.0, row.y + 8.0, 10.0, 12.0);
-        assert!(c.right() > gap.right());
         let (mut bmp2, mut gfx) = (Bitmap::new(8, 8), Gfx::new());
         let mut p = Painter::new(&mut bmp2, &mut gfx, 1.0);
+        // The label is drawn whole, and the 12 px after it are empty: the value was cut to leave them.
+        let lw = p.measure(Face::Ui, FACT_LABEL, "Connection").ceil();
+        let cy = fact_lines(row.y, row.h).0;
+        let (left, band) = (row.x + FACT_PAD, Rect::new(0.0, cy - 8.0, 0.0, 16.0));
+        let label = Rect::new(left, band.y, lw, band.h);
+        assert!(ink_in(&bmp, label, LIGHT.text) > 12, "the label is drawn");
+        let gap = Rect::new(left + lw + 1.0, band.y, 10.0, band.h);
+        assert_eq!(ink_in(&bmp, gap, LIGHT.text), 0, "the label keeps its room");
+        assert!(c.right() > gap.right());
         let shown = fit(&mut p, "Not connected: ".repeat(30).as_str(), 200.0);
         assert!(shown.ends_with('…') && p.measure(Face::Ui, FACT_SIZE, &shown) <= 200.0);
     }
