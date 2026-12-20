@@ -197,15 +197,23 @@ fn output_of(r: &ReadResult) -> Option<&str> {
 
 #[test]
 fn a_cli_switch_still_updates_the_window_without_an_external_notice() {
-    let rig = Rig::new();
-    rig.g6.g6().cli_target = Some(Headphones);
-    rig.g6.jack(Headphones);
-    let r = rig.next();
+    let mut g6 = Fake::new();
+    let mut known = Known::default();
+    let mut read = |g6: &mut Fake| {
+        let mut result = None;
+        let mut q = crate::worker::Queue::default();
+        q.add(Cmd::Read { user: false });
+        crate::worker::serve_parts_seen(g6, q, &mut known, &mut |r| result = Some(r));
+        result.unwrap()
+    };
+    read(&mut g6);
+    g6.g6().cli_target = Some(Headphones);
+    g6.jack(Headphones);
+    let r = read(&mut g6);
     assert_eq!(r.outside, Some(Headphones));
     assert!(!r.outside_mdmix);
-    rig.g6.jack(Speakers);
-    assert!(rig.next().outside_mdmix);
-    rig.close();
+    g6.jack(Speakers);
+    assert!(read(&mut g6).outside_mdmix);
 }
 
 /// #31: the headphones are unplugged and plugged in again, and nobody touches the window.
@@ -468,8 +476,7 @@ fn a_read_soon_after_a_write_is_no_outside_switch() {
         Some((Headphones, true))
     );
     k.confirmed = None;
-    k.sent(Instant::now());
-    thread::sleep(AFTER_WRITE);
+    k.sent(Instant::now() - AFTER_WRITE);
     assert_eq!(k.note(&mut dev, Speakers, false), Some((Speakers, true)));
 }
 

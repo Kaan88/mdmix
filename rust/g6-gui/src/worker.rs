@@ -959,7 +959,10 @@ struct PresenceWatch {
     enabled: bool,
     missing_interface: bool,
     unanswered: bool,
+    failed_listings_since: Option<Instant>,
 }
+
+const FAST_LISTING_FAILURE_LIMIT: Duration = Duration::from_secs(10);
 
 impl PresenceWatch {
     fn new(now: Instant) -> Self {
@@ -972,11 +975,22 @@ impl PresenceWatch {
             enabled: false,
             missing_interface: false,
             unanswered: false,
+            failed_listings_since: None,
         }
     }
 
     fn deliver(
         &mut self,
+        r: ReadResult,
+        effect_running: bool,
+        deliver: &mut dyn FnMut(ReadResult),
+    ) {
+        self.deliver_at(Instant::now(), r, effect_running, deliver);
+    }
+
+    fn deliver_at(
+        &mut self,
+        at: Instant,
         r: ReadResult,
         effect_running: bool,
         deliver: &mut dyn FnMut(ReadResult),
@@ -1016,14 +1030,105 @@ impl PresenceWatch {
                 || r.effect_ended.is_some()
                 || (effect_running && r.status.is_err() && r.may_end_effect())
             {
-                self.recheck(Instant::now());
+                self.recheck(at);
             }
         }
         deliver(r);
     }
 
+    /// Enumerate once, returning whether the worker should read status again.
+    fn poll(
+        &mut self,
+        dev: &mut dyn Device,
+        known: &mut Known,
+        effect_running: bool,
+        now: impl FnOnce() -> Instant,
+        deliver: &mut dyn FnMut(ReadResult),
+    ) -> bool {
+        let fast = self.next <= self.fast_until;
+        let listing = dev.listing();
+        let at = now();
+        let recovering = listing.is_some() && self.failed_listings_since.is_some();
+        self.after_check(at, fast, listing.is_some());
+        if let Some(listing) = listing {
+            let state = if listing != Listing::Absent {
+                Presence::Listed
+            } else {
+                Presence::Absent
+            };
+            let sample = PresenceSample { state, at };
+            let changed = self.last.is_some_and(|last| last != state);
+            let unplugged = listing == Listing::Absent && (changed || known.there == Some(true));
+            let lost_interface = listing == Listing::NoInterface && !self.missing_interface;
+            let recovered_interface = listing == Listing::Ready && self.missing_interface;
+            let status_error = if unplugged {
+                Some(NO_DEVICE)
+            } else if lost_interface {
+                Some(STATUS_NOT_FOUND)
+            } else {
+                None
+            };
+            if status_error.is_some() {
+                known.there = Some(false);
+            }
+            let reading = if status_error.is_some() {
+                PresenceReading::WithStatus(sample)
+            } else {
+                PresenceReading::Check(sample)
+            };
+            if fast
+                || recovering
+                || changed
+                || self.confirm_until.is_some()
+                || self.last.is_none()
+                || status_error.is_some()
+            {
+                let mixer = status_error.is_some() && !dev.leaving();
+                self.deliver_at(
+                    at,
+                    ReadResult {
+                        user: false,
+                        status: Err(status_error.unwrap_or_default().into()),
+                        mixer: if mixer { dev.mixer() } else { None },
+                        mixer_why: if mixer { dev.mixer_why() } else { None },
+                        notice: None,
+                        writes: Vec::new(),
+                        effect_ended: None,
+                        more: false,
+                        mute_notice: None,
+                        outside: None,
+                        outside_mdmix: false,
+                        accepted_output: None,
+                        switch_attempted: None,
+                        presence: Some(reading),
+                    },
+                    effect_running,
+                    deliver,
+                );
+            }
+            // Retry a failed status read on a replug or after the fast listings finish.
+            if listing == Listing::Ready
+                && !dev.leaving()
+                && known.there == Some(false)
+                && (!fast || changed || recovered_interface || at >= self.fast_until)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn due(&self, effect_running: bool) -> Option<Instant> {
+        (!effect_running || self.next <= self.fast_until || self.failed_listings_since.is_some())
+            .then_some(self.next)
+    }
+
     fn recheck(&mut self, now: Instant) {
-        if !self.enabled {
+        if !self.enabled
+            || self.failed_listings_since.is_some_and(|since| {
+                now.saturating_duration_since(since) >= FAST_LISTING_FAILURE_LIMIT
+            })
+        {
             return;
         }
         self.fast_until = self.fast_until.max(now + PRESENCE_SETTLE);
@@ -1031,6 +1136,18 @@ impl PresenceWatch {
     }
 
     fn after_check(&mut self, at: Instant, fast: bool, answered: bool) {
+        if answered {
+            if self.failed_listings_since.take().is_some() {
+                self.recheck(at);
+            }
+        } else if fast {
+            let since = *self.failed_listings_since.get_or_insert(at);
+            if at >= since + FAST_LISTING_FAILURE_LIMIT {
+                self.fast_until = at;
+                self.next = at + PRESENCE_EVERY;
+                return;
+            }
+        }
         if fast && !answered && at >= self.fast_until {
             self.fast_until = at + PRESENCE_RECHECK;
         }
@@ -1045,7 +1162,9 @@ impl PresenceWatch {
             }
         }
         self.next = if at < self.fast_until {
-            (at + PRESENCE_RECHECK).min(self.fast_until)
+            let next = (at + PRESENCE_RECHECK).min(self.fast_until);
+            self.failed_listings_since
+                .map_or(next, |since| next.min(since + FAST_LISTING_FAILURE_LIMIT))
         } else {
             at + PRESENCE_EVERY
         };
@@ -1206,14 +1325,16 @@ fn run_loop(
     let mut watch = Watch::new(Instant::now());
     let mut presence = PresenceWatch::new(Instant::now());
     loop {
-        if presence.enabled && !dev.notifications_enabled() && presence.next <= presence.fast_until
-        {
-            presence.next = Instant::now() + PRESENCE_EVERY;
+        if presence.enabled && !dev.notifications_enabled() {
+            presence.failed_listings_since = None;
+            if presence.next <= presence.fast_until {
+                presence.next = Instant::now() + PRESENCE_EVERY;
+            }
         }
         presence.enabled = dev.notifications_enabled();
         let check = [
             (known.there == Some(true)).then_some(watch.next),
-            (running.is_none() || presence.next <= presence.fast_until).then_some(presence.next),
+            presence.due(running.is_some()),
             known.quiet.due(),
         ]
         .into_iter()
@@ -1233,83 +1354,14 @@ fn run_loop(
                         presence.deliver(r, running.is_some(), deliver);
                     }
                 }
-                if (running.is_none() || presence.next <= presence.fast_until)
-                    && presence.next <= Instant::now()
+                if presence
+                    .due(running.is_some())
+                    .is_some_and(|at| at <= Instant::now())
                 {
-                    let fast = presence.next <= presence.fast_until;
-                    let listing = dev.listing();
-                    let at = Instant::now();
-                    presence.after_check(at, fast, listing.is_some());
-                    if let Some(listing) = listing {
-                        let state = if listing != Listing::Absent {
-                            Presence::Listed
-                        } else {
-                            Presence::Absent
-                        };
-                        let sample = PresenceSample { state, at };
-                        let changed = presence.last.is_some_and(|last| last != state);
-                        let unplugged =
-                            listing == Listing::Absent && (changed || known.there == Some(true));
-                        let lost_interface =
-                            listing == Listing::NoInterface && !presence.missing_interface;
-                        let recovered_interface =
-                            listing == Listing::Ready && presence.missing_interface;
-                        let status_error = if unplugged {
-                            Some(NO_DEVICE)
-                        } else if lost_interface {
-                            Some(STATUS_NOT_FOUND)
-                        } else {
-                            None
-                        };
-                        if status_error.is_some() {
-                            known.there = Some(false);
-                        }
-                        let reading = if status_error.is_some() {
-                            PresenceReading::WithStatus(sample)
-                        } else {
-                            PresenceReading::Check(sample)
-                        };
-                        if fast
-                            || changed
-                            || presence.confirm_until.is_some()
-                            || presence.last.is_none()
-                            || status_error.is_some()
-                        {
-                            let mixer = status_error.is_some() && !dev.leaving();
-                            presence.deliver(
-                                ReadResult {
-                                    user: false,
-                                    status: Err(status_error.unwrap_or_default().into()),
-                                    mixer: if mixer { dev.mixer() } else { None },
-                                    mixer_why: if mixer { dev.mixer_why() } else { None },
-                                    notice: None,
-                                    writes: Vec::new(),
-                                    effect_ended: None,
-                                    more: false,
-                                    mute_notice: None,
-                                    outside: None,
-                                    outside_mdmix: false,
-                                    accepted_output: None,
-                                    switch_attempted: None,
-                                    presence: Some(reading),
-                                },
-                                running.is_some(),
-                                deliver,
-                            );
-                        }
-                        // Retry a failed status read on a replug or after the fast listings finish.
-                        if listing == Listing::Ready
-                            && !dev.leaving()
-                            && known.there == Some(false)
-                            && (!fast
-                                || changed
-                                || recovered_interface
-                                || at >= presence.fast_until)
-                        {
-                            presence.deliver(read_quietly(dev, known), running.is_some(), deliver);
-                            watch.rest(Instant::now());
-                            continue;
-                        }
+                    if presence.poll(dev, known, running.is_some(), Instant::now, deliver) {
+                        presence.deliver(read_quietly(dev, known), running.is_some(), deliver);
+                        watch.rest(Instant::now());
+                        continue;
                     }
                 }
                 if !dev.leaving()

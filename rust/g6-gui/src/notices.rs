@@ -74,8 +74,9 @@ impl Notices {
         }
         let ours = self
             .attempted
-            .is_some_and(|(target, until)| now < until && read.output == Some(target));
-        if ours || self.attempted.is_some_and(|(_, until)| now >= until) {
+            .is_some_and(|(target, _)| read.output == Some(target));
+        if ours || (read.output.is_some() && self.attempted.is_some_and(|(_, until)| now >= until))
+        {
             self.attempted = None;
         }
         let changed = read.output.is_some_and(|output| {
@@ -278,10 +279,15 @@ mod tests {
                 .next(),
             None
         );
+        let late = now + OUTPUT_WRITE_SETTLE * 2;
+        assert_eq!(
+            notes.observe(late, true, Observation::default()).next(),
+            None
+        );
         assert_eq!(
             notes
                 .observe(
-                    now + OUTPUT_WRITE_SETTLE,
+                    late,
                     true,
                     Observation {
                         output: Some(Speakers),
@@ -290,7 +296,45 @@ mod tests {
                     }
                 )
                 .next(),
-            Some(Notice::Output(Speakers))
+            None
+        );
+        assert!(notes.attempted.is_none());
+        notes
+            .observe(
+                late,
+                true,
+                Observation {
+                    switch_attempted: Some(Headphones),
+                    ..Default::default()
+                },
+            )
+            .count();
+        assert_eq!(
+            notes
+                .observe(
+                    late + OUTPUT_WRITE_SETTLE,
+                    true,
+                    Observation {
+                        output: Some(Speakers),
+                        ..Default::default()
+                    }
+                )
+                .next(),
+            None
+        );
+        assert_eq!(
+            notes
+                .observe(
+                    late + OUTPUT_WRITE_SETTLE,
+                    true,
+                    Observation {
+                        output: Some(Headphones),
+                        outside: Some(Headphones),
+                        ..Default::default()
+                    }
+                )
+                .next(),
+            Some(Notice::Output(Headphones))
         );
     }
 

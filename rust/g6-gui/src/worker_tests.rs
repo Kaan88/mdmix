@@ -987,6 +987,7 @@ struct Pluggable {
     no_interface: Arc<AtomicBool>,
     pull_during_read: Arc<AtomicBool>,
     sampled: Option<PresenceSample>,
+    sample_at: Option<Instant>,
     notifications: bool,
 }
 
@@ -1006,7 +1007,7 @@ impl Device for Pluggable {
             } else {
                 Presence::Absent
             },
-            at: Instant::now(),
+            at: self.sample_at.unwrap_or_else(Instant::now),
         });
         if self.pull_during_read.swap(false, Ordering::SeqCst) {
             self.there.store(false, Ordering::SeqCst);
@@ -1057,65 +1058,56 @@ impl Device for Pluggable {
 
 #[test]
 fn an_unplug_and_a_replug_are_noticed_without_a_write() {
-    let there = Arc::new(AtomicBool::new(true));
-    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (cmds, rx) = mpsc::channel::<Cmd>();
-    let (res_tx, results) = mpsc::channel::<ReadResult>();
+    let at = Instant::now();
     let mut dev = Pluggable {
-        there: Arc::clone(&there),
-        writes: Arc::clone(&writes),
-        silent: Arc::new(AtomicBool::new(false)),
+        there: Arc::new(AtomicBool::new(true)),
         ..Default::default()
     };
-    let thread = thread::spawn(move || {
-        run(&mut dev, &rx, &Peak::default(), &mut |r| {
-            if !matches!(r.presence, Some(PresenceReading::Check(_))) {
-                let _ = res_tx.send(r);
-            }
-        });
-    });
-    cmds.send(Cmd::Read { user: false }).unwrap();
-    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
-    there.store(false, Ordering::SeqCst);
-    assert!(results.recv_timeout(LONG).unwrap().status.is_err());
-    there.store(true, Ordering::SeqCst);
-    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
-    // nothing more while it stays plugged in
-    assert!(results.recv_timeout(PRESENCE_EVERY * 5).is_err());
-    drop(cmds);
-    thread.join().unwrap();
-    assert_eq!(writes.load(Ordering::SeqCst), 0, "the check writes nothing");
+    let mut known = Known::default();
+    let mut watch = PresenceWatch::new(at);
+    let first = read_quietly(&mut dev, &mut known);
+    watch.deliver_at(at, first, false, &mut |_| {});
+    dev.there.store(false, Ordering::SeqCst);
+    let mut status = None;
+    assert!(!watch.poll(
+        &mut dev,
+        &mut known,
+        false,
+        || at + PRESENCE_EVERY,
+        &mut |r| status = Some(r.status)
+    ));
+    assert_eq!(status.unwrap().unwrap_err(), NO_DEVICE);
+    dev.there.store(true, Ordering::SeqCst);
+    assert!(watch.poll(
+        &mut dev,
+        &mut known,
+        false,
+        || at + PRESENCE_EVERY * 2,
+        &mut |_| {}
+    ));
+    assert!(read_quietly(&mut dev, &mut known).status.is_ok());
+    assert_eq!(dev.writes.load(Ordering::SeqCst), 0);
 }
 
 #[test]
 fn presence_checks_report_an_effect_after_a_quick_replug_and_a_disconnect_after_a_failed_read() {
     use crate::notices::{Notice, Notices, Observation};
 
-    let there = Arc::new(AtomicBool::new(true));
-    let silent = Arc::new(AtomicBool::new(false));
-    let pull_during_read = Arc::new(AtomicBool::new(false));
-    let (cmds, rx) = mpsc::channel::<Cmd>();
-    let (tx, results) = mpsc::channel::<ReadResult>();
+    let at = Instant::now();
     let mut dev = Pluggable {
-        there: there.clone(),
-        writes: Default::default(),
-        silent: silent.clone(),
-        pull_during_read: pull_during_read.clone(),
+        there: Arc::new(AtomicBool::new(true)),
         notifications: true,
         ..Default::default()
     };
-    let handle = thread::spawn(move || {
-        run(&mut dev, &rx, &Peak::default(), &mut |r| {
-            let _ = tx.send(r);
-        });
-    });
+    let mut known = Known::default();
+    let mut watch = PresenceWatch::new(at);
+    watch.enabled = dev.notifications_enabled();
     let mut notes = Notices::default();
-    let mut next = || {
-        let r = results.recv_timeout(LONG).unwrap();
-        let sample = r.presence.map(PresenceReading::sample).unwrap();
+    let mut receive = |r: ReadResult| {
+        let sample = r.presence.unwrap().sample();
         let notice = notes
             .observe(
-                Instant::now(),
+                sample.at,
                 true,
                 Observation {
                     presence: Some(sample),
@@ -1124,83 +1116,123 @@ fn presence_checks_report_an_effect_after_a_quick_replug_and_a_disconnect_after_
                 },
             )
             .next();
-        (r, sample, notice)
+        (r, notice)
     };
-    cmds.send(Cmd::Read { user: false }).unwrap();
-    assert_eq!(next().1.state, Presence::Listed);
-
-    cmds.send(Cmd::Effect(cycle())).unwrap();
-    there.store(false, Ordering::SeqCst);
-    let (r, first, notice) = next();
-    assert!(r.effect_ended.is_some());
-    assert_eq!((first.state, notice), (Presence::Absent, None));
-    there.store(true, Ordering::SeqCst);
-    let (_, back, notice) = next();
-    assert_eq!((back.state, notice), (Presence::Listed, None));
-    assert!(back.at < first.at + PRESENCE_SETTLE);
-    // Consume the recovery read and the fast listing samples before testing a fresh failure.
-    loop {
-        let (_, sample, notice) = next();
-        if sample.at >= back.at + PRESENCE_SETTLE {
-            assert_eq!(notice, Some(Notice::EffectStopped));
-            break;
-        }
-        assert_eq!(notice, None);
+    let read =
+        |dev: &mut Pluggable, known: &mut Known, watch: &mut PresenceWatch, at, stop_effect| {
+            dev.sample_at = Some(at);
+            let mut result = None;
+            if stop_effect {
+                stop_without_restore(
+                    dev,
+                    &mut None,
+                    &mut |r| result = Some(r),
+                    known,
+                    "frame failed".into(),
+                );
+            } else {
+                result = Some(read_quietly(dev, known));
+            }
+            let mut got = None;
+            watch.deliver_at(at, result.unwrap(), false, &mut |r| got = Some(r));
+            got.unwrap()
+        };
+    let poll = |dev: &mut Pluggable, known: &mut Known, watch: &mut PresenceWatch, at| {
+        let mut got = None;
+        let retry = watch.poll(dev, known, false, || at, &mut |r| got = Some(r));
+        (got.unwrap(), retry)
+    };
+    assert_eq!(
+        receive(read(&mut dev, &mut known, &mut watch, at, false)).1,
+        None
+    );
+    dev.there.store(false, Ordering::SeqCst);
+    let ended = read(&mut dev, &mut known, &mut watch, at, true);
+    assert!(ended.effect_ended.is_some());
+    assert_eq!(receive(ended).1, None);
+    dev.there.store(true, Ordering::SeqCst);
+    let back = watch.next;
+    assert_eq!(back, at + PRESENCE_RECHECK);
+    let (r, retry) = poll(&mut dev, &mut known, &mut watch, back);
+    assert!(retry);
+    assert_eq!(receive(r).1, None);
+    assert_eq!(
+        receive(read(&mut dev, &mut known, &mut watch, back, false)).1,
+        None
+    );
+    for n in 1..=4 {
+        let at = back + PRESENCE_RECHECK * n;
+        assert_eq!(watch.next, at);
+        assert_eq!(
+            receive(poll(&mut dev, &mut known, &mut watch, at).0).1,
+            (n == 4).then_some(Notice::EffectStopped)
+        );
     }
 
-    pull_during_read.store(true, Ordering::SeqCst);
-    cmds.send(Cmd::Read { user: false }).unwrap();
-    let (r, listed, notice) = next();
-    assert_eq!(r.status.unwrap_err(), NO_ANSWER);
-    assert_eq!((listed.state, notice), (Presence::Listed, None));
-    let (r, absent, notice) = next();
+    let failed_at = back + PRESENCE_SETTLE;
+    dev.pull_during_read.store(true, Ordering::SeqCst);
+    let r = read(&mut dev, &mut known, &mut watch, failed_at, false);
+    let Some(PresenceReading::WithStatus(sample)) = r.presence else {
+        panic!("missing status listing")
+    };
+    assert_eq!(sample.state, Presence::Listed);
+    assert_eq!(sample.at, failed_at);
+    assert_eq!(r.status.as_ref().unwrap_err(), NO_ANSWER);
+    assert_eq!(receive(r).1, None);
+    let absent = watch.next;
+    assert_eq!(absent, failed_at + PRESENCE_RECHECK);
+    let r = poll(&mut dev, &mut known, &mut watch, absent).0;
     assert!(matches!(r.presence, Some(PresenceReading::WithStatus(_))));
-    assert_eq!(r.status.unwrap_err(), NO_DEVICE);
-    assert!(absent.at.duration_since(listed.at) < PRESENCE_EVERY);
-    assert_eq!((absent.state, notice), (Presence::Absent, None));
-    let mut early = 0;
-    loop {
-        let (_, sample, notice) = next();
-        if sample.at >= absent.at + PRESENCE_SETTLE {
-            assert_eq!(notice, Some(Notice::Connection(false)));
-            break;
-        }
-        early += 1;
-        assert_eq!(notice, None);
+    assert_eq!(r.status.as_ref().unwrap_err(), NO_DEVICE);
+    assert_eq!(receive(r).1, None);
+    for n in 1..=4 {
+        let at = absent + PRESENCE_RECHECK * n;
+        assert_eq!(watch.next, at);
+        assert_eq!(
+            receive(poll(&mut dev, &mut known, &mut watch, at).0).1,
+            (n == 4).then_some(Notice::Connection(false))
+        );
     }
-    assert!(early > 0, "the worker checked before the settle deadline");
-    there.store(true, Ordering::SeqCst);
-    loop {
-        let (_, sample, notice) = next();
-        if notice.is_some() {
-            assert_eq!(sample.state, Presence::Listed);
-            assert_eq!(notice, Some(Notice::Connection(true)));
-            break;
-        }
+    dev.there.store(true, Ordering::SeqCst);
+    let back = watch.next;
+    let (r, retry) = poll(&mut dev, &mut known, &mut watch, back);
+    assert!(retry);
+    assert_eq!(receive(r).1, None);
+    assert_eq!(
+        receive(read(&mut dev, &mut known, &mut watch, back, false)).1,
+        None
+    );
+    for n in 1..=4 {
+        let at = back + PRESENCE_RECHECK * n;
+        assert_eq!(watch.next, at);
+        assert_eq!(
+            receive(poll(&mut dev, &mut known, &mut watch, at).0).1,
+            (n == 4).then_some(Notice::Connection(true))
+        );
     }
-    drop(cmds);
-    handle.join().unwrap();
 }
 
 #[test]
 fn a_missing_interface_is_reported_once_and_remains_listed() {
-    let missing = Arc::new(AtomicBool::new(false));
-    let (cmds, rx) = mpsc::channel();
-    let (tx, results) = mpsc::channel();
+    let at = Instant::now();
     let mut dev = Pluggable {
         there: Arc::new(AtomicBool::new(true)),
-        no_interface: missing.clone(),
         ..Default::default()
     };
-    let handle = thread::spawn(move || {
-        run(&mut dev, &rx, &Peak::default(), &mut |r| {
-            let _ = tx.send(r);
-        })
-    });
-    cmds.send(Cmd::Read { user: false }).unwrap();
-    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
-    missing.store(true, Ordering::SeqCst);
-    let r = results.recv_timeout(LONG).unwrap();
+    let mut known = Known::default();
+    let mut watch = PresenceWatch::new(at);
+    let first = read_quietly(&mut dev, &mut known);
+    watch.deliver_at(at, first, false, &mut |_| {});
+    dev.no_interface.store(true, Ordering::SeqCst);
+    let mut got = None;
+    assert!(!watch.poll(
+        &mut dev,
+        &mut known,
+        false,
+        || at + PRESENCE_EVERY,
+        &mut |r| got = Some(r)
+    ));
+    let r = got.take().unwrap();
     assert_eq!(r.status.unwrap_err(), STATUS_NOT_FOUND);
     assert!(matches!(
         r.presence,
@@ -1209,60 +1241,72 @@ fn a_missing_interface_is_reported_once_and_remains_listed() {
             ..
         }))
     ));
-    assert!(
-        results.recv_timeout(PRESENCE_EVERY * 2).is_err(),
-        "no duplicate status or idle presence samples"
-    );
-    missing.store(false, Ordering::SeqCst);
-    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
-    drop(cmds);
-    handle.join().unwrap();
+    assert!(!watch.poll(
+        &mut dev,
+        &mut known,
+        false,
+        || at + PRESENCE_EVERY * 2,
+        &mut |_| panic!("duplicate status or idle sample")
+    ));
+    dev.no_interface.store(false, Ordering::SeqCst);
+    assert!(watch.poll(
+        &mut dev,
+        &mut known,
+        false,
+        || at + PRESENCE_EVERY * 3,
+        &mut |_| {}
+    ));
+    assert!(read_quietly(&mut dev, &mut known).status.is_ok());
 }
 
 #[test]
 fn fast_checks_stop_after_settling_even_when_lighting_is_running() {
-    let (cmds, rx) = mpsc::channel();
-    let (tx, results) = mpsc::channel();
-    let there = Arc::new(AtomicBool::new(true));
+    let at = Instant::now();
+    let mut watch = PresenceWatch::new(at);
+    watch.enabled = true;
+    watch.recheck(at);
     let mut dev = Pluggable {
-        there: there.clone(),
-        notifications: true,
+        there: Arc::new(AtomicBool::new(true)),
         ..Default::default()
     };
-    let handle = thread::spawn(move || {
-        run(&mut dev, &rx, &Peak::default(), &mut |r| {
-            let _ = tx.send(r);
-        })
-    });
-    cmds.send(Cmd::Read { user: false }).unwrap();
-    assert!(results.recv_timeout(LONG).unwrap().status.is_ok());
-    there.store(false, Ordering::SeqCst);
-    assert_eq!(
-        results.recv_timeout(LONG).unwrap().status.unwrap_err(),
-        NO_DEVICE
-    );
-    there.store(true, Ordering::SeqCst);
-    let mut last = results
-        .recv_timeout(LONG)
-        .unwrap()
-        .presence
-        .unwrap()
-        .sample()
-        .at;
-    cmds.send(Cmd::Effect(cycle())).unwrap();
-    let end = last + PRESENCE_SETTLE;
-    while last < end {
-        last = results
-            .recv_timeout(LONG)
-            .unwrap()
-            .presence
-            .unwrap()
-            .sample()
-            .at;
+    let mut known = Known::default();
+    for n in 1..=4 {
+        let sample_at = at + PRESENCE_RECHECK * n;
+        assert_eq!(watch.due(true), Some(sample_at));
+        assert!(
+            !watch.poll(&mut dev, &mut known, true, || sample_at, &mut |r| {
+                assert_eq!(r.presence.unwrap().sample().at, sample_at);
+            })
+        );
     }
-    assert!(results.recv_timeout(PRESENCE_EVERY * 2).is_err());
-    drop(cmds);
-    handle.join().unwrap();
+    assert_eq!(watch.due(true), None);
+    assert_eq!(
+        watch.due(false),
+        Some(at + PRESENCE_SETTLE + PRESENCE_EVERY)
+    );
+}
+
+#[test]
+fn failed_listings_fall_back_to_normal_polling_and_recover() {
+    let at = Instant::now();
+    let mut watch = PresenceWatch::new(at);
+    watch.enabled = true;
+    watch.last_sample = Some(at);
+    watch.recheck(at);
+    let first_failure = at + PRESENCE_RECHECK;
+    let limit = first_failure + FAST_LISTING_FAILURE_LIMIT;
+    let mut next = first_failure;
+    while next < limit {
+        watch.after_check(next, true, false);
+        let following = watch.due(true).unwrap();
+        assert!(following > next && following <= limit);
+        next = following;
+    }
+    watch.after_check(limit, true, false);
+    assert_eq!(watch.due(true), Some(limit + PRESENCE_EVERY));
+    let recovery = limit + PRESENCE_EVERY;
+    watch.after_check(recovery, false, true);
+    assert_eq!(watch.due(true), Some(recovery + PRESENCE_RECHECK));
 }
 
 #[test]

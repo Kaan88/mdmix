@@ -151,10 +151,18 @@ pub fn switch_output_memory(
 /// holds the lock until it has), so this returns false. With no readable memory, the switch is treated as external
 /// and nothing is written.
 pub fn note_output(path: &Path, now: Output) -> Result<bool, String> {
+    note_output_under_lock(path, now, lock_memory)
+}
+
+fn note_output_under_lock(
+    path: &Path,
+    now: Output,
+    lock: impl FnOnce(&Path) -> Option<std::fs::File>,
+) -> Result<bool, String> {
     if !path.exists() && !memory_lock_path(path).is_some_and(|lock| lock.exists()) {
         return Ok(true);
     }
-    let _lock = lock_memory(path);
+    let _lock = lock(path);
     let Ok(text) = std::fs::read_to_string(path) else {
         return Ok(true);
     };
@@ -655,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_or_unsure_memory_does_not_claim_an_external_switch() {
+    fn an_empty_or_unsure_memory_allows_an_external_switch() {
         let dir =
             std::env::temp_dir().join(format!("g6-device-unsure-notice-{}", std::process::id()));
         let path = dir.join(OUTPUT_MEMORY_FILE);
@@ -680,17 +688,13 @@ mod tests {
         let (_, pending) =
             switch_output_memory(&path, &DeviceStatus::default(), Output::Headphones);
         assert!(!path.exists());
-        let (tx, rx) = std::sync::mpsc::channel();
-        let noted = path.clone();
-        let reader =
-            std::thread::spawn(move || tx.send(note_output(&noted, Output::Headphones)).unwrap());
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_millis(100)),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        ));
-        pending.commit().unwrap();
-        assert!(!rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap());
-        reader.join().unwrap();
+        let outside = note_output_under_lock(&path, Output::Headphones, |path| {
+            // Simulate the CLI finishing while the observer waits for its lock.
+            pending.commit().unwrap();
+            Some(lock_memory(path).expect("the CLI released the lock"))
+        })
+        .unwrap();
+        assert!(!outside);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

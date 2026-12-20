@@ -35,10 +35,23 @@ pub(super) struct Delivery {
 
 impl Delivery {
     pub(super) fn shutdown_while<T>(&mut self, stop: impl FnOnce() -> T) -> T {
-        let deadline = Instant::now() + STOP_WAIT;
+        self.shutdown_with(Instant::now, stop, |done, wait| {
+            let _ = done.recv_timeout(wait);
+        })
+    }
+
+    fn shutdown_with<T>(
+        &mut self,
+        now: impl Fn() -> Instant,
+        stop: impl FnOnce() -> T,
+        wait: impl FnOnce(mpsc::Receiver<()>, Duration),
+    ) -> T {
+        let deadline = now() + STOP_WAIT;
         self.begin_shutdown();
         let result = stop();
-        self.wait_until(deadline);
+        if let Some(done) = self.done.take() {
+            wait(done, deadline.saturating_duration_since(now()));
+        }
         result
     }
     fn show(&mut self, notice: Notice, proxy: &EventLoopProxy<UserEvent>) {
@@ -103,12 +116,6 @@ impl Delivery {
     pub(super) fn begin_shutdown(&mut self) {
         self.clear();
         self.sender = None;
-    }
-
-    pub(super) fn wait_until(&mut self, deadline: Instant) {
-        if let Some(done) = self.done.take() {
-            let _ = done.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-        }
     }
 }
 
@@ -229,9 +236,7 @@ fn deliver<B: Backend>(
                         crate::log::append("Desktop notifications unavailable");
                     }
                     for event in n.events() {
-                        if matches!(event, Event::Clicked(id) if Some(id) == shown)
-                            && enabled.strong_count() != 0
-                        {
+                        if matches!(event, Event::Clicked(_)) && enabled.strong_count() != 0 {
                             clicked(enabled.clone());
                         }
                     }
@@ -371,40 +376,27 @@ mod tests {
     }
 
     #[test]
-    fn an_overdue_shutdown_does_not_wait_for_delivery() {
-        let (tx, done) = mpsc::channel();
-        let mut delivery = Delivery {
-            done: Some(done),
-            ..Default::default()
-        };
-        delivery.begin_shutdown();
-        let start = Instant::now();
-        delivery.wait_until(start);
-        assert!(start.elapsed() < STOP_WAIT / 2);
-        assert!(tx.send(()).is_err());
-    }
-
-    #[test]
     fn shutdown_waits_for_delivery_within_the_original_budget() {
-        let (tx, done) = mpsc::channel();
-        let mut delivery = Delivery {
-            done: Some(done),
-            ..Default::default()
-        };
         let start = Instant::now();
-        delivery.wait_until(start + Duration::from_millis(60));
-        assert!(start.elapsed() >= Duration::from_millis(60));
-        assert!(tx.send(()).is_err());
-
-        let (tx, done) = mpsc::channel();
-        delivery.done = Some(done);
-        let mut worker_done = Instant::now();
-        delivery.shutdown_while(|| {
-            std::thread::sleep(STOP_WAIT);
-            worker_done = Instant::now();
-        });
-        assert!(worker_done.elapsed() < STOP_WAIT / 2);
-        assert!(tx.send(()).is_err());
+        for (elapsed, expected) in [
+            (STOP_WAIT / 2, STOP_WAIT / 2),
+            (STOP_WAIT * 2, Duration::ZERO),
+        ] {
+            let (tx, done) = mpsc::channel();
+            let mut delivery = Delivery {
+                done: Some(done),
+                ..Default::default()
+            };
+            let now = std::cell::Cell::new(start);
+            let mut waited = None;
+            delivery.shutdown_with(
+                || now.get(),
+                || now.set(start + elapsed),
+                |_, budget| waited = Some(budget),
+            );
+            assert_eq!(waited, Some(expected));
+            assert!(tx.send(()).is_err());
+        }
     }
 
     #[test]
@@ -418,7 +410,8 @@ mod tests {
                 Ok(Id(7))
             }
             fn events(&mut self) -> Vec<Event> {
-                vec![Event::Clicked(Id(7))]
+                // A click on the retained toast after a replacement was refused.
+                vec![Event::Clicked(Id(6))]
             }
             fn close(&mut self, id: Id) -> std::io::Result<()> {
                 assert_eq!(id, Id(7));
