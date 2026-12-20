@@ -2,16 +2,16 @@
 
 What works on Linux, how to build and test, how to let your user open the G6, and what is still to do. mdmix is
 tested on Windows and macOS. On Linux, CI builds and tests it. On 2026-12-08 `g6 --status` (HID and the ALSA mixer) and
-`--dry-run` were run against a real G6 (firmware 2.1.250903.1324, CachyOS, PipeWire 1.6). No write has been tried on
-Linux yet: the writes are tested with fakes only.
+`--dry-run` were run against a real G6 (firmware 2.1.250903.1324, CachyOS, PipeWire 1.6). The
+[0.7.0 release](releases/v0.7.0.md) was also tried on a real G6 on Linux. See Verification for what these checks covered.
 
 ## What works
 
 | | Status |
 |---|---|
-| The G6's own settings over HID (SBX, EQ and presets, output, Direct mode, DAC filter, decoder, mic processing, lighting colour and the pulsate and cycle effects, profiles, `--status`) | The `g6` command line, as on Windows and macOS. `--status` read a real G6 on Linux; no write tried yet |
-| Volumes and mutes (playback, each input's recording level) and monitoring (Line In, External Mic, SPDIF In) | Through the G6's ALSA mixer controls with `amixer` (see below). `--status` reads them from a real G6. The writes are tested with fakes only |
-| The clock source that follows Direct mode | Done, tested with fakes only (see below) |
+| The G6's own settings over HID (SBX, EQ and presets, output, Direct mode, DAC filter, decoder, mic processing, lighting colour and the pulsate and cycle effects, profiles, `--status`) | The `g6` command line, as on Windows and macOS. `--status` read a real G6 on Linux |
+| Volumes and mutes (playback, each input's recording level) and monitoring (Line In, External Mic, SPDIF In) | Through the G6's ALSA mixer controls with `amixer` (see below). `--status` reads them from a real G6. Automated write tests use fakes |
+| The clock source that follows Direct mode | Implemented and covered by automated tests with fakes (see below) |
 | Default device, Audio Quality, balance, speaker setup, test sounds, the music-reactive light | Not yet. They say "mdmix does not change this sound setting on Linux yet." In `g6 --help` their heading reads "Default device and balance (Windows, macOS) and test sounds (Windows): not on Linux yet". The checks before the first write cover the values, not the platform, so G6 settings given earlier on the same command line are sent first. Give these options on their own. The music effect is the exception: on every system but Windows it is refused before any write |
 | The window (`g6-gui`) | Run on KDE Plasma Wayland (launched, nothing that writes clicked). It shows the G6's settings, and the volumes, mutes and monitoring (`Os::LINUX`: ALSA, monitoring on). No endpoint gear (format, balance, defaults), no meter. The settings dialog has a Desktop page (start at sign-in, the tray options). Profiles Save… and Load… open the desktop's file chooser portal (xdg-desktop-portal; zenity as rfd's stand-in); without either the window says so |
 | Single instance | The toolkit's `mdshared_app::single_local`, as on macOS: a lock file and a Unix socket in a private folder (`$XDG_RUNTIME_DIR/mdshared-single`, else `/tmp/mdshared-single-<uid>`; ids `mdmix-g6-gui`). A second start asks the first copy to show its window, also one hidden in the tray, and ends; a `--tray` start says that it is one, and nothing shows. A start made while the first copy quits is never lost: refused, it waits for the lock and runs; accepted in the last moment, the quitting copy starts the app again (`App::tear_down`). While the first copy quits it is asked for up to 8 s (longer than quitting can take, `CLAIM_WAIT`), and its locks go once its device worker has ended (`OneCopy`). The `instance.lock` of 0.7.0 is taken as well, so an old copy and this one don't run side by side. On Wayland, where a window can't raise itself, one that is there without the focus is made again, with the second start's activation token. Without a lock the start runs, and the log says why. Tested within one process; two real starts are untried |

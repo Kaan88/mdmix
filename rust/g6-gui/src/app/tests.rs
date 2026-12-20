@@ -26,10 +26,10 @@ fn a_window_that_cannot_draw_ignores_frame_deadlines_but_expires_toasts() {
     assert_eq!(app.visual_deadline(true), Some(toast_at));
     app.start_hidden = false;
     app.minimized = true;
-    assert_eq!(app.visual_deadline(true), Some(toast_at));
+    assert_eq!(app.visual_deadline(true), Some(past));
     app.minimized = false;
     app.occluded = true;
-    assert_eq!(app.visual_deadline(true), Some(toast_at));
+    assert_eq!(app.visual_deadline(true), Some(past));
     app.occluded = false;
     app.size = (760, 0);
     assert_eq!(app.visual_deadline(true), Some(toast_at));

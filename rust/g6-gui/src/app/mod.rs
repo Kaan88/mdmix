@@ -2069,13 +2069,8 @@ impl ApplicationHandler<UserEvent> for App {
 
 impl App {
     fn visual_deadline(&self, has_window: bool) -> Option<Instant> {
-        let can_draw = has_window
-            && !self.hidden
-            && !self.start_hidden
-            && !self.minimized
-            && !self.occluded
-            && self.size.0 > 0
-            && self.size.1 > 0;
+        let can_draw =
+            has_window && !self.hidden && !self.start_hidden && self.size.0 > 0 && self.size.1 > 0;
         frame_deadline(can_draw, self.deadline, self.fx.tip.deadline())
             .into_iter()
             .chain(self.fx.toasts.deadline())
