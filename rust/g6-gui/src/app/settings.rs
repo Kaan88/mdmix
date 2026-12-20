@@ -17,14 +17,9 @@ impl App {
             .filter(|_| !self.updates.busy() && !self.updates.checking)
             .map(|_| {
                 let action = if let Err(why) = self.installation {
-                    (why, "Open the download page")
+                    (why, "Download")
                 } else {
-                    (
-                        self.updates
-                            .error
-                            .unwrap_or("A newer version is available."),
-                        "Update",
-                    )
+                    (self.updates.error.unwrap_or_default(), "Update")
                 };
                 crate::update::view::settings_with_update(
                     self.prefs.check_updates,
@@ -178,6 +173,15 @@ impl App {
                 self.worker.mute_switches(self.prefs.mute_switch);
             }
             dialog::START_MIN => self.prefs.start_minimized = *i == 1,
+            dialog::NOTIFICATIONS => {
+                self.prefs.notifications = *i == 1;
+                self.worker
+                    .notifications(self.prefs.notifications && self.model.os.notifications);
+                if !self.prefs.notifications {
+                    self.silence_notices();
+                    self.notification_delivery.clear();
+                }
+            }
             dialog::AUTOSTART => {
                 // The answer brings the row, the icon and the prefs in line, also when it was refused.
                 self.ask_autostart(Some(*i == 1));

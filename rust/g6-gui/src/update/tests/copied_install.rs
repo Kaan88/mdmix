@@ -11,6 +11,26 @@ const TEST: &str = "update::tests::copied_install::a_running_copy_updates_both_e
 const BASE: &str = "https://example.com/mdmix/";
 const MARKER: &[u8] = b"mdmix updater test replacement";
 
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = retry_remove(|| fs::remove_dir_all(&self.0));
+    }
+}
+
+fn retry_remove(mut remove: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        match remove() {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if Instant::now() >= until => return Err(error),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
 #[test]
 fn a_running_copy_updates_both_executables() {
     let exe = std::env::current_exe().unwrap();
@@ -80,11 +100,13 @@ fn a_running_copy_updates_both_executables() {
         std::process::id()
     ));
     fs::create_dir(&scratch).unwrap();
+    let cleanup = Scratch(scratch);
+    let scratch = &cleanup.0;
     let app = scratch.join("g6-gui.exe");
     let cli = scratch.join("g6.exe");
     fs::copy(&exe, &app).unwrap();
     assert!(child(&app, "solo").status().unwrap().success());
-    fs::remove_file(scratch.join("g6-gui.exe.old")).unwrap();
+    retry_remove(|| fs::remove_file(scratch.join("g6-gui.exe.old"))).unwrap();
     fs::copy(&exe, &app).unwrap();
     fs::copy(&exe, &cli).unwrap();
     let output = child(&app, "install").output().unwrap();
@@ -98,7 +120,6 @@ fn a_running_copy_updates_both_executables() {
     for binary in [&app, &cli] {
         assert!(child(binary, "updated").status().unwrap().success());
     }
-    fs::remove_dir_all(&scratch).unwrap();
 }
 
 fn child(exe: &Path, role: &str) -> Command {

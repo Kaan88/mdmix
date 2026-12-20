@@ -23,6 +23,8 @@ pub fn program_path() -> std::io::Result<std::path::PathBuf> {
     }
     std::env::current_exe()
 }
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+mod access;
 mod app;
 #[cfg(target_os = "linux")]
 mod appimage_cli;
@@ -42,6 +44,7 @@ mod kit;
 mod levels;
 mod log;
 mod model;
+mod notices;
 mod os;
 mod pages;
 mod pick;

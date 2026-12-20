@@ -245,6 +245,8 @@ pub(crate) fn light_ring(
     };
     let w = r.w - 120.0;
     let h = p.paragraph_height(Face::Ui, kit::SIZE_SMALL, w, text);
+    env.hits
+        .access_text(Rect::new(r.x + 120.0, c.1 - h / 2.0, w, h), || text.into());
     p.paragraph(
         Face::Ui,
         kit::SIZE_SMALL,

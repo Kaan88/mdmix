@@ -31,6 +31,8 @@ pub struct Os {
     pub mute_mix: bool,
     /// The Settings dialog's page of desktop options (start at sign-in, the tray icon).
     pub desktop_page: bool,
+    /// The toolkit can send desktop notifications on this system.
+    pub notifications: bool,
     /// The icon the window hides into is in the menu bar (macOS), not the notification area: the desktop page's
     /// words follow.
     pub menu_bar: bool,
@@ -61,6 +63,7 @@ impl Os {
         selected_input_only: false,
         mute_mix: true,
         desktop_page: true,
+        notifications: true,
         menu_bar: false,
         autostart: true,
         own_caption_buttons: true,
@@ -83,6 +86,7 @@ impl Os {
         selected_input_only: true,
         mute_mix: false,
         desktop_page: true,
+        notifications: false,
         menu_bar: true,
         autostart: true,
         own_caption_buttons: false,
@@ -100,6 +104,7 @@ impl Os {
         api: Some("ALSA"),
         monitoring: true,
         desktop_page: true,
+        notifications: true,
         autostart: true,
         ..Os::OTHER
     };
@@ -118,6 +123,7 @@ impl Os {
         selected_input_only: false,
         mute_mix: false,
         desktop_page: false,
+        notifications: false,
         menu_bar: false,
         autostart: false,
         own_caption_buttons: true,

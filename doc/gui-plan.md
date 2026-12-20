@@ -105,6 +105,24 @@ The pages follow SBC's grouping (from the owner's SBC screenshots), in this app'
   `mdmix.ico` (`WM_SETICON`, small and large), both built in with `include_bytes!`; their 1024 px PNG sources sit
   beside them. The exe has no icon resource yet (that needs a resource compiler in the build); the glue is `g6_osaudio::desktop` (`Shell_NotifyIconW` on a message-only window of its own
   thread). Not handled yet: Explorer restarting (the icon is not re-added on `TaskbarCreated`).
+- Desktop notifications are off by default on the Windows and Linux desktop pages. While
+  hidden in the tray or detectably minimized, mdmix reports G6 output changes it didn't
+  request, connection changes confirmed by another USB listing after two seconds, and
+  lighting effect errors once the G6 has settled as present. A short replug can stop
+  an effect without a connection notice. A long gap between listings restarts the
+  settling period. Direct mode re-enumeration and recovery after resume may still
+  produce a disconnect and reconnect if the G6 stays absent for two seconds of
+  fresh checks. Those hardware timings have not been measured. Output changes
+  from `g6` update the window quietly. Delivery uses the toolkit's notifier on a separate
+  thread, with a shared replacement tag and a click routed to the tray's window restore.
+  The first eligible notice opens the Linux notification service or saves the notification
+  icon in the Windows user data folder and registers `Kaan88.mdmix` in HKCU. Turning the
+  setting off closes the notice through the toolkit and keeps an already opened notifier
+  until quit. Linux delivery and failure reporting are asynchronous. The Windows registration remains.
+  The uninstaller removes the invoking user's registration, including for an all-users
+  install. Other users' registrations remain. The installer and zip share the identity,
+  so uninstall can also clear a portable copy's registration for that user. The portable
+  copy re-registers when it next initializes notifications.
 - Footer: there is no footer bar; the sidebar is the global area (output switch, playback volume and mute, speaker
   setup). A mic volume there is not added yet.
 
@@ -368,6 +386,15 @@ states in both layouts, per-stage hits, titles not cut, the button's size and ti
 **Not verified:** nothing clicked in a window, and no write on a G6. The Recording and Monitoring stages are two stacked stages, not the mockup's split box; the cold wire
 before the Mixer is not drawn. The 730 px rule uses the page area, as the mockup's container query does; checked in unit
 tests and shots, not by resizing the live window.
+
+- **Screen readers:** Windows serves the window through the toolkit's AccessKit tree. The frame records control
+  names, states and whole rectangles alongside its hits when UI Automation first asks. Card and page labels give
+  stable node IDs. Scrolled controls stay in the tree with clipped bounds. Windows keeps the adapter active after
+  the first request. Frames prompted only by meter values leave the tree alone.
+  Requests use the same focus, hit and intent paths as keyboard and pointer input. The connection live region
+  stays quiet while the window is hidden or minimized, when desktop notifications can be delivered.
+  The tree also builds in
+  headless tests on macOS and Linux. Narrator and NVDA still need a hands-on check.
 
 - **Focus model and back button (branch `f/focus-model`, 2026-12-07):** one focus for the keyboard, `kit::Focus`
   (`Slide(setting)`, `Stage(page, id)`, `Switch(setting)`, `Back`), replaces `slider_focus`; a switch is named by its

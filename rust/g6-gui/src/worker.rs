@@ -147,6 +147,47 @@ pub struct ReadResult {
     pub mute_notice: Option<String>,
     /// The read found the G6 switched to this output by something else than this window (its headphone jack, SBC).
     pub outside: Option<Output>,
+    /// Whether an outside switch changed the shared memory (a switch by `g6` already wrote its target).
+    pub outside_mdmix: bool,
+    /// The full read's output, when the watch accepted it.
+    pub accepted_output: Option<Output>,
+    /// The output report this turn tried to send, including a send that returned an error.
+    pub switch_attempted: Option<Output>,
+    pub presence: Option<PresenceReading>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    Listed,
+    Absent,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Listing {
+    Ready,
+    NoInterface,
+    Absent,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PresenceSample {
+    pub state: Presence,
+    pub at: Instant,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PresenceReading {
+    WithStatus(PresenceSample),
+    /// Enumeration alone, with no change to the window's status or mixer.
+    Check(PresenceSample),
+}
+
+impl PresenceReading {
+    fn sample(self) -> PresenceSample {
+        match self {
+            Self::WithStatus(sample) | Self::Check(sample) => sample,
+        }
+    }
 }
 
 impl ReadResult {
@@ -316,6 +357,22 @@ pub trait Device {
     fn present(&mut self) -> Option<bool> {
         None
     }
+    fn listing(&mut self) -> Option<Listing> {
+        self.present().map(|listed| {
+            if listed {
+                Listing::Ready
+            } else {
+                Listing::Absent
+            }
+        })
+    }
+    fn notifications_enabled(&self) -> bool {
+        false
+    }
+    /// The listing from the last status read, independently of whether the queries answered.
+    fn read_presence(&self) -> Option<PresenceSample> {
+        None
+    }
     /// The output the G6 is on now, from one query; `None` when it didn't answer (or where not told). Quick while an
     /// effect's frames go out: it then waits at most [`HELD_WAIT`], on the handle the frames use.
     fn output_now(&mut self) -> Option<Output> {
@@ -323,8 +380,9 @@ pub trait Device {
     }
     /// The G6 was seen on `now`, switched by something else than this window: the per-output memory takes note
     /// (`g6_device::note_output`). Writes nothing to the G6.
-    fn found_on(&mut self, now: Output) {
+    fn found_on(&mut self, now: Output) -> bool {
         let _ = now;
+        true
     }
     /// Whether the person wants playback muted while the window switches the output (`Prefs::mute_switch`), as it is
     /// set now.
@@ -528,6 +586,7 @@ fn serve_checked(
     // The output a switch that went out was to enter, and whether its send failed.
     let mut switched: Option<Output> = None;
     let mut switch_failed = false;
+    let mut switch_attempted = None;
     // This turn sent a Direct mode change (and the clock followed it).
     let mut followed = false;
     let writes = q
@@ -578,11 +637,12 @@ fn serve_checked(
                     }
                     wrote = true;
                     let result = reports_with(action, before).and_then(|r| {
-                        if matches!(action, Action::SetOutput(_)) {
+                        if let Action::SetOutput(to) = action {
                             known.quiet.begin(dev);
+                            switch_attempted = Some(*to);
                         }
                         let sent = dev.send(w, &r);
-                        known.sent(Instant::now());
+                        known.sent(known.clock());
                         sent?;
                         // Linux: the ALSA clock source follows the Direct mode just sent. One that doesn't is said
                         // apart: the Direct mode write itself went out.
@@ -726,19 +786,28 @@ fn serve_checked(
     }
     known.there = Some(status.is_ok());
     let mut outside = None;
-    if let Some(o) = status
+    let read_output = status
         .as_ref()
         .ok()
         .and_then(|s| s.output.as_deref())
-        .and_then(Output::from_name)
-    {
+        .and_then(Output::from_name);
+    if let Some(o) = read_output {
         known.seen = Some(o);
         // A turn that switched the output has its own say on where the G6 is, above.
         if switched.is_none() && !switch_failed {
             outside = known.note(dev, o, wrote);
         }
     }
-    let mut mixer = dev.mixer();
+    let presence = dev
+        .read_presence()
+        .or_else(|| {
+            status.is_ok().then(|| PresenceSample {
+                state: Presence::Listed,
+                at: Instant::now(),
+            })
+        })
+        .map(PresenceReading::WithStatus);
+    let mut mixer = if dev.leaving() { None } else { dev.mixer() };
     if let (Some(v), Some(held)) = (mixer.as_mut(), known.quiet.disguised())
         && v.master_name.as_deref().is_none_or(|n| n == held)
     {
@@ -747,15 +816,19 @@ fn serve_checked(
     }
     let r = ReadResult {
         user: q.user,
+        presence,
         status,
         mixer,
-        mixer_why: dev.mixer_why(),
+        mixer_why: if dev.leaving() { None } else { dev.mixer_why() },
         notice,
         writes,
         effect_ended: None,
         more: false,
         mute_notice,
-        outside,
+        outside: outside.map(|(output, _)| output),
+        outside_mdmix: outside.is_some_and(|(_, external)| external),
+        accepted_output: read_output.filter(|&o| known.settled_output() == Some(o)),
+        switch_attempted,
     };
     (r, stop)
 }
@@ -869,7 +942,234 @@ enum Wake {
 #[cfg(not(test))]
 pub const PRESENCE_EVERY: Duration = Duration::from_secs(3);
 #[cfg(test)]
-pub const PRESENCE_EVERY: Duration = Duration::from_millis(20);
+pub const PRESENCE_EVERY: Duration = Duration::from_millis(300);
+
+const PRESENCE_RECHECK: Duration = Duration::from_millis(PRESENCE_EVERY.as_millis() as u64 / 6);
+pub(crate) const PRESENCE_GAP: Duration =
+    Duration::from_millis(PRESENCE_RECHECK.as_millis() as u64 * 2);
+pub(crate) const PRESENCE_SETTLE: Duration =
+    Duration::from_millis(PRESENCE_RECHECK.as_millis() as u64 * 4);
+
+struct PresenceWatch {
+    last: Option<Presence>,
+    next: Instant,
+    fast_until: Instant,
+    last_sample: Option<Instant>,
+    confirm_until: Option<Instant>,
+    enabled: bool,
+    missing_interface: bool,
+    unanswered: bool,
+    failed_listings_since: Option<Instant>,
+}
+
+const FAST_LISTING_FAILURE_LIMIT: Duration = Duration::from_secs(10);
+
+impl PresenceWatch {
+    fn new(now: Instant) -> Self {
+        Self {
+            last: None,
+            next: now + PRESENCE_EVERY,
+            fast_until: now,
+            last_sample: None,
+            confirm_until: None,
+            enabled: false,
+            missing_interface: false,
+            unanswered: false,
+            failed_listings_since: None,
+        }
+    }
+
+    fn deliver(
+        &mut self,
+        r: ReadResult,
+        effect_running: bool,
+        deliver: &mut dyn FnMut(ReadResult),
+    ) {
+        self.deliver_at(Instant::now(), r, effect_running, deliver);
+    }
+
+    fn deliver_at(
+        &mut self,
+        at: Instant,
+        r: ReadResult,
+        effect_running: bool,
+        deliver: &mut dyn FnMut(ReadResult),
+    ) {
+        if let Some(sample) = r.presence.map(PresenceReading::sample) {
+            let changed = self
+                .last
+                .replace(sample.state)
+                .is_some_and(|last| last != sample.state);
+            let gap = self
+                .last_sample
+                .replace(sample.at)
+                .is_some_and(|last| sample.at.saturating_duration_since(last) > PRESENCE_GAP);
+            if changed {
+                self.confirm_until = Some(sample.at + PRESENCE_SETTLE);
+            } else if self.confirm_until.is_some_and(|due| sample.at >= due) {
+                self.confirm_until = None;
+            }
+            if changed || (gap && self.next <= self.fast_until) {
+                self.recheck(sample.at);
+            }
+        }
+        if !matches!(r.presence, Some(PresenceReading::Check(_))) {
+            let error = r.status.as_ref().err().map(String::as_str);
+            self.missing_interface = error == Some(STATUS_NOT_FOUND);
+            let silent = error == Some(NO_ANSWER)
+                && matches!(
+                    r.presence,
+                    Some(PresenceReading::WithStatus(PresenceSample {
+                        state: Presence::Listed,
+                        ..
+                    }))
+                );
+            let newly_silent = silent && !self.unanswered;
+            self.unanswered = silent;
+            if newly_silent
+                || r.effect_ended.is_some()
+                || (effect_running && r.status.is_err() && r.may_end_effect())
+            {
+                self.recheck(at);
+            }
+        }
+        deliver(r);
+    }
+
+    /// Enumerate once, returning whether the worker should read status again.
+    fn poll(
+        &mut self,
+        dev: &mut dyn Device,
+        known: &mut Known,
+        effect_running: bool,
+        now: impl FnOnce() -> Instant,
+        deliver: &mut dyn FnMut(ReadResult),
+    ) -> bool {
+        let fast = self.next <= self.fast_until;
+        let listing = dev.listing();
+        let at = now();
+        let recovering = listing.is_some() && self.failed_listings_since.is_some();
+        self.after_check(at, fast, listing.is_some());
+        if let Some(listing) = listing {
+            let state = if listing != Listing::Absent {
+                Presence::Listed
+            } else {
+                Presence::Absent
+            };
+            let sample = PresenceSample { state, at };
+            let changed = self.last.is_some_and(|last| last != state);
+            let unplugged = listing == Listing::Absent && (changed || known.there == Some(true));
+            let lost_interface = listing == Listing::NoInterface && !self.missing_interface;
+            let recovered_interface = listing == Listing::Ready && self.missing_interface;
+            let status_error = if unplugged {
+                Some(NO_DEVICE)
+            } else if lost_interface {
+                Some(STATUS_NOT_FOUND)
+            } else {
+                None
+            };
+            if status_error.is_some() {
+                known.there = Some(false);
+            }
+            let reading = if status_error.is_some() {
+                PresenceReading::WithStatus(sample)
+            } else {
+                PresenceReading::Check(sample)
+            };
+            if fast
+                || recovering
+                || changed
+                || self.confirm_until.is_some()
+                || self.last.is_none()
+                || status_error.is_some()
+            {
+                let mixer = status_error.is_some() && !dev.leaving();
+                self.deliver_at(
+                    at,
+                    ReadResult {
+                        user: false,
+                        status: Err(status_error.unwrap_or_default().into()),
+                        mixer: if mixer { dev.mixer() } else { None },
+                        mixer_why: if mixer { dev.mixer_why() } else { None },
+                        notice: None,
+                        writes: Vec::new(),
+                        effect_ended: None,
+                        more: false,
+                        mute_notice: None,
+                        outside: None,
+                        outside_mdmix: false,
+                        accepted_output: None,
+                        switch_attempted: None,
+                        presence: Some(reading),
+                    },
+                    effect_running,
+                    deliver,
+                );
+            }
+            // Retry a failed status read on a replug or after the fast listings finish.
+            if listing == Listing::Ready
+                && !dev.leaving()
+                && known.there == Some(false)
+                && (!fast || changed || recovered_interface || at >= self.fast_until)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn due(&self, effect_running: bool) -> Option<Instant> {
+        (!effect_running || self.next <= self.fast_until || self.failed_listings_since.is_some())
+            .then_some(self.next)
+    }
+
+    fn recheck(&mut self, now: Instant) {
+        if !self.enabled
+            || self.failed_listings_since.is_some_and(|since| {
+                now.saturating_duration_since(since) >= FAST_LISTING_FAILURE_LIMIT
+            })
+        {
+            return;
+        }
+        self.fast_until = self.fast_until.max(now + PRESENCE_SETTLE);
+        self.next = self.next.min(now + PRESENCE_RECHECK);
+    }
+
+    fn after_check(&mut self, at: Instant, fast: bool, answered: bool) {
+        if answered {
+            if self.failed_listings_since.take().is_some() {
+                self.recheck(at);
+            }
+        } else if fast {
+            let since = *self.failed_listings_since.get_or_insert(at);
+            if at >= since + FAST_LISTING_FAILURE_LIMIT {
+                self.fast_until = at;
+                self.next = at + PRESENCE_EVERY;
+                return;
+            }
+        }
+        if fast && !answered && at >= self.fast_until {
+            self.fast_until = at + PRESENCE_RECHECK;
+        }
+        if fast
+            && self
+                .last_sample
+                .is_some_and(|last| at.saturating_duration_since(last) > PRESENCE_GAP)
+        {
+            self.recheck(at);
+            if self.confirm_until.is_some() {
+                self.confirm_until = Some(at + PRESENCE_SETTLE);
+            }
+        }
+        self.next = if at < self.fast_until {
+            let next = (at + PRESENCE_RECHECK).min(self.fast_until);
+            self.failed_listings_since
+                .map_or(next, |since| next.min(since + FAST_LISTING_FAILURE_LIMIT))
+        } else {
+            at + PRESENCE_EVERY
+        };
+    }
+}
 
 /// How long the output query may take while an effect runs. It goes out right after a frame, when at least this long
 /// is left until the next, so it doesn't make one late (a query on an open handle is answered within a millisecond).
@@ -1023,12 +1323,18 @@ fn run_loop(
 ) {
     let mut running: Option<Effector> = None;
     let mut watch = Watch::new(Instant::now());
-    // When the G6 is looked for next, while no effect runs.
-    let mut look_at = Instant::now() + PRESENCE_EVERY;
+    let mut presence = PresenceWatch::new(Instant::now());
     loop {
+        if presence.enabled && !dev.notifications_enabled() {
+            presence.failed_listings_since = None;
+            if presence.next <= presence.fast_until {
+                presence.next = Instant::now() + PRESENCE_EVERY;
+            }
+        }
+        presence.enabled = dev.notifications_enabled();
         let check = [
             (known.there == Some(true)).then_some(watch.next),
-            running.is_none().then_some(look_at),
+            presence.due(running.is_some()),
             known.quiet.due(),
         ]
         .into_iter()
@@ -1036,48 +1342,33 @@ fn run_loop(
         .min();
         match next_wake(rx, running.as_ref(), check) {
             Wake::Check => {
+                if dev.leaving() {
+                    continue;
+                }
                 // An unmute that failed is tried again, the G6 being back perhaps; made, the window is told.
                 if known.quiet.due().is_some_and(|at| at <= Instant::now()) {
                     known.quiet.tidy(dev);
                     if let Some(said) = known.quiet.release(dev, None) {
                         let mut r = read_quietly(dev, known);
                         r.mute_notice = Some(said);
-                        deliver(r);
+                        presence.deliver(r, running.is_some(), deliver);
                     }
                 }
-                if running.is_none() && look_at <= Instant::now() {
-                    look_at = Instant::now() + PRESENCE_EVERY;
-                    match (known.there, dev.present()) {
-                        // plugged back in, or listed while the last read failed: read it, as a start would
-                        (Some(false), Some(true)) => {
-                            deliver(read_quietly(dev, known));
-                            watch.rest(Instant::now());
-                            continue;
-                        }
-                        // unplugged: the window shows it away without waiting for a write to fail
-                        (Some(true), Some(false)) => {
-                            known.there = Some(false);
-                            deliver(ReadResult {
-                                user: false,
-                                status: Err(NO_DEVICE.into()),
-                                mixer: dev.mixer(),
-                                mixer_why: dev.mixer_why(),
-                                notice: None,
-                                writes: Vec::new(),
-                                effect_ended: None,
-                                more: false,
-                                mute_notice: None,
-                                outside: None,
-                            });
-                        }
-                        _ => {}
-                    }
+                if presence
+                    .due(running.is_some())
+                    .is_some_and(|at| at <= Instant::now())
+                    && presence.poll(dev, known, running.is_some(), Instant::now, deliver)
+                {
+                    presence.deliver(read_quietly(dev, known), running.is_some(), deliver);
+                    watch.rest(Instant::now());
+                    continue;
                 }
-                if known.there == Some(true)
+                if !dev.leaving()
+                    && known.there == Some(true)
                     && watch.next <= Instant::now()
                     && watch.changed(dev, known)
                 {
-                    deliver(read_quietly(dev, known));
+                    presence.deliver(read_quietly(dev, known), running.is_some(), deliver);
                 }
             }
             Wake::HungUp => {
@@ -1097,12 +1388,24 @@ fn run_loop(
                 let reports = match e.reports(Instant::now(), peak.get()) {
                     Ok(r) => r,
                     Err(why) => {
-                        stop_without_restore(dev, &mut running, deliver, known, why);
+                        stop_without_restore(
+                            dev,
+                            &mut running,
+                            &mut |r| presence.deliver(r, false, deliver),
+                            known,
+                            why,
+                        );
                         continue;
                     }
                 };
                 if let Err(err) = dev.frame(&reports) {
-                    stop_without_restore(dev, &mut running, deliver, known, err);
+                    stop_without_restore(
+                        dev,
+                        &mut running,
+                        &mut |r| presence.deliver(r, false, deliver),
+                        known,
+                        err,
+                    );
                 }
             }
             Wake::Cmd(first) => {
@@ -1137,12 +1440,16 @@ fn run_loop(
                 if q.writes.is_empty() && !q.read {
                     continue;
                 }
-                serve_turn(dev, q, known, &mut || rx.mute_asked(), deliver);
+                serve_turn(dev, q, known, &mut || rx.mute_asked(), &mut |r| {
+                    presence.deliver(r, running.is_some(), deliver)
+                });
                 // The first read lists the formats in use alone; their probe follows, in a read of its own.
                 if dev.formats_put_off() {
-                    deliver(read_quietly(dev, known));
+                    presence.deliver(read_quietly(dev, known), running.is_some(), deliver);
                 }
-                look_at = Instant::now() + PRESENCE_EVERY;
+                if presence.next > presence.fast_until {
+                    presence.next = Instant::now() + PRESENCE_EVERY;
+                }
                 watch.rest(Instant::now());
             }
         }
@@ -1218,6 +1525,7 @@ pub struct Worker {
     leaving: Arc<AtomicBool>,
     /// Playback is muted while the output is switched ([`Worker::mute_switches`]).
     mute_switches: Arc<AtomicBool>,
+    notifications: Arc<AtomicBool>,
     /// Playback is muted for a switch and not unmuted yet (`Device::mark_mute`).
     owed: Arc<AtomicBool>,
     /// What [`Worker::stop`] found: the thread had ended. True too where there never was one.
@@ -1256,6 +1564,8 @@ impl Worker {
         let flag = Arc::clone(&leaving);
         let mute_switches = Arc::new(AtomicBool::new(false));
         let mutes = Arc::clone(&mute_switches);
+        let notifications = Arc::new(AtomicBool::new(false));
+        let notices = Arc::clone(&notifications);
         let owed = Arc::new(AtomicBool::new(false));
         let owes = Arc::clone(&owed);
         let spawned = thread::Builder::new()
@@ -1265,9 +1575,11 @@ impl Worker {
                 let mut dev = RealDevice {
                     hid: None,
                     path: None,
+                    read_presence: None,
                     held: None,
                     leaving: flag,
                     mute_switches: mutes,
+                    notifications: notices,
                     owed: owes,
                     pending: None,
                     formats: Default::default(),
@@ -1288,6 +1600,7 @@ impl Worker {
             done: Some(done),
             leaving,
             mute_switches,
+            notifications,
             owed,
             ended: true,
         }
@@ -1303,6 +1616,7 @@ impl Worker {
             done: None,
             leaving: Arc::new(AtomicBool::new(false)),
             mute_switches: Arc::new(AtomicBool::new(false)),
+            notifications: Arc::new(AtomicBool::new(false)),
             owed: Arc::default(),
             ended: true,
         };
@@ -1321,6 +1635,15 @@ impl Worker {
     /// Whether playback is muted while the output is switched, from the next switch on (one already queued included).
     pub fn mute_switches(&self, on: bool) {
         self.mute_switches.store(on, Ordering::SeqCst);
+    }
+
+    pub fn notifications(&self, on: bool) {
+        self.notifications.store(on, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub fn sends_notifications(&self) -> bool {
+        self.notifications.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
@@ -1380,12 +1703,14 @@ struct RealDevice {
     /// The path the last lookup found, for the output query: it doesn't list the devices each time. Stale once the G6
     /// is unplugged; opening it then fails, which is no answer.
     path: Option<CString>,
+    read_presence: Option<PresenceSample>,
     /// The handle an effect's frames go out on, held open between them (the CLI's `hold_hid_open`).
     held: Option<Handle>,
     /// `Worker::stop` was called: the window is closing.
     leaving: Arc<AtomicBool>,
     /// The window's setting ([`Worker::mute_switches`]).
     mute_switches: Arc<AtomicBool>,
+    notifications: Arc<AtomicBool>,
     /// Shared with [`Worker::stop`], which waits for the unmute.
     owed: Arc<AtomicBool>,
     /// The output memory of the switch being sent, written once it went out.
@@ -1415,7 +1740,17 @@ impl RealDevice {
     /// The path of the G6's HID interface.
     fn path(&mut self) -> Result<CString, String> {
         self.path = None;
-        match self.hid()?.lookup().map_err(describe)? {
+        self.read_presence = None;
+        let found = self.hid()?.lookup().map_err(describe)?;
+        self.read_presence = Some(PresenceSample {
+            state: if found == Lookup::NoDevice {
+                Presence::Absent
+            } else {
+                Presence::Listed
+            },
+            at: Instant::now(),
+        });
+        match found {
             Lookup::Found(path) => {
                 self.path = Some(path.clone());
                 Ok(path)
@@ -1465,18 +1800,30 @@ impl Device for RealDevice {
         self.leaving.load(Ordering::SeqCst)
     }
 
-    fn present(&mut self) -> Option<bool> {
+    fn listing(&mut self) -> Option<Listing> {
         match self.hid().ok()?.lookup() {
             Ok(Lookup::Found(path)) => {
                 self.path = Some(path);
-                Some(true)
+                Some(Listing::Ready)
             }
-            Ok(_) => {
+            Ok(found) => {
                 self.path = None;
-                Some(false)
+                Some(if found == Lookup::NoDevice {
+                    Listing::Absent
+                } else {
+                    Listing::NoInterface
+                })
             }
             Err(_) => None,
         }
+    }
+
+    fn notifications_enabled(&self) -> bool {
+        self.notifications.load(Ordering::SeqCst)
+    }
+
+    fn read_presence(&self) -> Option<PresenceSample> {
+        self.read_presence
     }
 
     fn output_now(&mut self) -> Option<Output> {
@@ -1521,14 +1868,16 @@ impl Device for RealDevice {
         name
     }
 
-    fn found_on(&mut self, now: Output) {
+    fn found_on(&mut self, now: Output) -> bool {
         // A memory still held lets go of its lock first, as in `output_memory`.
         self.pending = None;
-        if let Some(path) = g6_device::output_memory_path()
-            && let Err(e) = g6_device::note_output(&path, now)
-        {
-            crate::log::report(&format!("output settings not saved: {e}"));
+        if let Some(path) = g6_device::output_memory_path() {
+            match g6_device::note_output(&path, now) {
+                Ok(changed) => return changed,
+                Err(e) => crate::log::report(&format!("output settings not saved: {e}")),
+            }
         }
+        true
     }
 
     fn switch_unsure(&mut self) {

@@ -53,6 +53,9 @@ pub struct Known {
     pub there: Option<bool>,
     /// When something was last sent to the G6.
     sent_at: Option<Instant>,
+    /// Time shared by the write and read paths in a worker test.
+    #[cfg(test)]
+    pub(crate) test_time: Option<Instant>,
     /// The output the G6 named twice, a moment apart, when it was asked right before a write of this turn.
     pub confirmed: Option<Output>,
     /// Playback muted for an output switch, and the unmute owed for it.
@@ -60,6 +63,9 @@ pub struct Known {
 }
 
 impl Known {
+    pub fn settled_output(&self) -> Option<Output> {
+        self.settled
+    }
     /// Our own switch to `to` was seen made. The memory was written with it.
     pub fn switched(&mut self, to: Output) {
         self.settled = Some(to);
@@ -76,26 +82,42 @@ impl Known {
         self.sent_at = Some(at);
     }
 
+    pub fn clock(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(at) = self.test_time {
+            return at;
+        }
+        Instant::now()
+    }
+
     /// A read showed the G6 on `now`; `wrote`: the turn sent it something before. Another output than before is not
     /// believed then, nor within [`AFTER_WRITE`] of a write unless the G6 was just asked for it
     /// ([`Known::confirmed`]): the watch asks again. Gives the output when the G6 was
     /// switched to it outside this window, and tells the per-output memory. Only the memory's file is written, never
     /// the G6.
-    pub fn note(&mut self, dev: &mut dyn Device, now: Output, wrote: bool) -> Option<Output> {
+    pub fn note(
+        &mut self,
+        dev: &mut dyn Device,
+        now: Output,
+        wrote: bool,
+    ) -> Option<(Output, bool)> {
         let moved = self.settled != Some(now);
         let lately = self.confirmed != Some(now)
-            && self.sent_at.is_some_and(|at| at.elapsed() < AFTER_WRITE);
+            && self
+                .sent_at
+                .is_some_and(|at| self.clock().saturating_duration_since(at) < AFTER_WRITE);
         if moved && (wrote || lately) {
             return None;
         }
         // After an unconfirmed switch the output left keeps its fresh entry, until it is written to again.
+        let mut external = false;
         if moved || (wrote && !self.told) {
-            dev.found_on(now);
+            external = dev.found_on(now);
             self.told = true;
         }
         let outside = moved && self.settled.is_some();
         self.settled = Some(now);
-        outside.then_some(now)
+        outside.then_some((now, external))
     }
 
     /// Whether `now`, the G6's answer, is what the window was last told.

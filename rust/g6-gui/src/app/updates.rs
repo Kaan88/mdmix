@@ -13,6 +13,20 @@ pub enum Event {
 }
 
 impl App {
+    pub(super) fn updates_stopping(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.quitting {
+            return true;
+        }
+        self.torn_down
+    }
+
+    pub(super) fn say_update_paused(&mut self) {
+        if !std::mem::replace(&mut self.update_pause_said, true) {
+            self.say(Toast::plain("Waiting for the G6 worker to finish."));
+        }
+    }
+
     pub(super) fn start_updates(&mut self, owns_instance: bool) {
         let Some(proxy) = self.jobs.clone() else {
             return;
@@ -98,6 +112,7 @@ impl App {
 
     fn download_update(&mut self) {
         if self.drain_deadline.is_some() {
+            self.say_update_paused();
             return;
         }
         let (Ok(installation), Some(proxy)) = (&self.installation, self.jobs.clone()) else {
@@ -122,17 +137,19 @@ impl App {
 
     pub(super) fn prepare_swap(&mut self, payload: Payload) {
         if self.sounding || self.choosing.is_some() {
-            self.updates
-                .failed("Finish the sound test or file chooser before updating.");
+            self.downloaded_update = Some(payload);
             return;
         }
+        #[cfg(windows)]
+        self.access_finish_range(Instant::now());
+        self.update_pause_said = false;
         self.finish_update_gestures();
         let nudging = self.nudging.clone();
         let held_over = std::mem::take(&mut self.held_over);
         self.focus_lost();
         self.held_over = held_over;
         self.key_held_over(nudging);
-        self.close_picker(false);
+        self.close_picker(true);
         self.fx.menu = None;
         self.dialog = None;
         self.fx.leaving = None;
@@ -154,6 +171,24 @@ impl App {
     }
 
     pub(super) fn update_tick(&mut self, now: Instant) -> Option<Instant> {
+        self.update_tick_with(now, Self::resume_update_worker)
+    }
+
+    pub(super) fn update_tick_with(
+        &mut self,
+        now: Instant,
+        recover: impl FnOnce(&mut Self),
+    ) -> Option<Instant> {
+        if self.updates_stopping() {
+            return None;
+        }
+        if self.drain_deadline.is_none()
+            && !self.sounding
+            && self.choosing.is_none()
+            && let Some(payload) = self.downloaded_update.take()
+        {
+            self.prepare_swap(payload);
+        }
         if self.updates_initialized
             && self.updates.due(
                 now,
@@ -177,7 +212,10 @@ impl App {
             if let Some(payload) = self.downloaded_update.take() {
                 self.swap_update(payload);
             } else {
-                self.resume_update_worker();
+                self.updates.error = Some(update::DRAIN_FINISHED);
+                recover(self);
+                self.sync_dialog();
+                self.redraw();
             }
         }
         self.updates_initialized
@@ -200,13 +238,17 @@ impl App {
                 let result = installation.swap(payload);
                 let _ = proxy.send_event(UserEvent::Update(Box::new(Event::Installed(result))));
             });
-        if let Err(error) = started {
-            self.update_failed(InstallError::Failed(error.to_string()));
+        match started {
+            Ok(swap) => self.update_swap = Some(swap),
+            Err(error) => self.update_failed(InstallError::Failed(error.to_string())),
         }
         self.redraw();
     }
 
-    pub(super) fn update_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
+    pub(super) fn update_event(&mut self, event: Event) -> bool {
+        if self.updates_stopping() {
+            return false;
+        }
         match event {
             Event::Initialized(config, installation) => {
                 self.update_app = config;
@@ -231,10 +273,11 @@ impl App {
             Event::Installed(Ok(())) => {
                 if let Ok(installation) = &self.installation {
                     self.restart = Some((installation.target(), self.hidden || self.start_hidden));
-                    self.quit(event_loop);
+                    return true;
                 }
             }
         }
+        false
     }
 
     fn update_failed(&mut self, error: InstallError) {

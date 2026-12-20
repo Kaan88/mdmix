@@ -301,6 +301,10 @@ fn a_read_that_leaves_values_out_is_read_again_quietly() {
         more: false,
         mute_notice: None,
         outside: None,
+        outside_mdmix: false,
+        accepted_output: None,
+        switch_attempted: None,
+        presence: None,
     };
     let full = m.status.clone();
     let partial = DeviceStatus {
@@ -353,6 +357,10 @@ fn follow_up_reads_wait_for_an_effect_and_one_goes_when_it_stops() {
         more: false,
         mute_notice: None,
         outside: None,
+        outside_mdmix: false,
+        accepted_output: None,
+        switch_attempted: None,
+        presence: None,
     };
     // The effect runs, then a read leaves a value out: a refresh is scheduled but never asked for.
     assert_eq!(desk.hold_reads(true), None);
@@ -2363,6 +2371,10 @@ fn an_unconfirmed_eq_edit_is_not_judged_against_the_output_switched_to() {
         more: false,
         mute_notice: None,
         outside: None,
+        outside_mdmix: false,
+        accepted_output: None,
+        switch_attempted: None,
+        presence: None,
     };
     let t = d.reconcile(&mut m, r, rig.t).expect("a toast");
     assert!(
@@ -2386,6 +2398,10 @@ fn plain_read(status: DeviceStatus, writes: Vec<WriteOutcome>) -> ReadResult {
         more: false,
         mute_notice: None,
         outside: None,
+        outside_mdmix: false,
+        accepted_output: None,
+        switch_attempted: None,
+        presence: None,
     }
 }
 
@@ -2541,6 +2557,10 @@ fn a_failed_heal_is_said_and_a_follow_up_does_not_hide_another_failure() {
         more: false,
         mute_notice: None,
         outside: None,
+        outside_mdmix: false,
+        accepted_output: None,
+        switch_attempted: None,
+        presence: None,
     };
     let t = rig.desk.reconcile(&mut rig.m, r, rig.t).expect("a toast");
     assert!(
@@ -2590,6 +2610,10 @@ fn an_unconfirmed_direct_mode_asks_for_a_read_of_its_own() {
         more: false,
         mute_notice: None,
         outside: None,
+        outside_mdmix: false,
+        accepted_output: None,
+        switch_attempted: None,
+        presence: None,
     };
     rig.desk.reconcile(&mut rig.m, r, rig.t);
     let due = rig.desk.settle_due().expect("a read is due");

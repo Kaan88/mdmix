@@ -96,10 +96,14 @@ const MEMORY_LOCK_WAIT: Duration = Duration::from_secs(10);
 /// change. Like the window's single-instance lock it fails open: a folder that can't be made, a file that can't be
 /// opened or locked, or a holder that keeps it longer than [`MEMORY_LOCK_WAIT`] gives `None`, and the switch goes on
 /// unlocked, as before the lock existed. One process must not ask twice while it holds it (the second waits).
-fn lock_memory(path: &Path) -> Option<std::fs::File> {
+fn memory_lock_path(path: &Path) -> Option<std::path::PathBuf> {
     let mut name = path.file_name()?.to_os_string();
     name.push(".lock");
-    let lock = path.with_file_name(name);
+    Some(path.with_file_name(name))
+}
+
+fn lock_memory(path: &Path) -> Option<std::fs::File> {
+    let lock = memory_lock_path(path)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).ok()?;
     }
@@ -144,20 +148,30 @@ pub fn switch_output_memory(
 
 /// The G6 was seen on `now` without a switch made here: the memory at `path` takes note ([`Memory::found_on`]), under
 /// its lock. A switch the other program makes through the same memory has written `now` as its target by then (or
-/// holds the lock until it has), so it changes nothing. Nothing is made when there is no memory yet.
-pub fn note_output(path: &Path, now: Output) -> Result<(), String> {
-    if !path.exists() {
-        return Ok(());
+/// holds the lock until it has), so this returns false. With no readable memory, the switch is treated as external
+/// and nothing is written.
+pub fn note_output(path: &Path, now: Output) -> Result<bool, String> {
+    note_output_under_lock(path, now, lock_memory)
+}
+
+fn note_output_under_lock(
+    path: &Path,
+    now: Output,
+    lock: impl FnOnce(&Path) -> Option<std::fs::File>,
+) -> Result<bool, String> {
+    if !path.exists() && !memory_lock_path(path).is_some_and(|lock| lock.exists()) {
+        return Ok(true);
     }
-    let _lock = lock_memory(path);
+    let _lock = lock(path);
     let Ok(text) = std::fs::read_to_string(path) else {
-        return Ok(());
+        return Ok(true);
     };
     let mut memory = Memory::from_text(&text);
+    let outside = memory.last_target != Some(now);
     if memory.found_on(now) {
         write_atomic(path, &memory.to_text())?;
     }
-    Ok(())
+    Ok(outside)
 }
 
 /// Writes `text` to a file next to `path`, flushes it to disk and renames it over `path`, creating the folder. The
@@ -173,6 +187,11 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 
 /// [`write_atomic`] into a folder that must already exist, with the error as the OS gave it.
 pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
+    replace_file_bytes(path, text.as_bytes())
+}
+
+/// Atomically replaces a file with bytes, in an existing directory.
+pub fn replace_file_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -182,7 +201,7 @@ pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
     let tmp = path.with_file_name(name);
     let written = (|| {
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(text.as_bytes())?;
+        f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
         std::fs::rename(&tmp, path)
@@ -622,7 +641,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join(OUTPUT_MEMORY_FILE);
         // no memory yet: nothing is made
-        note_output(&path, Output::Speakers).unwrap();
+        assert!(note_output(&path, Output::Speakers).unwrap());
         assert!(!dir.exists());
         let speakers = DeviceStatus {
             output: Some("Speakers".into()),
@@ -633,14 +652,50 @@ mod tests {
         pending.commit().unwrap();
         let text = || std::fs::read_to_string(&path).unwrap();
         let before = text();
-        note_output(&path, Output::Headphones).unwrap();
+        assert!(!note_output(&path, Output::Headphones).unwrap());
         assert_eq!(text(), before);
-        note_output(&path, Output::Speakers).unwrap();
+        assert!(note_output(&path, Output::Speakers).unwrap());
         assert!(text().starts_with("last Speakers"), "{}", text());
         assert!(text().contains("Speakers sbx="), "{}", text());
         note_output(&path, Output::Headphones).unwrap();
         assert_eq!(text(), "last Headphones\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_or_unsure_memory_allows_an_external_switch() {
+        let dir =
+            std::env::temp_dir().join(format!("g6-device-unsure-notice-{}", std::process::id()));
+        let path = dir.join(OUTPUT_MEMORY_FILE);
+        for text in ["", "Speakers eq=1\n"] {
+            write_atomic(&path, text).unwrap();
+            assert!(note_output(&path, Output::Headphones).unwrap());
+            if text.is_empty() {
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+            } else {
+                let memory = Memory::from_text(&std::fs::read_to_string(&path).unwrap());
+                assert_eq!(memory.get(Output::Speakers).and_then(|s| s.eq), Some(true));
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_first_cli_switch_holds_the_lock_even_before_the_memory_exists() {
+        let dir =
+            std::env::temp_dir().join(format!("g6-device-first-notice-{}", std::process::id()));
+        let path = dir.join(OUTPUT_MEMORY_FILE);
+        let (_, pending) =
+            switch_output_memory(&path, &DeviceStatus::default(), Output::Headphones);
+        assert!(!path.exists());
+        let outside = note_output_under_lock(&path, Output::Headphones, |path| {
+            // Simulate the CLI finishing while the observer waits for its lock.
+            pending.commit().unwrap();
+            Some(lock_memory(path).expect("the CLI released the lock"))
+        })
+        .unwrap();
+        assert!(!outside);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

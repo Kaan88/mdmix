@@ -613,7 +613,9 @@ fn looped(
     let mut dev = g6.clone();
     let thread = thread::spawn(move || {
         run(&mut dev, &rx, &Peak::default(), &mut |r| {
-            let _ = tx.send(r);
+            if !matches!(r.presence, Some(crate::worker::PresenceReading::Check(_))) {
+                let _ = tx.send(r);
+            }
         });
     });
     cmds.send(switch(Headphones)).unwrap();
@@ -917,7 +919,9 @@ fn what_a_killed_run_left_muted_is_unmuted_when_the_g6_is_there() {
     let mut dev = g6.clone();
     let thread = thread::spawn(move || {
         run(&mut dev, &rx, &Peak::default(), &mut |r| {
-            let _ = tx.send(r);
+            if !matches!(r.presence, Some(crate::worker::PresenceReading::Check(_))) {
+                let _ = tx.send(r);
+            }
         });
     });
     cmds.send(Cmd::Read { user: false }).unwrap();
@@ -1045,7 +1049,9 @@ fn a_debt_for_an_endpoint_that_is_gone_ends() {
     let mut dev = g6.clone();
     let thread = thread::spawn(move || {
         run(&mut dev, &rx, &Peak::default(), &mut |r| {
-            let _ = tx.send(r);
+            if !matches!(r.presence, Some(crate::worker::PresenceReading::Check(_))) {
+                let _ = tx.send(r);
+            }
         });
     });
     let said = results

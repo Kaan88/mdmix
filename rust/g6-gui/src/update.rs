@@ -187,10 +187,10 @@ impl Installation {
 
 pub const WINDOWS_PROTECTED: &str =
     "This folder is protected. Replace this copy with the current Windows zip.";
-#[cfg(windows)]
 pub const SETUP_REQUIRED: &str =
     "This folder is protected. Quit mdmix and run the current Setup with the same install scope.";
 pub const DRAIN_TIMEOUT: &str = "Update cancelled because the G6 worker did not finish in time. You can still use the window. Device controls will return when the worker finishes.";
+pub const DRAIN_FINISHED: &str = "Update cancelled because the G6 worker did not finish in time. Device controls are available again. You can retry the update.";
 pub const CLI_PLACEHOLDER: &str = "Use a local, extracted copy of g6.exe before updating mdmix.";
 pub const CHANGED: &str = "This installation changed. Close and reopen mdmix to update.";
 pub const CLI_LOCKED: &str = "Close any running g6 command and try again.";

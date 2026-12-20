@@ -421,6 +421,20 @@ impl App {
     }
 
     pub(super) fn pressed_at(&mut self, x: f32, y: f32) {
+        let hit = self.hits.at(x, y);
+        if (self.updates.blocks_input() && hit != Some(Hit::Close))
+            || (self.device_paused()
+                && self.dialog.is_none()
+                && matches!(
+                    hit,
+                    Some(
+                        Hit::Slide(_) | Hit::Tone(_) | Hit::Handle(_) | Hit::Set(..) | Hit::Open(_)
+                    )
+                ))
+        {
+            self.say_update_paused();
+            return;
+        }
         let clicks = self.clicks(x, y);
         // Whatever the press is on, also in an open list or the dialog, the keyboard is let go of: no key presses
         // a control that shows no ring.

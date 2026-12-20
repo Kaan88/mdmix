@@ -38,6 +38,8 @@ pub struct ColourPick {
     ring: bool,
     /// A press in the hex field is selecting its text.
     text_drag: bool,
+    #[cfg(windows)]
+    access_brightness: bool,
 }
 
 /// The effect as it ran when the picker opened (if one did), in the colour it ran in, and what the prefs and a resume
@@ -76,6 +78,8 @@ impl ColourPick {
             effect_before: None,
             ring: false,
             text_drag: false,
+            #[cfg(windows)]
+            access_brightness: false,
         }
     }
 
@@ -106,6 +110,61 @@ impl ColourPick {
     #[cfg(test)]
     pub fn layout(&self) -> Layout {
         self.layout
+    }
+
+    pub(crate) fn access_model(&self) -> (Rect, Layout, &Picker) {
+        (self.flyout.rect(), self.layout, &self.picker)
+    }
+
+    pub(crate) fn access_brightness(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.access_brightness
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn focus_access(&mut self, control: crate::access::PickerControl) {
+        use crate::access::PickerControl::{Brightness, Hex, Hue, Saturation};
+        self.ring = true;
+        self.access_brightness = control == Brightness;
+        self.picker.set_focus(match control {
+            Hex => Part::Hex,
+            Hue => Part::Hue,
+            Saturation | Brightness => Part::Square,
+        });
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_hex_access(&mut self, text: &str) -> Option<Val> {
+        let rgb = colour_picker::parse_hex(text)?;
+        self.focus_access(crate::access::PickerControl::Hex);
+        self.picker.set_rgb(rgb).then(|| self.colour())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_range_access(
+        &mut self,
+        control: crate::access::PickerControl,
+        update: impl FnOnce(f64) -> Option<f64>,
+    ) -> Option<Val> {
+        use crate::access::PickerControl::{Brightness, Hex, Hue, Saturation};
+        let mut hsv = self.picker.hsv();
+        let (part, max) = match control {
+            Hue => (&mut hsv.h, 360.0),
+            Saturation => (&mut hsv.s, 100.0),
+            Brightness => (&mut hsv.v, 100.0),
+            Hex => return None,
+        };
+        let scale = if control == Hue { 1.0 } else { max };
+        let value = update(f64::from(*part) * scale)?;
+        *part = (value.round().clamp(0.0, max) / scale) as f32;
+        self.focus_access(control);
+        self.picker.set_hsv(hsv).then(|| self.colour())
     }
 
     /// The colour picked now.
@@ -139,6 +198,10 @@ impl ColourPick {
     /// as a cancel.
     pub fn press(&mut self, x: f32, y: f32, shift: bool, clicks: u8) -> Press {
         self.ring = false;
+        #[cfg(windows)]
+        {
+            self.access_brightness = false;
+        }
         self.text_drag = false;
         if self.flyout.pointer_down(x, y) != flyout::Outcome::Inside {
             return Press::Away;
@@ -204,6 +267,10 @@ impl ColourPick {
         typed: Option<&str>,
     ) -> (colour_picker::Outcome, Option<Val>) {
         self.ring = true;
+        #[cfg(windows)]
+        {
+            self.access_brightness = false;
+        }
         let outcome = self.picker.key(key, mods, typed);
         let changed = match outcome {
             colour_picker::Outcome::Colour => Some(self.colour()),

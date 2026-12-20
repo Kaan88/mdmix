@@ -240,11 +240,24 @@ pub(crate) fn strips_rack(
         let fader_hit = env.slide_hit(*fader_bind, frac.is_some(), Hit::Slide);
         widgets::slide(p, env, &pal, fader, frac, SliderKind::UPRIGHT, fader_hit);
         env.hits.add(fader_hit, fader);
+        // Opening or losing the meter does not change the accessible portion of the fader.
+        env.hits
+            .access_bounds(Rect::new(fader.x, fader.y, fader.w, fd.h - NO_METER_H));
         let reading = match (vol, db) {
             (Some(v), _) => v.to_string(),
             (None, Some(d)) => facts::db_short(d),
             (None, None) => DASH.to_string(),
         };
+        env.hits.describe(|| {
+            (
+                format!("{name} level"),
+                crate::access::Kind::Slider(match (vol, db) {
+                    (Some(v), _) => format!("{v} %"),
+                    (_, Some(v)) => facts::db(v),
+                    _ => DASH.into(),
+                }),
+            )
+        });
         let (face, size) = if wide {
             (Face::Semibold, 17.0)
         } else {
@@ -273,6 +286,8 @@ pub(crate) fn strips_rack(
         };
         widgets::button(p, env, &pal, btn, "Mute", kind, mute_hit);
         env.hits.add(mute_hit, btn);
+        env.hits
+            .describe(|| (format!("{name} mute"), crate::access::Kind::Switch(muted)));
     }
 }
 

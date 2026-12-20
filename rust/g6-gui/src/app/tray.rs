@@ -432,6 +432,7 @@ impl App {
 
     /// Shows the window (from the tray, or for a second start), in front.
     pub(super) fn show_window(&mut self) {
+        self.silence_notices();
         #[cfg(target_os = "linux")]
         {
             // Wayland lets a window neither come forward nor out of its minimised state by itself: one that is behind
@@ -507,6 +508,9 @@ impl App {
         };
         let was = self.minimized;
         self.minimized = w.is_minimized() == Some(true);
+        if was && !self.minimized {
+            self.silence_notices();
+        }
         if self.minimized && !was && self.prefs.minimize_hides(self.icon_shown()) {
             self.prefs.save();
             self.hide_window();

@@ -59,13 +59,19 @@ pub fn render(args: &ShotArgs) -> Result<Bitmap, String> {
             crate::update::UNCHECKED
         };
         let mut form = dialog::form_at(&prefs, &model, page, status);
-        if args.dialog == Some(usize::MAX) && args.update.as_deref() == Some("available") {
+        let detail = match args.update.as_deref() {
+            Some("available") => Some(("", "Update")),
+            Some("error") => Some((crate::update::DRAIN_TIMEOUT, "Update")),
+            Some("download") => Some((crate::update::SETUP_REQUIRED, "Download")),
+            _ => None,
+        };
+        if args.dialog == Some(usize::MAX) && detail.is_some() {
             let mut pages = dialog::pages(&prefs, &model, "mdmix 0.8.0 is available.");
             if let Some(updates) = pages.last_mut() {
                 *updates = crate::update::view::settings_with_update(
                     prefs.check_updates,
                     "mdmix 0.8.0 is available.",
-                    Some(("A newer version is available.", "Update")),
+                    detail,
                 );
             }
             form.set_pages(pages);

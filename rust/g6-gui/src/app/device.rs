@@ -9,7 +9,7 @@ impl App {
     pub(super) fn ask_read(&mut self, user: bool) {
         if self.device_paused() {
             if user {
-                self.say(Toast::plain("Waiting for the device worker to finish."));
+                self.say_update_paused();
             }
             return;
         }
@@ -68,6 +68,8 @@ impl App {
     /// output's choices closes. The desk has ended the gesture on such a slider and dropped what it still had to send,
     /// so a key held on one moves nothing until it is pressed again ([`App::slider_key`]); the focus stays on it.
     fn output_left(&mut self) {
+        #[cfg(windows)]
+        self.access_output_left();
         let of_output = crate::desk::per_output;
         if self.capture.as_ref().is_some_and(|c| of_output(c.setting)) {
             self.capture = None;
@@ -83,11 +85,38 @@ impl App {
         }
     }
 
-    pub(super) fn read_done(&mut self, mut r: ReadResult) {
+    pub(super) fn read_done(&mut self, r: ReadResult) {
+        self.read_done_at(r, Instant::now());
+    }
+
+    pub(super) fn read_done_at(&mut self, mut r: ReadResult, now: Instant) {
         // The writes of the turn are settled against its read; a read the user asked for says how it went.
         let read_ok = r.status.is_ok();
         let ended = r.effect_ended.clone();
         let may_end = r.may_end_effect();
+        use crate::worker::PresenceReading;
+        let presence = match r.presence {
+            Some(PresenceReading::Check(sample)) => {
+                self.observe_notices(
+                    now,
+                    crate::notices::Observation {
+                        presence: Some(sample),
+                        ..Default::default()
+                    },
+                );
+                return;
+            }
+            Some(PresenceReading::WithStatus(sample)) => Some(sample),
+            None => None,
+        };
+        let mut observed = crate::notices::Observation {
+            presence,
+            output: r.accepted_output,
+            outside: r.outside.filter(|_| r.outside_mdmix),
+            output_pending: self.desk.pending.contains_key(&Setting::Output),
+            switch_attempted: r.switch_attempted,
+            ..Default::default()
+        };
         self.keep_for_later(&mut r);
         let before = self.desk.output_meant(&self.model);
         if let Some(t) = self.desk.reconcile(&mut self.model, r, Instant::now()) {
@@ -95,6 +124,7 @@ impl App {
         }
         self.follow_output(before);
         if self.device_paused() {
+            self.observe_notices(now, observed);
             self.sync_dialog();
             self.redraw();
             return;
@@ -107,9 +137,11 @@ impl App {
         if let Some(t) = effect_after_read(&mut self.model, ended, may_end) {
             self.say(t);
         }
-        if had && self.model.effect.is_none() {
+        observed.effect_failed = had && self.model.effect.is_none();
+        if observed.effect_failed {
             self.send(Cmd::StopEffect { restore: false });
         }
+        self.observe_notices(now, observed);
         // A full status read is what the next start opens on.
         if read_ok && self.model.conn == Conn::Connected {
             self.store_cache();
@@ -127,7 +159,10 @@ impl App {
         }
         if matches!(self.model.conn, Conn::Away(_)) {
             self.capture = None;
-            self.fx.pick = None;
+            // The picker goes without its Apply or Cancel: a colour still waiting in it must not be sent after it.
+            if self.fx.pick.take().is_some() {
+                self.desk.abandon(Setting::Colour, now);
+            }
             // Its choices can't be written any more.
             self.fx.menu = None;
             self.menu_down = false;
@@ -144,7 +179,7 @@ impl App {
     /// the saved lighting, written at once.
     pub(super) fn run_job(&mut self, job: Job) {
         if self.device_paused() && !matches!(job, Job::Update(_)) {
-            self.say(Toast::plain("Waiting for the device worker to finish."));
+            self.say_update_paused();
             return;
         }
         use g6_device::lighting_store::LightingProfile;
@@ -384,6 +419,7 @@ impl App {
     /// Colour row's would.
     pub(super) fn intent_sent(&mut self, s: Setting, v: Val, phase: Phase) -> bool {
         if self.device_paused() {
+            self.say_update_paused();
             return false;
         }
         // An effect is not one write: the worker streams its frames, and choosing one starts or stops that stream.

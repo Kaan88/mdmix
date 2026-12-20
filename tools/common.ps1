@@ -40,6 +40,13 @@ function Get-ThirdPartyLicenses {
         }
     }
     function Find-LicenceText($p) {
+        $accesskit = @("accesskit", "accesskit_consumer", "accesskit_windows")
+        if ($p.name -in $accesskit -or $p.name -eq "accesskit_winit") {
+            $dir = Join-Path $PSScriptRoot "../doc/licenses/accesskit"
+            $files = @("LICENSE-APACHE")
+            if ($p.name -in $accesskit) { $files += "LICENSE-MIT", "LICENSE.chromium" }
+            return ($files | ForEach-Object { Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $dir $_) -ErrorAction Stop }) -join "`n"
+        }
         $dir = Split-Path -Parent $p.manifest_path
         $dirs = @($dir)
         # A crate of a git repository keeps its licence at the repository root, a level or two up.

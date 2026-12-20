@@ -118,6 +118,10 @@ fn only_a_last_read_back_with_a_write_unsent_may_end_the_effect() {
         more: false,
         mute_notice: None,
         outside: None,
+        outside_mdmix: false,
+        accepted_output: None,
+        switch_attempted: None,
+        presence: None,
     };
     assert!(r.may_end_effect(), "a plain read");
     r.writes = vec![out(Ok(()))];
@@ -135,13 +139,92 @@ use mdshared_ui::menu::{Item as MenuItem, Menu};
 use mdshared_ui::settings::Outcome as Out;
 use std::sync::mpsc::Receiver;
 
-fn test_app() -> (App, Receiver<Cmd>) {
+pub(super) fn test_app() -> (App, Receiver<Cmd>) {
     let (worker, rx) = Worker::idle();
     let mut app = App::new(Prefs::default(), worker, LevelsHandle::idle(), None);
     app.model = crate::sample::Sample::Live.model();
     app.page = Page::Playback;
     app.fx = Fx::still();
     (app, rx)
+}
+
+#[test]
+fn notifications_follow_the_desktop_choice_and_actual_background_state() {
+    let (mut app, _) = test_app();
+    app.model.os = crate::os::Os::WINDOWS;
+    app.hidden = true;
+    assert!(!app.allows_notices());
+    app.apply_setting(dialog::NOTIFICATIONS, &Value::Choice(1));
+    assert!(app.allows_notices());
+    app.show_window();
+    assert!(!app.allows_notices());
+    app.minimized = true;
+    assert!(app.allows_notices());
+    app.minimized = false;
+    app.start_hidden = true;
+    assert!(app.allows_notices());
+    app.apply_setting(dialog::NOTIFICATIONS, &Value::Choice(0));
+    assert!(!app.allows_notices());
+    app.apply_setting(dialog::NOTIFICATIONS, &Value::Choice(1));
+    app.torn_down = true;
+    assert!(!app.allows_notices());
+}
+
+#[test]
+fn read_done_routes_external_output_and_a_listed_devices_implicit_effect_error() {
+    use crate::notices::Notice;
+    use crate::worker::{Presence, PresenceReading, PresenceSample};
+    use g6_proto::model::Output;
+
+    let (mut app, _) = test_app();
+    app.model.os = crate::os::Os::WINDOWS;
+    app.hidden = true;
+    app.prefs.notifications = true;
+    let mut baseline = first_read(None);
+    baseline.status.as_mut().unwrap().output = Some("Headphones".into());
+    baseline.accepted_output = Some(Output::Headphones);
+    app.read_done(baseline);
+    let mut read = first_read(None);
+    read.status.as_mut().unwrap().output = Some("Speakers".into());
+    read.outside = Some(Output::Speakers);
+    read.accepted_output = Some(Output::Speakers);
+    app.read_done(read);
+    assert!(app.notices_sent.is_empty(), "the CLI switch is quiet");
+    let mut read = first_read(None);
+    read.status.as_mut().unwrap().output = Some("Headphones".into());
+    read.outside = Some(Output::Headphones);
+    read.accepted_output = Some(Output::Headphones);
+    read.outside_mdmix = true;
+    app.read_done(read);
+    assert_eq!(app.notices_sent, [Notice::Output(Output::Headphones)]);
+
+    let sample = |at| PresenceSample {
+        state: Presence::Listed,
+        at,
+    };
+    app.model.effect = Some(Effect::Music);
+    let at = Instant::now();
+    let mut read = first_read(None);
+    read.presence = Some(PresenceReading::WithStatus(sample(at)));
+    read.status = Err("status timed out".into());
+    app.read_done(read);
+    assert!(app.model.effect.is_none());
+    assert_eq!(app.notices_sent.len(), 1);
+    for n in 1..=2 {
+        let mut check = first_read(None);
+        check.presence = Some(PresenceReading::Check(sample(
+            at + crate::worker::PRESENCE_GAP * n,
+        )));
+        app.read_done(check);
+    }
+    assert!(
+        matches!(app.model.conn, Conn::Away(_)),
+        "a listing does not replace the status"
+    );
+    assert_eq!(
+        app.notices_sent,
+        [Notice::Output(Output::Headphones), Notice::EffectStopped]
+    );
 }
 
 /// The saved lighting changes in the model (the tests write no file); applying a profile writes its colour and
@@ -435,8 +518,11 @@ fn tab_reaches_the_banner_and_enter_defers_the_offer() {
     assert!(app.focus_next(false));
     let enter = app.focus_hit(app.focus.unwrap()).unwrap();
     assert_eq!(enter, Hit::Run(Job::Update(Action::Later)));
-    app.activate_hit(enter);
+    app.key_down(Some(&keys::KeyName::Enter), None, false);
     assert!(app.updates.visible_offer().is_none());
+    draw_now(&mut app);
+    assert!(app.focus_next(false));
+    assert!(!matches!(app.focus, Some(Focus::Run(Job::Update(_)))));
 }
 
 #[test]
@@ -466,11 +552,14 @@ fn settings_offers_the_manual_download_even_when_it_covers_the_banner() {
 }
 
 #[test]
-fn a_finished_download_restores_the_picker_before_draining() {
+fn a_finished_download_applies_the_picker_before_draining() {
     let (mut app, rx) = picker_over_an_effect();
-    app.write_colour(intent::rgb_val([200, 10, 10]), Phase::Drag);
-    app.write_colour(intent::rgb_val([200, 10, 10]), Phase::Release);
-    while rx.try_recv().is_ok() {}
+    let colour = [200, 10, 10];
+    app.fx.pick = Some(ColourPick::open(
+        Rect::new(10.0, 10.0, 100.0, 28.0),
+        colour,
+        app.model.colour,
+    ));
     app.updates
         .checked(Ok(Some(update_offer())), Instant::now(), true);
     let offer = app.updates.begin_download().unwrap();
@@ -480,8 +569,8 @@ fn a_finished_download_restores_the_picker_before_draining() {
     );
     let sent: Vec<_> = rx.try_iter().collect();
     assert!(
-        matches!(sent.as_slice(), [Cmd::Write(w), Cmd::Effect(_)]
-        if w.val == intent::rgb_val([12, 34, 56])),
+        sent.iter()
+            .any(|cmd| matches!(cmd, Cmd::Write(w) if w.val == intent::rgb_val(colour))),
         "{sent:?}"
     );
     assert!(app.device_paused());
@@ -508,8 +597,13 @@ fn a_timed_out_drain_discards_the_update_but_waits_for_the_same_worker() {
     assert!(!app.updates.blocks_input());
     assert!(app.device_paused());
     finish.send(()).unwrap();
-    app.update_tick(deadline + Duration::from_secs(1));
+    let (replacement, reads) = Worker::idle();
+    app.update_tick_with(deadline + Duration::from_secs(1), |app| {
+        app.resume_with(|| replacement)
+    });
     assert!(!app.device_paused());
+    assert_eq!(app.updates.error, Some(crate::update::DRAIN_FINISHED));
+    assert_eq!(reads.try_recv(), Ok(Cmd::Read { user: false }));
 }
 
 #[test]
@@ -549,12 +643,17 @@ fn preparation_sends_the_displaced_slider_value_before_disconnect() {
 fn swap_failure_recovers_with_a_new_read_and_the_saved_effect() {
     let (mut app, _) = app_remembering(true);
     app.resume = None;
+    app.prefs.notifications = true;
     app.updates.phase = crate::update::Phase::Installing;
     let (worker, rx) = Worker::idle();
     app.update_failed_with(mdshared_app::updater::InstallError::Busy, |app| {
         app.resume_with(|| worker)
     });
     assert!(app.worker.mutes_switches());
+    assert_eq!(
+        app.worker.sends_notifications(),
+        crate::os::Os::HERE.notifications
+    );
     assert_eq!(rx.try_recv(), Ok(Cmd::Read { user: false }));
     app.read_done(first_read(Some(true)));
     assert!(matches!(rx.try_recv(), Ok(Cmd::Effect(_))));
@@ -792,6 +891,158 @@ fn first_read(light: Option<bool>) -> ReadResult {
         more: false,
         mute_notice: None,
         outside: None,
+        outside_mdmix: false,
+        accepted_output: None,
+        switch_attempted: None,
+        presence: None,
+    }
+}
+
+struct NoticeG6 {
+    output: g6_proto::model::Output,
+    listing: crate::worker::PresenceSample,
+    late: bool,
+    cli_target: Option<g6_proto::model::Output>,
+}
+
+impl crate::worker::Device for NoticeG6 {
+    fn send(
+        &mut self,
+        w: &crate::worker::Write,
+        _: &[g6_proto::wire::HidReport],
+    ) -> Result<(), String> {
+        if let intent::Target::Hid(g6_proto::plan::Action::SetOutput(to)) = &w.target
+            && !self.late
+        {
+            self.output = *to;
+        }
+        Ok(())
+    }
+    fn os_write(&mut self, _: &crate::worker::Write, _: &intent::OsWrite) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&mut self) -> Result<g6_proto::status::DeviceStatus, String> {
+        if self.listing.state == crate::worker::Presence::Absent {
+            return Err("not listed".into());
+        }
+        let mut status = crate::sample::live_status();
+        status.output = Some(self.output.name().into());
+        Ok(status)
+    }
+    fn read_presence(&self) -> Option<crate::worker::PresenceSample> {
+        Some(self.listing)
+    }
+    fn output_now(&mut self) -> Option<g6_proto::model::Output> {
+        Some(self.output)
+    }
+    fn found_on(&mut self, output: g6_proto::model::Output) -> bool {
+        self.cli_target != Some(output)
+    }
+    fn mixer(&mut self) -> Option<crate::model::MixerView> {
+        None
+    }
+    fn frame(&mut self, _: &[g6_proto::wire::HidReport]) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_frames(&mut self) {}
+}
+
+#[test]
+fn worker_reads_drive_hidden_notices_only_for_external_output_changes() {
+    use crate::notices::Notice;
+    use crate::watch::Known;
+    use crate::worker::{Presence, PresenceSample, Queue, Write, serve_parts_seen};
+    use g6_proto::model::Output::{Headphones, Speakers};
+    use g6_proto::plan::Action;
+
+    for case in [
+        "jack",
+        "cli",
+        "own",
+        "late and replug",
+        "confirmed before write",
+    ] {
+        let (mut app, _rx) = test_app();
+        app.model.os = crate::os::Os::WINDOWS;
+        app.prefs.notifications = true;
+        app.hidden = true;
+        let at = Instant::now();
+        let mut g6 = NoticeG6 {
+            output: Speakers,
+            listing: PresenceSample {
+                state: Presence::Listed,
+                at,
+            },
+            late: case == "late and replug",
+            cli_target: (case == "cli").then_some(Headphones),
+        };
+        let mut known = Known::default();
+        let mut turn = |g6: &mut NoticeG6, known: &mut Known, cmd| {
+            let now = g6.listing.at;
+            known.test_time = Some(now);
+            let mut q = Queue::default();
+            q.add(cmd);
+            let mut result = None;
+            serve_parts_seen(g6, q, known, &mut |r| {
+                result = Some((r.accepted_output, r.outside_mdmix));
+                app.read_done_at(r, now);
+            });
+            result
+        };
+        let read = || Cmd::Read { user: false };
+        turn(&mut g6, &mut known, read());
+        if matches!(case, "own" | "late and replug") {
+            turn(
+                &mut g6,
+                &mut known,
+                Cmd::Write(Write {
+                    setting: Setting::Output,
+                    val: Val::Int(1),
+                    target: intent::Target::Hid(Action::SetOutput(Headphones)),
+                    on: None,
+                }),
+            );
+        }
+        if case == "late and replug" {
+            g6.output = Headphones;
+            // An unsettled answer cannot consume the attempted target.
+            assert_eq!(turn(&mut g6, &mut known, read()), Some((None, false)));
+            // The first accepted output confirms the write after more than ten seconds.
+            g6.listing.at += Duration::from_secs(11);
+            assert_eq!(
+                turn(&mut g6, &mut known, read()),
+                Some((Some(Headphones), true))
+            );
+            known.sent(g6.listing.at);
+            g6.listing.state = Presence::Absent;
+            turn(&mut g6, &mut known, read());
+            g6.listing.state = Presence::Listed;
+            g6.listing.at += crate::worker::PRESENCE_GAP;
+        } else {
+            g6.output = Headphones;
+        }
+        if case == "confirmed before write" {
+            known.sent(at);
+            turn(
+                &mut g6,
+                &mut known,
+                Cmd::Write(Write {
+                    setting: Setting::Eq,
+                    val: Val::On(true),
+                    target: intent::Target::Hid(Action::Eq(true)),
+                    on: Some(Speakers),
+                }),
+            );
+        }
+        turn(&mut g6, &mut known, read());
+        g6.listing.at += crate::worker::PRESENCE_GAP;
+        turn(&mut g6, &mut known, read());
+        let expected = if matches!(case, "jack" | "confirmed before write") {
+            vec![Notice::Output(Headphones)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(app.notices_sent, expected, "{case}");
     }
 }
 
@@ -1911,6 +2162,46 @@ fn a_cancel_puts_back_a_colour_the_tick_sent() {
     );
 }
 
+/// The G6 goes away in the turn that wrote a picked colour: the picker closes, and the colour picked after it, which
+/// was still waiting, isn't sent any more.
+#[test]
+fn a_picker_closed_by_the_g6_going_away_sends_nothing_more() {
+    use crate::worker::{Presence, PresenceReading, PresenceSample};
+
+    let (mut app, _) = picker_over_an_effect();
+    let at = Instant::now();
+    let a = intent::rgb_val([1, 1, 1]);
+    let b = intent::rgb_val([200, 10, 10]);
+    let mut drag = |v| {
+        app.desk
+            .intent(&app.model, Setting::Colour, v, Phase::Drag, at)
+    };
+    assert!(matches!(drag(a).unwrap(), Some(Cmd::Write(w)) if w.val == a));
+    assert!(drag(b).unwrap().is_none());
+    app.read_done_at(
+        ReadResult {
+            writes: vec![crate::worker::WriteOutcome {
+                setting: Setting::Colour,
+                val: a,
+                result: Ok(()),
+                follow_up: None,
+                recheck: false,
+            }],
+            status: Err("gone".into()),
+            presence: Some(PresenceReading::WithStatus(PresenceSample {
+                state: Presence::Absent,
+                at,
+            })),
+            ..first_read(None)
+        },
+        at,
+    );
+    assert!(app.fx.pick.is_none());
+    assert_eq!(app.desk.dragging(), None);
+    let later = at + crate::desk::THROTTLE * 2;
+    assert!(app.desk.tick(&app.model, later).is_none());
+}
+
 /// A drag that went out on another colour, then on the colour from before the open, and held a third back: a cancel
 /// drops the held one from the pending values too, so the row shows what went last and nothing waits on the held one.
 #[test]
@@ -2544,6 +2835,7 @@ fn still_muted_is_said_once_the_window_is_seen() {
             ..first_read(None)
         };
         app.hidden = true;
+        app.prefs.notifications = true;
         let r = notice(&app, muted);
         app.read_done(r);
         app.say_kept();
@@ -2558,6 +2850,7 @@ fn still_muted_is_said_once_the_window_is_seen() {
         assert_eq!(toasts(&app), want);
         app.say_kept();
         assert_eq!(toasts(&app), want, "once");
+        assert!(app.notices_sent.is_empty());
     }
     // in sight it is said at once
     let (mut app, _rx) = busy_app(Page::Playback);
@@ -2607,7 +2900,66 @@ fn a_key_pressed_during_the_swap_does_not_nudge_after_failure() {
 fn an_update_restart_satisfies_a_start_received_while_quitting() {
     let (mut app, _) = test_app();
     app.asked.store(1, SeqCst);
-    app.restart = Some((std::path::PathBuf::from("mdmix"), false));
+    app.restart = Some((std::path::PathBuf::from("mdmix"), true));
     app.tear_down();
     assert_eq!(app.start_again, None);
+    assert!(!app.restart.unwrap().1);
+}
+
+fn downloaded_fixture(app: &mut App) -> crate::update::Payload {
+    app.updates
+        .checked(Ok(Some(update_offer())), Instant::now(), true);
+    let offer = app.updates.begin_download().unwrap();
+    crate::update::Payload::download(offer, &|_, _, _| Ok(b"payload".to_vec())).unwrap()
+}
+
+#[test]
+fn quitting_ignores_a_download_already_queued() {
+    let (mut app, _) = test_app();
+    let payload = downloaded_fixture(&mut app);
+    app.tear_down();
+    assert!(!app.update_event(updates::Event::Downloaded(Ok(payload))));
+    assert_eq!(app.updates.phase, crate::update::Phase::Downloading);
+    assert!(app.downloaded_update.is_none());
+    assert_eq!(app.update_tick(Instant::now()), None);
+}
+
+#[test]
+fn quitting_cancels_preparing_and_timed_out_updates_without_recovery() {
+    for timed_out in [false, true] {
+        let (mut app, _) = test_app();
+        let (worker, _, finish) = Worker::idle_with_completion();
+        app.worker = worker;
+        let payload = downloaded_fixture(&mut app);
+        app.prepare_swap(payload);
+        let deadline = app.drain_deadline.unwrap();
+        if timed_out {
+            app.update_tick(deadline);
+        }
+        finish.send(()).unwrap();
+        app.tear_down();
+        assert!(app.downloaded_update.is_none());
+        assert!(app.drain_deadline.is_none());
+        assert_eq!(
+            app.update_tick_with(deadline, |_| panic!("replaced a worker after Quit")),
+            None
+        );
+        assert_ne!(app.updates.phase, crate::update::Phase::Installing);
+        assert!(app.update_swap.is_none());
+    }
+}
+
+#[test]
+fn a_finished_download_waits_for_a_sound_test() {
+    let (mut app, _) = test_app();
+    let (worker, _, _finish) = Worker::idle_with_completion();
+    app.worker = worker;
+    let payload = downloaded_fixture(&mut app);
+    app.sounding = true;
+    assert!(!app.update_event(updates::Event::Downloaded(Ok(payload))));
+    assert_eq!(app.updates.phase, crate::update::Phase::Downloading);
+    assert!(app.downloaded_update.is_some());
+    app.sounding = false;
+    app.update_tick(Instant::now());
+    assert_eq!(app.updates.phase, crate::update::Phase::Preparing);
 }

@@ -14,12 +14,12 @@ and explains why. Both browser buttons open the fixed mdmix releases page.
 
 On Update, mdmix downloads and verifies the files in memory while the window, device and Quit
 keep working. The banner and Settings both show when a download is in progress. Quitting during
-the download leaves the installed files untouched. After verification,
+the download or worker drain discards the update before any files are replaced. A verified download waits for any open sound test or file chooser to finish. After verification,
 mdmix ends active gestures, flushes pending values and waits up to 25 seconds for the worker to
 finish accepted writes, undo any playback mute owed after an output switch, and restore the
 lighting colour. Quit is available during that wait.
 On timeout, mdmix cancels the update, keeps the window usable and waits for the existing worker
-to exit before bringing back the device controls. Only the guarded swap blocks ordinary Quit.
+to exit before bringing back the device controls. Only a guarded swap already in progress blocks ordinary Quit. Restart closes desktop notifications, and a request to open the window during shutdown makes a hidden restart visible.
 On a swap failure, mdmix starts the worker again and reads the device. On success, mdmix saves the current
 page, window geometry and effect preferences, drops the old single-instance guard, and
 starts the updated executable, bundle or AppImage at the same installed path. The update restart

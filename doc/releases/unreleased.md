@@ -47,4 +47,15 @@ mdmix, changes since 0.7.0 (not released yet). Rename this file to `v<version>.m
   version, Check automatically, Check now and an Update button when a release is available. Later
   defers the notice until the next start or manual check. Copies that need a manual update link to the download page.
   mdmix stays usable during downloads, retries failed checks, and waits for device operations to finish before replacing files.
-  The update keeps Mute while switching output and checks for an unmute still owed after restarting.
+  The update keeps Mute while switching output and desktop notifications, and checks for an unmute still owed after restarting. The screen reader announces update state changes. Quitting before the swap discards the download.
+- **Desktop notifications on Windows and Linux, off by default.** Turn them on in the Settings dialog's
+  Windows or Desktop page. While mdmix is in the tray or minimized, it can tell you when
+  the output changes outside mdmix, the G6 disconnects or reconnects, or a lighting effect
+  stops with an error. A quick replug suppresses the connection notices. If the replug
+  stops a lighting effect, mdmix reports the stopped effect once the G6 is back.
+  Direct mode re-enumeration that lasts past the two-second settle period can still
+  produce connection notices. Switches made by `g6` stay quiet. Clicking a notification brings back
+  the window on desktops that support it. On Wayland, use the tray for background
+  notifications because the app can't detect a minimized window there.
+- **Windows accessibility:** UI Automation exposes the pages, control names, values and disabled reasons,
+  dropdowns, colour picker and Settings. Status toasts and foreground G6 connection changes are announced politely.

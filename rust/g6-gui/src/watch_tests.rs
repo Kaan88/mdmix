@@ -36,6 +36,7 @@ struct G6 {
     frames: usize,
     /// What the per-output memory was told: an output seen, or how a switch of ours went.
     memory: Vec<String>,
+    cli_target: Option<Output>,
 }
 
 #[derive(Clone)]
@@ -56,6 +57,7 @@ impl Fake {
             sent: 0,
             frames: 0,
             memory: Vec::new(),
+            cli_target: None,
         })))
     }
     fn g6(&self) -> MutexGuard<'_, G6> {
@@ -118,8 +120,10 @@ impl Device for Fake {
         }
         answer
     }
-    fn found_on(&mut self, now: Output) {
-        self.g6().memory.push(format!("found on {}", now.name()));
+    fn found_on(&mut self, now: Output) -> bool {
+        let mut g6 = self.g6();
+        g6.memory.push(format!("found on {}", now.name()));
+        g6.cli_target.take() != Some(now)
     }
     fn switch_sent(&mut self, _sent: bool) {
         self.g6().memory.push("sent".into());
@@ -148,7 +152,9 @@ impl Rig {
         let mut dev = g6.clone();
         let thread = thread::spawn(move || {
             run(&mut dev, &rx, &Peak::default(), &mut |r| {
-                let _ = tx.send(r);
+                if !matches!(r.presence, Some(crate::worker::PresenceReading::Check(_))) {
+                    let _ = tx.send(r);
+                }
             });
         });
         let rig = Rig {
@@ -187,6 +193,27 @@ impl Rig {
 
 fn output_of(r: &ReadResult) -> Option<&str> {
     r.status.as_ref().ok().and_then(|s| s.output.as_deref())
+}
+
+#[test]
+fn a_cli_switch_still_updates_the_window_without_an_external_notice() {
+    let mut g6 = Fake::new();
+    let mut known = Known::default();
+    let mut read = |g6: &mut Fake| {
+        let mut result = None;
+        let mut q = crate::worker::Queue::default();
+        q.add(Cmd::Read { user: false });
+        crate::worker::serve_parts_seen(g6, q, &mut known, &mut |r| result = Some(r));
+        result.unwrap()
+    };
+    read(&mut g6);
+    g6.g6().cli_target = Some(Headphones);
+    g6.jack(Headphones);
+    let r = read(&mut g6);
+    assert_eq!(r.outside, Some(Headphones));
+    assert!(!r.outside_mdmix);
+    g6.jack(Speakers);
+    assert!(read(&mut g6).outside_mdmix);
 }
 
 /// #31: the headphones are unplugged and plugged in again, and nobody touches the window.
@@ -343,7 +370,10 @@ fn a_read_after_a_write_does_not_settle_another_output() {
     assert_eq!(k.note(&mut dev, Headphones, true), None);
     assert_eq!(told(&dev), 1);
     assert!(!k.agrees(Headphones) && !k.agrees(Speakers));
-    assert_eq!(k.note(&mut dev, Headphones, false), Some(Headphones));
+    assert_eq!(
+        k.note(&mut dev, Headphones, false),
+        Some((Headphones, true))
+    );
     assert_eq!(told(&dev), 2);
     // after an unconfirmed switch the memory hears nothing until the output left is written to
     k.switch_unsure();
@@ -364,6 +394,7 @@ fn answers_that_never_agree_stop_asking_for_reads() {
         told: true,
         there: Some(true),
         sent_at: None,
+        test_time: None,
         confirmed: None,
         quiet: Quiet::default(),
     };
@@ -434,18 +465,23 @@ fn a_write_for_the_output_just_left_is_not_sent() {
 #[test]
 fn a_read_soon_after_a_write_is_no_outside_switch() {
     let mut dev = Fake::new();
-    let mut k = Known::default();
+    let at = Instant::now();
+    let mut k = Known {
+        test_time: Some(at),
+        ..Known::default()
+    };
     k.note(&mut dev, Speakers, false);
-    // (a write in the future is always a recent one, however slow the machine)
-    k.sent(Instant::now() + LONG);
+    k.sent(at);
     assert_eq!(k.note(&mut dev, Headphones, false), None);
     // unless the G6 named that output twice right before
     k.confirmed = Some(Headphones);
-    assert_eq!(k.note(&mut dev, Headphones, false), Some(Headphones));
+    assert_eq!(
+        k.note(&mut dev, Headphones, false),
+        Some((Headphones, true))
+    );
     k.confirmed = None;
-    k.sent(Instant::now());
-    thread::sleep(AFTER_WRITE);
-    assert_eq!(k.note(&mut dev, Speakers, false), Some(Speakers));
+    k.test_time = Some(at + AFTER_WRITE);
+    assert_eq!(k.note(&mut dev, Speakers, false), Some((Speakers, true)));
 }
 
 /// An answer from before a turn doesn't stand for the one after it.

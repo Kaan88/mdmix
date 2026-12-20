@@ -24,7 +24,16 @@ pub fn settings_with_update(enabled: bool, last: &str, action: Option<(&str, &st
             Item::new(Row::action(CHECK_NOW, last, "Check now")),
         ]
         .into_iter()
-        .chain(action.map(|(label, button)| Item::new(Row::action(INSTALL, label, button))))
+        .chain(
+            action.map(|(_, button)| Item::new(Row::action(INSTALL, "Available release", button))),
+        )
+        .chain(
+            action
+                .filter(|(reason, _)| !reason.is_empty())
+                .map(|(reason, _)| {
+                    Item::new(Row::text(35, "Update details", "").help(reason)).disabled("")
+                }),
+        )
         .collect(),
     )
 }
@@ -36,7 +45,7 @@ pub fn bar(state: &State, blocker: Option<&str>) -> Option<InfoBar> {
         Phase::Downloading => InfoBar::new(
             Severity::Info,
             format!("Downloading mdmix {version}…"),
-            "You can keep using mdmix while the download is checked.",
+            "You can keep using mdmix while the download is checked. It will restart when the update is ready.",
         ),
         Phase::Preparing => InfoBar::new(
             Severity::Info,
@@ -85,7 +94,7 @@ pub fn preview(name: &str) -> Option<InfoBar> {
     state.checked(Ok(Some(offer)), std::time::Instant::now(), true);
     let blocker = match name {
         "available" => None,
-        "download" => Some(super::WINDOWS_PROTECTED),
+        "download" => Some(super::SETUP_REQUIRED),
         "installing" => {
             state.phase = Phase::Installing;
             None
@@ -110,6 +119,15 @@ pub fn preview(name: &str) -> Option<InfoBar> {
 pub fn draw(p: &mut Painter, env: &mut Env, bar: &InfoBar, width: f32, top: f32) -> f32 {
     let width = (width - 24.0).max(0.0);
     let rect = Rect::new(12.0, top + 8.0, width, bar.height(p, width));
+    env.hits
+        .access_section(crate::access::Section::Update, rect);
+    env.hits.access_live(rect, || {
+        if bar.message().is_empty() {
+            bar.title().into()
+        } else {
+            format!("{} {}", bar.title(), bar.message())
+        }
+    });
     let mut look = infobar::Look::default();
     for (id, r) in bar.parts(p, rect).actions {
         let action = match id {
@@ -130,6 +148,14 @@ pub fn draw(p: &mut Painter, env: &mut Env, bar: &InfoBar, width: f32, top: f32)
             look.focused = button;
         }
         env.hits.add(hit, r);
+        env.hits.describe(|| {
+            let label = bar
+                .actions()
+                .iter()
+                .find(|button| button.id == id)
+                .map_or("Update", |button| button.label.as_str());
+            (label.into(), crate::access::Kind::Button)
+        });
     }
     infobar::draw_infobar_with(p, &env.pal, rect, bar, look);
     rect.bottom() + 4.0

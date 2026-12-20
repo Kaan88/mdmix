@@ -29,8 +29,27 @@ pub const TRAY: u32 = 21;
 pub const CLOSE_TRAY: u32 = 22;
 pub const MIN_TRAY: u32 = 23;
 pub const START_MIN: u32 = 24;
+pub const NOTIFICATIONS: u32 = 25;
 
 const OFF_ON: [&str; 2] = ["Off", "On"];
+
+pub(crate) fn access_disabled_reason(item: &Item, page: &str) -> Option<&'static str> {
+    if !item.is_disabled() {
+        return None;
+    }
+    match item.row() {
+        Row::Text { id, .. } => FACTS
+            .iter()
+            .chain([&VERSION_FACT])
+            .find(|fact| fact.0 == *id)
+            .map(|fact| fact.2),
+        _ => [WINDOWS_WORDS, MACOS_WORDS, LINUX_WORDS]
+            .into_iter()
+            .find(|words| words.page == page)
+            .map(|words| words.needs_icon)
+            .or(Some("Unavailable")),
+    }
+}
 
 /// The desktop page's words, in the system's own.
 struct DesktopWords {
@@ -374,6 +393,12 @@ pub fn pages(prefs: &Prefs, model: &Model, last_update: &str) -> Vec<Page> {
             .help(words.min_help),
         )),
     ]);
+    if model.os.notifications {
+        items.push(Item::new(
+            Row::choice(NOTIFICATIONS, "Desktop notifications", &OFF_ON, usize::from(prefs.notifications))
+                .help("Show G6 output and connection changes and lighting errors while the window is in the tray or minimized."),
+        ));
+    }
     let desktop = Page::new(words.page, items);
     // The desktop page only where its options work.
     let mut pages = vec![appearance, device, profiles];
@@ -425,8 +450,22 @@ mod tests {
                 cases.push(m);
             }
         }
-        for model in &cases {
-            let f = form(&Prefs::default(), model);
+        let prefs = Prefs::default();
+        let mut forms: Vec<_> = cases.iter().map(|model| form(&prefs, model)).collect();
+        for (reason, button) in [
+            (crate::update::DRAIN_TIMEOUT, "Update"),
+            (crate::update::SETUP_REQUIRED, "Download"),
+        ] {
+            forms.push(Form::new(
+                "Settings",
+                vec![crate::update::view::settings_with_update(
+                    true,
+                    "mdmix 0.8.0 is available.",
+                    Some((reason, button)),
+                )],
+            ));
+        }
+        for f in forms {
             let mut bmp = Bitmap::new(8, 8);
             let mut gfx = Gfx::new();
             let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
@@ -492,7 +531,7 @@ mod tests {
         assert_eq!(f.page_of(PROFILE_LOAD), Some(2));
         assert_eq!(f.page_of(AUTOSTART), Some(3));
         assert_eq!(f.page_of(TRAY), Some(3));
-        for id in [CLOSE_TRAY, MIN_TRAY, START_MIN] {
+        for id in [CLOSE_TRAY, MIN_TRAY, START_MIN, NOTIFICATIONS] {
             assert_eq!(f.page_of(id), Some(3));
         }
         // Windows offers the backdrop.
@@ -504,6 +543,7 @@ mod tests {
             f.page_names(),
             ["Appearance", "Device", "Profiles", "macOS", "Updates"]
         );
+        assert_eq!(f.page_of(NOTIFICATIONS), None);
         for id in [AUTOSTART, START_MIN, TRAY, CLOSE_TRAY, MIN_TRAY] {
             assert_eq!(f.page_of(id), Some(3));
         }
@@ -522,7 +562,14 @@ mod tests {
             f.page_names(),
             ["Appearance", "Device", "Profiles", "Desktop", "Updates"]
         );
-        for id in [AUTOSTART, START_MIN, TRAY, CLOSE_TRAY, MIN_TRAY] {
+        for id in [
+            AUTOSTART,
+            START_MIN,
+            TRAY,
+            CLOSE_TRAY,
+            MIN_TRAY,
+            NOTIFICATIONS,
+        ] {
             assert_eq!(f.page_of(id), Some(3));
         }
         // Without its desktop options the dialog has no page for them; Profiles stays.

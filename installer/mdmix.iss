@@ -31,6 +31,8 @@
 #define AppName "mdmix"
 #define AppExe "g6-gui.exe"
 #define RunValue "mdmix G6"
+; The installed and portable apps register this toast ID on first use, for the current user.
+#define ToastId "Kaan88.mdmix"
 ; Setup's own record of the PATH entry it added (see UpdatePath), in HKCU or HKLM like the Path it describes.
 #define OwnKey "Software\mdmix\Setup"
 #define OwnValue "PathAdded"
@@ -403,6 +405,11 @@ begin
     if PathIsOurs(ExpandConstant('{app}'), PrevHadPathTask) then RemoveFromPath(ExpandConstant('{app}'));
     DropPathRecord;
     RemoveRunValueOf(ExpandConstant('{app}'));
+    // The toolkit leaves this shared installer/zip ID in HKCU. Only the invoking user's
+    // registration is removed, including when Setup installed for all users.
+    if RegKeyExists(HKCU, 'Software\Classes\AppUserModelId\{#ToastId}') then
+      if not RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\AppUserModelId\{#ToastId}') then
+        Log('Could not delete the mdmix notification registration');
   end;
   if CurUninstallStep = usPostUninstall then begin
     // Settings, status cache and log. Kept unless the user says otherwise (silent uninstall keeps them).

@@ -636,6 +636,7 @@ fn the_settings_dialog_is_opened_walked_and_closed_with_the_keys() {
         crate::update::view::CHECK_UPDATES,
         crate::update::view::CHECK_NOW,
         crate::update::view::INSTALL,
+        dialog::NOTIFICATIONS,
     ] {
         assert!(seen.contains(&id), "{id} in {seen:?}");
     }
