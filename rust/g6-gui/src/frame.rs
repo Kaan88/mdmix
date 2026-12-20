@@ -171,7 +171,8 @@ pub fn draw_frame(
         let window = Rect::new(0.0, 0.0, w, h);
         let anim = &mut *env.anim;
         pop(p, window, t, (0.0, 0.0), |p| {
-            form.draw_animated(p, &pal, window, false, anim, "settings")
+            form.draw_animated(p, &pal, window, false, anim, "settings");
+            crate::dialog::paint_facts(p, &pal, form);
         });
         if !shown && t <= 0.0 {
             *leaving = None;
@@ -275,26 +276,6 @@ fn draw_title(p: &mut Painter, env: &mut Env, input: &FrameIn, r: Rect) {
         pal.text,
         260.0,
     );
-    let fw = input
-        .model
-        .status
-        .firmware
-        .as_deref()
-        .filter(|_| input.model.have_status);
-    if let Some(fw) = fw
-        && r.w > 620.0
-    {
-        x += 10.0;
-        x += p.text(
-            Face::Ui,
-            12.0,
-            x,
-            r.cy(),
-            &format!("firmware {fw}"),
-            pal.muted,
-            240.0,
-        );
-    }
     if matches!(input.model.conn, Conn::Away(_)) {
         x += 10.0;
         widgets::badge(p, &pal, x, r.cy(), "Not connected", Tone::Warn);
@@ -689,7 +670,9 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
         crate::chain::draw_chain(p, env, Rect::new(x, y, w, 0.0))
     } else {
         let cards = pages::cards(page, input.model, input.meters, input.now, input.gear);
-        kit::flow(p, env, Rect::new(x, y, w, 0.0), &cards)
+        // What the view has left below the page's header, for the mixer groups to fit in.
+        let left = view.h - (y - (view.y - input.scroll)) - 12.0;
+        kit::flow(p, env, Rect::new(x, y, w, 0.0), &cards, left)
     };
     let content = (start + used + 24.0) - (view.y - input.scroll);
     let max_scroll = (content - view.h).max(0.0);

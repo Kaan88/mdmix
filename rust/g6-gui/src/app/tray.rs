@@ -86,7 +86,7 @@ const LINUX_TRAY_PNG: &[u8] = include_bytes!("../../assets/linux/tray-64.png");
 
 /// Whether the window is a Wayland one (winit can't hide it).
 #[cfg(target_os = "linux")]
-fn on_wayland(w: &Window) -> bool {
+pub(super) fn on_wayland(w: &Window) -> bool {
     matches!(
         w.window_handle().map(|h| h.as_raw()),
         Ok(RawWindowHandle::Wayland(_))

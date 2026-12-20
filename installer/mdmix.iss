@@ -191,14 +191,36 @@ begin
   Result := ExpandConstant('{param:' + Name + '|*none*}') <> '*none*';
 end;
 
+// True if /MERGETASKS names the task Name, to tick it ("name", "*name") or to untick it ("!name").
+function MergeTaskGiven(const Name: String): Boolean;
+var List, Part: String; P: Integer;
+begin
+  Result := False;
+  List := ExpandConstant('{param:MERGETASKS|}') + ',';
+  while (List <> '') and not Result do begin
+    P := Pos(',', List);
+    Part := Trim(Copy(List, 1, P - 1));
+    Delete(List, 1, P);
+    if (Copy(Part, 1, 1) = '!') or (Copy(Part, 1, 1) = '*') then Delete(Part, 1, 1);
+    Result := CompareText(Trim(Part), Name) = 0;
+  end;
+end;
+
 // Upgrade: the start task says what is so now: ticked if mdmix starts with Windows, by its own setting or an earlier
 // Setup; else unticked, whether the user turned it off in mdmix (the Run value is gone, or another copy's) or in
 // Task Manager. Otherwise the tick Setup remembers from the last time (UsePreviousTasks) would turn it on again.
-// Tasks named on the command line, or in a file it names, stay as they are. A first install isn't touched.
-procedure InitializeWizard;
+// A task list on the command line (/TASKS), or in a file it names, stays as it is. /MERGETASKS only changes the tasks it
+// names, so it counts when this one is among them. A first install isn't touched.
+// Done once, as the tasks page comes up (in a silent setup too): before that, in InitializeWizard, the list is still
+// empty and WizardSelectTasks does nothing.
+var StartTaskSet: Boolean;
+
+procedure CurPageChanged(CurPageID: Integer);
 begin
+  if (CurPageID <> wpSelectTasks) or StartTaskSet then exit;
+  StartTaskSet := True;
   if WizardForm.PrevAppDir = '' then exit;
-  if ParamGiven('TASKS') or ParamGiven('MERGETASKS') or ParamGiven('LOADINF') then exit;
+  if ParamGiven('TASKS') or MergeTaskGiven('autostart') or ParamGiven('LOADINF') then exit;
   if RunValueIsOurs(AddBackslash(WizardForm.PrevAppDir) + '{#AppExe}') and not RunValueTurnedOff then
     WizardSelectTasks('autostart')
   else

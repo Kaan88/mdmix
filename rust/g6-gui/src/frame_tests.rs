@@ -189,6 +189,181 @@ fn the_mixer_draws_a_level_only_when_there_is_a_meter() {
     assert_eq!(NO_METER, "no meter");
 }
 
+/// The mute buttons of the Mixer's three groups and its faders, as drawn.
+fn mixer_parts(out: &FrameOut) -> (Vec<(Setting, Rect)>, Vec<Rect>) {
+    let mutes = out
+        .hits
+        .iter()
+        .filter_map(|(h, r)| match h {
+            Hit::Set(
+                s @ (Setting::MasterMute | Setting::MonitoringMute(_) | Setting::RecordingMute(_)),
+                _,
+            ) if r.x >= out.view.x => Some((s, r)),
+            _ => None,
+        })
+        .collect();
+    (mutes, out.hits.slides().map(|(_, r)| r).collect())
+}
+
+/// The Mixer's group cards for `model` (as the frame places them).
+fn mixer_cards(model: &Model) -> Vec<kit::Card<'static>> {
+    pages::cards(Page::Mixer, model, &Meters::none(), Instant::now(), None)
+}
+
+/// A Busy model of `os`.
+fn busy_on(os: crate::os::Os) -> Model {
+    let mut m = Sample::Busy.model();
+    m.os = os;
+    m
+}
+
+/// What a Mute button is whole: its height and width as the strip draws it (the hits are clipped to the view).
+const MUTE_SIZE: (f32, f32) = (46.0, 24.0);
+
+#[test]
+fn the_mixer_at_the_smallest_window_shows_its_groups_whole_in_whatever_font() {
+    use crate::os::Os;
+    let size = (760.0, 600.0);
+    for os in [Os::WINDOWS, Os::MACOS, Os::LINUX] {
+        for pal in [DARK, LIGHT] {
+            let model = busy_on(os);
+            let (_, out) = render_model(
+                &model,
+                Page::Mixer,
+                pal,
+                size,
+                0.0,
+                &Meters::none(),
+                Instant::now(),
+            );
+            let (mutes, faders) = mixer_parts(&out);
+            let at = |f: fn(&Setting) -> bool| mutes.iter().find(|(s, _)| f(s)).map(|m| m.1);
+            let play = at(|s| matches!(s, Setting::MasterMute)).expect("Playback's Mute");
+            let rec = at(|s| matches!(s, Setting::RecordingMute(_))).expect("Recording's Mute");
+            // Every Mute button is there whole.
+            assert_eq!(
+                mutes
+                    .iter()
+                    .filter(|(s, _)| matches!(s, Setting::MasterMute))
+                    .count(),
+                1
+            );
+            for (s, r) in &mutes {
+                assert_eq!((r.w, r.h), MUTE_SIZE, "{} {s:?} is cut", os.name);
+            }
+            // Whether Playback and Monitoring can share a line is the fonts' business: they do when their strips,
+            // each as wide as its name, fit the page beside each other, and otherwise Monitoring wraps under Playback
+            // from the page's left edge.
+            let mut bmp = Bitmap::new(8, 8);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let cards = mixer_cards(&model);
+            let room = out.view.w - 2.0 * PAD;
+            if let Some(mon) = at(|s| matches!(s, Setting::MonitoringMute(0))) {
+                let fits = kit::rack_width(&mut p, &cards[0], true)
+                    + kit::GRID_GAP
+                    + kit::rack_width(&mut p, &cards[1], true)
+                    <= room;
+                if fits {
+                    assert_eq!(play.y, mon.y, "{}: side by side", os.name);
+                    assert!(rec.y > play.y, "{}: Recording is under them", os.name);
+                    // Two lines of groups: all in the view, each fader long enough.
+                    for (s, r) in &mutes {
+                        assert!(
+                            r.y >= out.view.y && r.bottom() <= out.view.bottom(),
+                            "{} {s:?} {r:?} outside {:?}",
+                            os.name,
+                            out.view
+                        );
+                    }
+                    for f in faders
+                        .iter()
+                        .filter(|f| f.x >= out.view.x && f.y < rec.bottom())
+                    {
+                        assert!(f.bottom() <= out.view.bottom(), "{f:?}");
+                        assert!(f.h >= 55.0, "a fader {} px high", f.h);
+                    }
+                } else {
+                    assert!(
+                        mon.y > play.y,
+                        "{}: Monitoring wraps under Playback",
+                        os.name
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Every strip's fader and Mute button is inside the card of its group, wide or narrow, in any font.
+#[test]
+fn the_mixer_s_strips_stay_inside_their_cards() {
+    use crate::os::Os;
+    for os in [Os::WINDOWS, Os::MACOS, Os::LINUX] {
+        for size in [(1180.0, 780.0), (760.0, 600.0), (560.0, 600.0)] {
+            let model = busy_on(os);
+            let (_, out) = render_model(
+                &model,
+                Page::Mixer,
+                DARK,
+                size,
+                0.0,
+                &Meters::none(),
+                Instant::now(),
+            );
+            let mut bmp = Bitmap::new(8, 8);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let cards = mixer_cards(&model);
+            let area = Rect::new(out.view.x + PAD, 0.0, out.view.w - 2.0 * PAD, 0.0);
+            let racks: Vec<Rect> = kit::place(&mut p, area, &cards, 600.0)
+                .into_iter()
+                .zip(&cards)
+                .filter(|(_, c)| c.rack.is_some())
+                .map(|(r, _)| r)
+                .collect();
+            let (mutes, faders) = mixer_parts(&out);
+            let parts = mutes
+                .iter()
+                .map(|m| m.1)
+                .chain(faders.iter().copied().filter(|f| f.x >= out.view.x));
+            for r in parts {
+                assert!(
+                    racks.iter().any(|c| r.x >= c.x && r.right() <= c.right()),
+                    "{} {size:?}: {r:?} leaves its card, cards {racks:?}",
+                    os.name
+                );
+            }
+        }
+    }
+}
+
+/// With room for every group on one line even with the strips as wide as the widest name, they are (one width for
+/// all), and the groups are the full 340 px high, wherever the window is higher than that.
+#[test]
+fn the_mixer_with_room_keeps_its_uniform_strips_and_full_height() {
+    let (_, out) = render(Page::Mixer, Sample::Busy, DARK, (1900.0, 900.0));
+    let (mutes, _) = mixer_parts(&out);
+    let ys: Vec<f32> = mutes.iter().map(|(_, r)| r.y).collect();
+    assert!(ys.iter().all(|y| *y == ys[0]), "{ys:?}");
+    assert!(ys[0] - out.view.y > 340.0);
+    // Uniform strips: Monitoring's Mute buttons are evenly spaced.
+    let mon: Vec<f32> = mutes
+        .iter()
+        .filter(|(s, _)| matches!(s, Setting::MonitoringMute(_)))
+        .map(|(_, r)| r.x)
+        .collect();
+    assert!(mon.len() >= 3);
+    let step = mon[1] - mon[0];
+    assert!(
+        mon.windows(2).all(|w| (w[1] - w[0] - step).abs() < 0.01),
+        "{mon:?}"
+    );
+    let (_, out2) = render(Page::Mixer, Sample::Busy, DARK, (1900.0, 1400.0));
+    let (mutes2, _) = mixer_parts(&out2);
+    assert_eq!(mutes2[0].1.y - out2.view.y, ys[0] - out.view.y);
+}
+
 #[test]
 fn every_page_draws_in_both_themes_without_a_device() {
     for pal in [LIGHT, DARK] {
@@ -342,6 +517,52 @@ fn frame_pixels(at: Option<(f32, f32)>, dialog: bool) -> Vec<u8> {
     };
     draw_frame(&mut p, &input, form.as_mut(), &mut Fx::still());
     bmp.pixels
+}
+
+/// The window's own frame draws the Device facts plainly: the field boxes of the disabled rows are painted over.
+#[test]
+fn the_frame_draws_the_device_facts_over_their_disabled_rows() {
+    for pal in [DARK, LIGHT] {
+        let model = Sample::Busy.model();
+        let size = (900.0, 700.0);
+        let mut bmp = Bitmap::new(size.0 as u32, size.1 as u32);
+        let mut gfx = Gfx::new();
+        let mut form = crate::dialog::form_at(&Prefs::default(), &model, 1);
+        let meters = Meters::none();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let input = FrameIn {
+            gear: None,
+            model: &model,
+            pal,
+            page: Page::Playback,
+            size,
+            scroll: 0.0,
+            maximized: false,
+            hover: None,
+            pointer: None,
+            now: Instant::now(),
+            pressed: None,
+            dragging: None,
+            focus: None,
+            back: false,
+            frosted: false,
+            meters: &meters,
+        };
+        draw_frame(&mut p, &input, Some(&mut form), &mut Fx::still());
+        for id in [
+            crate::dialog::FIRMWARE,
+            crate::dialog::CONNECTION,
+            crate::dialog::TRANSPORT,
+        ] {
+            let c = form.control_rect(id);
+            assert!(c.w > 0.0);
+            for (x, y) in [(c.x + 1.0, c.y + 1.0), (c.x + 1.0, c.bottom() - 2.0)] {
+                let i = ((y as u32 * bmp.width + x as u32) * 4) as usize;
+                let px = [bmp.pixels[i + 2], bmp.pixels[i + 1], bmp.pixels[i]];
+                assert_eq!(px, pal.popup, "row {id}: a field box is drawn at {x},{y}");
+            }
+        }
+    }
 }
 
 #[test]

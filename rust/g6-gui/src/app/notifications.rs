@@ -34,11 +34,12 @@ pub(super) struct Delivery {
 }
 
 impl Delivery {
-    pub(super) fn shutdown_while(&mut self, stop: impl FnOnce()) {
+    pub(super) fn shutdown_while<T>(&mut self, stop: impl FnOnce() -> T) -> T {
         let deadline = Instant::now() + STOP_WAIT;
         self.begin_shutdown();
-        stop();
+        let result = stop();
         self.wait_until(deadline);
+        result
     }
     fn show(&mut self, notice: Notice, proxy: &EventLoopProxy<UserEvent>) {
         if self.sender.is_none() {
@@ -268,6 +269,10 @@ impl App {
         self.notices.pending() || self.notification_delivery.background.is_some()
     }
     pub(super) fn allows_notices(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.quitting {
+            return false;
+        }
         self.prefs.notifications
             && self.model.os.notifications
             && !self.torn_down
@@ -327,6 +332,31 @@ mod tests {
             panic!("expected a queued notice")
         };
         assert_eq!(background.strong_count(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_first_wayland_quit_step_closes_delivery_and_refuses_new_notices() {
+        let (mut app, _) = super::super::tests::test_app();
+        let (tx, rx) = mpsc::channel();
+        app.notification_delivery.sender = Some(Arc::new(tx));
+        app.model.os = crate::os::Os::LINUX;
+        app.prefs.notifications = true;
+        app.hidden = true;
+        app.notification_delivery.queue(Notice::EffectStopped);
+        assert!(app.allows_notices());
+        app.begin_quit();
+        assert!(!app.allows_notices());
+        let Command::Show {
+            enabled,
+            background,
+            ..
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("expected queued notice");
+        };
+        assert_eq!((enabled.strong_count(), background.strong_count()), (0, 0));
+        assert!(matches!(rx.try_recv(), Ok(Command::Clear)));
     }
 
     #[test]

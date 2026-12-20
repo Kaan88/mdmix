@@ -949,8 +949,7 @@ G5, for `Hit::Slide` and `travel_rect` (they take the cut region as the slider's
 
 **Not verified:** none of this has been run on a real G6 or in a real window. The macOS code has not been compiled.
 
-**Deferred design items:** #26 the greyed-out device info in Settings, #27 the Mixer at the
-smallest window (760 x 600).
+**Deferred design items:** none.
 
 ### After 0.7.0: the output switched outside the window (#31, 2026-12-20)
 
@@ -1012,3 +1011,23 @@ long.
 
 **Limits:** a mute made in the system's own mixer or with a media key during the switch can't be told from mdmix's and is
 undone; so is one made there between a kill and the next start.
+
+## Small window and device facts (branch `f/small-window`)
+
+- **Mixer at 760 x 600 (design item #27).** A mixer group's height follows the page's view: `kit::rack_h(avail, lines)`
+  is the view's height below the page header divided over the lines of groups, between `RACK_MIN_H` (220 px, the
+  fader keeps about 60 px, 80 with a level meter) and `RACK_H` (340 px, as before). Groups that would need another
+  line with every strip as wide as the widest name (`strip_w`) are placed with each strip as wide as its own name
+  (`strip_widths`, at least 60 px, the master 92 px, and wide enough for "no meter"), but only where that saves a
+  line (a window a little wider keeps the uniform strips, so the width does not jump). Playback and Monitoring share a
+  line at 760 px and Recording goes under them. Strips never leave their card: where even the narrow ones don't fit they
+  are scaled down. Names are measured, so a wider font (Linux CI, DejaVu Sans) gets wider strips, or wraps the group onto
+  the next line, and a name is never cut. The bottom card (Output, ...) may still need a scroll. Compared with
+  before: the default window (1180 x 780) now has all three groups on one line (Recording used to wrap), and the
+  "no meter" words no longer sit over the fader's end.
+- **Device facts in Settings (design item #26).** Firmware, Connection and Transport are plain information: label and
+  value in the text's ink, a muted help line, no field. The toolkit's paged form has no such row at this pin
+  (`settings::Form::show_as_value` is on its inline form only), so the three rows stay disabled rows (their place, no
+  focus, no pointer) and `dialog::paint_facts` draws over them in the same picture (the toolkit's row offsets for the 40 and 45 px rows, the value cut with an ellipsis so the label keeps its room, the dialog's border untouched). The right fix is a toolkit
+  `pages::Item::value()` mirroring `show_as_value`; then `paint_facts` goes.
+- The window's title row no longer shows the firmware version.

@@ -21,7 +21,9 @@ pub mod metrics;
 pub mod row;
 pub mod widgets;
 
-pub use card::{Card, Draw, Part, flow, strip_w};
+pub use card::{Card, Draw, Part, flow, strip_widths};
+#[cfg(test)]
+pub use card::{place, rack_width};
 pub use env::Env;
 #[cfg(test)]
 pub use hit::Side;
