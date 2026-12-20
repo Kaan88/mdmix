@@ -282,13 +282,17 @@ impl App {
             && self.model.os.notifications
             && !self.torn_down
             && !self.failed
-            && (self.hidden
-                || self.start_hidden
-                || self
-                    .window
-                    .as_ref()
-                    .and_then(|w| w.is_minimized())
-                    .unwrap_or(self.minimized))
+            && self.window_in_background()
+    }
+
+    pub(super) fn window_in_background(&self) -> bool {
+        self.hidden
+            || self.start_hidden
+            || self
+                .window
+                .as_ref()
+                .and_then(|w| w.is_minimized())
+                .unwrap_or(self.minimized)
     }
 
     pub(super) fn observe_notices(&mut self, now: Instant, observed: Observation) {

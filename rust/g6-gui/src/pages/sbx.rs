@@ -139,6 +139,7 @@ pub(crate) fn sbx_dials(
         let cx = (r.x + col_w * (k as f32 + 0.5)).round();
         let dial_r = Rect::new(cx - d / 2.0, r.y + 4.0, d, d);
         let lit = !effects_off && *on != Some(false);
+        let (_, full, help) = EFFECTS[usize::from(*i)];
         dial::draw(
             p,
             env,
@@ -148,6 +149,14 @@ pub(crate) fn sbx_dials(
             lit,
             live(Setting::EffectLevel(*i)),
         );
+        env.hits.describe(|| {
+            (
+                format!("{full} level"),
+                crate::access::Kind::Slider(
+                    level.map_or_else(|| DASH.into(), |v| format!("{v} %")),
+                ),
+            )
+        });
         let sw = Rect::new(
             cx - kit::TOGGLE_W / 2.0,
             (dial_r.bottom() + 10.0).round(),
@@ -158,7 +167,8 @@ pub(crate) fn sbx_dials(
         widgets::switch(p, env, &pal, sw, *on, hit);
         env.hits.add(hit, sw);
         // What the effect does is the tip of its name and its switch, not a paragraph under the dials.
-        let (_, full, help) = EFFECTS[usize::from(*i)];
+        env.hits
+            .describe(|| (full.to_owned(), crate::access::Kind::Switch(*on)));
         let tip = format!("{full}: {help} Drag the dial up or down, or use the arrow keys.");
         env.hits.add_tip(sw, tip.clone());
         let label = Rect::new(cx - col_w / 2.0, sw.bottom() + 6.0, col_w, 18.0);
@@ -190,6 +200,12 @@ pub(crate) fn sbx_dials(
             let hit = env.open_hit(mode.1);
             widgets::dropdown(p, env, &pal, dr, &mode.0, hit);
             env.hits.add(hit, dr);
+            env.hits.describe(|| {
+                (
+                    "Smart Volume mode".into(),
+                    crate::access::Kind::Popup(mode.0.clone()),
+                )
+            });
             env.hits.add_tip(
                 dr,
                 "Smart Volume mode: Normal, Loud or Night. Needs Smart Vol on.",

@@ -61,6 +61,8 @@ impl App {
     /// output's choices closes. The desk has ended the gesture on such a slider and dropped what it still had to send,
     /// so a key held on one moves nothing until it is pressed again ([`App::slider_key`]); the focus stays on it.
     fn output_left(&mut self) {
+        #[cfg(windows)]
+        self.access_output_left();
         let of_output = crate::desk::per_output;
         if self.capture.as_ref().is_some_and(|c| of_output(c.setting)) {
             self.capture = None;
@@ -144,7 +146,10 @@ impl App {
         }
         if matches!(self.model.conn, Conn::Away(_)) {
             self.capture = None;
-            self.fx.pick = None;
+            // The picker goes without its Apply or Cancel: a colour still waiting in it must not be sent after it.
+            if self.fx.pick.take().is_some() {
+                self.desk.abandon(Setting::Colour, now);
+            }
             // Its choices can't be written any more.
             self.fx.menu = None;
             self.menu_down = false;

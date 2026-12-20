@@ -387,6 +387,15 @@ states in both layouts, per-stage hits, titles not cut, the button's size and ti
 before the Mixer is not drawn. The 730 px rule uses the page area, as the mockup's container query does; checked in unit
 tests and shots, not by resizing the live window.
 
+- **Screen readers:** Windows serves the window through the toolkit's AccessKit tree. The frame records control
+  names, states and whole rectangles alongside its hits when UI Automation first asks. Card and page labels give
+  stable node IDs. Scrolled controls stay in the tree with clipped bounds. Windows keeps the adapter active after
+  the first request. Frames prompted only by meter values leave the tree alone.
+  Requests use the same focus, hit and intent paths as keyboard and pointer input. The connection live region
+  stays quiet while the window is hidden or minimized, when desktop notifications can be delivered.
+  The tree also builds in
+  headless tests on macOS and Linux. Narrator and NVDA still need a hands-on check.
+
 - **Focus model and back button (branch `f/focus-model`, 2026-12-07):** one focus for the keyboard, `kit::Focus`
   (`Slide(setting)`, `Stage(page, id)`, `Switch(setting)`, `Back`), replaces `slider_focus`; a switch is named by its
   setting alone, since its hit carries the value the next click writes. `Hits::add_focusable` records a chain stage,

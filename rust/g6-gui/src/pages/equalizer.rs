@@ -98,6 +98,8 @@ pub(crate) fn tone_sliders(
         let text = v.map_or(DASH.to_string(), facts::db);
         p.text_right(Face::Ui, 11.0, row_r.right(), row_r.cy(), &text, dim.text);
         env.hits.add(hit, track);
+        env.hits
+            .describe(|| ((*name).to_owned(), crate::access::Kind::Slider(text)));
     }
 }
 
@@ -191,6 +193,7 @@ pub(crate) fn eq_curve(
             env.hits.add_whole(hit, col);
         }
         env.hits.add(hit, col);
+        env.hits.omit_access_region();
     }
 }
 
@@ -343,6 +346,16 @@ pub(crate) fn eq_bands(
             hit,
         );
         env.hits.add(hit, track);
+        env.hits.describe(|| {
+            (
+                if i == 0 {
+                    "Preamp".into()
+                } else {
+                    format!("{} band", setting.label())
+                },
+                crate::access::Kind::Slider(v.map_or_else(|| DASH.into(), facts::db)),
+            )
+        });
         let text = v.map_or(DASH.to_string(), facts::db_short);
         p.text_center(
             Face::Ui,

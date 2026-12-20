@@ -363,9 +363,17 @@ pub struct Hits {
     /// The part of the window being drawn.
     pub zone: Zone,
     groups: u16,
+    pub(crate) access: Option<Box<crate::access::Regions>>,
 }
 
 impl Hit {
+    pub(crate) fn slider_setting(self) -> Option<Setting> {
+        match self {
+            Self::Slide(s) | Self::Tone(s) | Self::Handle(s) => Some(s),
+            _ => None,
+        }
+    }
+
     /// Whether a click on the region does anything: the title row drags the window, a read-only control is inert,
     /// and what the open colour picker covers is not there to be hit.
     pub fn acts(self) -> bool {
@@ -380,10 +388,13 @@ impl Hits {
         if let Some(focus) = self.name(hit) {
             self.stop(focus, hit, r, None, false);
         }
-        self.add_region(hit, r);
+        self.add_region(hit, r, self.name(hit));
     }
 
-    fn add_region(&mut self, hit: Hit, r: Rect) {
+    fn add_region(&mut self, hit: Hit, r: Rect, focus: Option<Focus>) {
+        if let Some(access) = &mut self.access {
+            access.record(hit, r, self.regions.len(), focus);
+        }
         if matches!(hit, Hit::Slide(_) | Hit::Tone(_)) {
             self.whole.push((hit, r));
         }
@@ -419,7 +430,7 @@ impl Hits {
             self.choices.push((focus, hits.to_vec()));
         }
         for (hit, rc) in hits.iter().zip(rects) {
-            self.add_region(*hit, *rc);
+            self.add_region(*hit, *rc, self.name(*hit));
         }
     }
 
@@ -441,7 +452,7 @@ impl Hits {
     /// A region of group `g`, called `focus`; Tab enters the group at the one that is `lead`, or at its first.
     pub fn add_in_group(&mut self, g: u16, focus: Focus, lead: bool, hit: Hit, r: Rect) {
         self.stop(focus, hit, r, Some(g), lead);
-        self.add_region(hit, r);
+        self.add_region(hit, r, Some(focus));
     }
 
     /// How many rows of [`Focus::Pick`]s of `s` there are so far: the number of the next one.
@@ -552,7 +563,11 @@ impl Hits {
 
     /// A tip for the control whose region is `r` (shown while it is the one under the pointer).
     pub fn add_tip(&mut self, r: Rect, text: impl Into<String>) {
-        self.tips.push((r, text.into()));
+        let text = text.into();
+        if let Some(access) = &mut self.access {
+            access.help_at(r, &text);
+        }
+        self.tips.push((r, text));
     }
 
     /// The tip for the region at the point, if its top region is one that has a tip.
@@ -579,6 +594,9 @@ impl Hits {
     /// dropped. A page that scrolls draws its controls where they would be; the part scrolled out of sight is not
     /// there to be hit. A control's tip is cut with it.
     pub fn clip_from(&mut self, start: usize, view: Rect) {
+        if let Some(access) = &mut self.access {
+            access.clip_from(start, view);
+        }
         let tail = self.regions.split_off(start.min(self.regions.len()));
         for (hit, r) in tail {
             let (x0, y0) = (r.x.max(view.x), r.y.max(view.y));

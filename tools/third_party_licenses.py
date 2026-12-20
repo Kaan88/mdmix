@@ -63,6 +63,16 @@ def linked(meta):
 
 
 def licence_text(p):
+    # The AccessKit crate archives omit these upstream notices.
+    accesskit = ("accesskit", "accesskit_consumer", "accesskit_windows")
+    if p["name"] in (*accesskit, "accesskit_winit"):
+        root = os.path.join(os.path.dirname(__file__), "..", "doc", "licenses", "accesskit")
+        names = ("LICENSE-APACHE", "LICENSE-MIT", "LICENSE.chromium") if p["name"] in accesskit else ("LICENSE-APACHE",)
+        texts = []
+        for name in names:
+            with open(os.path.join(root, name), encoding="utf-8") as f:
+                texts.append(f.read())
+        return "\n".join(texts)
     here = os.path.dirname(p["manifest_path"])
     dirs = [here]
     # A crate of a git repository keeps its licence at the repository root, a level or two up.

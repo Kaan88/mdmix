@@ -50,7 +50,9 @@ use mdshared_ui::corners::Corners;
 use crate::cache::{self, Cached};
 use crate::desk::{Desk, Phase, Toast};
 use crate::dialog;
-use crate::frame::{FrameIn, FrameOut, draw_frame, popup_area};
+#[cfg(test)]
+use crate::frame::draw_frame;
+use crate::frame::{FrameIn, FrameOut, popup_area};
 use crate::fx::{Fx, TOAST_FOR};
 use crate::intent::{self, Nudge, Setting, Val};
 use crate::kit::{Focus, Hit, Hits, Job, Place, Stop, Zone};
@@ -60,6 +62,8 @@ use crate::pick::{self, ColourPick, Press};
 use crate::prefs::{self, Prefs, Theme};
 use crate::worker::{Cmd, Peak, ReadResult, Worker};
 
+#[cfg(windows)]
+mod access;
 mod device;
 mod keyboard;
 mod notifications;
@@ -142,7 +146,7 @@ fn slider_for(s: Setting, shown: Val, m: &crate::model::Model, vertical: bool) -
 }
 
 /// The Bass and Treble sliders' step in dB (`g6-sbc-mit-d`: SBC's move in whole dB).
-const TONE_STEP_DB: f32 = 1.0;
+pub(crate) const TONE_STEP_DB: f32 = 1.0;
 
 /// The toolkit's slider for a Bass or Treble slider: its band's range, flat, in whole dB.
 fn tone_slider(s: Setting, shown: Val, m: &crate::model::Model) -> Option<Slider> {
@@ -152,6 +156,8 @@ fn tone_slider(s: Setting, shown: Val, m: &crate::model::Model) -> Option<Slider
 
 /// What wakes the loop from another thread (or from the toolkit's watchers).
 pub enum UserEvent {
+    #[cfg(windows)]
+    Access(accesskit_winit::Event),
     // Boxed: a read is much larger than the motion notice, and the queue hands it over once.
     Read(Box<ReadResult>),
     /// The system's wish for less motion may have changed (`platform::watch_motion_reduced`).
@@ -457,6 +463,8 @@ struct App {
     cached_out: Option<Cached>,
     /// Where a test sound's thread says it is done (`None` in the tests: no sound is ever played there).
     jobs: Option<winit::event_loop::EventLoopProxy<UserEvent>>,
+    #[cfg(windows)]
+    access: access::WindowAccess,
     /// A test sound is playing: another waits for it.
     sounding: bool,
     /// A profile's file chooser is open: for which button, and since when.
@@ -586,6 +594,8 @@ impl App {
             deadline: None,
             drawn_once: false,
             jobs: None,
+            #[cfg(windows)]
+            access: access::WindowAccess::default(),
             sounding: false,
             choosing: None,
             speaker_testing: false,
@@ -630,6 +640,18 @@ impl App {
     }
 
     fn redraw(&self) {
+        #[cfg(windows)]
+        self.access.dirty.set(true);
+        self.repaint();
+    }
+
+    fn timer_redraw(&self, cause: StartCause) {
+        if let StartCause::ResumeTimeReached { .. } = cause {
+            self.repaint();
+        }
+    }
+
+    fn repaint(&self) {
         #[cfg(test)]
         self.redraws.set(self.redraws.get() + 1);
         if let Some(w) = &self.window {
@@ -862,7 +884,23 @@ impl App {
             meters: &self.meters,
         };
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
-        let out: FrameOut = draw_frame(&mut p, &input, self.dialog.as_mut(), &mut self.fx);
+        #[cfg(windows)]
+        let refresh_access = self.access.active
+            && (self.access.dirty.get() || self.access.last_scroll != Some(scroll));
+        let hits = Hits::default();
+        #[cfg(windows)]
+        let hits = if refresh_access {
+            access::recording_hits()
+        } else {
+            hits
+        };
+        let out: FrameOut = crate::frame::draw_frame_with_hits(
+            &mut p,
+            &input,
+            self.dialog.as_mut(),
+            &mut self.fx,
+            hits,
+        );
         self.frost.areas = out
             .chrome
             .iter()
@@ -878,6 +916,10 @@ impl App {
             .collect();
         self.hits = out.hits;
         self.hits_fresh = true;
+        if out.menu_closed {
+            self.menu_down = false;
+            self.focus_back();
+        }
         self.settle_focus();
         // The page may have moved under a pointer that didn't: its shape follows what is under it now.
         if let Some((x, y)) = self.pointer {
@@ -886,6 +928,11 @@ impl App {
         self.max_scroll = out.max_scroll;
         self.view = out.view;
         self.present();
+        #[cfg(windows)]
+        if refresh_access {
+            self.access.last_scroll = Some(scroll);
+            self.update_access(&shown);
+        }
         if !self.drawn_once {
             self.drawn_once = true;
             // Started in the tray: the icon shows the window.
@@ -1021,6 +1068,11 @@ impl App {
             // Gone from the screen at once: a second start on Windows looks for a window to bring forward.
             if let Some(w) = &self.window {
                 w.set_visible(false);
+            }
+            #[cfg(windows)]
+            {
+                // Drop the HWND adapter while its window still exists.
+                self.access = access::WindowAccess::default();
             }
             // The worker unmutes playback muted for a switch and puts a running effect's colour back before it leaves, and
             // the meter's thread is waited for: one
@@ -1601,11 +1653,23 @@ impl ApplicationHandler<UserEvent> for App {
         self.sync_motion();
         self.sync_style();
         self.sync_frost();
+        // The adapter subclasses the HWND while it is still hidden.
+        #[cfg(windows)]
+        if let (Some(window), Some(proxy)) = (&self.window, &self.jobs) {
+            self.access = access::WindowAccess::default();
+            self.access.adapter = Some(accesskit_winit::Adapter::with_event_loop_proxy(
+                event_loop,
+                window,
+                proxy.clone(),
+            ));
+        }
         self.draw();
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
+            #[cfg(windows)]
+            UserEvent::Access(event) => self.access_event(event_loop, event),
             UserEvent::Read(r) => self.read_done(*r),
             UserEvent::NoticeClicked(session) => self.notification_clicked(session),
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -1659,14 +1723,21 @@ impl ApplicationHandler<UserEvent> for App {
             // Music effect alone (another page, or minimised) are kept out of the picture, so they ask for no frame.
             UserEvent::Levels(e) => {
                 let seen = self.meter_seen();
-                if self.meters.apply(e, Instant::now()) && seen {
-                    self.redraw();
+                if self.meters.apply(e, Instant::now())
+                    && seen
+                    && let Some(window) = &self.window
+                {
+                    window.request_redraw();
                 }
             }
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        #[cfg(windows)]
+        if let (Some(adapter), Some(window)) = (&mut self.access.adapter, &self.window) {
+            adapter.process_event(window, &event);
+        }
         match event {
             WindowEvent::CloseRequested => self.close_or_hide(event_loop),
             WindowEvent::RedrawRequested => self.draw(),
@@ -1806,9 +1877,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     /// The wait for a frame ended: draw it.
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
-        if let StartCause::ResumeTimeReached { .. } = cause {
-            self.redraw();
-        }
+        self.timer_redraw(cause);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -1850,6 +1919,8 @@ impl ApplicationHandler<UserEvent> for App {
             None
         };
         let due = [
+            #[cfg(windows)]
+            self.access_wake(now),
             self.deadline,
             self.desk.due(),
             self.desk.settle_due(),

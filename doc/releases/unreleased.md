@@ -45,3 +45,5 @@ mdmix, changes since 0.7.0 (not released yet). Rename this file to `v<version>.m
   produce connection notices. Switches made by `g6` stay quiet. Clicking a notification brings back
   the window on desktops that support it. On Wayland, use the tray for background
   notifications because the app can't detect a minimized window there.
+- **Windows accessibility:** UI Automation exposes the pages, control names, values and disabled reasons,
+  dropdowns, colour picker and Settings. Status toasts and foreground G6 connection changes are announced politely.

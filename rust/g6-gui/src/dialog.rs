@@ -33,6 +33,20 @@ pub const NOTIFICATIONS: u32 = 25;
 
 const OFF_ON: [&str; 2] = ["Off", "On"];
 
+pub(crate) fn access_disabled_reason(item: &Item, page: &str) -> Option<&'static str> {
+    if !item.is_disabled() {
+        return None;
+    }
+    match item.row() {
+        Row::Text { id, .. } => FACTS.iter().find(|fact| fact.0 == *id).map(|fact| fact.2),
+        _ => [WINDOWS_WORDS, MACOS_WORDS, LINUX_WORDS]
+            .into_iter()
+            .find(|words| words.page == page)
+            .map(|words| words.needs_icon)
+            .or(Some("Unavailable")),
+    }
+}
+
 /// The desktop page's words, in the system's own.
 struct DesktopWords {
     page: &'static str,
