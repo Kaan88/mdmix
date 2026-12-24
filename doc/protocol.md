@@ -269,8 +269,9 @@ upper case with `_` (`DEEP_VOICE`, `FROM_UP_NORTH`).
 
 - Off: `5a 3a02 06 00`.
 - Volume ring (LED indicator): `5a 3903 00 0e <flag>` where the device takes `00` for on and `01` for off, then
-  `5a 3901 01 00`. It also switches the Scout Mode button's light, which the G6 flashes while Direct mode is on (owner's
-  G6, 2026-12; Sound Blaster Command shows the same). No command for only one of the two is known.
+  `5a 3901 01 00`. Off also stops the Scout Mode button's light from flashing, which the G6 does while
+  Direct mode is on, with mdmix or with Sound Blaster Command (owner's G6, 2026-12). No command for only one of the
+  two is known. Not tried: the button's steady light while Scout Mode is on.
 - On, with a static colour: three times the group `5a 3a02 06 01`, `5a 3a06 04 00 03 01 00 01`,
   `5a 3a09 0a 00 03 01 01 <brightness> <blue> <green> <red>`, brightness `ff` (`g6-sbc-mit-b` block 7: every colour
   change is three groups about 15 ms apart; red is `ff 00 00 ff`). When the light is switched on SBC first streams
