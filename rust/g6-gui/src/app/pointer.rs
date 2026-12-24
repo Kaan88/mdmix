@@ -94,7 +94,9 @@ impl App {
     }
 
     /// Lets go of the slider in hand: its last value is sent.
+    /// The page's scrollbar is dropped where it is.
     pub(super) fn let_go(&mut self) {
+        self.fx.bar.cancel();
         if let Some(mut c) = self.capture.take() {
             c.release();
             self.intent(c.setting, c.val(), Phase::Release);
@@ -317,13 +319,21 @@ impl App {
 
     // ---- pointer -----------------------------------------------------------------------------
 
+    /// The window's edge at (`x`, `y`) that a press resizes by. The page's scrollbar lies in the right edge's band and
+    /// goes before it, the corner's part of the band included, but for a strip at the very edge
+    /// ([`scrollbar::RESIZE_STRIP`]) and the band along the window's bottom.
     pub(super) fn edge(&self, x: f32, y: f32) -> Option<ResizeDirection> {
         // A system frame resizes the window itself.
         if self.maximized || !self.model.os.own_caption_buttons {
             return None;
         }
         let (w, h) = self.logical();
-        window::edge_at(x, y, w, h)
+        window::edge_at(x, y, w, h).filter(|dir| {
+            !matches!(dir, ResizeDirection::East | ResizeDirection::SouthEast)
+                || x >= w - scrollbar::RESIZE_STRIP
+                || y >= h - window::EDGE
+                || mdshared_ui::scroll::bar_at(self.bars(), x, y).is_none()
+        })
     }
 
     pub(super) fn pointer_moved(&mut self, x: f32, y: f32) {
@@ -336,6 +346,9 @@ impl App {
                 let (s, v) = (c.setting, c.val());
                 self.intent(s, v, Phase::Drag);
             }
+            return;
+        }
+        if self.bar_moved(x, y) {
             return;
         }
         if self.fx.pick.is_some() {
@@ -380,17 +393,25 @@ impl App {
         crate::frame::tip_over(&self.hits, x, y)
     }
 
-    /// The pointer's shape at (`x`, `y`): a resize edge, not-allowed over a read-only control, or the arrow. The
-    /// toolkit's `cursor` picks among them and tells the window only when the shape changes.
-    pub(super) fn update_cursor(&mut self, x: f32, y: f32) {
+    /// The pointer's shape at (`x`, `y`): a resize edge, not-allowed over a read-only control, or the arrow. A
+    /// scrollbar in hand keeps the arrow whatever it passes over.
+    pub(super) fn cursor_at(&self, x: f32, y: f32) -> Cursor {
+        if self.fx.bar.held().is_some() {
+            return Cursor::Default;
+        }
         let inert = self.fx.pick.is_none()
             && self.dialog.is_none()
             && self.fx.menu.is_none()
             && matches!(self.hits.at(x, y), Some(Hit::Inert(_)));
-        let shape = cursor::pick([
+        cursor::pick([
             cursor::of_window_edge(self.edge(x, y)),
             inert.then_some(Cursor::NotAllowed),
-        ]);
+        ])
+    }
+
+    /// Shows the pointer's shape at (`x`, `y`). The toolkit's `cursor` tells the window only when it changes.
+    pub(super) fn update_cursor(&mut self, x: f32, y: f32) {
+        let shape = self.cursor_at(x, y);
         if let Some(icon) = self.cursor.set(shape)
             && let Some(w) = &self.window
         {
@@ -456,6 +477,8 @@ impl App {
         {
             self.access_finish_range(self.now());
         }
+        // A bar still held had its release lost: a new press starts afresh.
+        self.fx.bar.cancel();
         let clicks = self.clicks(x, y);
         // Whatever the press is on, also in an open list or the dialog, the keyboard is let go of: no key presses
         // a control that shows no ring.
@@ -484,6 +507,9 @@ impl App {
         self.fx.tip.press(self.hits.at_rect(x, y).map(|(_, r)| r));
         if let (Some(dir), Some(w)) = (self.edge(x, y), &self.window) {
             let _ = w.drag_resize_window(dir);
+            return;
+        }
+        if self.bar_press(x, y) {
             return;
         }
         let at = self.hits.stop_at(x, y);
@@ -539,6 +565,9 @@ impl App {
 
     /// A release at `x`, `y`. True when it asked to close the window.
     pub(super) fn released_at(&mut self, x: f32, y: f32) -> bool {
+        if self.bar_release(x, y) {
+            return false;
+        }
         if self.capture.is_some() {
             self.let_go();
             return false;

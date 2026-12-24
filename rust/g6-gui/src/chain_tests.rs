@@ -121,6 +121,15 @@ fn the_other_lanes_follow_the_model() {
     // The G6 sets Voice Clarity itself; it has no write of its own, so the stage has no switch.
     assert_eq!(by(&n, "Voice Clarity").switch, None);
     assert_eq!(by(&n, "Recording").page, Some(Page::Mixer));
+    // Direct mode is on in the recorded G6: nothing is recorded, and the lane says so.
+    assert_eq!(by(&n, "Recording").sub, "Off in Direct Mode");
+    assert_eq!(by(&n, "Recording").light, Light::Idle);
+    assert_eq!(by(&n, "Mic boost").light, Light::Idle);
+    let mut out = Sample::Live.model();
+    out.status.direct_mode = Some(false);
+    let n = mic_nodes(&out);
+    assert_ne!(by(&n, "Recording").sub, "Off in Direct Mode");
+    assert_eq!(by(&n, "Mic boost").light, Light::Live);
     let d = device_nodes(&m);
     assert_eq!(titles(&d), ["Lighting", "G6"]);
     assert_eq!(by(&d, "G6").sub, "2.1.250903.1324");

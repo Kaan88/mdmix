@@ -4,6 +4,7 @@ use super::*;
 use crate::kit::{Saved, Side};
 
 mod keyboard;
+mod scrollbar;
 mod unmeant_keys;
 
 #[test]

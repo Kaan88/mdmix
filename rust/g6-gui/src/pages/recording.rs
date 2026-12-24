@@ -80,6 +80,8 @@ pub(crate) fn microphone(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
             gear,
         ));
     }
+    // Direct mode stops recording: every card is out of use (its controls say why, `Env::gate`).
+    let direct = m.direct();
     vec![
         Card::new(
             "Microphone",
@@ -111,7 +113,8 @@ pub(crate) fn microphone(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
                         .item()
                 }))
                 .collect(),
-        ),
+        )
+        .off(direct),
         Card::new(
             "Voice Clarity",
             vec![
@@ -145,9 +148,10 @@ pub(crate) fn microphone(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
                     }
                 )),
             ],
-        ),
-        voice_morph(m),
-        Card::new("Other Input", other_input).span(),
+        )
+        .off(direct),
+        voice_morph(m).off(direct),
+        Card::new("Other Input", other_input).span().off(direct),
     ]
 }
 
@@ -178,7 +182,11 @@ pub(crate) fn voice_morph(m: &Model) -> Card<'static> {
             String::new(),
             Ctl::Button {
                 label: "Test".into(),
-                hit: Hit::Run(Job::VoiceTest),
+                hit: if m.direct() {
+                    Hit::Inert(Why::DirectMode)
+                } else {
+                    Hit::Run(Job::VoiceTest)
+                },
             },
         )]));
         items.push(Item::Note(format!("Test records 3 s from the External Mic and plays it back here, with the G6's effects on it ({}).", m.os.name)));

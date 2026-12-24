@@ -69,6 +69,7 @@ mod keyboard;
 mod notifications;
 mod pointer;
 mod profiles;
+mod scrollbar;
 mod settings;
 #[cfg(target_os = "linux")]
 mod shadow;
@@ -904,6 +905,8 @@ impl App {
             let p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
             self.fx.begin_page(&p, self.view);
             self.drop_focus();
+            // A bar in hand was the old page's.
+            self.fx.bar.cancel();
             // Tab goes on from the page's entry in the sidebar: to the page's first control.
             self.place = Some(Place::nav(page));
             self.from_stage = None;
@@ -944,11 +947,11 @@ impl App {
             .scroll
             .offset(&mut self.fx.anim, "scroll", content, view)
             .round();
-        let hover = if self.dialog.is_some() {
-            None
-        } else {
-            self.pointer.and_then(|(x, y)| self.hits.at(x, y))
-        };
+        // A scrollbar in hand has the pointer: nothing it passes over lights up or shows its tip.
+        let pointer = self
+            .pointer
+            .filter(|_| self.dialog.is_none() && self.fx.bar.held().is_none());
+        let hover = pointer.and_then(|(x, y)| self.hits.at(x, y));
         // The pending values are drawn over the device's until their read-back comes.
         let shown = self.desk.shown(&self.model);
         let update_bar =
@@ -963,11 +966,7 @@ impl App {
             scroll,
             maximized: self.maximized,
             hover,
-            pointer: if self.dialog.is_some() {
-                None
-            } else {
-                self.pointer
-            },
+            pointer,
             now,
             pressed: self.pressed,
             dragging: self.capture.as_ref().map(|c| c.setting),
@@ -1942,6 +1941,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::CursorLeft { .. } => {
                 self.pointer = None;
+                self.fx.bar.leave();
                 // What the pointer looks like outside is not ours to know: tell the window again when it is back.
                 self.cursor.forget();
                 self.redraw();
@@ -1988,7 +1988,7 @@ impl ApplicationHandler<UserEvent> for App {
                     } else {
                         self.wheel_beside_menu(dy);
                     }
-                } else if self.capture.is_none() {
+                } else if self.capture.is_none() && self.fx.bar.held().is_none() {
                     self.scroll_by(dy);
                 }
             }
@@ -2047,6 +2047,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             self.follow_output(meant);
         }
+        self.bar_tick(now);
         // Whichever toast's time is up goes, and its exit plays from the next frame.
         if self.fx.toasts.tick(now) {
             self.redraw();
@@ -2063,6 +2064,7 @@ impl ApplicationHandler<UserEvent> for App {
             #[cfg(windows)]
             self.access_wake(now),
             self.visual_deadline(self.window.is_some()),
+            self.fx.bar.deadline(),
             (!paused).then(|| self.desk.due()).flatten(),
             (!paused).then(|| self.desk.settle_due()).flatten(),
             meter_wake,

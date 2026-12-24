@@ -84,10 +84,14 @@ pub(crate) fn mixer_mute_bind(present: Option<bool>, s: Setting) -> Bind {
 
 /// What Direct mode does, on its page and on the Signal chain's button.
 pub(crate) const DIRECT_HELP: &str = "The shortest path to the DAC. Bypasses SBX, Scout Mode and EQ, and turns off \
-     SPDIF-Out Direct. The G6 reconnects on USB when it changes.";
+     SPDIF-Out Direct. The G6 doesn't record while it is on, and reconnects on USB when it changes.";
 
 /// The banner over the SBX and Equalizer pages while Direct mode is on.
 pub(crate) const DIRECT_BYPASS: &str = "Direct mode is on: SBX, Scout Mode and EQ are bypassed.";
+
+/// The banner over the Recording page while Direct mode is on (the owner's G6: the mic and What U Hear go silent).
+pub(crate) const DIRECT_RECORDING: &str =
+    "Recording doesn't work in Direct Mode. Turn Direct Mode off to use the G6's inputs.";
 
 pub(crate) fn toggle_row(label: &str, on: Option<bool>, bind: Bind) -> kit::RowSpec {
     row(label, Ctl::Toggle(on, bind))
@@ -105,6 +109,11 @@ pub fn notices(page: Page, m: &Model) -> Vec<Notice> {
         out.push(Notice {
             warn: true,
             text: DIRECT_BYPASS.into(),
+        });
+    } else if page == Page::Microphone && m.direct() {
+        out.push(Notice {
+            warn: true,
+            text: DIRECT_RECORDING.into(),
         });
     } else if page == Page::Sbx && m.status.sbx_enabled == Some(false) {
         out.push(Notice {
@@ -140,7 +149,9 @@ pub fn tags(page: Page, m: &Model) -> Vec<(String, Tone)> {
             }
         }
         Page::Equalizer if s.eq_enabled == Some(true) => out.push(("ON".into(), Tone::Lit)),
-        Page::Playback if s.direct_mode == Some(true) => out.push(("DIRECT".into(), Tone::Lit)),
+        Page::Playback | Page::Microphone if s.direct_mode == Some(true) => {
+            out.push(("DIRECT".into(), Tone::Lit))
+        }
         _ => {}
     }
     out

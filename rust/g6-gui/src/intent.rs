@@ -653,6 +653,29 @@ impl Setting {
         }
     }
 
+    /// Whether this is about recording from the G6's inputs, which it doesn't do in Direct mode. Monitoring isn't:
+    /// whether Direct mode stops it too has not been tried.
+    pub fn records(self) -> bool {
+        use Setting as S;
+        match self {
+            S::MicBoost
+            | S::NoiseReductionSwitch
+            | S::NoiseReduction
+            | S::Aec
+            | S::MicSmartVolume
+            | S::MicEq
+            | S::MicEqPreset
+            | S::VoiceMorph
+            | S::VoiceMorphVoice
+            | S::RecordingVolume(_)
+            | S::RecordingMute(_)
+            | S::RecordingQuality(_) => true,
+            // Endpoint 0 is the playback one.
+            S::Balance(i) | S::DefaultDevice(i) | S::DefaultComm(i) => i > 0,
+            _ => false,
+        }
+    }
+
     /// Whether the segments of this setting are steps to take (Faster, Slower) rather than values it can be at.
     pub fn is_step(self) -> bool {
         self == Setting::EffectPeriod

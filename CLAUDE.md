@@ -40,7 +40,9 @@ never add guessed command bytes.
 - SBX, voice clarity, volume and mixer values: no readback yet.
 - The Linux build has been run on the owner's G6 (0.7.0). Windows and macOS changes since 0.6.0, and everything new in
   0.8.0, are tested with fakes and CI only, except muting while the output switches: the owner tried that on Windows
-  with a test build (`9b9083c` or earlier, before the last switch fixes). Linux work starts from `doc/linux.md`.
+  with a test build (`9b9083c` or earlier, before the last switch fixes). 0.8.1 is tested with fakes and CI only. Linux work starts from `doc/linux.md`.
+- Direct mode and the inputs: the External Mic and What U Hear go silent (owner's G6). Not tried: Line In and SPDIF In
+  (mdmix switches them off too, as they share the recording stream) and monitoring (left usable).
 - Design items deferred: none.
 
 ## Using the shared toolkit (`Kaan88/markdown-shared-rs`)

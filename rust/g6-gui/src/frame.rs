@@ -149,6 +149,7 @@ fn draw(
         tip_last,
         menu,
         pick,
+        bar,
     } = fx;
     let mut env = Env::new(pal, input.model, input.hover, input.pressed, anim);
     env.hits = hits;
@@ -164,7 +165,7 @@ fn draw(
     });
     let main = Rect::new(SIDE_W, body_y, (w - SIDE_W).max(0.0), (h - body_y).max(0.0));
     env.hits.access_section(crate::access::Section::Page, main);
-    let (view, max_scroll) = draw_main(p, &mut env, input, main);
+    let (view, max_scroll) = draw_main(p, &mut env, input, main, bar.active().0);
     // A page switch blends the old page into the area of the page, over what it drew and under everything else.
     page.apply(env.anim, p, view);
 
@@ -624,8 +625,15 @@ fn banner(
     r.bottom() + 4.0
 }
 
-/// Draws the connection banner and the page. Returns the viewport and how far the page can scroll.
-fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Rect, f32) {
+/// Draws the connection banner and the page, its scrollbar wide while `bar_active`. Returns the viewport and how far
+/// the page can scroll.
+fn draw_main(
+    p: &mut Painter,
+    env: &mut Env,
+    input: &FrameIn,
+    main: Rect,
+    bar_active: bool,
+) -> (Rect, f32) {
     let pal = env.pal;
     let mut top = main.y;
     env.hits.zone = Zone::Banner;
@@ -773,7 +781,7 @@ fn draw_main(p: &mut Painter, env: &mut Env, input: &FrameIn, main: Rect) -> (Re
     if let Some((track, thumb)) =
         scroll::scrollbar(view, content, view.h, input.scroll.min(max_scroll))
     {
-        scroll::draw_scrollbar(p, &pal, track, thumb, false);
+        scroll::draw_scrollbar_animated(p, &pal, env.anim, "page-bar", track, thumb, bar_active);
     }
     (view, max_scroll)
 }

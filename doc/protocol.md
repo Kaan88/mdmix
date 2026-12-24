@@ -112,6 +112,10 @@ What Direct mode bypasses (owner, on the real G6, by ear, 2026-12): SBX, Scout M
 the old question whether it bypasses more than SBX. Whether it also bypasses the decoder or the DAC filter is not
 known. mdmix shows SBX, Scout Mode and the EQ as bypassed while Direct mode is on.
 
+Direct mode also stops recording (owner's G6 on Windows, 2026-12): the External Mic and What U Hear are silent. Line In
+and SPDIF In were not tried; they share the one recording stream (`PCM Capture Source` in ALSA), so mdmix puts all
+recording out of use while Direct mode is on. Whether monitoring stops too is not known; it stays in use.
+
 Toggling Direct mode, on or off, makes the G6 drop off USB and enumerate again (owner's G6, 2026-12: the kernel logs a
 USB disconnect in the same second as the Direct mode write's ack, and the G6 comes back with a new device number).
 Presumably its USB audio descriptors and rates change with the mode. This is the device's normal behaviour, not a

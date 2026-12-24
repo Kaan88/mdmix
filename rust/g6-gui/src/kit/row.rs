@@ -4,10 +4,11 @@
 //! The rows of a card are a grid of four columns: the labels, a leading icon (a mute), the controls and a trailing
 //! icon (the gear). The label column is as wide as the longest label of the card and no wider, so every control of
 //! the card starts on one line; nothing is a fixed number of pixels from the card's edge. The column takes at most
-//! its share of the row ([`LABEL_SHARE`], [`LABEL_MAX`]): a longer label is elided there, and its control stays in
-//! the column. The rows set in under another row (a sub-option, an endpoint's settings behind its gear) share the
-//! card's control column (their labels set in by the indent), and do not widen it, so opening them does not move the
-//! rows above. A control that does not fit beside the column goes under its label.
+//! its share of the row ([`LABEL_SHARE`], [`LABEL_MAX`]): a longer label gets a line of its own with the control under
+//! it, and so does a control that does not fit beside the column. No label is cut short. The rows set in under another
+//! row (a sub-option, an endpoint's settings behind its gear) share the card's control column (their labels set in by
+//! the indent) where their labels fit it, and have a wider one of their own where they don't: they never widen the
+//! card's, so opening them does not move the rows above.
 
 use crate::access::Kind as AccessKind;
 use crate::os::Os;
@@ -265,6 +266,19 @@ fn ctl_size(p: &mut Painter, ctl: &Ctl) -> (f32, f32) {
     }
 }
 
+/// The least width a control has beside its label: with its text whole. A dropdown's longest names stop at
+/// [`DROPDOWN_MAX_W`]. Under the label it can be squeezed further ([`ctl_size`]), when the card has no more room.
+fn beside_w(p: &mut Painter, ctl: &Ctl) -> f32 {
+    match ctl {
+        // A short text beside long options: the field is no narrower than its cell can be.
+        Ctl::Dropdown { text, .. } => widgets::dropdown_w(p, text)
+            .min(DROPDOWN_MAX_W)
+            .max(ctl_size(p, ctl).1),
+        Ctl::Value { .. } => ctl_size(p, ctl).0,
+        _ => ctl_size(p, ctl).1,
+    }
+}
+
 /// A control's cell in a row: as wide as it wants, squeezed no further than its least.
 fn ctl_cell(p: &mut Painter, ctl: &Ctl) -> Cell {
     let (want, min) = ctl_size(p, ctl);
@@ -278,6 +292,17 @@ fn label_w(p: &mut Painter, r: &RowSpec) -> f32 {
         .as_ref()
         .map_or(0.0, |(t, _)| widgets::badge_w(p, t) + 8.0);
     p.measure(Face::Ui, SIZE_LABEL, &r.label).ceil() + badge
+}
+
+/// The width of a column for `labels` (each with its gap) that may take `cap`: the widest label that fits. One that
+/// doesn't goes over its control, so it is not made room for.
+fn column(labels: &[f32], cap: f32) -> f32 {
+    let fits = labels.iter().copied().filter(|w| *w <= cap);
+    match fits.reduce(f32::max) {
+        Some(w) => w,
+        None if labels.is_empty() => 0.0,
+        None => cap.max(0.0),
+    }
 }
 
 /// The columns the rows of one grid share: the labels' width (with the room after it) and whether there is a
@@ -301,32 +326,29 @@ impl Grids {
     /// Measures the labels of `items` for a card `inner_w` wide inside.
     pub fn of(p: &mut Painter, items: &[Item], inner_w: f32) -> Grids {
         let mut g = Grids::default();
-        // The widest a main row's control (with its mute and gear) is at its natural size.
-        let mut need = 0.0f32;
+        // Of the main rows and of the ones set in: the labels, and the widest a control (with its mute and gear) is at
+        // its natural size.
+        let mut labels = [Vec::new(), Vec::new()];
+        let mut need = [0.0f32; 2];
         for it in items {
             let Item::Row(r) = it else { continue };
+            let k = usize::from(r.child);
             let cols = if r.child { &mut g.child } else { &mut g.main };
             cols.lead |= r.mute.is_some();
-            if !r.child {
-                let extra = if r.mute.is_some() { LEAD_W } else { 0.0 }
-                    + if r.gear.is_some() { GEAR_W } else { 0.0 };
-                need = need.max(ctl_size(p, &r.ctl).0 + extra);
+            let extra = if r.mute.is_some() { LEAD_W } else { 0.0 }
+                + if r.gear.is_some() { GEAR_W } else { 0.0 };
+            need[k] = need[k].max(ctl_size(p, &r.ctl).0 + extra);
+            if !r.label.is_empty() {
+                labels[k].push(label_w(p, r) + LABEL_GAP);
             }
-            if r.label.is_empty() {
-                continue;
-            }
-            cols.label = cols.label.max(label_w(p, r) + LABEL_GAP);
         }
-        // The column is the longest label's, up to its share of the row or what the widest control leaves, whichever
-        // is more (a card of switches gives its labels the room); a longer label is elided there.
-        let room = (inner_w - need).min(LABEL_MAX);
-        g.main.label = g.main.label.min(label_cap(inner_w).max(room));
-        g.child.label = if g.main.label > 0.0 {
-            // the sub-rows' controls start with the card's
-            (g.main.label - CHILD_INDENT).max(0.0)
-        } else {
-            g.child.label.min(label_cap(inner_w - CHILD_INDENT))
-        };
+        // A column is the longest label's, up to its share of the row or what the widest control leaves, whichever is
+        // more (a card of switches gives its labels the room).
+        let cap = |w: f32, need: f32| label_cap(w).max((w - need).min(LABEL_MAX));
+        g.main.label = column(&labels[0], cap(inner_w, need[0]));
+        // The sub-rows' controls start with the card's, or further right when their own labels need it.
+        let own = column(&labels[1], cap(inner_w - CHILD_INDENT, need[1]));
+        g.child.label = own.max(g.main.label - CHILD_INDENT);
         g
     }
 
@@ -345,6 +367,8 @@ pub fn label_cap(w: f32) -> f32 {
 struct RowLay {
     h: f32,
     label: Rect,
+    /// What the label's text and its badge may take of `label`.
+    room: f32,
     /// The mute's cell (empty without one).
     lead: Rect,
     ctl: Rect,
@@ -352,7 +376,7 @@ struct RowLay {
 }
 
 /// Lays a row out at `x`, `y` in a card `inner_w` wide inside: one line of the grid, or the control under the label
-/// when it cannot be squeezed in beside the column.
+/// when the label is longer than the column or the control, its text whole, does not fit beside it.
 fn layout_row(p: &mut Painter, r: &RowSpec, cols: Columns, x: f32, y: f32, inner_w: f32) -> RowLay {
     let indent = if r.child { CHILD_INDENT } else { 0.0 };
     let (x, w) = (x + indent, (inner_w - indent).max(0.0));
@@ -363,13 +387,14 @@ fn layout_row(p: &mut Painter, r: &RowSpec, cols: Columns, x: f32, y: f32, inner
     };
     let gear_w = if r.gear.is_some() { GEAR_W } else { 0.0 };
     let ctl = ctl_cell(p, &r.ctl);
-    // The card's column, or (a row drawn alone) the label's own width up to its share; a longer label is elided.
+    // The card's column, or (a row drawn alone) the label's own width up to its share.
+    let want = label_w(p, r) + LABEL_GAP;
     let label_col = if r.label.is_empty() {
         0.0
     } else if cols.label > 0.0 {
         cols.label
     } else {
-        (label_w(p, r) + LABEL_GAP).min(label_cap(w))
+        want.min(label_cap(w))
     };
     let line = Flex::row().align(Align::Center);
     let cells = [
@@ -378,13 +403,14 @@ fn layout_row(p: &mut Painter, r: &RowSpec, cols: Columns, x: f32, y: f32, inner
         ctl,
         Cell::fixed(gear_w),
     ];
-    // What the line needs with the control squeezed to its least.
-    let least = label_col + lead_w + ctl_size(p, &r.ctl).1 + gear_w;
-    if least <= w || r.label.is_empty() {
+    // What the line needs with the control as narrow as it may be there.
+    let least = label_col + lead_w + beside_w(p, &r.ctl) + gear_w;
+    if r.label.is_empty() || (least <= w && want <= label_col) {
         let rects = line.layout(Rect::new(x, y, w, ROW_H), &cells);
         return RowLay {
             h: ROW_H,
             label: rects[0],
+            room: (rects[0].w - LABEL_GAP).max(0.0),
             lead: rects[1],
             ctl: rects[2],
             gear: rects[3],
@@ -400,6 +426,7 @@ fn layout_row(p: &mut Painter, r: &RowSpec, cols: Columns, x: f32, y: f32, inner
     RowLay {
         h,
         label: lines[0],
+        room: lines[0].w,
         lead: under[0],
         ctl: under[1],
         gear: under[2],
@@ -571,6 +598,10 @@ fn draw_ctl(
             env.hits.add(hit, b);
             env.hits
                 .describe(|| (name.to_owned(), AccessKind::Popup(text.clone())));
+            // A name the field has no room for is whole in its tip (one out of use says why instead).
+            if hit.acts() && widgets::dropdown_w(p, text) > b.w + 0.5 {
+                env.hits.add_tip(b, text.as_str());
+            }
         }
         Ctl::Colour { rgb, hex, bind } => {
             let hex_w = p.measure(Face::Mono, SIZE_VALUE, hex).ceil();
@@ -648,6 +679,9 @@ fn draw_ctl(
             let face = if *mono { Face::Mono } else { Face::Ui };
             p.text(face, SIZE_VALUE, r.x, r.cy(), text, pal.muted, r.w);
             env.hits.access_text(r, || format!("{name}: {text}"));
+            if p.measure(face, SIZE_VALUE, text) > r.w + 0.5 {
+                tip_label(env, r, text);
+            }
         }
         Ctl::Button { label, hit } => {
             let b = place(widgets::button_w(p, label), CTL_H);
@@ -764,7 +798,11 @@ pub fn draw_items(
                 }
                 if !r.label.is_empty() {
                     let cy = lay.label.cy();
-                    let room = (lay.label.w - LABEL_GAP).max(0.0);
+                    let badge_w = r
+                        .badge
+                        .as_ref()
+                        .map_or(0.0, |(t, _)| widgets::badge_w(p, t) + 8.0);
+                    let room = (lay.room - badge_w).max(0.0);
                     let used = p.text(
                         Face::Ui,
                         SIZE_LABEL,
@@ -943,11 +981,12 @@ mod tests {
             let (short, own) = (lay(p, &items, 0, 600.0), lay(p, &items, 1, 600.0));
             assert_eq!(short.ctl.x, longest);
             assert_eq!(own.ctl.x, longest);
-            // A narrow card: the column stops short of the long label (elided), still one column, and leaves the
-            // dropdown its room.
+            // A narrow card: no room for the long label beside its switch, so it is whole on a line of its own, and
+            // the short label's column leaves the dropdown its room.
             let (short, own) = (lay(p, &items, 0, 200.0), lay(p, &items, 1, 200.0));
-            assert_eq!(short.ctl.x, own.ctl.x);
-            assert!(own.ctl.x < longest && own.ctl.x >= label_cap(200.0));
+            assert!(own.h > ROW_H && own.ctl.y > own.label.y && own.ctl.x == 0.0);
+            assert_eq!(own.room, 200.0);
+            assert!(short.h == ROW_H && short.ctl.x <= label_cap(200.0));
             assert!(short.ctl.right() <= 200.0 + 0.5, "{short:?}");
             // A card of switches gives its labels the room: the long label fits at 300.
             let switches = vec![
@@ -974,6 +1013,58 @@ mod tests {
             // Opening the settings under the row does not move the row's control.
             assert_eq!(lay(p, &main, 0, 800.0), lay(p, &open, 0, 800.0));
             assert!(lay(p, &open, 1, 800.0).label.x == CHILD_INDENT);
+        });
+    }
+
+    /// The settings behind a gear under short names ("Line In"): each label is whole at every width a card has, beside
+    /// its control where there is room.
+    #[test]
+    fn no_label_is_cut_short() {
+        with_painter(|p| {
+            let off = Bind::Off(Why::NoWrite);
+            let slider = Ctl::Slider {
+                frac: Some(0.5),
+                reading: "68".into(),
+                from_middle: false,
+                bind: off,
+            };
+            let items = vec![
+                row("Line In", slider.clone())
+                    .mute(Some(false), off)
+                    .gear(1, true)
+                    .item(),
+                row("Audio Quality", dd("2 channel, 24 bit, 48 kHz", &[], off))
+                    .child()
+                    .item(),
+                row("Balance", slider).child().item(),
+                row("Set as Default Device", Ctl::Toggle(Some(true), off))
+                    .child()
+                    .item(),
+                row(
+                    "Set as Default Communication Device",
+                    Ctl::Toggle(Some(false), off),
+                )
+                .child()
+                .item(),
+                row("Speakers", Ctl::Toggle(Some(false), off))
+                    .badge("In use", Tone::Quiet)
+                    .item(),
+            ];
+            for w in (240..=900).step_by(20).map(|w| w as f32) {
+                for (i, item) in items.iter().enumerate() {
+                    let Item::Row(r) = item else { unreachable!() };
+                    let (at, want) = (lay(p, &items, i, w), label_w(p, r));
+                    let line = w - if r.child { CHILD_INDENT } else { 0.0 };
+                    assert!(at.room >= want.min(line), "{} at {w}: {at:?}", r.label);
+                    assert!(at.ctl.right() <= w + 0.5, "{} at {w}: {at:?}", r.label);
+                }
+            }
+            // With room, the panel's controls are one column beside their labels.
+            let wide: Vec<RowLay> = (1..5).map(|i| lay(p, &items, i, 800.0)).collect();
+            assert!(
+                wide.iter()
+                    .all(|r| r.h == ROW_H && r.ctl.x == wide[0].ctl.x)
+            );
         });
     }
 
@@ -1012,7 +1103,7 @@ mod tests {
             let narrow = lay(p, &items, 0, 180.0);
             assert!(narrow.h > ROW_H && narrow.ctl.y > narrow.label.y);
             assert_eq!(items_height(p, &items, 180.0), narrow.h);
-            // A dropdown shrinks first, and only then stacks.
+            // A dropdown goes under its label before its text is cut short.
             let d = vec![
                 row(
                     "DAC filter",
@@ -1024,10 +1115,81 @@ mod tests {
                 )
                 .item(),
             ];
-            let beside = lay(p, &d, 0, 250.0);
-            assert_eq!(beside.h, ROW_H);
-            assert!(beside.ctl.w >= 130.0 && beside.ctl.right() <= 250.0);
-            assert!(lay(p, &d, 0, 170.0).h > ROW_H);
+            let whole = widgets::dropdown_w(p, "Slow Roll-off / Minimum Phase");
+            assert_eq!(lay(p, &d, 0, 600.0).h, ROW_H);
+            let under = lay(p, &d, 0, whole + 10.0);
+            assert!(under.h > ROW_H && under.ctl.w == whole, "{under:?}");
+            // A card with less room than that squeezes it.
+            let squeezed = lay(p, &d, 0, 170.0);
+            assert!(squeezed.h > ROW_H && squeezed.ctl.right() <= 170.5);
+        });
+    }
+
+    /// Profiles in two columns: "Slow Roll-off / Minimum Phase" was cut beside the longest label of the card.
+    #[test]
+    fn a_value_is_whole_beside_its_label_or_under_it() {
+        with_painter(|p| {
+            let text = "Slow Roll-off / Minimum Phase";
+            let items = vec![
+                row("DAC filter", value(text)).item(),
+                row("Read the status again", value("Off")).item(),
+            ];
+            let whole = p.measure(Face::Ui, SIZE_VALUE, text);
+            for w in (200..=600).step_by(10).map(|w| w as f32) {
+                let at = lay(p, &items, 0, w);
+                assert!(at.ctl.w >= whole.min(w), "{w}: {at:?}");
+                assert!(at.ctl.right() <= w + 0.5, "{w}: {at:?}");
+            }
+        });
+    }
+
+    /// "Custom" in a field sized for the longest preset: it stays inside its card at every width.
+    #[test]
+    fn a_dropdown_with_a_short_text_and_long_options_stays_in_its_card() {
+        with_painter(|p| {
+            let items = vec![
+                row(
+                    "Acoustic echo cancellation",
+                    Ctl::Toggle(Some(true), Bind::Off(Why::NoWrite)),
+                )
+                .item(),
+                row(
+                    "Mic EQ preset",
+                    dd(
+                        "Custom",
+                        &["Preset 10 - Reduce harshness, improve"],
+                        Bind::Live(Setting::MicEqPreset),
+                    ),
+                )
+                .child()
+                .item(),
+            ];
+            for w in (200..=600).step_by(5).map(|w| w as f32) {
+                let at = lay(p, &items, 1, w);
+                assert!(at.ctl.right() <= w + 0.5, "{w}: {at:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_dropdown_too_narrow_for_its_text_has_it_in_its_tip() {
+        with_painter(|p| {
+            let m = crate::sample::Sample::Busy.model();
+            let mut anim = mdshared_ui::anim::Animator::new();
+            let long = "Preset 3 - Reduce harshness, improve vocal";
+            let pal = mdshared_ui::theme::DARK;
+            for (w, name, tip) in [(200.0, long, Some(long)), (900.0, "Preset 4", None)] {
+                let preset = dd(name, &[], Bind::Live(Setting::MicEqPreset));
+                let items = [row("Mic EQ preset", preset).item()];
+                let mut env = Env::new(pal, &m, None, None, &mut anim);
+                draw_items(p, &mut env, &pal, &items, Rect::new(0.0, 0.0, w, 0.0));
+                let r = env
+                    .hits
+                    .rect_of(Hit::Open(Setting::MicEqPreset))
+                    .expect("a field");
+                let at = env.hits.tip_at(r.cx(), r.cy()).map(|(_, t)| t);
+                assert_eq!(at, tip, "{w}");
+            }
         });
     }
 

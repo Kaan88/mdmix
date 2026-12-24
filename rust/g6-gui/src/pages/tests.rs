@@ -174,6 +174,40 @@ fn direct_mode_is_the_first_notice_on_the_sbx_and_equalizer_pages() {
     assert!(notices(Page::Sbx, &busy)[0].text.starts_with("SBX is off"));
 }
 
+/// Direct mode stops recording: the page says so first, all of its cards are out of use, and so is the voice test.
+#[test]
+fn direct_mode_puts_the_recording_page_out_of_use() {
+    let mut m = Sample::Busy.model();
+    let page = |m: &Model| cards(Page::Microphone, m, &Meters::none(), Instant::now(), None);
+    let test_hit = |m: &Model| {
+        page(m)
+            .iter()
+            .flat_map(|c| c.parts.iter())
+            .filter_map(|p| match p {
+                Part::Items(items) => Some(items.clone()),
+                Part::Draw(_) => None,
+            })
+            .flatten()
+            .find_map(|i| match i {
+                Item::Inline(parts) => parts.iter().find_map(|e| match &e.ctl {
+                    Ctl::Button { hit, .. } => Some(*hit),
+                    _ => None,
+                }),
+                _ => None,
+            })
+    };
+    m.os = crate::os::Os::WINDOWS;
+    assert!(notices(Page::Microphone, &m).is_empty());
+    assert!(page(&m).iter().all(|c| !c.off));
+    assert_eq!(test_hit(&m), Some(Hit::Run(Job::VoiceTest)));
+    m.status.direct_mode = Some(true);
+    let n = notices(Page::Microphone, &m);
+    assert!(n.len() == 1 && n[0].warn);
+    assert_eq!(n[0].text, DIRECT_RECORDING);
+    assert!(page(&m).iter().all(|c| c.off));
+    assert_eq!(test_hit(&m), Some(Hit::Inert(Why::DirectMode)));
+}
+
 #[test]
 fn the_sbx_and_eq_cards_say_how_the_g6_ties_them() {
     let m = Sample::Busy.model();

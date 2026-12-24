@@ -209,6 +209,9 @@ pub fn mic_nodes(m: &Model) -> Vec<Node> {
     let mon_mic = m.mixer.as_ref().map(|v| v.monitoring[1]);
     let rec = s.recording.unwrap_or_default();
     let vc = s.voice_clarity == Some(true);
+    // Direct mode stops recording: its stages are idle, as SBX and the EQ are.
+    let direct = m.direct();
+    let live = if direct { Light::Idle } else { Light::Live };
     let others: Vec<&str> = [
         (rec.acoustic_echo_cancellation, "Echo cancellation"),
         (rec.smart_volume, "Smart Volume"),
@@ -230,19 +233,25 @@ pub fn mic_nodes(m: &Model) -> Vec<Node> {
         node(
             "Mic boost",
             s.mic_boost_db.map_or(DASH.into(), |d| format!("+{d} dB")),
-            Light::Live,
+            live,
             Some(Page::Microphone),
         ),
         node(
             "Voice Clarity",
             vc_sub,
-            if vc { Light::Live } else { Light::Off },
+            if vc { live } else { Light::Off },
             Some(Page::Microphone),
         ),
         node(
             "Recording",
-            strip_sub(rec_mic, false),
-            if rec_mic.and_then(|s| s.muted) == Some(true) {
+            if direct {
+                "Off in Direct Mode".into()
+            } else {
+                strip_sub(rec_mic, false)
+            },
+            if direct {
+                Light::Idle
+            } else if rec_mic.and_then(|s| s.muted) == Some(true) {
                 Light::Off
             } else {
                 Light::Live

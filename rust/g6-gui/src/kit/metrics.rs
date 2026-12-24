@@ -59,7 +59,7 @@ pub const ROW_H: f32 = 40.0;
 /// The room between the longest label of a card and the controls' column.
 pub const LABEL_GAP: f32 = 20.0;
 /// The most a card's label column may take: half the row, and never more than [`LABEL_MAX`], so the controls keep
-/// their room at the smallest window. A longer label is elided at the column; its control stays in the column.
+/// their room at the smallest window. A longer label takes a line of its own, with its control under it.
 pub const LABEL_SHARE: f32 = 0.5;
 pub const LABEL_MAX: f32 = 320.0;
 /// How far a row that belongs to the one above it (an endpoint's settings) is set in.

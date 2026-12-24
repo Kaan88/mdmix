@@ -5,7 +5,7 @@ runs on Windows, macOS and Linux and replaces Sound Blaster Command. Use it to s
 Direct mode, the DAC filter, the mixer, the microphone and the lighting from one small native app. It needs no
 account, runs no background service and sends no telemetry. It comes with a `g6` command line tool for scripts.
 
-> **Status: in development. The latest release is 0.8.0.** Windows is the main target. On macOS the window and the
+> **Status: in development. The latest release is 0.8.1.** Windows is the main target. On macOS the window and the
 > `g6` command line set the G6 and the Mac's sound settings, with a menu-bar icon and opening at login. On
 > Linux the window and `g6` set the G6 and the ALSA volumes and mutes, with a tray icon, start at sign-in and an
 > AppImage, and Direct mode switches the ALSA clock so 352.8 and 384 kHz play (see [doc/linux.md](doc/linux.md)).
@@ -46,6 +46,7 @@ How the G6 ties some of these together (seen on the device, not something mdmix 
 - **SBX and the EQ:** the G6 runs the EQ on the SBX processor. Turning the EQ on also turns SBX on, and turning SBX
   off also turns the EQ off. mdmix shows the other switch change straight away.
 - **Direct mode** sends the sound past the processor, so SBX, Scout Mode and the EQ are bypassed while it is on.
+  The G6 doesn't record in that time either, so mdmix switches the Recording page off.
   Switching Direct mode makes the G6 reconnect over USB for a moment.
 
 Ctrl+Z (⌘Z on a Mac) undoes the last change. Unplug the G6 and mdmix says so; plug it back in and mdmix reads it

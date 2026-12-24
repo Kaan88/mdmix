@@ -9,6 +9,10 @@ const LAYOUT_HELP: &str = "Windows' speaker setup of the G6, set and read for th
 const SPDIF_DIRECT_HELP: &str =
     "Passes the stream to the optical output untouched. Turns off Direct Mode.";
 
+/// Under the Direct Mode switches: what turning it on costs, seen without hovering.
+pub(crate) const DIRECT_WARNING: &str =
+    "The microphone and the other inputs can't be recorded while Direct Mode is on.";
+
 /// A line under the speaker setup rows when Windows' setup is none of the three or isn't known: a state worth
 /// seeing without hovering. The explanation of the rows themselves is their tip ([`LAYOUT_HELP`]).
 fn layout_note(m: &Model) -> Option<String> {
@@ -136,6 +140,7 @@ pub(crate) fn playback(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
                 )
                 .help(SPDIF_DIRECT_HELP)
                 .item(),
+                Item::Note(DIRECT_WARNING.into()),
                 row(
                     "Filters",
                     dd(filter, &facts::filter_labels(), live(Setting::DacFilter)),

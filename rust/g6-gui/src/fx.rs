@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use mdshared_ui::anim::{Animator, Edge, PageEffect, PageTransition, Policy, Stack};
 use mdshared_ui::gfx::{Painter, Rect};
 use mdshared_ui::menu::{Glass, Item, Look, Menu};
+use mdshared_ui::scroll::BarPointer;
 use mdshared_ui::settings::pages::Form;
 use mdshared_ui::theme::Palette;
 use mdshared_ui::tooltip::Tooltip;
@@ -46,6 +47,8 @@ pub struct Fx {
     pub menu: Option<Menu<Hit>>,
     /// The Lighting page's colour picker, while it is open.
     pub pick: Option<ColourPick>,
+    /// The pointer on the page's scrollbar: whether it is hovered or held, and when a held track pages again.
+    pub bar: BarPointer,
 }
 
 /// The open list of the dropdown of `s`, under its closed field `r`: the choices it has in `shown`, the one the G6 has
@@ -96,6 +99,7 @@ impl Fx {
             tip_last: None,
             menu: None,
             pick: None,
+            bar: BarPointer::new(),
         }
     }
 

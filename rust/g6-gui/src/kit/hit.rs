@@ -132,6 +132,8 @@ pub enum Why {
     NeedsVoiceMorph,
     /// The Smart Volume mode is picked only while Smart Volume is on.
     NeedsSmartVolume,
+    /// The G6 records nothing while Direct mode is on.
+    DirectMode,
     /// Already Windows' default: Windows has no "not default", another device is made the default instead.
     AlreadyDefault,
     CheckingUpdate,
@@ -185,6 +187,9 @@ impl Why {
             }
             Why::NeedsVoiceMorph => "Needs Voice Morph.",
             Why::NeedsSmartVolume => "Needs Smart Vol on.",
+            Why::DirectMode => {
+                "The G6 doesn't record in Direct Mode. Turn Direct Mode off to use this."
+            }
             Why::CheckingUpdate => "Checking for updates.",
             Why::AlreadyDefault => Os::says(
                 "Already the default. Windows has no \"not default\": make another device the default to change it.",

@@ -105,6 +105,7 @@ impl<'a> Env<'a> {
             // A read is running (or the last status is a cache): the values are there to look at, not to change.
             Bind::Live(_) if !matches!(self.model.conn, Conn::Connected) => Err(Why::Reading),
             Bind::Live(_) if !self.model.have_status => Err(Why::Reading),
+            Bind::Live(s) if self.model.direct() && s.records() => Err(Why::DirectMode),
             Bind::Live(s) => Ok(s),
         }
     }
@@ -238,6 +239,44 @@ mod tests {
         // An inert control has neither the pointer's nor the keyboard's look.
         let inert = env.toggle_hit(Some(true), live);
         assert!(!env.over(inert, Rect::new(0.0, 0.0, 10.0, 10.0)) && !env.focused(inert));
+    }
+
+    /// Direct mode stops the G6's recording: everything about it is out of use then, and nothing else is.
+    #[test]
+    fn direct_mode_puts_recording_out_of_use() {
+        let mut m = Sample::Busy.model();
+        m.status.direct_mode = Some(true);
+        let mut anim = Animator::new();
+        let env = Env::new(DARK, &m, None, None, &mut anim);
+        for s in [
+            Setting::RecordingVolume(1),
+            Setting::RecordingMute(3),
+            Setting::RecordingQuality(1),
+            Setting::Balance(2),
+            Setting::DefaultDevice(4),
+            Setting::MicBoost,
+            Setting::NoiseReduction,
+            Setting::VoiceMorph,
+        ] {
+            assert_eq!(env.gate(Bind::Live(s)), Err(Why::DirectMode), "{s:?}");
+        }
+        // Playback, the way out of Direct mode, and monitoring (not known to stop) stay.
+        for s in [
+            Setting::DirectMode,
+            Setting::MasterVolume,
+            Setting::PlaybackQuality,
+            Setting::Balance(0),
+            Setting::DefaultDevice(0),
+            Setting::MonitoringMute(1),
+            Setting::MonitoringLevel(1),
+        ] {
+            assert_eq!(env.gate(Bind::Live(s)), Ok(s), "{s:?}");
+        }
+        m.status.direct_mode = Some(false);
+        let mut anim = Animator::new();
+        let env = Env::new(DARK, &m, None, None, &mut anim);
+        let mic = Setting::RecordingVolume(1);
+        assert_eq!(env.gate(Bind::Live(mic)), Ok(mic));
     }
 
     #[test]
