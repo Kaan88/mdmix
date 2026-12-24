@@ -85,6 +85,8 @@ pub struct RowSpec {
     /// A gear after the control that opens the Windows settings of this endpoint (`model::OS_ENDPOINTS`), and
     /// whether they are open.
     pub gear: Option<(u8, bool)>,
+    /// The row does not depend on its card's switch: it is drawn in full on a card that is drawn faint.
+    pub own: bool,
 }
 
 /// One labelled control of an [`Item::Inline`].
@@ -128,6 +130,7 @@ pub fn row(label: &str, ctl: Ctl) -> RowSpec {
         badge: None,
         mute: None,
         gear: None,
+        own: false,
     }
 }
 
@@ -168,6 +171,11 @@ impl RowSpec {
     }
     pub fn badge(mut self, text: &str, tone: Tone) -> RowSpec {
         self.badge = Some((text.into(), tone));
+        self
+    }
+    /// Drawn in full also while its card is off ([`RowSpec::own`]).
+    pub fn own(mut self) -> RowSpec {
+        self.own = true;
         self
     }
     pub fn item(self) -> Item {
@@ -788,10 +796,12 @@ pub fn draw_items(
     area: Rect,
 ) -> f32 {
     let grids = Grids::of(p, items, area.w);
+    let full = env.pal;
     let mut y = area.y;
     for it in items {
         match it {
             Item::Row(r) => {
+                let pal = if r.own { &full } else { pal };
                 let lay = layout_row(p, r, grids.for_row(r), area.x, y, area.w);
                 if r.child {
                     widgets::vline(p, pal, area.x + 5.0, y + 4.0, lay.h - 8.0);
@@ -1191,6 +1201,31 @@ mod tests {
                 assert_eq!(at, tip, "{w}");
             }
         });
+    }
+
+    /// A row with a switch of its own looks on a faint card as it does on any other.
+    #[test]
+    fn a_row_of_its_own_is_drawn_in_full_on_a_faint_card() {
+        let m = crate::sample::Sample::Busy.model();
+        let full = mdshared_ui::theme::DARK;
+        let faint = widgets::dimmed(&full, full.popup);
+        let draw = |pal: &Palette, own: bool| {
+            let (mut bmp, mut gfx) = (Bitmap::new(300, 40), Gfx::new());
+            let mut anim = mdshared_ui::anim::Animator::new();
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let mut env = Env::new(full, &m, None, None, &mut anim);
+            let mut r = row(
+                "Ring",
+                Ctl::Toggle(Some(true), Bind::Live(Setting::VolumeRing)),
+            );
+            r.own = own;
+            let area = Rect::new(0.0, 0.0, 300.0, 0.0);
+            draw_items(&mut p, &mut env, pal, &[r.item()], area);
+            drop(p);
+            bmp.pixels
+        };
+        assert!(draw(&faint, true) == draw(&full, false));
+        assert!(draw(&faint, false) != draw(&full, false));
     }
 
     #[test]

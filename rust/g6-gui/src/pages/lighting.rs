@@ -46,7 +46,11 @@ pub(crate) fn lighting(m: &Model) -> Vec<Card<'static>> {
                 )
                 .help("Opens a colour picker; the light turns on in the colour picked. The G6 can't be asked which colour it shows, so this is the one set from here.")
                 .item(),
-                toggle_row("Volume ring light", ring_on, live(Setting::VolumeRing)).help("The LED indicator round the knob.").item(),
+                // The G6 has it apart from the RGB light, which the card's switch is for.
+                toggle_row("Volume ring light", ring_on, live(Setting::VolumeRing))
+                    .help("The LED indicator round the knob. Off also stops the Scout Mode button's light from flashing in Direct Mode.")
+                    .own()
+                    .item(),
                 row(
                     "Quick picks",
                     Ctl::Swatches {

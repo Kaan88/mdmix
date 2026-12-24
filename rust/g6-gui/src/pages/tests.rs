@@ -208,6 +208,33 @@ fn direct_mode_puts_the_recording_page_out_of_use() {
     assert_eq!(test_hit(&m), Some(Hit::Inert(Why::DirectMode)));
 }
 
+/// What works apart from its card's state is not drawn faint with it: the volume ring while the RGB light is off, the
+/// microphone's monitoring in Direct mode.
+#[test]
+fn a_row_that_works_on_its_own_is_not_faint_with_its_card() {
+    let mut m = Sample::Busy.model();
+    m.os = crate::os::Os::WINDOWS;
+    m.status.rgb_enabled = Some(false);
+    m.status.direct_mode = Some(true);
+    let own = |page| -> Vec<String> {
+        cards(page, &m, &Meters::none(), Instant::now(), None)
+            .iter()
+            .flat_map(|c| c.parts.iter())
+            .filter_map(|p| match p {
+                Part::Items(items) => Some(items.iter()),
+                Part::Draw(_) => None,
+            })
+            .flatten()
+            .filter_map(|i| match i {
+                Item::Row(r) if r.own => Some(r.label.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(own(Page::Lighting), ["Volume ring light"]);
+    assert_eq!(own(Page::Microphone), ["Mic monitoring volume"]);
+}
+
 #[test]
 fn the_sbx_and_eq_cards_say_how_the_g6_ties_them() {
     let m = Sample::Busy.model();

@@ -110,6 +110,8 @@ pub(crate) fn microphone(m: &Model, gear: Option<u8>) -> Vec<Card<'static>> {
                             "Plays the microphone back on the output ({} External Mic monitoring).",
                             m.os.owns()
                         ))
+                        // Still in use in Direct mode.
+                        .own()
                         .item()
                 }))
                 .collect(),
