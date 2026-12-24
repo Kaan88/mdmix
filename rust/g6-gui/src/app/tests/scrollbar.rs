@@ -65,7 +65,9 @@ fn a_press_on_the_track_moves_a_page_and_repeats_up_to_the_pointer() {
         app.bar_tick(due);
     }
     assert!(app.fx.bar.deadline().is_none());
-    assert_eq!(app.scroll.target(), app.max_scroll);
+    // The end, or as near it as the thumb has to be to reach the pointer, 2 px above the end of the track.
+    let left = app.max_scroll - app.scroll.target();
+    assert!((0.0..16.0).contains(&left), "{left}");
     app.released_at(x, y);
     // Before its time a held track does nothing more.
     let now = app.now();

@@ -122,13 +122,13 @@ fn the_other_lanes_follow_the_model() {
     assert_eq!(by(&n, "Voice Clarity").switch, None);
     assert_eq!(by(&n, "Recording").page, Some(Page::Mixer));
     // Direct mode is on in the recorded G6: nothing is recorded, and the lane says so.
-    assert_eq!(by(&n, "Recording").sub, "Off in Direct Mode");
+    assert_eq!(by(&n, "Recording").sub, "Not recording");
     assert_eq!(by(&n, "Recording").light, Light::Idle);
     assert_eq!(by(&n, "Mic boost").light, Light::Idle);
     let mut out = Sample::Live.model();
     out.status.direct_mode = Some(false);
     let n = mic_nodes(&out);
-    assert_ne!(by(&n, "Recording").sub, "Off in Direct Mode");
+    assert_ne!(by(&n, "Recording").sub, "Not recording");
     assert_eq!(by(&n, "Mic boost").light, Light::Live);
     let d = device_nodes(&m);
     assert_eq!(titles(&d), ["Lighting", "G6"]);

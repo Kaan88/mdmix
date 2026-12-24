@@ -245,7 +245,7 @@ pub fn mic_nodes(m: &Model) -> Vec<Node> {
         node(
             "Recording",
             if direct {
-                "Off in Direct Mode".into()
+                "Not recording".into()
             } else {
                 strip_sub(rec_mic, false)
             },
