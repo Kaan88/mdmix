@@ -1221,7 +1221,6 @@ mod tests {
             r.own = own;
             let area = Rect::new(0.0, 0.0, 300.0, 0.0);
             draw_items(&mut p, &mut env, pal, &[r.item()], area);
-            drop(p);
             bmp.pixels
         };
         assert!(draw(&faint, true) == draw(&full, false));
