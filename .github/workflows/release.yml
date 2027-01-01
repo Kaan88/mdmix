@@ -46,7 +46,7 @@ jobs:
         run: choco install innosetup --version 6.7.1 --no-progress -y
       - name: Build
         run: powershell -File tools/release.ps1
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
           path: |
@@ -69,7 +69,7 @@ jobs:
           rustup default 1.99.1
       - name: Build
         run: sh tools/release-macos.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
           path: |
@@ -120,7 +120,7 @@ jobs:
           status=0
           "$1" --cli --invalid-appimage-smoke-test-option || status=$?
           test "$status" -eq 2
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
           path: |
@@ -165,7 +165,7 @@ jobs:
           sha256sum -c --strict SHA256SUMS.txt
       - name: Verify the complete release file list
         run: python3 tools/write-update-manifests.py out --check-assets
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: manifests
           path: |
